@@ -22,7 +22,9 @@ pub struct ToolSchemaWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HarnessClientRequest {
     ListTools,
-    Run { turn: HarnessTurn },
+    Run {
+        turn: HarnessTurn,
+    },
     Resume {
         session_id: SessionId,
         response: String,
@@ -58,6 +60,9 @@ pub enum HarnessServerEvent {
         id: String,
         name: String,
         arguments: serde_json::Value,
+        /// The command was sensitive and auto approval ran it without asking.
+        #[serde(default)]
+        auto_approved_sensitive: bool,
     },
     ToolCallFinished {
         session_id: SessionId,

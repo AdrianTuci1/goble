@@ -337,6 +337,7 @@ fn apple_pay_messages() -> Vec<ChatMessage> {
         status: ToolCallStatus::Finished,
         result: Some("Read 18 lines".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let edit = ToolCall {
         id: "call-edit-wallet".to_string(),
@@ -348,6 +349,7 @@ fn apple_pay_messages() -> Vec<ChatMessage> {
             "--- a/src/checkout/apple-pay.ts\n+++ b/src/checkout/apple-pay.ts\n@@ -1,7 +1,19 @@\n import { Money } from \"../money\";\n \n export type WalletCapability = {\n   canPay: boolean;\n   merchantId: string;\n };\n+\n+export function walletButtonVisible(capability: WalletCapability): boolean {\n+  return capability.canPay && capability.merchantId.length > 0;\n+}\n+\n+export function walletAmount(total: Money): string {\n+  return total.amount;\n+}\n \n export function walletTotal(total: Money): string {\n   return total.amount;\n }\n"
                 .to_string(),
         ),
+        auto_approved_sensitive: false,
     };
     let test = ToolCall {
         id: "call-test-wallet".to_string(),
@@ -356,6 +358,7 @@ fn apple_pay_messages() -> Vec<ChatMessage> {
         status: ToolCallStatus::Finished,
         result: Some("3 passed (3)".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let assistant = ChatMessage::from_markdown(
         ChatRole::Assistant,
@@ -412,6 +415,7 @@ fn base_checkout_messages(started: String, running: bool) -> Vec<ChatMessage> {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let edit = ToolCall {
         id: "call-edit-totals".to_string(),
@@ -423,6 +427,7 @@ fn base_checkout_messages(started: String, running: bool) -> Vec<ChatMessage> {
             "--- a/src/checkout/order-totals.ts\n+++ b/src/checkout/order-totals.ts\n@@ -12,7 +12,10 @@ export function orderTotal(\n   const base = subtotal(items);\n-  const taxable = base - discountCents;\n+  const taxable = Math.max(0, base - discountCents);\n   const tax = taxFor(taxable, region);\n-  return new Money(taxable + tax);\n+  const total = taxable + tax;\n+  return Money.fromCents(Math.round(total));\n }\n"
                 .to_string(),
         ),
+        auto_approved_sensitive: false,
     };
     let test = ToolCall {
         id: "call-test-checkout".to_string(),
@@ -435,6 +440,7 @@ fn base_checkout_messages(started: String, running: bool) -> Vec<ChatMessage> {
         },
         result: running.then_some("Running checkout and webhook suites".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let finished = if running {
         None
@@ -497,6 +503,7 @@ fn followup_messages(
         },
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let read = ToolCall {
         id: "call-read-refund".to_string(),
@@ -509,6 +516,7 @@ fn followup_messages(
         },
         result: read_done.then_some("Read 28 lines".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let edit = ToolCall {
         id: "call-edit-refund".to_string(),
@@ -526,6 +534,7 @@ fn followup_messages(
             "--- /dev/null\n+++ b/src/checkout/refund.test.ts\n@@ -0,0 +1,20 @@\n+import { describe, expect, it } from \"vitest\";\n+import { orderTotal } from \"./order-totals\";\n+\n+const shirt = { sku: \"ACME-TEE\", price: 2400, quantity: 1 };\n+\n+describe(\"orderTotal with a large refund\", () => {\n+  it(\"clamps the taxable subtotal to zero\", () => {\n+    expect(orderTotal([shirt], 3000, \"CA\").cents).toBe(0);\n+  });\n+\n+  it(\"keeps the total at zero for an empty cart\", () => {\n+    expect(orderTotal([], 500, \"NY\").cents).toBe(0);\n+  });\n+});\n"
                 .to_string(),
         ),
+        auto_approved_sensitive: false,
     };
     let run = ToolCall {
         id: "call-run-suites".to_string(),
@@ -540,6 +549,7 @@ fn followup_messages(
         },
         result: run_done.then_some("9 passed (9) · 2.4s".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let visible: String = FOLLOWUP_ANSWER.chars().take(reveal).collect();
     // A call joins the chain when it starts, so the run grows with the work
@@ -742,6 +752,7 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
+                    auto_approved_sensitive: false,
                 },
             );
             runtime
@@ -847,6 +858,7 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
                             status: ToolCallStatus::Running,
                             result: None,
                             diff: None,
+                            auto_approved_sensitive: false,
                         },
                     );
                     runtime

@@ -943,6 +943,7 @@ mod tests {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 

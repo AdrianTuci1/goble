@@ -38,6 +38,11 @@ pub struct ChatToolCall {
     /// write shows what it added and a restart still has the line numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// The command was classified sensitive and auto approval let it run
+    /// without asking. Persisted so a re-read keeps the shield after the live
+    /// event has passed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_approved_sensitive: bool,
 }
 
 impl ChatToolCall {
@@ -50,6 +55,7 @@ impl ChatToolCall {
             status: ToolCallStatus::Pending,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 }
@@ -140,6 +146,11 @@ pub enum HarnessEvent {
         id: String,
         name: String,
         arguments: serde_json::Value,
+        /// The command was classified sensitive and auto approval let the
+        /// model run it without asking the user. The row carries the one
+        /// allowed adornment for that case; every other call is plain.
+        #[serde(default)]
+        auto_approved_sensitive: bool,
     },
     ToolCallFinished {
         id: String,

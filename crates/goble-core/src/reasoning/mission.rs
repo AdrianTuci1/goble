@@ -7,10 +7,10 @@ use chrono::Utc;
 use futures::{Stream, StreamExt};
 
 use crate::harness::{
-    arc_to_sender_ref, command_candidates, execute_tool_call, harness_system_prompt,
-    harness_tool_definitions, review_command, ChatToolCall, CommandPolicy, HarnessEvent,
-    PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext, WebSearchConfig,
-    COMMAND_TOOL,
+    arc_to_sender_ref, command_candidates, command_is_sensitive_or_external, execute_tool_call,
+    harness_system_prompt, harness_tool_definitions, review_command, ChatToolCall, CommandPolicy,
+    HarnessEvent, PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext,
+    WebSearchConfig, COMMAND_TOOL,
 };
 use crate::llm::{
     CompletionRequest, CompletionStreamEvent, LlmProvider, LlmToolCall, Message, Role,
@@ -752,6 +752,7 @@ pub(crate) fn run_mission(
                             id: call.id.clone(),
                             name: call.name.clone(),
                             arguments: call.arguments.clone(),
+                            auto_approved_sensitive: false,
                         };
                     }
                     let batch: Vec<(usize, LlmToolCall)> = (start..end)
@@ -884,28 +885,21 @@ pub(crate) fn run_mission(
                     }
                 }
 
-                call_records[index].status = ToolCallStatus::Running;
-                if let Some(id) = &assistant_msg_id {
-                    if let Err(e) = persist_tool_call_records(&store, id, &call_records) {
-                        yield HarnessEvent::Error(e.to_string());
-                        return;
-                    }
-                }
-                yield HarnessEvent::ToolCallStarted {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    arguments: call.arguments.clone(),
-                };
-
                 // The selected mode decides this call before its body runs.
                 // Default asks only for sensitive/external commands; Auto has
                 // the same-model reviewer decide and surfaces a refusal to the
                 // user; Full access runs; Requires review asks every time.
                 let mut asks_user = false;
+                // Whether this command is sensitive and the mode let it run
+                // without asking: the one case the tool row marks with a
+                // shield. A sensitive command that suspends for the user is
+                // not auto-run, and an ordinary command never carries it.
+                let mut auto_approved_sensitive = false;
                 if call.name == COMMAND_TOOL {
                     let command = command_candidates(call).into_iter().next().unwrap_or_default();
+                    let sensitive = command_is_sensitive_or_external(&command);
                     match permission_mode.command_policy(&command) {
-                        CommandPolicy::Run => {}
+                        CommandPolicy::Run => auto_approved_sensitive = sensitive,
                         CommandPolicy::Ask => asks_user = true,
                         CommandPolicy::AutoReview => {
                             match review_command(
@@ -918,6 +912,7 @@ pub(crate) fn run_mission(
                             .await
                             {
                                 Ok(ReviewDecision::Allow) => {
+                                    auto_approved_sensitive = sensitive;
                                     log::info!(
                                         "auto approval allowed command in chat {chat_id}: {command}"
                                     );
@@ -938,6 +933,21 @@ pub(crate) fn run_mission(
                         }
                     }
                 }
+
+                call_records[index].status = ToolCallStatus::Running;
+                call_records[index].auto_approved_sensitive = auto_approved_sensitive;
+                if let Some(id) = &assistant_msg_id {
+                    if let Err(e) = persist_tool_call_records(&store, id, &call_records) {
+                        yield HarnessEvent::Error(e.to_string());
+                        return;
+                    }
+                }
+                yield HarnessEvent::ToolCallStarted {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    auto_approved_sensitive,
+                };
                 if asks_user {
                     let candidates = command_candidates(call);
                     if candidates.is_empty() {

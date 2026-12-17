@@ -13,6 +13,11 @@
 //!   thinking status instead of above it.
 //! * `tool-chain-command-labels-*` — complete command labels with arguments,
 //!   workdir and unwrapped shell wrappers (no repeated literal `sh` rows).
+//! * `tool-chain-failed-normal-*` — a non-zero exit draws as an ordinary tool
+//!   row: no red ink, chevron, failed mark or error sentence.
+//! * `tool-chain-sensitive-shield-*` — a sensitive command auto-run under
+//!   auto approval carries a muted shield immediately after the action text.
+//! * `tool-chain-normal-no-shield-*` — ordinary commands carry no shield.
 //!
 //! Usage: `cargo run -p goble-app --example tool_chain_polish_preview`
 //! Output: `docs/design/previews/tool-chain-*-{dark,light}.png`.
@@ -47,6 +52,7 @@ fn call(
         status,
         result: result.map(str::to_string),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 
@@ -90,7 +96,11 @@ fn open_phase(calls: &[ToolCall], start: usize) -> String {
     format!("phase-group:{}", tool_fold_key(&calls[start], start))
 }
 
-fn shimmer_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayMode>>>, TurnStatus) {
+fn shimmer_scene() -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
     let started = (chrono::Utc::now() - chrono::Duration::seconds(12)).to_rfc3339();
     let calls = vec![
         call(
@@ -127,10 +137,21 @@ fn shimmer_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayM
         (open_phase(&calls, 1), ToolDisplayMode::Expanded),
     ]);
     let status = TurnStatus::busy(TurnActivity::Responding, None, 2);
-    (vec![user("Tighten the tool chain and keep the plan visible."), message], folds, status)
+    (
+        vec![
+            user("Tighten the tool chain and keep the plan visible."),
+            message,
+        ],
+        folds,
+        status,
+    )
 }
 
-fn failed_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayMode>>>, TurnStatus) {
+fn failed_scene() -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
     let started = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
     let calls = vec![
         call(
@@ -160,10 +181,18 @@ fn failed_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayMo
         (open_phase(&calls, 0), ToolDisplayMode::Expanded),
         (open_phase(&calls, 1), ToolDisplayMode::Expanded),
     ]);
-    (vec![user("Run the tests and check the failure."), message], folds, TurnStatus::Idle)
+    (
+        vec![user("Run the tests and check the failure."), message],
+        folds,
+        TurnStatus::Idle,
+    )
 }
 
-fn read_command_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayMode>>>, TurnStatus) {
+fn read_command_scene() -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
     let calls = vec![
         call(
             "read-status",
@@ -199,14 +228,43 @@ fn read_command_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDis
         (open_work(&calls), ToolDisplayMode::Expanded),
         (open_phase(&calls, 0), ToolDisplayMode::Expanded),
     ]);
-    (vec![user("Inspect the repository for the missing needle."), message], folds, TurnStatus::Idle)
+    (
+        vec![
+            user("Inspect the repository for the missing needle."),
+            message,
+        ],
+        folds,
+        TurnStatus::Idle,
+    )
 }
 
-fn planner_scene(done: usize) -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayMode>>>, TurnStatus) {
+fn planner_scene(
+    done: usize,
+) -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
     let statuses = [
-        if done >= 1 { "completed" } else { "in_progress" },
-        if done >= 2 { "completed" } else if done == 1 { "in_progress" } else { "pending" },
-        if done >= 3 { "completed" } else if done == 2 { "in_progress" } else { "pending" },
+        if done >= 1 {
+            "completed"
+        } else {
+            "in_progress"
+        },
+        if done >= 2 {
+            "completed"
+        } else if done == 1 {
+            "in_progress"
+        } else {
+            "pending"
+        },
+        if done >= 3 {
+            "completed"
+        } else if done == 2 {
+            "in_progress"
+        } else {
+            "pending"
+        },
     ];
     let plan = serde_json::json!({
         "explanation": "Ship the planner update",
@@ -230,12 +288,13 @@ fn planner_scene(done: usize) -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, T
     )
     .with_tool_calls(calls)
     .with_work_run("", Some(started), None);
-    let folds = fold(&[(
-        format!("work-run:plan-live"),
-        ToolDisplayMode::Expanded,
-    )]);
+    let folds = fold(&[(format!("work-run:plan-live"), ToolDisplayMode::Expanded)]);
     let status = TurnStatus::busy(TurnActivity::Thinking, None, 0);
-    (vec![user("Track the work in an explicit plan."), message], folds, status)
+    (
+        vec![user("Track the work in an explicit plan."), message],
+        folds,
+        status,
+    )
 }
 
 fn ordering_scene() -> (Vec<ChatMessage>, TurnStatus) {
@@ -249,7 +308,11 @@ fn ordering_scene() -> (Vec<ChatMessage>, TurnStatus) {
     (vec![first, later], status)
 }
 
-fn command_label_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDisplayMode>>>, TurnStatus) {
+fn command_label_scene() -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
     let calls = vec![
         call(
             "cmd-ls",
@@ -284,7 +347,59 @@ fn command_label_scene() -> (Vec<ChatMessage>, Rc<RefCell<HashMap<String, ToolDi
         (open_work(&calls), ToolDisplayMode::Expanded),
         (open_phase(&calls, 0), ToolDisplayMode::Expanded),
     ]);
-    (vec![user("Show the real command labels, not repeated `sh` rows."), message], folds, TurnStatus::Idle)
+    (
+        vec![
+            user("Show the real command labels, not repeated `sh` rows."),
+            message,
+        ],
+        folds,
+        TurnStatus::Idle,
+    )
+}
+
+fn sensitive_shield_scene(
+    auto_approved: bool,
+) -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
+    let started = (chrono::Utc::now() - chrono::Duration::seconds(4)).to_rfc3339();
+    let mut sensitive = call(
+        "shield-push",
+        "run_command",
+        r#"{"command":"git push origin main"}"#,
+        ToolCallStatus::Finished,
+        Some("everything up-to-date"),
+    );
+    sensitive.auto_approved_sensitive = auto_approved;
+    let ordinary = call(
+        "shield-tests",
+        "run_command",
+        r#"{"command":"cargo test -p goble-ui --lib"}"#,
+        ToolCallStatus::Finished,
+        Some("test result: ok. 1236 passed"),
+    );
+    let calls = vec![sensitive, ordinary];
+    let mut message = assistant(
+        calls.clone(),
+        "The push ran and the test suite is green.",
+        "Ran 2 commands.",
+        started,
+    );
+    message.work_finished_at = Some(chrono::Utc::now().to_rfc3339());
+    let folds = fold(&[
+        (open_work(&calls), ToolDisplayMode::Expanded),
+        (open_phase(&calls, 0), ToolDisplayMode::Expanded),
+    ]);
+    (
+        vec![
+            user("Push the branch and run the UI library tests."),
+            message,
+        ],
+        folds,
+        TurnStatus::Idle,
+    )
 }
 
 fn main() -> anyhow::Result<()> {
@@ -309,14 +424,12 @@ fn main() -> anyhow::Result<()> {
             ..AppContext::default()
         };
         let mut render = |name: &str,
-                         element: &mut Box<dyn Element>,
-                         width: f32,
-                         height: f32|
+                          element: &mut Box<dyn Element>,
+                          width: f32,
+                          height: f32|
          -> anyhow::Result<()> {
             let path = out.join(format!("tool-chain-{name}-{label}.png"));
-            raster::render_element_to_png(
-                &assets, &app, element, width, height, 2.0, None, &path,
-            )?;
+            raster::render_element_to_png(&assets, &app, element, width, height, 2.0, None, &path)?;
             println!("wrote {}", path.display());
             Ok(())
         };
@@ -332,6 +445,12 @@ fn main() -> anyhow::Result<()> {
         let (messages, folds, status) = failed_scene();
         render(
             "failed-chevron",
+            &mut view(messages.clone(), folds.clone(), status, true),
+            920.0,
+            420.0,
+        )?;
+        render(
+            "failed-normal",
             &mut view(messages, folds, status, true),
             920.0,
             420.0,
@@ -366,6 +485,22 @@ fn main() -> anyhow::Result<()> {
         let (messages, folds, status) = command_label_scene();
         render(
             "command-labels",
+            &mut view(messages, folds, status, true),
+            920.0,
+            460.0,
+        )?;
+
+        let (messages, folds, status) = sensitive_shield_scene(true);
+        render(
+            "sensitive-shield",
+            &mut view(messages, folds, status, true),
+            920.0,
+            460.0,
+        )?;
+
+        let (messages, folds, status) = sensitive_shield_scene(false);
+        render(
+            "normal-no-shield",
             &mut view(messages, folds, status, true),
             920.0,
             460.0,

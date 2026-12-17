@@ -1679,6 +1679,7 @@ fn tool_bubble(app: &AppContext, running: bool) -> Box<dyn Element> {
         },
         result: (!running).then(|| "test result: ok. 214 passed".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let bubble = ChatMessageBubble::new(ChatRole::Assistant, vec![])
         .with_tool_calls(vec![call])

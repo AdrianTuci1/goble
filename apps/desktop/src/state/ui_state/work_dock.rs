@@ -302,6 +302,7 @@ mod tests {
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             },
         );
         rt.in_flight_since.insert(id.to_string(), Instant::now());

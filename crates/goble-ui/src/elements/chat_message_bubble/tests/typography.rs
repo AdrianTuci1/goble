@@ -176,23 +176,35 @@ fn every_chat_surface_draws_dsh_type() {
     assert_eq!(weight, FontWeight::Regular, "the verb is no longer bold");
     assert_eq!(run_family, family, "the tool row is prose, not mono");
 
-    // A failed call's summary takes the error ink.
+    // A call with ToolCallStatus::Error still draws as an ordinary tool row:
+    // no error ink, no failed suffix or failed mark.
     let (commands, _) = paint_tool_calls(vec![call(
         "read_file",
         r#"{"path":"src/lib.rs"}"#,
         ToolCallStatus::Error,
         Some("no such file"),
     )]);
-    // A failed call's summary is DSH's error ink. A `read` folds into its
-    // run's header, which states the failure count in that ink.
     assert!(
-        commands.iter().any(|command| matches!(
+        !commands.iter().any(|command| matches!(
             command,
             RenderCommand::DrawText { text, color, .. }
-                if text.contains("failed")
-                    && *color == app.theme.color(ColorToken::Error)
+                if (text.contains("failed")
+                    || *color == app.theme.color(ColorToken::Error))
+                    && !text.is_empty()
         )),
-        "a failed call's summary is the error ink, got {commands:?}"
+        "a non-zero call has no failed text or error ink, got {commands:?}"
+    );
+    let (commands, _) = paint_tool_calls_still(vec![call(
+        "read_file",
+        r#"{"path":"src/lib.rs"}"#,
+        ToolCallStatus::Error,
+        Some("no such file"),
+    )]);
+    let (_, _, color, _, _) = runmatching(&commands, "Read");
+    assert_eq!(
+        color,
+        app.theme.color(ColorToken::Muted),
+        "an error-status tool row keeps the ordinary quiet ink"
     );
 
     // A fenced block: the 11 / 19 mono body inside DSH's quiet code card.

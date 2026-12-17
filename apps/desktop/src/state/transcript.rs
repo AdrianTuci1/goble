@@ -458,6 +458,7 @@ pub(crate) fn tool_call_from_event(call: &goble_desktop_service::ToolCallEvent) 
         // The live event carries no diff; the persisted record the next
         // `chat:updated` re-reads does, and the row draws it from there.
         diff: None,
+        auto_approved_sensitive: call.auto_approved_sensitive,
     }
 }
 

@@ -38,6 +38,7 @@ fn call(id: &str, description: &str) -> ToolCall {
         status: ToolCallStatus::Finished,
         result: Some("the migration is safe".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

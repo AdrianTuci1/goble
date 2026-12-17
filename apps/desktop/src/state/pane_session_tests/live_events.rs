@@ -10,6 +10,7 @@ fn live_tool_event_fills_and_clears_the_pane_in_flight_map() {
         arguments: serde_json::json!({"path": "src/lib.rs"}),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     };
     state.apply_tool_event(&running);
     assert_eq!(
@@ -77,6 +78,7 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         arguments: serde_json::json!({"command": "cargo test --lib"}),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     };
     state.apply_tool_event(&running);
     let live = state.pane_background_tasks(1);
@@ -143,6 +145,7 @@ fn background_task_keeps_the_commands_arguments_as_one_exact_line() {
         }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     let tasks = state.pane_background_tasks(1);
     assert_eq!(
@@ -358,6 +361,7 @@ fn the_footer_reads_the_panes_live_turn_status() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.begin_turn(1);
 
@@ -437,6 +441,7 @@ fn the_footer_names_the_kinds_still_running() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     assert_eq!(
         state.pane_chat_snapshot().get(&1).unwrap().turn_status,
@@ -735,6 +740,7 @@ fn the_footer_waits_on_the_child_the_spawn_call_is_awaiting() {
         arguments: serde_json::json!({ "description": "audit the migration" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.begin_turn(1);
 
@@ -809,6 +815,7 @@ fn the_footer_names_a_running_sub_agent_and_ignores_an_ended_one() {
             arguments: serde_json::json!({ "command": "cargo test" }),
             status: ToolCallStatus::Running,
             result: None,
+            auto_approved_sensitive: false,
         });
     }
     state.apply_agent_started("worker-a", "trace-1", "agent-1", "2026-09-11T10:00:00Z");
@@ -949,6 +956,7 @@ fn the_topbar_chip_and_footer_count_the_same_live_work() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     };
     let spawned = |background: bool| goble_desktop_service::SubAgentSpawnedEvent {
         chat_id: "c1".into(),
@@ -990,6 +998,7 @@ fn hidden_tool_calls_are_counted_by_no_surface() {
         arguments: serde_json::json!({ "query": "deploy" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     assert_eq!(
         state.live_work().work_count(),
@@ -1023,6 +1032,7 @@ fn the_running_work_summary_names_the_panes_tasks_and_children() {
         arguments: serde_json::json!({ "command": "cargo test -p goble-ui" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
         chat_id: "c1".into(),
@@ -1120,6 +1130,7 @@ fn the_summaries_subagent_stop_leaves_the_parents_task_alone() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
         chat_id: "c1".into(),
@@ -1211,6 +1222,7 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     let snapshot = state.pane_chat_snapshot().get(&1).unwrap().clone();
     let after = texts(snapshot.messages, snapshot.turn_status);
@@ -1223,7 +1235,6 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
         "the tool chain replaces the placeholder: {after:?}"
     );
 }
-
 
 /// A multi-step planner's live updates rewrite the card, progress and artifact
 /// in place: same artifact path, no duplicate, no stale steps after a finish.
@@ -1247,6 +1258,7 @@ fn planner_updates_progress_and_artifact_in_place_live() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![initial]);
     state.pane_runtime.entry(1).or_default().messages = vec![message];
@@ -1258,6 +1270,7 @@ fn planner_updates_progress_and_artifact_in_place_live() {
             arguments: plan_args(statuses),
             status,
             result: result.map(str::to_string),
+            auto_approved_sensitive: false,
         }
     };
 
@@ -1286,10 +1299,7 @@ fn planner_updates_progress_and_artifact_in_place_live() {
     let path = plans[0].path.clone();
     assert_eq!(path, "plan:plan-1");
     assert_eq!(plans[0].preview, "1/3 · In progress");
-    assert_eq!(
-        plans[0].plan.as_ref().expect("plan").done_count(),
-        1
-    );
+    assert_eq!(plans[0].plan.as_ref().expect("plan").done_count(), 1);
 
     // The same call rewrites the checklist while running: both the card and
     // the artifact update in place.
@@ -1350,6 +1360,7 @@ fn planner_updates_progress_and_artifact_in_place_live() {
         }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     let plan = state.pane_runtime[&1].messages[0]
         .plan
@@ -1365,4 +1376,49 @@ fn planner_updates_progress_and_artifact_in_place_live() {
     assert_eq!(plans.len(), 1, "no duplicate plan artifact: {records:?}");
     assert_eq!(plans[0].path, path, "the standing artifact keeps its path");
     assert_eq!(plans[0].preview, "1/2 · In progress");
+}
+
+/// JL: the live tool event carries the sensitive auto-run flag through to the
+/// overlaid ToolCall row, and a finished event that keeps the same event
+/// preserves it on the settled row.
+#[test]
+fn live_tool_event_carries_the_sensitive_auto_run_flag() {
+    let mut state = UiState::mock();
+    let running = goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "shield-live".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({"command": "git push origin main"}),
+        status: ToolCallStatus::Running,
+        result: None,
+        auto_approved_sensitive: true,
+    };
+    state.apply_tool_event(&running);
+    let overlaid = state.pane_runtime[&1]
+        .messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.id == "shield-live")
+        .expect("the running sensitive call is overlaid");
+    assert!(
+        overlaid.auto_approved_sensitive,
+        "the shield flag reaches the live tool row"
+    );
+
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        status: ToolCallStatus::Finished,
+        result: Some("up-to-date".into()),
+        ..running
+    });
+    let settled = state.pane_runtime[&1]
+        .messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.id == "shield-live")
+        .expect("the settled sensitive call stays in the transcript");
+    assert_eq!(settled.status, ToolCallStatus::Finished);
+    assert!(
+        settled.auto_approved_sensitive,
+        "the settled row keeps its shield after the call finishes"
+    );
 }

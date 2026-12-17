@@ -150,6 +150,18 @@ fn tool_call_carries_the_diff_it_recorded() {
     assert_eq!(calls[0].diff.as_deref(), Some(diff));
 }
 
+#[test]
+fn tool_call_carries_the_sensitive_auto_run_flag() {
+    let calls = ToolCall::from_llm_json(
+        r#"[{"id":"call_5","name":"run_command","arguments":{},"status":"finished","auto_approved_sensitive":true}]"#,
+    );
+    assert!(calls[0].auto_approved_sensitive);
+    let ordinary = ToolCall::from_llm_json(
+        r#"[{"id":"call_6","name":"run_command","arguments":{},"status":"finished"}]"#,
+    );
+    assert!(!ordinary[0].auto_approved_sensitive);
+}
+
 /// Rows persisted before the status carrier existed carry only
 /// `id`/`name`/`arguments`; they must still parse.
 #[test]

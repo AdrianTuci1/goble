@@ -72,7 +72,7 @@ fn each_sub_agent_status_draws_its_own_started_row() {
             "",
             Duration::from_secs(12),
             Some("child turn failed"),
-            "✕",
+            "■",
         ),
         (
             SubAgentRowStatus::Cancelled,
@@ -372,14 +372,17 @@ fn a_resting_row_carries_its_diamond() {
             "status {status:?} draws its diamond and the tool's own words"
         );
         let runs = text_runs(&commands);
-        let expected = if status == ToolCallStatus::Error {
-            app.theme.color(ColorToken::Error)
-        } else {
-            app.theme.color(ColorToken::Muted)
-        };
         assert_eq!(
-            runs[0].1, expected,
-            "status {status:?} carries its own ink (error on the row, quiet otherwise)"
+            runs[0].1,
+            app.theme.color(ColorToken::Muted),
+            "status {status:?} draws in the ordinary quiet ink"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { color, .. } if *color == app.theme.color(ColorToken::Error)
+            )),
+            "status {status:?} draws no error-coloured icon"
         );
     }
 

@@ -331,6 +331,7 @@ fn the_side_panel_content_follows_the_selected_tab() {
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             },
         );
     }
@@ -1971,6 +1972,7 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                         status: ToolCallStatus::Running,
                         result: None,
                         diff: None,
+                        auto_approved_sensitive: false,
                     },
                 );
                 runtime.in_flight_since.insert(
@@ -2745,6 +2747,7 @@ fn overview_task_cards_are_icon_plus_title_only_in_both_themes() {
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
+                    auto_approved_sensitive: false,
                 },
             );
             runtime.in_flight_since.insert(

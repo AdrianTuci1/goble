@@ -776,6 +776,7 @@ mod tests {
             },
             result: result.map(str::to_string),
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 

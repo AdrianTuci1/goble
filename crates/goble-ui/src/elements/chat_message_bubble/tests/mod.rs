@@ -891,6 +891,7 @@ fn call(name: &str, arguments: &str, status: ToolCallStatus, result: Option<&str
         status,
         result: result.map(str::to_string),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

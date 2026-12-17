@@ -397,6 +397,7 @@ mod tests {
             status: goble_core::harness::ToolCallStatus::Finished,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 

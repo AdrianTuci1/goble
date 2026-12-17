@@ -1063,8 +1063,8 @@ fn build_overview_content(
     // 639/1423: the active pane's background tasks — the live run plus the
     // finished history the rail keeps — on the same card anatomy and with a
     // "See all" that opens every task in the section page. The leading mark is
-    // the shared status mark: a running terminal, the distinct finished
-    // terminal, or the circled X for a failure.
+    // the shared status mark: a running terminal or the distinct finished
+    // terminal; a non-zero exit is still finished.
     let tasks: Vec<_> = state
         .pane_background_tasks
         .get(&active)
@@ -1227,9 +1227,7 @@ fn build_overview_section_page(
             let on_side = actions.on_side_tab.clone();
             for task in &tasks {
                 let text = task.description.to_ascii_lowercase();
-                let icon = if text.contains("fail") || text.contains("error") {
-                    "circle-x"
-                } else if text.contains("elapsed") || text.contains("timed") {
+                let icon = if text.contains("elapsed") || text.contains("timed") {
                     "timer"
                 } else {
                     "terminal-2"

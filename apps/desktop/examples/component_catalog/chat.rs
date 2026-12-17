@@ -394,6 +394,7 @@ fn tool_call(name: &str, arguments: &str, status: ToolCallStatus, result: Option
         status,
         result: result.map(str::to_string),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 
@@ -468,6 +469,7 @@ fn plan_chain_bubble(app: &AppContext, plan: &ChatPlan, open: bool, width: f32) 
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let key = format!("work-run:{}", plan.key);
     let fold = if open {
@@ -734,6 +736,7 @@ fn build_tool_pages(app: &AppContext, pages: &mut Vec<CatalogPage>) {
             status: ToolCallStatus::Finished,
             result: Some("edited".into()),
             diff: Some(diff.into()),
+            auto_approved_sensitive: false,
         };
         // A file row is not a fold. Drawing it in Expanded mode makes the run
         // step transparent, so the row itself (not the "Edited 1 file" parent)

@@ -554,6 +554,7 @@ fn a_tool_call_fold_survives_a_transcript_rebuild() {
                 .join("\n"),
         ),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages =
         vec![ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![call.clone()])];
@@ -800,6 +801,7 @@ fn a_live_plan_overlay_updates_the_plan_and_restamps_the_row() {
         status: goble_core::harness::ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let in_flight = HashMap::from([("plan-1".to_string(), updated.clone())]);
     overlay_in_flight(&mut messages, &in_flight);
@@ -846,6 +848,7 @@ fn a_plan_call_keeps_the_live_phase_instead_of_naming_a_tool() {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         },
     );
 
@@ -986,6 +989,7 @@ fn live_thinking_stays_above_a_later_user_message_with_no_assistant_row() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let in_flight = std::collections::HashMap::from([("call-live".to_string(), call)]);
     overlay_in_flight(&mut messages, &in_flight);
@@ -1046,6 +1050,7 @@ fn a_finished_plan_call_updates_the_card_without_waiting_for_a_store_re_read() {
         status: ToolCallStatus::Finished,
         result: Some("Plan updated: 2/2 steps complete. Plan done.".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     overlay_terminal_call(&mut messages, &finished);
     let plan = messages[0].plan.as_ref().expect("the plan");

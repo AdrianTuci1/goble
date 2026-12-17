@@ -405,11 +405,13 @@ pub(crate) fn map_daemon_event(event: DaemonEvent) -> Option<WorkerMessage> {
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         } => Some(WorkerMessage::ToolCallStarted {
             trace_id: session_id.0,
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         }),
         DE::ToolCallFinished {
             session_id,

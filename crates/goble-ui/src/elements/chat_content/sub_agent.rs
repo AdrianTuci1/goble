@@ -27,17 +27,12 @@ impl SubAgentRowStatus {
     }
 
     /// The atlas glyph and ink the shared status mark uses for this status.
-    /// The set is the real icon vocabulary — robot for a child, muted circled X
-    /// for a failure — owned by [`super::StatusMarkKind::for_subagent`]. There
-    /// is no eye for "seen" and no pause glyph: completion is the absence of
-    /// live work and cancelling is not a status the shared marks draw.
+    /// The set is the real icon vocabulary — the neutral robot for every child
+    /// state — owned by [`super::StatusMarkKind::for_subagent`]. There is no
+    /// failed mark, no eye for "seen" and no pause glyph: outcomes are read
+    /// from the record's own copy, not a second status icon.
     pub fn affordance(self) -> (&'static str, crate::theme::ColorToken) {
-        match self {
-            Self::Running | Self::Completed | Self::Cancelled => {
-                ("robot", crate::theme::ColorToken::Muted)
-            }
-            Self::Failed => ("circle-x", crate::theme::ColorToken::Muted),
-        }
+        ("robot", crate::theme::ColorToken::Muted)
     }
 }
 
@@ -193,8 +188,8 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 
 /// The small status circle the Overview's subagent roster draws at the leading
 /// edge of each row. It is the shared [`StatusMark`] in the roster's own
-/// sixteen-point slot: a child keeps the robot, and a failed one the muted
-/// circled X. There is no eye for "seen" and no pause glyph. The spinner
+/// sixteen-point slot: every child state keeps the neutral robot, with no
+/// failed mark. There is no eye for "seen" and no pause glyph. The spinner
 /// belongs only to an actively-thinking turn, never to a child that is merely
 /// running.
 ///
@@ -311,7 +306,7 @@ mod status_circle_tests {
                 )),
             "pause is not a child status mark"
         );
-        assert_eq!(icon(&paint(SubAgentRowStatus::Failed)), Some("circle-x"));
+        assert_eq!(icon(&paint(SubAgentRowStatus::Failed)), Some("robot"));
     }
 
     #[test]

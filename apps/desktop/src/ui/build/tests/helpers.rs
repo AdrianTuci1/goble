@@ -100,6 +100,7 @@ pub(super) fn seed_running_side_tool(state: &Rc<RefCell<UiState>>) {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         },
     );
 }
@@ -890,6 +891,7 @@ pub(super) fn seed_overview_live(state: &Rc<RefCell<UiState>>) -> Vec<String> {
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
+                    auto_approved_sensitive: false,
                 },
             );
         }
@@ -1305,6 +1307,7 @@ pub(super) fn seed_overview_sections(state: &Rc<RefCell<UiState>>) {
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
+                    auto_approved_sensitive: false,
                 },
             );
         }

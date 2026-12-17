@@ -954,6 +954,7 @@ fn project_event(trace_id: &str, line: &str, sink: &dyn DshEventSink, outcome: &
             id: call_id,
             name: tool,
             arguments: input,
+            auto_approved_sensitive: false,
         }),
         DshEvent::ToolResult {
             call_id,

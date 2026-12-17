@@ -24,6 +24,7 @@ fn call(id: &str, name: &str, arguments: &str, diff: Option<&str>) -> ToolCall {
         status: ToolCallStatus::Finished,
         result: Some("ok".to_string()),
         diff: diff.map(str::to_string),
+        auto_approved_sensitive: false,
     }
 }
 

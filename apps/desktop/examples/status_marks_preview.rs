@@ -1,14 +1,14 @@
 //! Headless previews of the shared status-mark vocabulary: the running and
-//! finished terminal, the stopwatch, the robot, the muted grey failure ring and
-//! the actively-thinking spinner. Each row is a real title with the mark alone —
+//! finished terminal, the stopwatch, the robot and the actively-thinking
+//! spinner. There is no failed mark: a non-zero exit is an ordinary run. Each row is a real title with the mark alone —
 //! no `· running`/`· finished` status word, and only the stopwatch carries a
 //! reading. Dark and light.
 //!
 //! The active plan step's two-bar circle is the plan card's own progress mark,
 //! covered by the plan preview set, not a member of this shared status set.
 //!
-//! Usage: cargo run -p goble-app --example status_marks_preview --no-default-features
-//! Output: /tmp/goble-work/out/status-marks-{dark,light}.png
+//! Usage: cargo run -p goble-app --example status_marks_preview --no-default-features [-- --out DIR]
+//! Output: /tmp/goble-work/out/status-marks-{dark,light}.png (or DIR when `--out` is given)
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -71,7 +71,6 @@ fn sheet(app: &AppContext) -> Box<dyn Element> {
         ),
         (StatusMarkKind::Timer, "Deploy window", Some("1m20s")),
         (StatusMarkKind::SubAgent, "audit the migration", None),
-        (StatusMarkKind::Failed, "Run cargo test -p goble-core", None),
         (StatusMarkKind::Thinking, "Planning the next step", None),
     ] {
         rows = rows.with_child(row(app, kind, title, meta));
@@ -101,7 +100,15 @@ fn sheet(app: &AppContext) -> Box<dyn Element> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let dir = PathBuf::from("/tmp/goble-work/out");
+    let mut dir = PathBuf::from("/tmp/goble-work/out");
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--out" {
+            if let Some(value) = args.next() {
+                dir = PathBuf::from(value);
+            }
+        }
+    }
     std::fs::create_dir_all(&dir)?;
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/goble-ui/assets")

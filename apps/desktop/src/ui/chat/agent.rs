@@ -1607,6 +1607,7 @@ mod link_action_tests {
             status,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 
@@ -1687,6 +1688,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Finished,
             result: Some("1: fn main() {}".to_string()),
             diff: None,
+            auto_approved_sensitive: false,
         };
         let edit = ToolCall {
             id: "call_edit".to_string(),
@@ -1696,6 +1698,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Error,
             result: Some("old_text not found".to_string()),
             diff: None,
+            auto_approved_sensitive: false,
         };
         let search = ToolCall {
             id: "call_search".to_string(),
@@ -1704,6 +1707,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         };
         let spawn = ToolCall {
             id: "call_spawn".to_string(),
@@ -1712,6 +1716,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         };
 
         {

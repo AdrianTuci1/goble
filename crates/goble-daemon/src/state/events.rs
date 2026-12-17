@@ -18,11 +18,13 @@ pub(super) fn map_event(ev: HarnessServerEvent) -> Option<DaemonEvent> {
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         } => Some(DaemonEvent::ToolCallStarted {
             session_id,
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         }),
         HarnessServerEvent::ToolCallFinished { session_id, id, result } => {
             Some(DaemonEvent::ToolCallFinished {

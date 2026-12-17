@@ -168,10 +168,10 @@ and key chips. Stroke weight is constant across sizes; the icon name is the
 semantic id used by code (`ellipsis`, `flat-list`, `terminal`, `files`,
 `search`, `plus`, `fullscreen-enter`, `panel-left-outline`,
 `panel-right-outline`, …). The running-work marks are `status-terminal-running`,
-`status-terminal-finished`, `timer`, `robot` and `circle-x` (the failure ring is
-muted grey, like the neutral marks); the active-thinking mark is the shared
-spinner ring, not an icon. The current plan step is the plan card's own
-two-vertical-bar circle, not a shared status mark.
+`status-terminal-finished`, `timer` and `robot`; the active-thinking mark is the
+shared spinner ring, not an icon. There is no failed/error mark in the shared
+status set: a non-zero exit is an ordinary finished run. The current plan step
+is the plan card's own two-vertical-bar circle, not a shared status mark.
 
 ### Previews
 
@@ -335,11 +335,24 @@ next one.
 
 The shared status-mark vocabulary (`status-marks-*`) is the real icon set used
 by the popover, the side-panel subagent strip and the Overview menu: a running
-terminal and a distinct finished terminal, the stopwatch for timers, the robot
-for a subagent and the muted grey circled X for failure. There is no eye for
-"seen" and no pause glyph; the current plan step draws its own two vertical bars
-inside a circle. Only actively-thinking work paints the spinner ring, the same
-`RunningIndicator` element the turn footer uses.
+terminal and a distinct finished terminal, the stopwatch for timers and the
+robot for a subagent. There is no failed/error mark, no eye for "seen" and no
+pause glyph; a non-zero exit is an ordinary finished run. The current plan step
+draws its own two vertical bars inside a circle. Only actively-thinking work
+paints the spinner ring, the same `RunningIndicator` element the turn footer
+uses.
+
+Tool rows never draw an error/failed state: no red icon, red chevron, red text,
+failed mark or `· N failed` sentence. A command that exits non-zero is still a
+normal tool row and its expanded log may show the output; its footer reads
+`status: done` with a neutral exit code. The only adornment a tool row carries
+is a muted shield icon immediately after the action text (same baseline, before
+the disclosure chevron, not at the row end and never replacing the row icon)
+when a sensitive command was auto-approved and ran without asking the user; its
+tooltip/accessible label says `Auto-ran a sensitive command without asking`.
+Ordinary commands carry no shield. Previews:
+`tool-chain-failed-normal-{dark,light}`, `tool-chain-sensitive-shield-{dark,light}`
+and `tool-chain-normal-no-shield-{dark,light}`.
 
 The transcript also carries the expandable 1 px-border cards (`chat-questions-*`,
 `chat-steps-*`, `chat-command-*`): the questions card has an "N questions"

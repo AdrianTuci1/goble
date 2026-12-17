@@ -315,6 +315,7 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
                         status: goble_core::harness::ToolCallStatus::Running,
                         result: None,
                         diff: None,
+                        auto_approved_sensitive: false,
                     },
                 );
             }
@@ -2294,6 +2295,7 @@ fn main() -> anyhow::Result<()> {
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
+                                auto_approved_sensitive: false,
                             },
                         );
                     }
@@ -2330,6 +2332,7 @@ fn main() -> anyhow::Result<()> {
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
+                                auto_approved_sensitive: false,
                             },
                         );
                     }
@@ -2346,6 +2349,7 @@ fn main() -> anyhow::Result<()> {
                         status: goble_core::harness::ToolCallStatus::Finished,
                         result: Some("pub fn build() {}".into()),
                         diff: None,
+                        auto_approved_sensitive: false,
                     });
                     let active = s.active_pane_id;
                     s.pane_runtime
@@ -2702,6 +2706,7 @@ fn main() -> anyhow::Result<()> {
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
+                                auto_approved_sensitive: false,
                             },
                         );
                     }

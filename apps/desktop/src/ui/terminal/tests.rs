@@ -295,6 +295,7 @@ fn a_command_block_renders_identically_in_the_transcript_and_the_pane() {
         status: ToolCallStatus::Finished,
         result: Some("hi".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     // The command starts folded; expand it so the transcript draws the
     // output under the row.

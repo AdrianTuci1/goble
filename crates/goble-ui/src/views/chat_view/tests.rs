@@ -887,6 +887,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
                 .join("\n"),
         ),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages =
         vec![ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![call])];
@@ -991,6 +992,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
                 .join("\n"),
         ),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages = vec![ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![call("call_a", "cmd-a"), call("call_b", "cmd-b")])];
@@ -1092,6 +1094,7 @@ fn a_background_chat_pane_does_not_take_the_fold_key() {
         status: ToolCallStatus::Finished,
         result: Some("line 1\nline 2".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages =
         vec![ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![call])];
@@ -1151,6 +1154,7 @@ fn the_agent_transcript_paints_no_pill() {
             status,
             result: result.map(str::to_string),
             diff: None,
+            auto_approved_sensitive: false,
         };
 
     let read = call(
@@ -1307,6 +1311,7 @@ fn a_live_sub_agent_keeps_the_transcript_animating() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages = vec![ChatMessage::new(
         ChatRole::Assistant,
@@ -1596,6 +1601,7 @@ fn the_transcript_draws_the_tool_rows_the_lock_covers() {
         status: ToolCallStatus::Finished,
         result: Some("1: fn main() {}".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let edit = ToolCall {
         id: "call_edit".to_string(),
@@ -1604,6 +1610,7 @@ fn the_transcript_draws_the_tool_rows_the_lock_covers() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages = vec![ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![read.clone(), edit.clone()])];
@@ -6009,6 +6016,7 @@ fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }, ToolCall {
             id: "c1".to_string(),
             name: "edit_file".to_string(),
@@ -6016,6 +6024,7 @@ fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: Some(diff.to_string()),
+            auto_approved_sensitive: false,
         }])
         .with_work_run(
             "Edited 1 file.",
@@ -6073,6 +6082,7 @@ fn a_completed_turn_shows_its_changed_files_and_review_action() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: Some(diff.to_string()),
+            auto_approved_sensitive: false,
         }]);
     let summary = crate::elements::chat_content::changed_files_for_message(&message)
         .expect("the diff makes a summary");
@@ -6221,6 +6231,7 @@ fn the_artifact_card_sits_above_the_changed_files_card() {
                 status: ToolCallStatus::Finished,
                 result: None,
                 diff: Some(diff.to_string()),
+                auto_approved_sensitive: false,
             }])
             .with_artifacts(artifacts)
     }
@@ -7383,6 +7394,7 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
         status,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let started = chrono::Utc::now().to_rfc3339();
     let texts = |message: ChatMessage, status: TurnStatus| {
@@ -7525,6 +7537,7 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let read_call = ToolCall {
         id: "r1".to_string(),
@@ -7533,6 +7546,7 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let started = chrono::Utc::now().to_rfc3339();
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
@@ -7656,6 +7670,7 @@ fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let read = ToolCall {
         id: "r2".to_string(),
@@ -7664,6 +7679,7 @@ fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![plan, read])
@@ -7749,6 +7765,7 @@ fn a_plan_only_turn_still_draws_the_chain_header_progress() {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![plan])
@@ -7820,6 +7837,7 @@ fn the_plan_card_fits_its_content_in_a_wide_and_a_narrow_chat() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let started = chrono::Utc::now().to_rfc3339();
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
@@ -7923,6 +7941,7 @@ fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer()
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     }];
     let tool = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(calls)
@@ -8362,6 +8381,7 @@ fn the_live_chain_first_row_updates_in_place_and_settles_with_the_turn() {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }])
         .with_work_run("Read 1 file.", None, None);
     let running = commands(
@@ -8427,6 +8447,7 @@ fn credential_request_messages(kind: &str, variable: Option<&str>) -> Vec<ChatMe
         status: goble_core::harness::ToolCallStatus::Finished,
         result: Some("A credential request card is now shown in the conversation.".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     vec![
         ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the job.")]),
@@ -9035,6 +9056,7 @@ fn a_message_sent_during_a_tool_chain_stays_after_it() {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }]);
     let later_prompt = ChatMessage::new(
         ChatRole::User,

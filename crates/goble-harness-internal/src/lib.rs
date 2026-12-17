@@ -313,11 +313,13 @@ fn map_event(session_id: &SessionId, event: HarnessEvent) -> Vec<HarnessServerEv
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         } => vec![HarnessServerEvent::ToolCallStarted {
             session_id: session_id.clone(),
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         }],
         HarnessEvent::ToolCallFinished { id, result } => {
             vec![HarnessServerEvent::ToolCallFinished {

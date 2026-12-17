@@ -355,6 +355,7 @@ fn seed_overview(s: &mut UiState, root: &str) {
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             },
         );
     }

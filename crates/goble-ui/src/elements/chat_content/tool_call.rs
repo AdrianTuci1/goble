@@ -54,6 +54,11 @@ pub struct ToolCall {
     /// mutation. `None` for every other call and for rows written before the
     /// harness recorded one.
     pub diff: Option<String>,
+    /// The command was classified sensitive and auto approval let the model
+    /// run it without asking the user. It is the one adornment a tool row may
+    /// carry; every ordinary call, and every sensitive command the user
+    /// approved, stays plain.
+    pub auto_approved_sensitive: bool,
 }
 
 impl ToolCall {
@@ -82,6 +87,13 @@ impl ToolCall {
             result: Option<String>,
             #[serde(default)]
             diff: Option<String>,
+            #[serde(
+                default,
+                alias = "auto_ran_sensitive",
+                alias = "sensitive_auto_approved",
+                alias = "auto_run_sensitive"
+            )]
+            auto_approved_sensitive: bool,
         }
         serde_json::from_str::<Vec<Raw>>(json)
             .unwrap_or_default()
@@ -93,6 +105,7 @@ impl ToolCall {
                 status: raw.status,
                 result: raw.result,
                 diff: raw.diff,
+                auto_approved_sensitive: raw.auto_approved_sensitive,
             })
             .collect()
     }

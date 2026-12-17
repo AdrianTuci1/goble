@@ -33,6 +33,7 @@ fn call(id: &str, name: &str, arguments: &str, result: &str, diff: Option<&str>)
         status: ToolCallStatus::Finished,
         result: Some(result.to_string()),
         diff: diff.map(str::to_string),
+        auto_approved_sensitive: false,
     }
 }
 

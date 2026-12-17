@@ -176,6 +176,7 @@ fn build_scene(
                     status: ToolCallStatus::Running,
                     result: None,
                     diff: None,
+                    auto_approved_sensitive: false,
                 },
             );
             runtime.in_flight_since.insert(

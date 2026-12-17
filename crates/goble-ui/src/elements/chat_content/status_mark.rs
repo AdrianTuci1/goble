@@ -9,8 +9,6 @@
 //!   glyph;
 //! - a timer — the stopwatch glyph, the only mark that carries a reading;
 //! - a subagent — the robot bust;
-//! - a failed run — the circled X, in the same muted grey as every other
-//!   neutral mark;
 //! - actively thinking — the shared [`RunningIndicator`](crate::elements::RunningIndicator)
 //!   spinner ring, and the only mark that animates.
 //!
@@ -45,8 +43,6 @@ pub enum StatusMarkKind {
     Timer,
     /// A live subagent.
     SubAgent,
-    /// A failed run.
-    Failed,
 }
 
 impl StatusMarkKind {
@@ -59,29 +55,21 @@ impl StatusMarkKind {
             Self::TerminalFinished => Some("status-terminal-finished"),
             Self::Timer => Some("timer"),
             Self::SubAgent => Some("robot"),
-            Self::Failed => Some("circle-x"),
         }
     }
 
-    /// The mark a live subagent record draws. A running child is the robot,
-    /// and an ended one keeps the same robot: the shared set has no eye for
-    /// "seen" and no pause glyph, so completion and cancellation are read from
-    /// the record's own copy, not a second status icon. A failed child keeps
-    /// the muted circled X.
-    pub fn for_subagent(status: SubAgentRowStatus) -> Self {
-        match status {
-            SubAgentRowStatus::Running
-            | SubAgentRowStatus::Completed
-            | SubAgentRowStatus::Cancelled => Self::SubAgent,
-            SubAgentRowStatus::Failed => Self::Failed,
-        }
+    /// The mark a live subagent record draws. Every lifecycle state uses the
+    /// same robot: the shared set has no failed mark, no eye for "seen" and no
+    /// pause glyph, so completion, failure and cancellation are read from the
+    /// record's own copy, not a second status icon.
+    pub fn for_subagent(_status: SubAgentRowStatus) -> Self {
+        Self::SubAgent
     }
 
-    /// The mark a terminal task record draws from its lifecycle.
-    pub fn for_terminal(is_running: bool, failed: bool) -> Self {
-        if failed {
-            Self::Failed
-        } else if is_running {
+    /// The mark a terminal task record draws from its lifecycle. A non-zero
+    /// exit is still an ordinary finished run, so there is no failed mark.
+    pub fn for_terminal(is_running: bool, _failed: bool) -> Self {
+        if is_running {
             Self::TerminalRunning
         } else {
             Self::TerminalFinished
@@ -93,8 +81,8 @@ impl StatusMarkKind {
             // The shared spinner keeps the accent the RunningIndicator uses in
             // the turn footer and the sidebar.
             Self::Thinking => app.theme.color(ColorToken::Accent),
-            // The terminal frames, the stopwatch, the robot and the failure
-            // ring are all quiet ink: state is the glyph, not a colour band.
+            // The terminal frames, the stopwatch and the robot are all quiet
+            // ink: state is the glyph, not a colour band.
             _ => app.theme.color(ColorToken::Muted),
         }
     }
@@ -227,16 +215,28 @@ mod tests {
     }
 
     #[test]
-    fn the_failure_ring_is_muted_grey_like_the_neutral_marks() {
-        let (commands, app) = paint(StatusMarkKind::Failed);
-        let (name, color) = icon(&commands).expect("the failed mark draws its ring");
-        assert_eq!(name, "circle-x");
-        assert_eq!(
-            color,
-            app.theme.color(ColorToken::Muted),
-            "failure is quiet ink, not the error red"
+    fn there_is_no_failed_mark_in_the_shared_status_set() {
+        let (commands, app) = paint(StatusMarkKind::TerminalFinished);
+        let (name, color) = icon(&commands).expect("the finished terminal draws its glyph");
+        assert_eq!(name, "status-terminal-finished");
+        assert_eq!(color, app.theme.color(ColorToken::Muted));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "circle-x"
+            )),
+            "a finished terminal never draws a failed ring: {commands:?}"
         );
-        assert_ne!(color, app.theme.color(ColorToken::Error));
+        assert_eq!(
+            StatusMarkKind::for_terminal(false, true),
+            StatusMarkKind::TerminalFinished,
+            "a non-zero exit still shows the ordinary finished terminal"
+        );
+        assert_eq!(
+            StatusMarkKind::for_subagent(SubAgentRowStatus::Failed),
+            StatusMarkKind::SubAgent,
+            "a failed child keeps the neutral robot, not a failed mark"
+        );
     }
 
     #[test]
@@ -251,11 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn timers_subagents_and_failures_use_the_real_icons() {
+    fn timers_and_subagents_use_the_real_icons() {
         for (kind, expected) in [
             (StatusMarkKind::Timer, "timer"),
             (StatusMarkKind::SubAgent, "robot"),
-            (StatusMarkKind::Failed, "circle-x"),
         ] {
             let (commands, _) = paint(kind);
             assert_eq!(
@@ -264,7 +263,6 @@ mod tests {
                 "{kind:?} draws {expected:?}"
             );
         }
-        // The enum no longer has seen or paused variants at all.
     }
 
     #[test]
@@ -299,22 +297,18 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_keeps_the_robot_and_a_failure_ring() {
-        assert_eq!(
-            StatusMarkKind::for_subagent(SubAgentRowStatus::Running),
-            StatusMarkKind::SubAgent
-        );
-        assert_eq!(
-            StatusMarkKind::for_subagent(SubAgentRowStatus::Completed),
-            StatusMarkKind::SubAgent
-        );
-        assert_eq!(
-            StatusMarkKind::for_subagent(SubAgentRowStatus::Cancelled),
-            StatusMarkKind::SubAgent
-        );
-        assert_eq!(
-            StatusMarkKind::for_subagent(SubAgentRowStatus::Failed),
-            StatusMarkKind::Failed
-        );
+    fn a_subagent_keeps_the_robot_whatever_its_outcome() {
+        for status in [
+            SubAgentRowStatus::Running,
+            SubAgentRowStatus::Completed,
+            SubAgentRowStatus::Failed,
+            SubAgentRowStatus::Cancelled,
+        ] {
+            assert_eq!(
+                StatusMarkKind::for_subagent(status),
+                StatusMarkKind::SubAgent,
+                "{status:?} keeps the shared robot"
+            );
+        }
     }
 }

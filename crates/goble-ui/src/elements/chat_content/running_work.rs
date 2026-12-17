@@ -75,9 +75,9 @@ const EMPTY_LABEL: &str = "Nothing running";
 ///
 /// `Running` is the kind-derived default: a live task is a running terminal, a
 /// live child is the robot. The explicit variants exist for the states a
-/// record can report — a finished terminal, a timer, failed — and for tests
-/// and previews that need every mark in one list. There is no seen and no
-/// paused state: the shared set dropped both.
+/// record can report — a finished terminal, a timer — and for tests and
+/// previews that need every mark in one list. There is no seen, paused or
+/// failed state: the shared set dropped them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunningWorkStatus {
     #[default]
@@ -86,7 +86,6 @@ pub enum RunningWorkStatus {
     TerminalFinished,
     Timer,
     Thinking,
-    Failed,
 }
 
 impl RunningWorkStatus {
@@ -101,7 +100,6 @@ impl RunningWorkStatus {
             Self::TerminalFinished => StatusMarkKind::TerminalFinished,
             Self::Timer => StatusMarkKind::Timer,
             Self::Thinking => StatusMarkKind::Thinking,
-            Self::Failed => StatusMarkKind::Failed,
         }
     }
 }
@@ -1129,7 +1127,7 @@ mod tests {
     }
 
     /// Every shared mark renders its real glyph on the popover surface: the two
-    /// terminal states, the stopwatch, the robot and the muted failure ring.
+    /// terminal states, the stopwatch and the robot.
     /// Only the explicit thinking state draws the shared spinner.
     #[test]
     fn every_shared_mark_renders_its_real_glyph() {
@@ -1149,11 +1147,6 @@ mod tests {
                 RunningWorkKind::SubAgent,
                 RunningWorkStatus::Running,
                 "robot",
-            ),
-            (
-                RunningWorkKind::SubAgent,
-                RunningWorkStatus::Failed,
-                "circle-x",
             ),
         ];
         for (kind, status, expected) in cases {
@@ -1187,22 +1180,6 @@ mod tests {
         assert!(
             texts(&commands).iter().any(|text| text == "1m20s"),
             "the stopwatch is the one mark that keeps its reading"
-        );
-
-        let app = AppContext::default();
-        let (summary, _, _) = open_summary(
-            vec![item(RunningWorkKind::SubAgent, "x").with_mark(RunningWorkStatus::Failed)],
-            &app,
-        );
-        let commands = render_element(&mut framed(summary), vec2f(920.0, 260.0), &app);
-        let failed = commands.iter().find_map(|command| match command {
-            RenderCommand::DrawIcon { name, color, .. } if name == "circle-x" => Some(*color),
-            _ => None,
-        });
-        assert_eq!(
-            failed,
-            Some(app.theme.color(ColorToken::Muted)),
-            "the failed mark is neutral grey, not the error red"
         );
 
         let app = AppContext::default();

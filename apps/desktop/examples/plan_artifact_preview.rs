@@ -72,6 +72,7 @@ fn plan_call(id: &str, done: usize, total: usize, running: bool) -> ToolCall {
         },
         result: Some("plan recorded".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

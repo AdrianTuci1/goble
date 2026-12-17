@@ -275,6 +275,7 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             },
         );
     }

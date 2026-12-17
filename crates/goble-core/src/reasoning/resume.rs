@@ -94,6 +94,7 @@ pub(crate) fn resume_mission_turn(
             status: crate::harness::ToolCallStatus::Finished,
             result: Some(answer.clone()),
             diff: None,
+            auto_approved_sensitive: false,
         };
         let calls_json = match serde_json::to_string(&[call]) {
             Ok(json) => json,

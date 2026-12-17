@@ -50,6 +50,7 @@ fn tool_call(name: &str, arguments: &str, result: &str, status: ToolCallStatus) 
         status,
         result: Some(result.to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

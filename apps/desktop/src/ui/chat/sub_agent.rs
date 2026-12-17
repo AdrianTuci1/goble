@@ -34,9 +34,9 @@ pub(crate) fn build_sub_agent_child_view(
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let md = app.theme.spacing_px(SpacingToken::Md);
-    // The title's status mark is the shared one: the robot for the child and
-    // the muted failure ring for a failed one. There is no eye for "seen" and
-    // no pause glyph. The mark alone carries state; the title draws no
+    // The title's status mark is the shared one: the neutral robot for every
+    // child state, with no failed mark. There is no eye for "seen" and no
+    // pause glyph. The mark alone carries state; the title draws no
     // `completed in …` status word and no clock.
     let mark = match &child.row {
         Some(row) => goble_ui::elements::StatusMark::for_subagent(row.status),

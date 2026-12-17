@@ -318,13 +318,11 @@ fn status_rows(
     let label = match call.status {
         ToolCallStatus::Pending => "pending",
         ToolCallStatus::Running => "running",
-        ToolCallStatus::Finished => "done",
-        ToolCallStatus::Error => "failed",
+        ToolCallStatus::Finished | ToolCallStatus::Error => "done",
     };
     let token = match call.status {
         ToolCallStatus::Pending | ToolCallStatus::Running => ColorToken::Accent,
-        ToolCallStatus::Finished => ColorToken::Success,
-        ToolCallStatus::Error => ColorToken::Error,
+        ToolCallStatus::Finished | ToolCallStatus::Error => ColorToken::Success,
     };
     let mut spans = vec![
         TextSpan::plain("status: ")
@@ -341,7 +339,7 @@ fn status_rows(
                 .with_color(app.theme.color(if code == "0" {
                     ColorToken::Success
                 } else {
-                    ColorToken::Error
+                    ColorToken::Muted
                 })),
         );
     }
@@ -659,7 +657,7 @@ fn command_controls(
     {
         controls.push(command_control(
             "stop",
-            ColorToken::Error,
+            ColorToken::Muted,
             ChatAction::StopTool(call.id.clone()),
             on_action,
             app,
@@ -1005,18 +1003,15 @@ fn elide_spans(spans: Vec<TextSpan>) -> Vec<TextSpan> {
 }
 
 /// One line of a command's output as the runs it is drawn in: the runs the
-/// terminal resolved, or the line's own text. A failed command's output is
-/// drawn in the error colour whatever the terminal resolved, so the reason a
-/// row is red is the reason the row reports.
+/// terminal resolved, or the line's own text. A non-zero exit is an ordinary
+/// tool row, so the output keeps its normal ink and no error colour is forced
+/// on it.
 pub(super) fn output_spans(
     line: &TerminalLine,
-    status: ToolCallStatus,
+    _status: ToolCallStatus,
     app: &crate::elements::AppContext,
 ) -> Vec<TextSpan> {
-    let fallback = match status {
-        ToolCallStatus::Error => ColorToken::Error,
-        _ => ColorToken::Text,
-    };
+    let fallback = ColorToken::Text;
     if line.runs.is_empty() {
         return vec![TextSpan::plain(line.text.clone())
             .with_family(FontFamily::Mono)
@@ -1057,8 +1052,7 @@ fn output_row(
 pub(super) fn command_status(status: ToolCallStatus) -> TerminalStatus {
     match status {
         ToolCallStatus::Pending | ToolCallStatus::Running => TerminalStatus::Running,
-        ToolCallStatus::Finished => TerminalStatus::Success,
-        ToolCallStatus::Error => TerminalStatus::Error,
+        ToolCallStatus::Finished | ToolCallStatus::Error => TerminalStatus::Success,
     }
 }
 
@@ -1340,15 +1334,7 @@ pub(super) fn sub_agent_body(
             rows.extend(folded_text_rows(outcome, mode, READ_TRUNCATION, app));
         } else {
             // An error or a cancellation reason is one line of the body.
-            rows.push(tool_body_row(
-                one_line(outcome),
-                if record.status == SubAgentRowStatus::Failed {
-                    ColorToken::Error
-                } else {
-                    ColorToken::Muted
-                },
-                app,
-            ));
+            rows.push(tool_body_row(one_line(outcome), ColorToken::Muted, app));
         }
     }
     rows.push(tool_body_row(

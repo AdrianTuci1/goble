@@ -53,7 +53,7 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 01 / 22 | **Tool run — preparing** | Pending call; the parent reads `Running N commands`. | [dark](chat-components/tool-run-preparing-dark.png) · [light](chat-components/tool-run-preparing-light.png) | 1000 × 652 |
 | 02 / 23 | **Tool run — running** | Live parent; the member row shimmers in the animated frame. | [dark](chat-components/tool-run-running-dark.png) · [light](chat-components/tool-run-running-light.png) | 1000 × 652 |
 | 03 / 24 | **Tool run — done (anatomy)** | Completed run; the full guide set is on this page. | [dark](chat-components/tool-run-done-dark.png) · [light](chat-components/tool-run-done-light.png) | 1000 × 652 |
-| 04 / 25 | **Tool run — error** | Failed run; the `· N failed` suffix uses the Error token. | [dark](chat-components/tool-run-error-dark.png) · [light](chat-components/tool-run-error-light.png) | 1000 × 652 |
+| 04 / 25 | **Tool run — non-zero exit** | Ordinary neutral row; no failed suffix or error token. | [dark](chat-components/tool-run-error-dark.png) · [light](chat-components/tool-run-error-light.png) | 1000 × 652 |
 | 05 / 26 | **Tool run — stopped** | User stop recorded as Error; no separate stopped token. | [dark](chat-components/tool-run-stopped-dark.png) · [light](chat-components/tool-run-stopped-light.png) | 1000 × 652 |
 | 06 / 27 | **Tool run — expanded** | Parent opened to the real member row at the 22 pt indent. | [dark](chat-components/tool-run-expanded-dark.png) · [light](chat-components/tool-run-expanded-light.png) | 1000 × 704 |
 | 07 / 28 | **Tool call — standalone** | Spawn row that ends a run: verb, name, chevron. | [dark](chat-components/tool-call-generic-dark.png) · [light](chat-components/tool-call-generic-light.png) | 1000 × 652 |
@@ -79,8 +79,14 @@ Source: `crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs`,
 `crates/goble-core/src/harness/presentation.rs`.
 
 A run of execute calls collapses to one real parent row. The parent's verb is
-the status: `Running N commands` for Pending/Running, `Ran N commands` after
-success, and the `· N failed` suffix in the Error token after a failure. A
+the status: `Running N commands` for Pending/Running and `Ran N commands` once
+settled. Tool rows have no error/failed visual state: a non-zero exit or an
+`Error` status still draws an ordinary row, with no red icon, chevron, text,
+failed mark or `· N failed` suffix. The only adornment a call row may carry is
+a muted shield icon immediately after the action text — same baseline, before
+the chevron, not at the row end and never replacing the row icon — shown when a
+sensitive command was auto-approved and ran without asking the user; its
+tooltip/accessible label explains that. Ordinary commands carry no shield. A
 user stop is stored as `ToolCallStatus::Error` with the stop result; Goble has
 no fifth status value, so there is no separate stopped glyph or colour.
 
@@ -193,8 +199,9 @@ their own caption and capped scroll region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
    `Matches`/`Result`/`Answer` for the others. A structured result's `stdout`
    is used when present.
 3. **Stderr** — only when the result carries a separate stderr field.
-4. **Status** — `status: running|done|failed`, the exit code when the result
-   states one, the timing when present, and the `+A/−D` diffstat for a mutation.
+4. **Status** — `status: running|done` (a non-zero exit is still `done`), the
+   exit code when the result states one (neutral when non-zero), the timing
+   when present, and the `+A/−D` diffstat for a mutation.
 
 **Run-command is the exception and draws no captions.** Its card is the command
 line as a **one-line mono header** (GB clipping: fixed height, right-clipped,
@@ -345,9 +352,9 @@ These are observations from the real builders, not catalog omissions:
   (`Pending`, `Running`, `Finished`, `Error`); "preparing" is Pending and
   "stopped" is Error with a stop result.
 - Tool rows carry no tool icon. A file row is verb-only, its path and content
-  live in the expanded detail; the disclosure chevron is the only glyph. Status
-  is worded in the parent verb and coloured in the failed suffix; there is no
-  separate status pill on a tool row.
+  live in the expanded detail; the disclosure chevron is the only glyph, and
+  the sensitive auto-run shield is the one permitted inline adornment. Status
+  is worded in the parent verb; there is no failed suffix or error colour.
 - The terminal prompt renders the product's `❯` prefix (shown as `>` by the
   bundled mono face); the docs keep the source glyph.
 - Bash output has no dedicated exit-code footer; the exit code is part of the

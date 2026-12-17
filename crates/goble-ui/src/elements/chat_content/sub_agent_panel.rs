@@ -192,9 +192,9 @@ impl SubAgentPanel {
         };
         // One wrapping flow: a description longer than the pane folds inside
         // it rather than running under the row's controls. The strip reads in
-        // DSH's process-row type: one quiet ink, the shared status mark (robot
-        // or the grey failure ring) keeping its own glyph. No lifecycle word
-        // follows the title — the mark alone carries the state.
+        // DSH's process-row type: one quiet ink, the shared status mark (the
+        // neutral robot) keeping its own glyph. No lifecycle word follows the
+        // title — the mark alone carries the state.
         let line = InlineText::new(vec![
             run("Subagent".to_string(), quiet),
             run(format!(" {}", record.description), quiet),

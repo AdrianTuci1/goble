@@ -16,7 +16,7 @@ use crate::elements::{
     file_icon_name, resolve_inline_span, Chip, ConstrainedBox, Container, CrossAxisAlignment,
     EdgeInsets, Element, Empty, EventContext, Expanded, FileTypeIcon, Fill, Flex, HoverRow, Icon,
     InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint, Text,
-    TextSpan, TurnActivity, SPINNER_FRAMES,
+    TextSpan, Tooltip, TooltipPosition, TurnActivity, SPINNER_FRAMES,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -554,7 +554,7 @@ enum ChevronState {
 }
 
 impl ChevronState {
-    fn of(open: bool, running: bool, _failed: bool, complete: bool) -> Self {
+    fn of(open: bool, running: bool, complete: bool) -> Self {
         if open {
             Self::Expanded
         } else if running {
@@ -574,8 +574,8 @@ impl ChevronState {
     }
 
     fn ink(self, app: &crate::elements::AppContext) -> ColorU {
-        // The chevron only states open/closed/running; a failed row keeps the
-        // neutral ink and lets the row/status mark carry the error.
+        // The chevron only states open/closed/running; a tool row has no
+        // failed state, so it never takes an error ink.
         match self {
             Self::Expanded | Self::Running => chat_typography::chat_ink(app),
             Self::Collapsed | Self::Completed => app.theme.color(ColorToken::Muted),
@@ -591,11 +591,10 @@ impl ChevronState {
 fn disclosure_chevron(
     open: bool,
     running: bool,
-    failed: bool,
     complete: bool,
     app: &crate::elements::AppContext,
 ) -> Box<dyn Element> {
-    let state = ChevronState::of(open, running, failed, complete);
+    let state = ChevronState::of(open, running, complete);
     Icon::new(state.direction())
         .with_size(DISCLOSURE_CHEVRON_SIZE)
         .with_color(state.ink(app))
@@ -727,11 +726,6 @@ fn member_running(call: &ToolCall) -> bool {
     )
 }
 
-/// Whether a member failed.
-fn member_failed(call: &ToolCall) -> bool {
-    call.status == ToolCallStatus::Error
-}
-
 /// The app-owned fold key a phase group stores its open state under. Mirroring
 /// the run's key prefix keeps a phase's state from colliding with the call
 /// that anchors it.
@@ -840,10 +834,6 @@ fn phase_running(calls: &[ToolCall]) -> bool {
     calls.iter().any(member_running)
 }
 
-fn phase_failed(calls: &[ToolCall]) -> usize {
-    calls.iter().filter(|call| member_failed(call)).count()
-}
-
 /// The current action the live header follows: the phase of the newest call
 /// that is still running, or `None` between calls while the model composes the
 /// next one. Re-derived every frame, so a tool switch changes the header on the
@@ -879,7 +869,8 @@ fn phase_verb(kind: VerbGroupKind, running: bool) -> &'static str {
 }
 
 /// The L2 line: the phase's own calls summarised in one combined sentence,
-/// with edits carrying their ` +A/-D` diffstat and failures their red suffix.
+/// with edits carrying their ` +A/-D` diffstat. A non-zero exit is still an
+/// ordinary row, so no failed suffix or error colour is appended.
 fn phase_label(calls: &[ToolCall], running: bool) -> String {
     // Count each tool family in first-appearance order, exactly as the old
     // chain header did, so a phase that read two files and searched one
@@ -924,16 +915,11 @@ fn phase_label(calls: &[ToolCall], running: bool) -> String {
         }
         parts.push(part);
     }
-    let mut label = if parts.is_empty() {
+    if parts.is_empty() {
         "Used tools".to_string()
     } else {
         parts.join(", ")
-    };
-    let failed = phase_failed(calls);
-    if failed > 0 {
-        label.push_str(&format!(" · {failed} failed"));
     }
-    label
 }
 
 /// The L1 row's words. A completed run states the observed span; a running one
@@ -958,6 +944,7 @@ pub(crate) fn live_activity_label(activity: &TurnActivity) -> Option<String> {
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             };
             Some(natural_action(&tool_action(&call, true), true))
         }
@@ -1233,17 +1220,16 @@ fn parse_diffstat(detail: &str) -> Option<(usize, usize)> {
 }
 
 /// The aggregated label a folded chain draws: buckets in first-appearance order,
-/// each `Verb N noun`, an edit bucket's ` +A/-R` diffstat, and grok-build's
-/// ` · N failed` suffix. Running flips every bucket's tense, as one flag for the
-/// chain rather than per member.
+/// each `Verb N noun` and an edit bucket's ` +A/-R` diffstat. Running flips
+/// every bucket's tense, as one flag for the chain rather than per member. A
+/// non-zero exit stays an ordinary row, so there is no failed suffix.
 fn verb_group_label(
     calls: &[ToolCall],
     start: usize,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
-) -> (String, bool, usize) {
+) -> (String, bool) {
     let mut buckets: Vec<ChainBucket> = Vec::new();
     let mut running = false;
-    let mut failed = 0usize;
     for (offset, call) in calls.iter().enumerate() {
         let index = start + offset;
         let key = tool_fold_key(call, index);
@@ -1256,9 +1242,6 @@ fn verb_group_label(
             continue;
         };
         running |= member_running(call);
-        if member_failed(call) {
-            failed += 1;
-        }
         let position = buckets
             .iter()
             .position(|bucket| bucket.kind == Some(kind))
@@ -1308,7 +1291,7 @@ fn verb_group_label(
             label.push_str(&format!(" +{}/-{}", bucket.added, bucket.removed));
         }
     }
-    (label, running, failed)
+    (label, running)
 }
 
 /// The app-owned key of the run anchored by `calls[start]`, stable while the
@@ -1454,12 +1437,12 @@ pub(crate) fn tool_fold_targets(
 
 /// The chain's header: its aggregated label behind a dotted diamond, and no
 /// band behind it. A closed chain reads quiet; the pointer or an open chain
-/// turns it white and swaps the diamond for the arrow. The failed suffix stays
-/// in the error colour. A click opens or folds the whole chain. The run is
-/// delimited by its aggregated header, not by punctuation inside its words.
+/// turns it white and swaps the diamond for the arrow. A tool run has no
+/// failed suffix or error colour. A click opens or folds the whole chain. The
+/// run is delimited by its aggregated header, not by punctuation inside its
+/// words.
 fn verb_group_header(
     label: &str,
-    failed: usize,
     running: bool,
     shimmers: bool,
     spinner_phase: f32,
@@ -1481,14 +1464,7 @@ fn verb_group_header(
     // DSH's disclosure row: plain words at 13 / 24 in the quiet ink (hover /
     // open reads primary). The group carries no glyph, only the chevron the
     // expanded body reveals through its rows.
-    let mut spans = vec![row_span(label.to_string(), base, app)];
-    if failed > 0 {
-        spans.push(row_span(
-            format!(" · {failed} failed"),
-            app.theme.color(ColorToken::Error),
-            app,
-        ));
-    }
+    let spans = vec![row_span(label.to_string(), base, app)];
     let words = shimmer_if(
         InlineText::new(spans)
             .with_font_size(TOOL_ROW_FONT_SIZE)
@@ -1501,15 +1477,9 @@ fn verb_group_header(
     );
     // DSH's disclosure: the aggregated run is the one tool row with a small
     // trailing chevron (right closed, down open). A member call is plain text.
-    let chevron = crate::elements::Container::new(disclosure_chevron(
-        open,
-        running,
-        failed > 0,
-        !running,
-        app,
-    ))
-    .with_padding(crate::elements::EdgeInsets::uniform(0.0))
-    .finish();
+    let chevron = crate::elements::Container::new(disclosure_chevron(open, running, !running, app))
+        .with_padding(crate::elements::EdgeInsets::uniform(0.0))
+        .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1695,14 +1665,12 @@ fn build_work_run_rows(
             live_elapsed,
         )
     };
-    let failed = tool_calls.iter().filter(|call| member_failed(call)).count();
     let header = work_run_header(
         &label,
         running,
         running,
         open,
         knowledge_work,
-        failed,
         plan,
         &key,
         fold,
@@ -1739,7 +1707,6 @@ fn build_work_run_rows(
             let phase_key = phase_key(tool_calls, phase.start);
             let phase_is_open = phase_open(fold, &phase_key);
             let phase_is_running = phase_running(calls);
-            let phase_has_failed = phase_failed(calls) > 0;
             let phase_label = phase_label(calls, phase_is_running);
             // Shimmer belongs to the first element (the run header above) and
             // to the last element only while it is still in progress. A closed
@@ -1751,7 +1718,6 @@ fn build_work_run_rows(
                 phase_is_running,
                 phase_shimmers,
                 phase_is_open,
-                phase_has_failed,
                 &phase_key,
                 fold,
                 hover,
@@ -1764,9 +1730,8 @@ fn build_work_run_rows(
             }
             for index in phase.start..phase.end {
                 let call = &tool_calls[index];
-                let call_shimmers = phase_index == last_phase
-                    && index + 1 == phase.end
-                    && member_running(call);
+                let call_shimmers =
+                    phase_index == last_phase && index + 1 == phase.end && member_running(call);
                 let (element, _) = single_call_column(
                     call,
                     index,
@@ -1829,7 +1794,6 @@ fn phase_group_header(
     running: bool,
     shimmers: bool,
     open: bool,
-    failed: bool,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
     hover: &Rc<RefCell<Option<String>>>,
@@ -1852,10 +1816,9 @@ fn phase_group_header(
         spinner_phase,
         animations,
     );
-    let chevron =
-        crate::elements::Container::new(disclosure_chevron(open, running, failed, !running, app))
-            .with_padding(crate::elements::EdgeInsets::uniform(0.0))
-            .finish();
+    let chevron = crate::elements::Container::new(disclosure_chevron(open, running, !running, app))
+        .with_padding(crate::elements::EdgeInsets::uniform(0.0))
+        .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1907,7 +1870,6 @@ fn work_run_header(
     shimmers: bool,
     open: bool,
     knowledge_work: bool,
-    failed: usize,
     plan: Option<&ChatPlan>,
     key: &str,
     fold: &Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
@@ -1941,15 +1903,9 @@ fn work_run_header(
         .with_child(ActionClip::new(words).finish());
     if !knowledge_work {
         row = row.with_child(
-            crate::elements::Container::new(disclosure_chevron(
-                open,
-                running,
-                failed > 0,
-                !running,
-                app,
-            ))
-            .with_padding(crate::elements::EdgeInsets::uniform(0.0))
-            .finish(),
+            crate::elements::Container::new(disclosure_chevron(open, running, !running, app))
+                .with_padding(crate::elements::EdgeInsets::uniform(0.0))
+                .finish(),
         );
         if let Some(plan) = plan {
             // The progress is part of the chain header, so it stays readable
@@ -2139,8 +2095,7 @@ pub(super) fn build_tool_call_rows(
         if !matches!(run_step(&tool_calls[index], mode), RunStep::Member(_)) {
             let is_first = !rendered_any;
             let is_last = index + 1 == tool_calls.len();
-            let call_shimmers =
-                member_running(&tool_calls[index]) && (is_first || is_last);
+            let call_shimmers = member_running(&tool_calls[index]) && (is_first || is_last);
             let (element, collapsed) = single_call_column(
                 &tool_calls[index],
                 index,
@@ -2192,7 +2147,7 @@ pub(super) fn build_tool_call_rows(
 
         let group_key = verb_group_key(tool_calls, start);
         let open = verb_group_open(fold, &group_key);
-        let (label, running, failed) = verb_group_label(&tool_calls[start..end], start, fold);
+        let (label, running) = verb_group_label(&tool_calls[start..end], start, fold);
         // The run's gesture is attached per segment rather than around the whole
         // run: a member the user opened is a block of its own, so a double click
         // inside it closes the member rather than the run. `segment` gathers the
@@ -2207,7 +2162,6 @@ pub(super) fn build_tool_call_rows(
             .with_spacing(2.0)
             .with_child(verb_group_header(
                 &label,
-                failed,
                 running,
                 header_shimmers,
                 spinner_phase,
@@ -2321,12 +2275,13 @@ fn spinner_frame(phase: f32) -> &'static str {
 }
 
 /// The status mark an ended child's started row settles into: a check for a
-/// completed child, an x for a failed one and a quiet block for a cancellation.
+/// completed child, and a quiet block for a failure or cancellation. There is
+/// no failed mark on a tool row.
 fn sub_agent_result_mark(record: &SubAgentRow) -> (&'static str, ColorToken) {
     match record.status {
         super::super::chat_content::SubAgentRowStatus::Completed => ("✓", ColorToken::Success),
-        super::super::chat_content::SubAgentRowStatus::Failed => ("✕", ColorToken::Muted),
-        super::super::chat_content::SubAgentRowStatus::Cancelled => ("■", ColorToken::Muted),
+        super::super::chat_content::SubAgentRowStatus::Failed
+        | super::super::chat_content::SubAgentRowStatus::Cancelled => ("■", ColorToken::Muted),
         super::super::chat_content::SubAgentRowStatus::Running => ("◐", ColorToken::Warning),
     }
 }
@@ -2469,6 +2424,87 @@ fn toggle_call_fold(
     }
 }
 
+/// The tooltip / accessible label the one allowed tool-row adornment carries:
+/// a shield shown only when a sensitive command was auto-approved and ran
+/// without asking the user.
+pub(super) const SENSITIVE_AUTO_RUN_SHIELD_TOOLTIP: &str =
+    "Auto-ran a sensitive command without asking";
+
+/// The shield's size and vertical placement. It shares the action text's
+/// 24 pt line box and sits on the text's optical centre, so the inline mark
+/// reads on the same baseline rather than low in the row.
+const SENSITIVE_SHIELD_SIZE: f32 = TOOL_ROW_FONT_SIZE * 0.86;
+
+struct ToolRowShield {
+    size: f32,
+    line_height: f32,
+    optical_centre: f32,
+    color: ColorU,
+    layout_size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl ToolRowShield {
+    fn finish(self) -> Box<dyn Element> {
+        Box::new(self)
+    }
+}
+
+impl Element for ToolRowShield {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &crate::elements::AppContext,
+    ) -> Vector2F {
+        let size = vec2f(self.size, self.line_height);
+        self.layout_size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        _app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.draw_icon(
+                origin + vec2f(0.0, self.optical_centre - self.size / 2.0),
+                "shield-alert",
+                self.size,
+                self.color,
+            );
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.layout_size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
+/// The one adornment a tool row may carry: a muted shield immediately after
+/// the action text for a sensitive command that auto approval ran anyway.
+fn sensitive_auto_run_shield(app: &crate::elements::AppContext) -> Box<dyn Element> {
+    let icon = ToolRowShield {
+        size: SENSITIVE_SHIELD_SIZE,
+        line_height: TOOL_ACTION_HEIGHT,
+        optical_centre: chat_typography::text_optical_centre(TOOL_ROW_FONT_SIZE),
+        color: app.theme.color(ColorToken::Muted),
+        layout_size: None,
+        origin: None,
+    }
+    .finish();
+    Tooltip::new(icon, SENSITIVE_AUTO_RUN_SHIELD_TOOLTIP)
+        .with_position(TooltipPosition::Above)
+        .finish()
+}
+
 /// The tool ACTION: one fixed-height row with the short verb and, for file
 /// families, the file's own type icon and basename. A file row cannot expand
 /// in chat, so it draws no chevron: an inspect row reveals its line-range chip
@@ -2494,10 +2530,10 @@ fn tool_action_header(
 ) -> Box<dyn Element> {
     let hovered = hover.borrow().as_deref() == Some(key);
     let active = chain_open || hovered || mode != ToolDisplayMode::Collapsed;
-    let failed = call.status == ToolCallStatus::Error;
-    let ink = if failed {
-        app.theme.color(ColorToken::Error)
-    } else if active {
+    // A non-zero exit (or any call-level failure) draws as an ordinary row:
+    // no red ink, no failed mark, no error sentence. The only allowed
+    // adornment is the sensitive auto-run shield below.
+    let ink = if active {
         chat_typography::chat_ink(app)
     } else {
         chat_typography::chat_ink_quiet(app)
@@ -2564,18 +2600,20 @@ fn tool_action_header(
         let chevron = Chip::flat(disclosure_chevron(
             mode != ToolDisplayMode::Collapsed,
             running,
-            failed,
             !running,
             app,
         ))
         .with_on_click(toggle_call_fold(fold, key, fallback))
         .finish();
         // Not `Expanded`: the clip must report the text's own width so the
-        // chevron can sit immediately after it, while the row itself still
-        // fills the available width through `MainAxisSize::Max`.
-        row = row
-            .with_child(ActionClip::new(words).finish())
-            .with_child(chevron);
+        // shield (when present) and the chevron can sit immediately after the
+        // action text, while the row itself still fills the available width
+        // through `MainAxisSize::Max`.
+        row = row.with_child(ActionClip::new(words).finish());
+        if call.auto_approved_sensitive {
+            row = row.with_child(sensitive_auto_run_shield(app));
+        }
+        row = row.with_child(chevron);
     }
     let row = row.finish();
     // The fixed 24 pt box is what keeps the row from growing for a long
@@ -2696,8 +2734,8 @@ fn sub_agent_card(
     let running = record.is_running();
     // The parent transcript's row: `Started <mark> <title>`. While the child
     // runs the mark is one frame of the shared spinner; once it ends the mark
-    // settles into a check, an x or a quiet block and the row states the
-    // terminal phrase. A click anywhere on the line opens the child's tab.
+    // settles into a check or a quiet block and the row states the terminal
+    // phrase. A click anywhere on the line opens the child's tab.
     let quiet = chat_typography::chat_ink_quiet(app);
     let (mark, mark_token) = if running {
         (spinner_frame(spinner_phase), ColorToken::Warning)
@@ -2733,7 +2771,7 @@ fn sub_agent_card(
         if running {
             row = row.with_child(sub_agent_control(
                 "x-close",
-                ColorToken::Error,
+                ColorToken::Muted,
                 ChatAction::StopSubAgent(child_id.clone()),
                 on_action,
                 app,

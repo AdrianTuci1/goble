@@ -331,12 +331,12 @@ impl BackgroundTaskRecord {
         "Background task"
     }
 
-    /// The status word the row states beside the name.
+    /// The status word the row states beside the name. A non-zero exit is
+    /// still a completed run, not a failed state.
     pub fn status_label(&self) -> &'static str {
         match self.status {
             ToolCallStatus::Running => "Running",
-            ToolCallStatus::Finished => "Completed",
-            ToolCallStatus::Error => "Failed",
+            ToolCallStatus::Finished | ToolCallStatus::Error => "Completed",
             ToolCallStatus::Pending => "Pending",
         }
     }

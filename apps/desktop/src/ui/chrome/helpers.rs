@@ -519,8 +519,8 @@ pub(super) fn side_tasks_rail(
     } else {
         let on_side = actions.on_side_tab.clone();
         for task in &tasks {
-            // The shared marks: a running terminal, the finished terminal
-            // (its own distinct glyph) and the circled X for a failure.
+            // The shared marks: a running terminal or the finished terminal
+            // (its own distinct glyph); a non-zero exit is still finished.
             let mark = goble_ui::elements::StatusMark::new(
                 goble_ui::elements::StatusMarkKind::for_terminal(
                     task.is_running(),
@@ -763,8 +763,8 @@ pub(super) fn overview_icon_card(
 }
 
 /// One Overview card whose leading slot is a caller-built mark instead of a
-/// static icon. The subagent roster uses it for the small status circle
-/// (robot/failure ring), while every other card keeps its icon.
+/// static icon. The subagent roster uses it for the small status robot, while
+/// every other card keeps its icon.
 pub(super) fn overview_icon_card_with_leading(
     app: &AppContext,
     leading: Box<dyn Element>,

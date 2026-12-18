@@ -295,16 +295,40 @@ pub(super) fn action_row(
     value: &str,
     actions: Vec<Box<dyn Element>>,
 ) -> Box<dyn Element> {
+    action_row_with_icon(app, None, name, value, actions)
+}
+
+/// The same row with an optional leading provider/harness icon, so a model
+/// list's provider rows line up like the composer's model rows.
+pub(super) fn action_row_with_icon(
+    app: &AppContext,
+    leading_icon: Option<&'static str>,
+    name: &str,
+    value: &str,
+    actions: Vec<Box<dyn Element>>,
+) -> Box<dyn Element> {
+    let mut name_row = Flex::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0);
+    if let Some(icon) = leading_icon {
+        name_row = name_row.with_child(
+            Icon::new(icon)
+                .with_size(16.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        );
+    }
+    name_row = name_row.with_child(
+        Text::new(name)
+            .with_font_size(14.0)
+            .with_weight(FontWeight::Medium)
+            .with_color(app.theme.color(ColorToken::Text))
+            .finish(),
+    );
     let labels = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Start)
         .with_spacing(3.0)
-        .with_child(
-            Text::new(name)
-                .with_font_size(14.0)
-                .with_weight(FontWeight::Medium)
-                .with_color(app.theme.color(ColorToken::Text))
-                .finish(),
-        )
+        .with_child(name_row.finish())
         .with_child(
             Text::new(value)
                 .with_font_size(12.0)

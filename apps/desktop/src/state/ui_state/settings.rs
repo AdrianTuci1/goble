@@ -87,6 +87,9 @@ impl UiState {
             if chat_id.trim().is_empty() {
                 continue;
             }
+            if let Some(model) = desktop.get_chat_selected_model(&chat_id) {
+                self.pane_controls_mut(pane_id).model = model;
+            }
             let level = desktop
                 .get_chat_thinking_level(&chat_id)
                 .unwrap_or_else(|| {

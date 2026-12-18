@@ -437,6 +437,7 @@ impl DesktopState {
             protocol: draft.protocol.clone(),
             input_types: None,
             order: None,
+            thinking: None,
         };
         block_on(probe_model(&entry, draft.provider_hint.as_deref()))?
             .map_err(|error| error.to_string())

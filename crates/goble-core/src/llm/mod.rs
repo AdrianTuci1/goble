@@ -26,7 +26,7 @@ pub use probe::{
     is_http_url, models_url, probe_model, DiscoveredModel, ProbeBackend, ProbeError, ProbeReport,
     PROBE_TIMEOUT,
 };
-pub use providers::{create_provider, default_model_for, provider_models};
+pub use providers::{create_provider, default_model_for, provider_models, reasoning_levels};
 pub use types::{
     CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, LlmToolCall,
     Message, MessageImage, MockProvider, Role, TokenUsage, ToolDefinition,

@@ -66,6 +66,27 @@ impl DesktopState {
             .filter(|value| !value.trim().is_empty())
     }
 
+    /// The composer model selection persisted for `chat_id`, if any. The
+    /// harness variant travels with the thinking level stored beside it.
+    pub fn get_chat_selected_model(&self, chat_id: &str) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting(&format!("chat.{chat_id}.model"))
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    /// Persist the composer model selection for `chat_id`, so reopening the
+    /// conversation restores the same model (and, with the thinking level, the
+    /// same harness variant).
+    pub fn set_chat_selected_model(&self, chat_id: &str, model: &str) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting(&format!("chat.{chat_id}.model"), model.trim())?;
+        Ok(())
+    }
+
     /// Persist the exact thinking level the composer picked for `chat_id`, so
     /// the next turn and the reopened tray read the same level the user chose.
     pub fn set_chat_thinking_level(&self, chat_id: &str, level: &str) -> anyhow::Result<()> {

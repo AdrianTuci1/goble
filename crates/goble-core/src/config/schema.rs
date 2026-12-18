@@ -622,6 +622,15 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         page: SettingsPage::Providers,
         secret: false,
     },
+    ConfigFieldSpec {
+        path: &["model", "*", "thinking"],
+        label: "Thinking levels",
+        description: "The real reasoning levels this model declares.",
+        kind: FieldKind::StringArray,
+        default: None,
+        page: SettingsPage::Providers,
+        secret: false,
+    },
     // [models]
     ConfigFieldSpec {
         path: &["models", "default"],

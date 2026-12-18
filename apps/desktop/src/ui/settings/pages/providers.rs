@@ -3,10 +3,9 @@
 //! Three layers, all file-backed:
 //!
 //! - **Models** — the `[model.<slug>]` tables and the `[models] default` pick;
-//! - **Accounts** — one row per configured provider (the API-key/base-URL
-//!   account) plus the local agent CLIs the service detects on `PATH`. The
-//!   subscription sign-ins and the ACP registry stay visible, disabled and
-//!   honest ("not available in this build");
+//! - **Integrations** — the same provider/model list as Models (same entries,
+//!   icons, grouping and order), where clicking a row opens the provider
+//!   configuration overlay;
 //! - **Agent CLIs** — one foldable group per catalog harness, with its real
 //!   detection status, launch command and the `[harness.<id>]` override form.
 //!
@@ -17,9 +16,9 @@ use goble_core::config::{ConfigFile, HarnessView, ModelView};
 use goble_core::harness::HarnessStatus;
 
 use goble_ui::elements::{
-    provider_icon, Axis, Border, Checkbox, ConstrainedBox, Container, CrossAxisAlignment,
-    Divider, EdgeInsets, Element, Expanded, Fill, Flex, MainAxisAlignment, MainAxisSize,
-    Scrollable, Text,
+    Axis, Border, Checkbox, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
+    Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisAlignment, MainAxisSize, Scrollable,
+    Text,
 };
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
@@ -29,7 +28,7 @@ use super::super::fields;
 use super::super::model::{ActionModel, PageBody, PageModel, RowModel, SectionModel};
 use super::super::state::{HarnessForm, SettingsAction, SettingsUiState, StatusKind};
 use super::environment::{
-    action_button, action_row_with_icon, card, empty_card, gap, icon_button, muted_line,
+    action_button, action_row, card, empty_card, gap, icon_button, muted_line,
     section_header,
 };
 use super::{add_action, problem_section};
@@ -68,33 +67,12 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     }
     sections.push(default_section);
 
-    // [model.*] — one row per configured model.
-    let mut model_rows: Vec<RowModel> = Vec::new();
-    for model in models {
-        model_rows.push(model_row(state, model));
-    }
-    if model_rows.is_empty() {
-        model_rows.push(
-            RowModel::new(
-                "models-empty",
-                "No providers yet",
-                "An endpoint, model id and key.",
-            )
-            .with_status(StatusKind::Muted, "Add one to send turns to an API."),
-        );
-    }
-    sections.push(
-        SectionModel::new("models", "Models")
-            .with_description("One config table per provider.")
-            .with_header_action(add_action("Add model", SettingsAction::NewModel))
-            .with_rows(model_rows),
-    );
+    sections.push(model_list_section(state, "Models"));
 
-    sections.push(accounts_section(state));
     // The agent CLIs are a stack of folds: one heading per CLI, its rows only
     // while the fold is open (the open state lives in `settings.folds`).
     sections.push(
-        SectionModel::new("harnesses", "Integrations")
+        SectionModel::new("harnesses", "Agent CLIs")
             .with_description("Catalogued agent CLIs and their overrides."),
     );
     sections.extend(agent_cli_folds(state));
@@ -109,51 +87,112 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     PageModel::new(sections).with_body(PageBody::Models)
 }
 
-/// The Models list, drawn with the Environment page's own list primitives:
-/// the same heading row with the count badge and blue action, the same muted
-/// explanation line and the same one-casing card with hover rows and trailing
-/// icon actions. The generic `PageModel` still owns the keyboard order.
-pub fn render_models_section(
-    app: &goble_ui::elements::AppContext,
-    settings: &SettingsUiState,
-    actions: &super::super::state::SettingsActions,
-) -> Box<dyn Element> {
-    let models = settings.models();
-    let action = action_button(app, "+ Add model", SettingsAction::NewModel, actions);
-    let mut children: Vec<Box<dyn Element>> = vec![
-        section_header(app, "Models", models.len(), action),
-        gap(8.0),
-        muted_line(app, "One config table per provider."),
-        gap(12.0),
-    ];
-    if models.is_empty() {
-        children.push(super::environment::full_width(empty_card(
-            app,
-            "No models configured yet.",
-        )));
-    } else {
-        let mut rows: Vec<Box<dyn Element>> = Vec::new();
-        for (index, model) in models.iter().enumerate() {
-            if index > 0 {
-                rows.push(Divider::horizontal().finish());
-            }
-            rows.push(model_row_env(app, settings, model, actions));
-        }
-        children.push(super::environment::full_width(card(app, rows)));
+/// Settings -> Integrations: the same provider/model list as Models, so both
+/// pages draw the identical entries, provider icons, grouping and order. A
+/// row click opens the provider configuration overlay through `EditModel`.
+pub fn integrations_page(state: &SettingsUiState) -> PageModel {
+    let mut sections = Vec::new();
+    if let Some(problems) = problem_section(state, ConfigFile::Config) {
+        sections.push(problems);
     }
-    children.push(gap(36.0));
-    Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_children(children)
-        .finish()
+    sections.push(model_list_section(state, "Integrations"));
+    PageModel::new(sections).with_body(PageBody::Models)
 }
 
-fn model_row_env(
-    app: &goble_ui::elements::AppContext,
-    settings: &SettingsUiState,
-    model: &ModelView,
-    actions: &super::super::state::SettingsActions,
-) -> Box<dyn Element> {
+/// The page model for the provider/model list, shared by Models and
+/// Integrations. The rows stay in the keyboard model (one focus stop per
+/// model), while the rendered rows carry no action buttons: a row click opens
+/// the configuration overlay.
+fn model_list_section(state: &SettingsUiState, title: &str) -> SectionModel {
+    let mut model_rows: Vec<RowModel> = Vec::new();
+    for model in state.models() {
+        model_rows.push(model_row(state, model));
+    }
+    if model_rows.is_empty() {
+        model_rows.push(
+            RowModel::new(
+                "models-empty",
+                "No providers yet",
+                "An endpoint, model id and key.",
+            )
+            .with_status(StatusKind::Muted, "Add one to send turns to an API."),
+        );
+    }
+    SectionModel::new("models", title)
+        .with_description("One config table per provider.")
+        .with_header_action(add_action("Add model", SettingsAction::NewModel))
+        .with_rows(model_rows)
+}
+
+/// One provider group in the shared Models/Integrations list.
+struct ModelListGroup<'a> {
+    label: String,
+    icon: &'static str,
+    models: Vec<&'a ModelView>,
+}
+
+fn provider_label(route: &str) -> String {
+    match route.trim().to_ascii_lowercase().as_str() {
+        "openai" => "OpenAI".to_string(),
+        "anthropic" => "Anthropic".to_string(),
+        "xai" | "x-ai" => "xAI".to_string(),
+        "google" | "gemini" => "Google".to_string(),
+        "deepseek" => "DeepSeek".to_string(),
+        "kimi" | "moonshot" => "Kimi".to_string(),
+        "mistral" => "Mistral".to_string(),
+        "groq" => "Groq".to_string(),
+        "ollama" => "Ollama".to_string(),
+        "openrouter" => "OpenRouter".to_string(),
+        "local" => "Local".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Custom".to_string(),
+            }
+        }
+    }
+}
+
+fn provider_icon(route: &str) -> &'static str {
+    match route.trim().to_ascii_lowercase().as_str() {
+        "deepseek" => "harness-deepseek",
+        "" | "goble" => "harness-goble",
+        other => goble_core::harness::harness_for(other)
+            .map(|spec| spec.icon)
+            .unwrap_or("harness-goble"),
+    }
+}
+
+/// The shared provider/model grouping, in the config's provider order and each
+/// provider's explicit `order` (falling back to its config position). Both the
+/// Models and Integrations pages render this exact list.
+fn model_list_groups(settings: &SettingsUiState) -> Vec<ModelListGroup<'_>> {
+    let mut groups: Vec<(String, Vec<(usize, &ModelView)>)> = Vec::new();
+    for (index, model) in settings.models().iter().enumerate() {
+        let route = model
+            .provider
+            .clone()
+            .unwrap_or_else(|| model.slug.clone());
+        match groups.iter_mut().find(|(candidate, _)| *candidate == route) {
+            Some((_, list)) => list.push((index, model)),
+            None => groups.push((route, vec![(index, model)])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(route, mut list)| {
+            list.sort_by_key(|(index, model)| (model.order.unwrap_or(*index as u32), *index));
+            ModelListGroup {
+                label: provider_label(&route),
+                icon: provider_icon(&route),
+                models: list.into_iter().map(|(_, model)| model).collect(),
+            }
+        })
+        .collect()
+}
+
+fn model_list_detail(settings: &SettingsUiState, model: &ModelView) -> String {
     let mut detail = format!(
         "{} · {}",
         model.model_id,
@@ -169,347 +208,148 @@ fn model_row_env(
         detail.push_str(" · ");
         detail.push_str(text);
     }
-    let mut buttons: Vec<Box<dyn Element>> = Vec::new();
-    let dispatch = actions.dispatch.clone();
-    let slug = model.slug.clone();
-    buttons.push(icon_button(app, "plug", move || {
-        (dispatch.borrow_mut())(SettingsAction::TestModel(slug.clone()))
-    }));
-    let dispatch = actions.dispatch.clone();
-    let slug = model.slug.clone();
-    buttons.push(icon_button(app, "edit", move || {
-        (dispatch.borrow_mut())(SettingsAction::EditModel(slug.clone()))
-    }));
-    if !model.is_default {
-        let dispatch = actions.dispatch.clone();
-        let slug = model.slug.clone();
-        buttons.push(icon_button(app, "check", move || {
-            (dispatch.borrow_mut())(SettingsAction::SetDefaultModel(slug.clone()))
-        }));
-    }
-    let dispatch = actions.dispatch.clone();
-    let slug = model.slug.clone();
-    buttons.push(icon_button(app, "trash-02", move || {
-        (dispatch.borrow_mut())(SettingsAction::DeleteModel(slug.clone()))
-    }));
-    action_row_with_icon(
-        app,
-        Some(provider_icon(&model_provider_key(model))),
-        &model.name.clone().unwrap_or_else(|| model.slug.clone()),
-        &detail,
-        buttons,
-    )
+    detail
 }
 
-/// The provider/harness key a `[model.<slug>]` table belongs to: its explicit
-/// `provider` when set, otherwise the endpoint host, otherwise the slug.
-fn model_provider_key(model: &ModelView) -> String {
-    if let Some(provider) = model
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|provider| !provider.is_empty())
-    {
-        return provider.to_string();
-    }
-    let base = model.base_url.as_deref().unwrap_or_default().to_ascii_lowercase();
-    let provider = if base.contains("anthropic") {
-        "anthropic"
-    } else if base.contains("deepseek") {
-        "deepseek"
-    } else if base.contains("x.ai") {
-        "xai"
-    } else if base.contains("googleapis") || base.contains("generativelanguage") {
-        "google"
-    } else if base.contains("openrouter") {
-        "openrouter"
-    } else if base.contains("11434") || base.contains("ollama") {
-        "ollama"
-    } else if base.contains("openai") {
-        "openai"
-    } else if base.contains("moonshot") || base.contains("kimi") {
-        "kimi"
-    } else if base.contains("mistral") {
-        "mistral"
+/// The Models list, drawn with the Environment page's own list primitives:
+/// the same heading row with the count badge and blue action, the same muted
+/// explanation line and the same one-casing card. Rows carry the provider
+/// glyph and model copy only — no action buttons — and a row click opens the
+/// provider configuration overlay. Integrations reuses this exact renderer.
+pub fn render_models_section(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    let title = if settings.page == super::super::SettingsCategory::Integrations {
+        "Integrations"
     } else {
-        return model.slug.clone();
+        "Models"
     };
-    provider.to_string()
+    render_models_section_titled(app, settings, actions, title)
 }
 
-// ---------------------------------------------------------------------------
-// Accounts
-// ---------------------------------------------------------------------------
-
-/// The connected accounts: a provider account per `[model.*]` table (the API
-/// key / base URL route this build has) and a detection row per local agent
-/// CLI. Subscription sign-ins are the honest disabled rows at the bottom.
-fn accounts_section(state: &SettingsUiState) -> SectionModel {
-    let mut section = SectionModel::new("accounts", "Accounts")
-        .with_description("Providers and local agent CLIs.");
-    let models = state.models();
+/// The shared provider/model list with an explicit heading. `render_page`
+/// passes the section model's own label so the heading follows the page model
+/// (`Models` on Models, `Integrations` on Integrations) even when a caller
+/// renders a page model without updating `settings.page` first.
+pub fn render_models_section_titled(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    actions: &super::super::state::SettingsActions,
+    title: &str,
+) -> Box<dyn Element> {
+    let models = settings.models();
+    let action = action_button(app, "+ Add model", SettingsAction::NewModel, actions);
+    let mut children: Vec<Box<dyn Element>> = vec![
+        section_header(app, title, models.len(), action),
+        gap(8.0),
+        muted_line(app, "One config table per provider."),
+        gap(12.0),
+    ];
     if models.is_empty() {
-        section = section.with_row(
-            RowModel::new(
-                "account.none",
-                "No provider accounts",
-                "Add a provider table below.",
-            )
-            .with_status(StatusKind::Muted, "Nothing connected yet."),
-        );
-    }
-    for model in models {
-        section = section.with_row(account_row(state, model));
-    }
-
-    if state.harnesses.is_empty() {
-        section = section.with_row(
-            RowModel::new(
-                "account.harnesses",
-                "Local agent CLIs",
-                "Scan PATH to find local CLIs.",
-            )
-            .buttons(vec![ActionModel::new(
-                "Scan PATH",
-                SettingsAction::RefreshHarnesses,
-            )
-            .with_icon("refresh")])
-            .with_status(
-                StatusKind::Muted,
-                "Scan PATH to list the harnesses this machine has installed.",
-            ),
-        );
+        children.push(super::environment::full_width(empty_card(
+            app,
+            "No models configured yet.",
+        )));
     } else {
-        // The connected local CLIs are the ones this machine can actually run:
-        // installed on PATH, or given a configured override. The rest of the
-        // catalog is one honest summary row rather than thirty-nine rows of
-        // "not found".
-        let connected: Vec<&HarnessStatus> = state
-            .harnesses
-            .iter()
-            .filter(|harness| harness.installed || harness.configured)
-            .collect();
-        for harness in &connected {
-            section = section.with_row(account_harness_row(state, harness));
+        let mut rows: Vec<Box<dyn Element>> = Vec::new();
+        for (group_index, group) in model_list_groups(settings).iter().enumerate() {
+            if group_index > 0 {
+                rows.push(Divider::horizontal().finish());
+            }
+            rows.push(provider_heading(app, &group.label, group.icon));
+            for (model_index, model) in group.models.iter().enumerate() {
+                if model_index > 0 {
+                    rows.push(Divider::horizontal().finish());
+                }
+                rows.push(model_row_env(
+                    app,
+                    settings,
+                    model,
+                    group.icon,
+                    actions,
+                ));
+            }
         }
-        let missing = state.harnesses.len().saturating_sub(connected.len());
-        if connected.is_empty() {
-            section = section.with_row(
-                RowModel::new(
-                    "account.harnesses.none",
-                    "No local agent CLIs detected",
-                    "None of the catalog's CLIs were found.",
-                )
-                .buttons(vec![ActionModel::new(
-                    "Scan PATH",
-                    SettingsAction::RefreshHarnesses,
-                )
-                .with_icon("refresh")])
-                .with_status(
-                    StatusKind::Warning,
-                    "No harness installed. Install one or point [harness] command at it.",
-                ),
-            );
-        } else if missing > 0 {
-            section = section.with_row(
-                RowModel::new(
-                    "account.harnesses.missing",
-                    format!("{missing} more agent CLIs"),
-                    "Not installed or configured yet.",
-                )
-                .read_only(format!("{missing} not detected")),
-            );
-        }
+        children.push(super::environment::full_width(card(app, rows)));
     }
-
-    // What this build cannot do: the hosted accounts.
-    section = section
-        .with_row(super::unavailable_row(
-            "oauth-codex",
-            "Sign in with Codex",
-            "Use a ChatGPT subscription instead.",
-            "no OAuth sign-in",
-        ))
-        .with_row(super::unavailable_row(
-            "oauth-claude",
-            "Sign in with Claude",
-            "Use a Claude subscription instead.",
-            "no OAuth sign-in",
-        ))
-        .with_row(super::unavailable_row(
-            "oauth-copilot",
-            "Sign in with GitHub Copilot",
-            "Use a Copilot subscription instead.",
-            "no OAuth sign-in",
-        ))
-        .with_row(super::unavailable_row(
-            "acp-registry",
-            "Browse the ACP provider registry",
-            "Download an agent CLI here.",
-            "no provider download or ACP registry",
-        ));
-    section
+    children.push(gap(36.0));
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish()
 }
 
-fn account_row(state: &SettingsUiState, model: &ModelView) -> RowModel {
-    let mut hint = format!(
-        "{} · {}",
-        model.model_id,
-        model
-            .base_url
-            .as_deref()
-            .unwrap_or("provider default endpoint")
-    );
-    if model.is_default {
-        hint.push_str(" · default");
-    }
-    let (kind, status) = match model.api_key_source {
-        goble_core::config::ApiKeySource::Inline => (
-            StatusKind::Success,
-            "Connected · API key stored in config.toml".to_string(),
-        ),
-        goble_core::config::ApiKeySource::Env => (
-            StatusKind::Info,
-            format!(
-                "Connected · API key from environment: {}",
-                model.api_key_env.clone().unwrap_or_default()
-            ),
-        ),
-        goble_core::config::ApiKeySource::Missing => (
-            StatusKind::Warning,
-            "Not connected · no API key configured (Edit to add one)".to_string(),
-        ),
-    };
-    let mut buttons = vec![
-        ActionModel::new("Test", SettingsAction::TestModel(model.slug.clone())).with_icon("plug"),
-        ActionModel::new("Edit", SettingsAction::EditModel(model.slug.clone())).with_icon("edit"),
-    ];
-    if !model.is_default {
-        buttons.push(
-            ActionModel::new(
-                "Make default",
-                SettingsAction::SetDefaultModel(model.slug.clone()),
-            )
-            .with_icon("check"),
-        );
-    }
-    buttons.push(
-        ActionModel::new("Delete", SettingsAction::DeleteModel(model.slug.clone()))
-            .with_icon("trash-02")
-            .destructive(),
-    );
-    let mut row = RowModel::new(
-        format!("account.model.{}", model.slug),
-        model.name.clone().unwrap_or_else(|| model.slug.clone()),
-        hint,
-    )
-    .buttons(buttons)
-    .with_leading_icon(provider_icon(&model_provider_key(model)))
-    .with_status(kind, status);
-    if let Some((kind, text)) = state
-        .test_results
-        .get(&format!("account.model.{}", model.slug))
-        .or_else(|| state.test_results.get(&format!("model.{}", model.slug)))
-    {
-        row = row.with_status(*kind, text.clone());
-    }
-    row.with_swatch(model_colour(model))
+fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: &'static str) -> Box<dyn Element> {
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            Icon::new(icon)
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_child(
+            Text::new(label.to_string())
+                .with_font_size(12.0)
+                .with_weight(FontWeight::Medium)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+        )
+        .finish();
+    Container::new(row)
+        .with_padding(EdgeInsets::new(16.0, 10.0, 12.0, 4.0))
+        .finish()
 }
 
-/// A provider row's chip: the key state, in the status palette (green when a
-/// key is configured, amber when it is missing). Painted as a 14px swatch so
-/// the Accounts list scans like T3's provider instance cards.
-fn model_colour(model: &ModelView) -> goble_ui::color::ColorU {
-    let scheme = goble_ui::theme::ThemePreset::GobleNight.colors();
-    match model.api_key_source {
-        goble_core::config::ApiKeySource::Inline => scheme.success,
-        goble_core::config::ApiKeySource::Env => scheme.focus,
-        goble_core::config::ApiKeySource::Missing => scheme.warning,
-    }
-}
-
-fn account_harness_row(state: &SettingsUiState, harness: &HarnessStatus) -> RowModel {
-    let (button, want) = if harness.enabled {
-        ("Disable", false)
-    } else {
-        ("Enable", true)
-    };
-    let buttons = vec![
-        ActionModel::new("Test", SettingsAction::TestHarness(harness.id.clone())).with_icon("plug"),
-        ActionModel::new("Configure", SettingsAction::EditHarness(harness.id.clone()))
-            .with_icon("edit"),
-        ActionModel::new(
-            button,
-            SettingsAction::SetToggle {
-                path: format!("harness.{}.enabled", harness.id),
-                value: want,
-            },
-        ),
-    ];
-    let mut row = RowModel::new(
-        format!("account.harness.{}", harness.id),
-        harness.name.clone(),
-        harness_command(harness),
-    )
-    .buttons(buttons)
-    .with_status(harness_status_kind(harness), harness_status_line(harness));
-    if let Some((kind, text)) = state.test_results.get(&format!("harness.{}", harness.id)) {
-        row = row.with_status(*kind, text.clone());
-    }
-    let scheme = goble_ui::theme::ThemePreset::GobleNight.colors();
-    let colour = if !harness.enabled {
-        scheme.muted
-    } else if harness.installed {
-        scheme.success
-    } else {
-        scheme.warning
-    };
-    row.with_swatch(colour)
-}
-
-fn harness_status_kind(harness: &HarnessStatus) -> StatusKind {
-    if !harness.enabled {
-        StatusKind::Muted
-    } else if let Some(error) = harness.error.as_ref() {
-        if !error.is_empty() {
-            StatusKind::Error
-        } else if harness.installed {
-            StatusKind::Success
-        } else {
-            StatusKind::Warning
-        }
-    } else if harness.installed {
-        StatusKind::Success
-    } else {
-        StatusKind::Warning
-    }
-}
-
-fn harness_status_line(harness: &HarnessStatus) -> String {
-    if !harness.enabled {
-        return "Disabled · [harness] enabled = false".to_string();
-    }
-    if let Some(error) = harness.error.as_ref() {
-        if !error.is_empty() {
-            return error.clone();
-        }
-    }
-    if harness.installed {
-        match harness.path.as_deref() {
-            Some(path) if !path.is_empty() => format!("Installed · {path}"),
-            _ => "Installed on PATH".to_string(),
-        }
-    } else {
-        format!("Not found on PATH · {}", harness.command)
-    }
-}
-
-fn harness_command(harness: &HarnessStatus) -> String {
-    if harness.args.is_empty() {
-        harness.command.clone()
-    } else {
-        format!("{} {}", harness.command, harness.args.join(" "))
-    }
+fn model_row_env(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    model: &ModelView,
+    icon: &'static str,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    let detail = model_list_detail(settings, model);
+    let labels = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_spacing(3.0)
+        .with_child(
+            Text::new(model.name.clone().unwrap_or_else(|| model.slug.clone()))
+                .with_font_size(14.0)
+                .with_weight(FontWeight::Medium)
+                .with_color(app.theme.color(ColorToken::Text))
+                .finish(),
+        )
+        .with_child(
+            Text::new(detail)
+                .with_font_size(12.0)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+        )
+        .finish();
+    let content = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(12.0)
+        .with_child(
+            Icon::new(icon)
+                .with_size(16.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_child(Expanded::new(labels).finish())
+        .finish();
+    let dispatch = actions.dispatch.clone();
+    let slug = model.slug.clone();
+    HoverRow::new(content)
+        .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_corner_radius(12.0)
+        .with_fill_width()
+        .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::EditModel(slug.clone())))
+        .finish()
 }
 
 // ---------------------------------------------------------------------------
@@ -846,54 +686,16 @@ fn cli_section(
 // ---------------------------------------------------------------------------
 
 fn model_row(state: &SettingsUiState, model: &ModelView) -> RowModel {
-    let mut hint = format!(
-        "{} · {}",
-        model.model_id,
-        model
-            .base_url
-            .as_deref()
-            .unwrap_or("no base URL (provider default)")
-    );
-    if model.is_default {
-        hint.push_str(" · default");
-    }
-    if model.hidden {
-        hint.push_str(" · hidden from the picker");
-    }
-    let key_state = match model.api_key_source {
-        goble_core::config::ApiKeySource::Inline => "key in config.toml".to_string(),
-        goble_core::config::ApiKeySource::Env => {
-            format!("key from {}", model.api_key_env.clone().unwrap_or_default())
-        }
-        goble_core::config::ApiKeySource::Missing => "no API key".to_string(),
-    };
-    hint.push_str(" · ");
-    hint.push_str(&key_state);
-    let mut buttons = vec![
-        ActionModel::new("Test", SettingsAction::TestModel(model.slug.clone())).with_icon("plug"),
-        ActionModel::new("Edit", SettingsAction::EditModel(model.slug.clone())).with_icon("edit"),
-    ];
-    if !model.is_default {
-        buttons.push(
-            ActionModel::new(
-                "Make default",
-                SettingsAction::SetDefaultModel(model.slug.clone()),
-            )
-            .with_icon("check"),
-        );
-    }
-    buttons.push(
-        ActionModel::new("Delete", SettingsAction::DeleteModel(model.slug.clone()))
-            .with_icon("trash-02")
-            .destructive(),
-    );
+    let hint = model_list_detail(state, model);
     let mut row = RowModel::new(
         format!("model.{}", model.slug),
         model.name.clone().unwrap_or_else(|| model.slug.clone()),
         hint,
     )
-    .buttons(buttons)
-    .with_leading_icon(provider_icon(&model_provider_key(model)));
+    // The list has no row action buttons; clicking the row opens the
+    // configuration overlay. The row model still describes the entry so the
+    // page's focus order and copy stay in one place.
+    .read_only(String::new());
     if let Some((kind, text)) = state.test_results.get(&format!("model.{}", model.slug)) {
         row = row.with_status(*kind, text.clone());
     }

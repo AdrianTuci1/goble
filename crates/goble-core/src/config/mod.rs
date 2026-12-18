@@ -74,6 +74,7 @@ pub const CONFIG_HEADER: &str = "\
 #   api_key = \"sk-...\"
 #   max_completion_tokens = 16384
 #   context_window = 256000
+#   thinking = [\"low\", \"medium\", \"high\"]   # optional reasoning levels
 #
 # Which model the app starts on, by the slug of a table above:
 #
@@ -573,6 +574,16 @@ pub struct ModelConfig {
     /// even though `[model.*]` is a sorted table map.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+    /// The real thinking/reasoning levels this model declares (for example
+    /// `["low", "medium", "high"]`). Absent means the provider catalog decides
+    /// from the model family; an empty list declares a non-reasoning model.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        alias = "reasoning_levels",
+        alias = "thinking_levels",
+        alias = "reasoning"
+    )]
+    pub thinking: Option<Vec<String>>,
 }
 
 impl ModelConfig {
@@ -591,6 +602,21 @@ impl ModelConfig {
             .as_deref()
             .map(str::trim)
             .filter(|key| !key.is_empty())
+    }
+
+    /// The model's declared reasoning levels, cleaned and de-duplicated. `None`
+    /// when the table leaves the provider catalog to decide.
+    pub fn thinking_levels(&self) -> Option<Vec<String>> {
+        self.thinking.as_ref().map(|levels| {
+            let mut out = Vec::new();
+            for level in levels {
+                let level = level.trim().to_ascii_lowercase();
+                if !level.is_empty() && !out.contains(&level) {
+                    out.push(level);
+                }
+            }
+            out
+        })
     }
 }
 

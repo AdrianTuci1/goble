@@ -133,6 +133,22 @@ pub fn hover_grace_pending() -> bool {
             .any(|state| state.pending.is_some())
     })
 }
+
+/// Drop every ephemeral interaction state this module keeps for its menus:
+/// the shared panel/submenu scroll offsets and the submenu hover-grace timers.
+///
+/// These cells are keyed only by a static [`MenuId`] and live on the thread, so
+/// two independently mounted app trees (previews, render tests) that open the
+/// same menu in turn would otherwise inherit each other's scroll position or a
+/// pending hover timer. Previews and tests call this between scenes/tests; the
+/// real window keeps one app tree alive for the process lifetime, so its open
+/// menus keep their state as before.
+#[doc(hidden)]
+pub fn reset_menu_interactions() {
+    SUBMENU_GRACES.with(|graces| graces.borrow_mut().clear());
+    MENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().clear());
+    SUBMENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().clear());
+}
 /// The shared switch a row may carry as its trailing control. The geometry is
 /// the app's one switch shape: a 32x18 capsule track with an 18/2 radius and a
 /// circular knob, so a menu row's toggle cannot drift from Settings.

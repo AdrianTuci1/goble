@@ -168,6 +168,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let desktop_teamwork = desktop.clone();
     let desktop_approval_mode = desktop.clone();
     let desktop_thinking = desktop.clone();
+    let desktop_model_select = desktop.clone();
     let desktop_vim = desktop.clone();
     let desktop_auto_save = desktop.clone();
     let desktop_fork = desktop.clone();
@@ -252,6 +253,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let action_model_select: Rc<RefCell<dyn FnMut(u64, String)>> =
         Rc::new(RefCell::new(move |pane_id: u64, model: String| {
             let mut state = on_model_select.borrow_mut();
+            let chat_id = state
+                .pane_sessions
+                .get(&pane_id)
+                .map(|session| session.conversation_id.clone())
+                .unwrap_or_default();
             {
                 let controls = state.pane_controls_mut(pane_id);
                 controls.model = model.clone();
@@ -260,8 +266,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 // model, and the next open starts on the root menu.
             }
             if pane_id == state.active_pane_id {
-                state.selected_model = model;
+                state.selected_model = model.clone();
                 *state.model_menu_open.borrow_mut() = false;
+            }
+            if !chat_id.trim().is_empty() {
+                if let Some(desktop) = &desktop_model_select {
+                    if let Err(e) = desktop.set_chat_selected_model(&chat_id, &model) {
+                        log::warn!("set_chat_selected_model for {chat_id} failed: {e}");
+                    }
+                }
             }
         }));
     // Modal (vim) editing for the rich input, off by default. The choice is

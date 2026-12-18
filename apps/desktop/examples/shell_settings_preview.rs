@@ -1099,6 +1099,18 @@ fn main() -> anyhow::Result<()> {
                 true,
                 SettingsCategory::General,
             ),
+            (
+                "settings-application",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Agent,
+            ),
+            (
+                "settings-notifications",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Updates,
+            ),
             // HF: Environment directly above Models, About last, and the two
             // selected rows in dark+light (the outer theme loop provides both).
             (

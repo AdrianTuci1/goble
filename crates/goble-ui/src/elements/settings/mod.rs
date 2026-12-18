@@ -135,8 +135,14 @@ pub const SETTINGS_ROW_TEXT_GAP: f32 = 4.0;
 
 /// A control's height: T3's compact trigger is 32px; goble's fields sit here.
 pub const SETTINGS_CONTROL_HEIGHT: f32 = 32.0;
-/// A control's corner radius (`rounded-lg` = 8).
+/// A control's corner radius (`rounded-lg` = 8). Inputs, text fields and
+/// buttons keep this register; selector triggers use [`SETTINGS_SELECT_RADIUS`]
+/// instead so they read as full pills, matching the composer's pill controls.
 pub const SETTINGS_CONTROL_RADIUS: f32 = 8.0;
+/// A selector trigger's corner radius: half the 32px control height, so every
+/// dropdown/select trigger and select-like picker is a full pill
+/// (border-radius 100%) in closed, open, focused and disabled states.
+pub const SETTINGS_SELECT_RADIUS: f32 = SETTINGS_CONTROL_HEIGHT / 2.0;
 /// A select trigger's minimum width (`min-w-40` = 160).
 pub const SETTINGS_CONTROL_MIN_WIDTH: f32 = 160.0;
 /// A control's type size.

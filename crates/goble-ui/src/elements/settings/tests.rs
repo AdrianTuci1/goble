@@ -7,9 +7,9 @@ use crate::color::ColorU;
 use crate::elements::settings::{
     row::SettingsRowStatus, SettingsButton, SettingsFold, SettingsNav, SettingsNavGroup,
     SettingsNavItem, SettingsNotice, SettingsRow, SettingsSecretField, SettingsSection,
-    SettingsSelect, SettingsSlider, SettingsTextField, SettingsToggle, SETTINGS_GROUP_RADIUS,
-    SETTINGS_RAIL_WIDTH, SETTINGS_ROW_HINT_SIZE, SETTINGS_ROW_LABEL_SIZE, SETTINGS_TOGGLE_HEIGHT,
-    SETTINGS_TOGGLE_WIDTH,
+    SettingsSelect, SettingsSlider, SettingsTextField, SettingsToggle, SETTINGS_CONTROL_HEIGHT,
+    SETTINGS_GROUP_RADIUS, SETTINGS_RAIL_WIDTH, SETTINGS_ROW_HINT_SIZE, SETTINGS_ROW_LABEL_SIZE,
+    SETTINGS_SELECT_RADIUS, SETTINGS_TOGGLE_HEIGHT, SETTINGS_TOGGLE_WIDTH,
 };
 use crate::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint, Text};
 use crate::event::DispatchedEvent;
@@ -464,6 +464,112 @@ fn the_select_follows_the_keyboard_and_dismisses_outside() {
     let _ = layout_and_paint(&mut select, &app, vec2f(400.0, 300.0));
     let _ = press(&mut select, &app, vec2f(390.0, 290.0));
     assert!(!*open.borrow(), "a press outside the panel dismisses it");
+}
+
+/// Every selector trigger is a full pill in both themes and in closed, open,
+/// focused and disabled states, while its label and chevron stay inside the
+/// pill with no clipping.
+#[test]
+fn selector_triggers_are_full_pills_in_every_state() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for app in [dark(), light()] {
+        let states: Vec<(&str, SettingsSelect)> = vec![
+            (
+                "closed",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_width(180.0),
+            ),
+            (
+                "focused",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_focused(true)
+                    .with_width(180.0),
+            ),
+            (
+                "open",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_width(180.0)
+                    .with_open(Rc::new(RefCell::new(true))),
+            ),
+            (
+                "disabled",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_disabled(true)
+                    .with_width(180.0),
+            ),
+        ];
+        for (label, select) in states {
+            let mut select: Box<dyn Element> = Box::new(select);
+            let commands = layout_and_paint(&mut select, &app, vec2f(400.0, 300.0));
+            let trigger = strokes(&commands)
+                .into_iter()
+                .find(|(rect, _, width, _)| {
+                    (rect.height() - SETTINGS_CONTROL_HEIGHT).abs() < 0.5
+                        && (rect.width() - 180.0).abs() < 0.5
+                        && (*width - 1.0).abs() < 0.01
+                })
+                .unwrap_or_else(|| panic!("{label}: the select trigger stroke draws"));
+            assert!(
+                (trigger.3 - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                "{label} in {}: trigger stroke radius is height/2, got {}",
+                app.theme.name,
+                trigger.3
+            );
+            let fill = fills(&commands)
+                .into_iter()
+                .find(|(rect, _, _)| {
+                    (rect.height() - SETTINGS_CONTROL_HEIGHT).abs() < 0.5
+                        && (rect.width() - 180.0).abs() < 0.5
+                })
+                .unwrap_or_else(|| panic!("{label}: the select trigger fill draws"));
+            assert!(
+                (fill.2 - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                "{label} in {}: trigger fill radius is height/2, got {}",
+                app.theme.name,
+                fill.2
+            );
+            // Label and chevron sit inside the pill, not over its curved edge.
+            let bounds = trigger.0;
+            let label_origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Default" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: the trigger label draws"));
+            assert!(
+                label_origin.x >= bounds.min_x() && label_origin.x < bounds.max_x(),
+                "{label}: label starts inside the pill: {label_origin:?} in {bounds:?}"
+            );
+            let (chevron_origin, chevron_size) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        ..
+                    } if name == "chevron-down" || name == "chevron-up" => {
+                        Some((*origin, *size))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: the trigger chevron draws"));
+            assert!(
+                chevron_origin.x + chevron_size <= bounds.max_x()
+                    && chevron_origin.x >= bounds.min_x(),
+                "{label}: chevron stays inside the pill: {chevron_origin:?}+{chevron_size} in {bounds:?}"
+            );
+        }
+    }
 }
 
 /// A notice is a tinted card with its sentence, and an unavailable status line

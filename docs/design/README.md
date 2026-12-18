@@ -133,7 +133,9 @@ multipliers: compact 0.85, default 1.0, spacious 1.15.
 `sharp 0`, `default 8`, `rounded 14`. In practice: 6 pt key chips and small
 controls, 8 pt buttons/segmented segments/inputs, 10–12 pt cards and popovers,
 14 pt the Settings sheet and floating file panel, full pill (height/2) for tab
-chips and the composer.
+chips, the composer and every Settings selector trigger (`SettingsSelect`, the
+theme preset trigger and the colour-picker triggers; Settings inputs and
+segmented controls keep their own 8 px register).
 
 ### Elevation
 
@@ -151,7 +153,7 @@ ad-hoc widgets:
 | `SettingsSection` / `SettingsCard` | Section heading + grouped card |
 | `SettingsRow` | Label, hint, status, reset and trailing control |
 | `SettingsToggle` | Boolean switches (with disabled/focus states) |
-| `SettingsSelect` | App-owned dropdown; open flag keyed by settings path |
+| `SettingsSelect` | App-owned dropdown; full-pill trigger, open flag keyed by settings path |
 | `SettingsSegmented` | Queue / Send Immediately, two-or-more-way writes |
 | `SettingsSlider` | Numeric ranges (volume, font size) |
 | `SettingsTextField` | Text/hex entry, per-field drafts |
@@ -315,7 +317,16 @@ column, each page's title with a short muted description directly under it, and
 a floating close x over
 the sheet's top-right corner; Settings → Environment is also captured empty, with
 both add overlays, the delete confirmation and saved masked rows, dark and
-light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`), the diff
+light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`;
+SELECTOR PILLS: every selector trigger across the Settings pages is a full pill
+in dark and light — General (`settings-wide-*`, `settings-select-open-*`),
+Application (`settings-application-*`), Appearance (`settings-wide-appearance-*`,
+including the preset trigger and colour pickers), Models / Integrations
+(`models-*`, including the provider and API-protocol selects in the Add/Edit
+overlay), Browser (`settings-browser-*`), Environment (`environment-add-secret-*`
+Auth format select), Notifications (`settings-notifications-*`), Shortcuts,
+Hosts / About / project pages, and Plugins (`plugins-cua-*` and
+`plugins-search-*` selectors)), the diff
 reviewer, the floating file window (also over the sidebar and side panel, with
 no tiled duplicate) and the changed-files card. Next to them: the DSH-style right-aligned user bubble and
 inline image message (`chat-parity-*`), the `/` and `@` suggestion popovers

@@ -4098,3 +4098,256 @@ context_window = 128000
     });
     assert!(!fixture.state.borrow().context_quota_indicator);
 }
+
+/// KV: every Settings page's selector triggers use the full pill radius
+/// (height / 2) in dark and light, while the page's text fields keep their
+/// 8px input radius and segmented controls keep their own register. Pages with
+/// no selector controls still render cleanly in both themes.
+#[test]
+fn settings_selector_triggers_are_pills_across_pages_and_themes() {
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::Theme;
+
+    const PILL: f32 = goble_ui::elements::SETTINGS_SELECT_RADIUS;
+    assert_eq!(PILL, 16.0, "32px selector triggers are full pills");
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        let draw = |page: SettingsCategory| -> Vec<RenderCommand> {
+            let state = fixture.state.borrow();
+            let model = pages::page_model(page, &state.settings);
+            let actions = crate::actions::settings_actions::make_settings_actions(
+                std::rc::Rc::clone(&fixture.state),
+                Some(Arc::clone(&fixture.desktop)),
+                std::rc::Rc::new(std::cell::RefCell::new(crate::media::MediaState::mock())),
+            );
+            let mut element: Box<dyn Element> =
+                render::render_page(&app, &model, &state.settings, &actions);
+            render_element(&mut element, vec2f(900.0, 2400.0), &app)
+        };
+        let triggers = |commands: &[RenderCommand], width: f32| -> Vec<f32> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::StrokeRect {
+                        rect,
+                        width: stroke,
+                        corner_radius,
+                        ..
+                    } if (rect.height() - 32.0).abs() < 0.5
+                        && (rect.width() - width).abs() < 0.5
+                        && (*stroke - 1.0).abs() < 0.01 =>
+                    {
+                        Some(*corner_radius)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let fills = |commands: &[RenderCommand], width: f32| -> Vec<f32> {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        corner_radius,
+                        ..
+                    } if (rect.height() - 32.0).abs() < 0.5
+                        && (rect.width() - width).abs() < 0.5 =>
+                    {
+                        Some(*corner_radius)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Every page renders in both themes without panicking.
+        for page in SettingsCategory::ALL {
+            let commands = draw(*page);
+            assert!(!commands.is_empty(), "{page:?} draws in {}", theme.name);
+        }
+
+        // General: the two selects (Permissions + Remote) are pills; the
+        // Friendly name text field stays an 8px input.
+        let general = draw(SettingsCategory::General);
+        assert!(
+            triggers(&general, 160.0).len() >= 2
+                && triggers(&general, 160.0)
+                    .iter()
+                    .all(|radius| (*radius - PILL).abs() < 0.01),
+            "General select triggers are pills in {}: {:?}",
+            theme.name,
+            triggers(&general, 160.0)
+        );
+        assert!(
+            fills(&general, 160.0)
+                .iter()
+                .any(|radius| (*radius - PILL).abs() < 0.01),
+            "General select trigger fills are pills: {:?}",
+            fills(&general, 160.0)
+        );
+        assert!(
+            triggers(&general, 240.0)
+                .iter()
+                .any(|radius| (*radius - 8.0).abs() < 0.01),
+            "General text fields keep their 8px input radius: {:?}",
+            triggers(&general, 240.0)
+        );
+
+        // Application (the Agent page): Approval mode and Remote mode selects.
+        let application = draw(SettingsCategory::Agent);
+        let app_triggers = triggers(&application, 160.0);
+        assert!(
+            app_triggers.len() >= 2
+                && app_triggers
+                    .iter()
+                    .all(|radius| (*radius - PILL).abs() < 0.01),
+            "Application select triggers are pills in {}: {app_triggers:?}",
+            theme.name
+        );
+
+        // Appearance: preset theme trigger (240), font + font size (160) and
+        // the three colour picker triggers (196) are all pills.
+        let appearance = draw(SettingsCategory::Appearance);
+        for (width, minimum) in [(240.0, 1usize), (160.0, 2usize), (196.0, 3usize)] {
+            let radii = triggers(&appearance, width);
+            assert!(
+                radii.len() >= minimum,
+                "Appearance draws {minimum}+ pill triggers at width {width} in {}: {radii:?}",
+                theme.name
+            );
+            assert!(
+                radii.iter().all(|radius| (*radius - PILL).abs() < 0.01),
+                "Appearance trigger width {width} is a full pill in {}: {radii:?}",
+                theme.name
+            );
+        }
+
+        // Models: the Default model select is a pill.
+        let models = draw(SettingsCategory::Providers);
+        let model_triggers = triggers(&models, 160.0);
+        assert!(
+            !model_triggers.is_empty()
+                && model_triggers
+                    .iter()
+                    .all(|radius| (*radius - PILL).abs() < 0.01),
+            "Models default-model select is a pill in {}: {model_triggers:?}",
+            theme.name
+        );
+    }
+}
+
+/// KV: the selector triggers inside the Environment secret modal and the
+/// Models/Integrations provider overlay (provider and API protocol selects)
+/// are pills in dark and light.
+#[test]
+fn settings_modal_selector_triggers_are_pills_in_both_themes() {
+    use goble_ui::elements::SETTINGS_SELECT_RADIUS;
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::Theme;
+
+    let pill_radii = |commands: &[RenderCommand], width: f32| -> Vec<f32> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    width: stroke,
+                    corner_radius,
+                    ..
+                } if (rect.height() - 32.0).abs() < 0.5
+                    && (rect.width() - width).abs() < 0.5
+                    && (*stroke - 1.0).abs() < 0.01 =>
+                {
+                    Some(*corner_radius)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+
+        // Environment → Add Network Secret: the Auth format select.
+        let fixture = Fixture::new(SEEDED_CONFIG);
+        fixture.dispatch(SettingsAction::EnvOpenSecret);
+        {
+            let state = fixture.state.borrow();
+            let actions = fixture.actions();
+            let mut panel = pages::environment::render_modal(&app, &state.settings, &actions)
+                .expect("the secret modal is open");
+            let commands = render_element(&mut panel, vec2f(530.0, 1200.0), &app);
+            let radii = pill_radii(&commands, 482.0);
+            let pills = radii
+                .iter()
+                .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
+                .count();
+            assert_eq!(
+                pills, 1,
+                "Environment auth select is one pill in {}, with the text fields still 8px: {radii:?}",
+                theme.name
+            );
+            assert!(
+                radii.iter().any(|radius| (*radius - 8.0).abs() < 0.01),
+                "Environment text fields keep their 8px input radius in {}: {radii:?}",
+                theme.name
+            );
+        }
+
+        // Models → Add model: catalog Provider select, then Custom API protocol.
+        let fixture = Fixture::new(SEEDED_CONFIG);
+        fixture.dispatch(SettingsAction::NewModel);
+        {
+            let state = fixture.state.borrow();
+            let actions = fixture.actions();
+            let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+            let commands = render_element(&mut modal, vec2f(720.0, 1000.0), &app);
+            let radii = pill_radii(&commands, 660.0);
+            let pills = radii
+                .iter()
+                .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
+                .count();
+            assert_eq!(
+                pills, 1,
+                "Models provider select is one pill in {}: {radii:?}",
+                theme.name
+            );
+            assert!(
+                radii.iter().any(|radius| (*radius - 10.0).abs() < 0.01),
+                "the mode switch stays a segmented control in {}: {radii:?}",
+                theme.name
+            );
+        }
+        fixture.dispatch(SettingsAction::ModelSetMode(1));
+        {
+            let state = fixture.state.borrow();
+            let actions = fixture.actions();
+            let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+            let commands = render_element(&mut modal, vec2f(720.0, 1200.0), &app);
+            let radii = pill_radii(&commands, 660.0);
+            let pills = radii
+                .iter()
+                .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
+                .count();
+            assert_eq!(
+                pills, 1,
+                "Models API protocol select is one pill in {}: {radii:?}",
+                theme.name
+            );
+            assert!(
+                radii.iter().any(|radius| (*radius - 10.0).abs() < 0.01),
+                "the mode switch stays a segmented control in {}: {radii:?}",
+                theme.name
+            );
+        }
+    }
+}

@@ -24,6 +24,7 @@
 //!   docs/design/previews/plugins-collapsed-{dark,light}.png
 //!   docs/design/previews/plugins-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-search-{entry,surface,api,model,back}-{dark,light}.png
+//!   docs/design/previews/plugins-cua-{entry,surface,open,back}-{dark,light}.png
 //!   docs/design/previews/plugins-agent-loop-{entry,surface,changed,validation,back}-{dark,light}.png
 //!   docs/design/previews/plugins-shell-limits-{entry,surface,changed,validation,back}-{dark,light}.png
 
@@ -469,6 +470,61 @@ fn main() -> anyhow::Result<()> {
             vec2f(PAGE_W, PAGE_H),
             None,
             "search-back",
+            &out,
+        )?;
+
+        // Computer use: entry, the three selectors, one open menu, then Back.
+        let at = text_at(&commands, "Computer use").expect("the Computer use entry");
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(at + vec2f(12.0, 8.0)),
+            "cua-entry",
+            &out,
+        )?;
+        plugins.borrow().open_cua(false, false, "ask");
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "cua-surface",
+            &out,
+        )?;
+        {
+            let menu = plugins.borrow().flag("cua-enabled-menu");
+            *menu.borrow_mut() = true;
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "cua-open",
+            &out,
+        )?;
+        {
+            let menu = plugins.borrow().flag("cua-enabled-menu");
+            *menu.borrow_mut() = false;
+        }
+        plugins.borrow().close_cua();
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let commands = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "cua-back",
             &out,
         )?;
 

@@ -2,13 +2,15 @@
 //! small button.
 //!
 //! These are the settings-sized versions of the app's own controls — 32px tall,
-//! 8px radius, a hairline `--input` border and a 13px value — so a page's rows
-//! line up without each page re-inventing the geometry. Everything is drawn
-//! from tokens; nothing here hardcodes a colour.
+//! a hairline `--input` border and a 13px value — so a page's rows line up
+//! without each page re-inventing the geometry. Text and secret fields keep the
+//! 8px control radius while selector triggers use a full pill (height / 2),
+//! matching the composer's pill controls. Everything is drawn from tokens;
+//! nothing here hardcodes a colour.
 //!
-//! The select is a real dropdown: its 32px trigger draws the current value and a
-//! chevron, and a press opens an anchored panel below it. The panel lists every
-//! option, marks the current one with a check, and follows the keyboard
+//! The select is a real dropdown: its 32px pill trigger draws the current value
+//! and a chevron, and a press opens an anchored panel below it. The panel lists
+//! every option, marks the current one with a check, and follows the keyboard
 //! (Up/Down highlight, Enter takes the row, Escape closes). A press outside the
 //! panel dismisses it. The element's open flag is shared with the page so a
 //! surface rebuilt every frame can keep the panel up ([`SettingsSelect::with_open`]).
@@ -29,7 +31,7 @@ use crate::theme::{ColorToken, FontFamily};
 
 use super::{
     control_border, control_fill, mix, SETTINGS_CONTROL_HEIGHT, SETTINGS_CONTROL_MIN_WIDTH,
-    SETTINGS_CONTROL_RADIUS, SETTINGS_CONTROL_TEXT_SIZE,
+    SETTINGS_CONTROL_RADIUS, SETTINGS_CONTROL_TEXT_SIZE, SETTINGS_SELECT_RADIUS,
 };
 
 type TextCallback = Rc<RefCell<dyn FnMut(String)>>;
@@ -351,8 +353,8 @@ impl Element for SelectTrigger {
             control_fill(app)
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
-            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
-            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(rect, fill, SETTINGS_SELECT_RADIUS);
+            renderer.stroke_rect(rect, border, 1.0, SETTINGS_SELECT_RADIUS);
         }
         let text_color = if self.disabled {
             app.theme.color(ColorToken::Muted)

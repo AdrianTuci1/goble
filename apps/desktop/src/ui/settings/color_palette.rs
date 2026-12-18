@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use goble_ui::color::ColorU;
-use goble_ui::elements::settings::{SettingsButton, SettingsTextField, SETTINGS_CONTROL_RADIUS};
+use goble_ui::elements::settings::{SettingsButton, SettingsTextField, SETTINGS_SELECT_RADIUS};
 use goble_ui::elements::{
     AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Element, EventContext, Fill,
     Flex, Icon, IconButton, LayoutContext, MainAxisAlignment, MainAxisSize, MenuClose, MenuId,
@@ -423,8 +423,8 @@ impl Element for ThemeSelectControl {
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
             let rect = rectf(origin.x, origin.y, size.x, size.y);
-            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
-            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(rect, fill, SETTINGS_SELECT_RADIUS);
+            renderer.stroke_rect(rect, border, 1.0, SETTINGS_SELECT_RADIUS);
         }
         let text_color = if self.disabled {
             app.theme.color(ColorToken::Muted)
@@ -668,8 +668,8 @@ impl Element for ColorPaletteControl {
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
             let rect = rectf(origin.x, origin.y, size.x, size.y);
-            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
-            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(rect, fill, SETTINGS_SELECT_RADIUS);
+            renderer.stroke_rect(rect, border, 1.0, SETTINGS_SELECT_RADIUS);
         }
 
         let color = if self.disabled {
@@ -2151,6 +2151,164 @@ mod render_tests {
             app,
         );
         menu.paint(vec2f(0.0, 0.0), &mut PaintContext::default(), app);
+    }
+
+    /// The Appearance page's theme-preset trigger and the three channel
+    /// swatch+hex pickers are select-like triggers: all are full pills in both
+    /// themes and in open/focused/disabled states, never the old 8px radius.
+    #[test]
+    fn appearance_picker_triggers_are_full_pills_in_every_state() {
+        use goble_ui::elements::settings::SETTINGS_SELECT_RADIUS;
+        for theme in [Theme::dark(), Theme::light()] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for open in [false, true] {
+                for (focused, disabled) in [(false, false), (true, false), (false, true)] {
+                    let mut state = SettingsUiState::default();
+                    *state.theme_select_menu.borrow_mut() = open;
+                    let (actions, _) = record_actions();
+                    let mut control: Box<dyn Element> = Box::new(ThemeSelectControl::new(
+                        &state,
+                        &actions,
+                        vec!["Default Dark".to_string(), "Goble Night".to_string()],
+                        0,
+                        None,
+                        disabled,
+                        focused,
+                    ));
+                    let commands = render_element(&mut control, vec2f(400.0, 200.0), &app);
+                    let stroke = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::StrokeRect {
+                                rect,
+                                width,
+                                corner_radius,
+                                ..
+                            } if (rect.height() - TRIGGER_HEIGHT).abs() < 0.5
+                                && (rect.width() - THEME_TRIGGER_WIDTH).abs() < 0.5
+                                && (*width - 1.0).abs() < 0.01 =>
+                            {
+                                Some(*corner_radius)
+                            }
+                            _ => None,
+                        })
+                        .expect("the theme trigger stroke draws");
+                    assert!(
+                        (stroke - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                        "theme trigger stroke pill radius in {} (open={open}, focused={focused}, disabled={disabled}): {stroke}",
+                        app.theme.name
+                    );
+                    let fill = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::FillRect {
+                                rect, corner_radius, ..
+                            } if (rect.height() - TRIGGER_HEIGHT).abs() < 0.5
+                                && (rect.width() - THEME_TRIGGER_WIDTH).abs() < 0.5 =>
+                            {
+                                Some(*corner_radius)
+                            }
+                            _ => None,
+                        })
+                        .expect("the theme trigger fill draws");
+                    assert!(
+                        (fill - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                        "theme trigger fill pill radius: {fill}"
+                    );
+                    let chevron = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::DrawIcon {
+                                name, origin, size, ..
+                            } if name == "chevron-down" || name == "chevron-up" => {
+                                Some((*origin, *size))
+                            }
+                            _ => None,
+                        })
+                        .expect("the theme trigger chevron draws");
+                    assert!(
+                        chevron.0.x >= 0.0 && chevron.0.x + chevron.1 <= THEME_TRIGGER_WIDTH,
+                        "theme chevron stays inside the pill: {chevron:?}"
+                    );
+
+                    let mut state = SettingsUiState::default();
+                    if open {
+                        *state.color_palette_menu.borrow_mut() = Some(0);
+                    }
+                    let (actions, _) = record_actions();
+                    let mut control: Box<dyn Element> = Box::new(ColorPaletteControl::new(
+                        &state,
+                        &actions,
+                        "theme.accent",
+                        0,
+                        "#2f71e3".to_string(),
+                        ColorU::hex(0x2f71e3),
+                        disabled,
+                        focused,
+                    ));
+                    let commands = render_element(&mut control, vec2f(400.0, 200.0), &app);
+                    let stroke = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::StrokeRect {
+                                rect,
+                                width,
+                                corner_radius,
+                                ..
+                            } if (rect.height() - TRIGGER_HEIGHT).abs() < 0.5
+                                && (rect.width() - PALETTE_TRIGGER_WIDTH).abs() < 0.5
+                                && (*width - 1.0).abs() < 0.01 =>
+                            {
+                                Some(*corner_radius)
+                            }
+                            _ => None,
+                        })
+                        .expect("the colour picker trigger stroke draws");
+                    assert!(
+                        (stroke - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                        "colour picker stroke pill radius in {} (open={open}, focused={focused}, disabled={disabled}): {stroke}",
+                        app.theme.name
+                    );
+                    let fill = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::FillRect {
+                                rect, corner_radius, ..
+                            } if (rect.height() - TRIGGER_HEIGHT).abs() < 0.5
+                                && (rect.width() - PALETTE_TRIGGER_WIDTH).abs() < 0.5 =>
+                            {
+                                Some(*corner_radius)
+                            }
+                            _ => None,
+                        })
+                        .expect("the colour picker trigger fill draws");
+                    assert!(
+                        (fill - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                        "colour picker fill pill radius: {fill}"
+                    );
+                    let label = commands
+                        .iter()
+                        .find_map(|command| match command {
+                            RenderCommand::DrawText {
+                                text,
+                                origin,
+                                font_size,
+                                ..
+                            } if text == "#2f71e3" => Some((*origin, *font_size)),
+                            _ => None,
+                        })
+                        .expect("the colour picker hex label draws");
+                    assert!(
+                        label.0.x >= 0.0 && label.0.x + 60.0 <= PALETTE_TRIGGER_WIDTH,
+                        "colour picker label stays inside the pill: {:?}",
+                        label.0
+                    );
+                }
+            }
+        }
     }
 
     fn draw_texts(

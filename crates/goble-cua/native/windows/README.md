@@ -45,3 +45,23 @@ input uses `SendInput` and requires the intended foreground window.
 
 See `docs/computer-use.md` for the full Windows semantics, security notes, and
 the Linux/Windows CI and local Windows VM verification plan.
+
+
+## Qualification entry point
+
+On an unlocked interactive Windows 10 19041+/11 desktop:
+
+```powershell
+./scripts/verify-windows-cua.ps1 -TargetRelease -RunDesktopFixture
+```
+
+This builds the .NET/UIA helper, Rust helper and WinForms desktop fixture,
+checks the packaged layout, runs the portable protocol tests and Rust CUA
+contract/policy tests, then runs `tests/windows_smoke.rs` against the fixture
+(discovery, UIA tree, screenshots, background window-message input without
+cursor movement, held-input release and the explicit SendInput gate) and
+writes `target/release/cua-windows-qualification.json`. The GitHub workflow
+(`.github/workflows/cua-windows.yml`) runs the portable/Rust tests always and
+the live fixture smoke only on manual dispatch with `qualify_desktop=true`; a
+live-desktop run has not been recorded in this repository yet, so Windows
+parity is not claimed beyond the implemented contract and opt-in fixture.

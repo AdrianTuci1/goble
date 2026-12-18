@@ -4594,3 +4594,60 @@ fn a_sensitive_auto_run_shows_a_shield_after_the_action_text() {
         );
     }
 }
+
+
+#[test]
+fn expanded_computer_use_screenshot_renders_the_stored_attachment() {
+    let path = std::env::temp_dir().join(format!(
+        "goble-ui-cua-shot-{}-{}.png",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let png = ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([255, 0, 0, 255]));
+    ::image::DynamicImage::ImageRgba8(png)
+        .write_to(
+            &mut std::fs::File::create(&path).unwrap(),
+            ::image::ImageFormat::Png,
+        )
+        .unwrap();
+    let result = serde_json::json!({
+        "mimeType": "image/png",
+        "pixelWidth": 1,
+        "pixelHeight": 1,
+        "windowId": "w1",
+        "attachment": {
+            "kind": "image",
+            "path": path.to_string_lossy(),
+            "mimeType": "image/png",
+        },
+        "savedPath": path.to_string_lossy(),
+        "dataOmitted": true,
+    })
+    .to_string();
+    let (commands, _) = paint_tool_calls_with_fold(
+        vec![call(
+            "computer_use",
+            r#"{"method":"screenshot","params":{"appHandle":"a1","windowId":"w1"}}"#,
+            ToolCallStatus::Finished,
+            Some(&result),
+        )],
+        Some(ToolDisplayMode::Expanded),
+    );
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Screenshot"),
+        "the screenshot detail block draws: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. }
+                if source.ends_with(".png") && source.contains("goble-ui-cua-shot-")
+        )),
+        "the stored screenshot attachment is decoded and drawn in the tool body"
+    );
+    let _ = std::fs::remove_file(&path);
+}

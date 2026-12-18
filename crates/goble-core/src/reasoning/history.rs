@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use base64::Engine as _;
+
 use crate::harness::{ChatToolCall, ThinkingMode, ToolCallStatus};
-use crate::llm::{LlmToolCall, Message, Role, ToolDefinition};
+use crate::llm::{LlmToolCall, Message, MessageImage, Role, ToolDefinition};
 use crate::store::Store;
 
 use super::types::MissionState;
@@ -97,6 +99,7 @@ pub(crate) async fn stored_history(store: &Store, chat_id: &str) -> Vec<Message>
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         })
         .into_iter()
         .collect();
@@ -148,6 +151,11 @@ pub(crate) async fn stored_history(store: &Store, chat_id: &str) -> Vec<Message>
                 {
                     return None;
                 }
+                let images = if is_tool {
+                    tool_result_images(&content)
+                } else {
+                    Vec::new()
+                };
                 Some(Message {
                     role: match role.as_str() {
                         "system" => Role::System,
@@ -165,8 +173,49 @@ pub(crate) async fn stored_history(store: &Store, chat_id: &str) -> Vec<Message>
                     tool_call_id,
                     tool_status,
                     reasoning_content: reasoning.get(&id).cloned(),
+                    images,
                 })
             }),
     );
     messages
+}
+
+
+/// Largest attachment image replayed into a model request.
+const MAX_TOOL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Load image attachments referenced by a stored `computer_use` tool result.
+/// The attachment store already holds the PNG on disk; providers receive the
+/// base64 data URL/blocks built from those bytes rather than the path.
+fn tool_result_images(content: &str) -> Vec<MessageImage> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+        return Vec::new();
+    };
+    let Some(path) = value
+        .pointer("/attachment/path")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| value.get("savedPath").and_then(serde_json::Value::as_str))
+    else {
+        return Vec::new();
+    };
+    let mime_type = value
+        .pointer("/attachment/mimeType")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("image/png");
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !metadata.is_file() || metadata.len() as usize > MAX_TOOL_IMAGE_BYTES {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    if bytes.is_empty() || bytes.len() > MAX_TOOL_IMAGE_BYTES {
+        return Vec::new();
+    }
+    vec![MessageImage {
+        mime_type: mime_type.to_string(),
+        data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+    }]
 }

@@ -23,6 +23,7 @@ fn a_system_prompt_stays_in_front_of_the_history() {
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         }]);
     assert_eq!(request.messages.len(), 2);
     assert_eq!(request.messages[0].role, Role::System);
@@ -196,6 +197,7 @@ fn failed_tool_message_carries_a_failure_marker_on_the_wire() {
         tool_call_id: Some("call_1".to_string()),
         tool_status: Some(ToolCallStatus::Error),
         reasoning_content: None,
+        images: Vec::new(),
     };
     let wire = into_openai_messages(vec![message], false);
     assert_eq!(
@@ -214,6 +216,7 @@ fn a_successful_tool_message_is_sent_as_its_body() {
         tool_call_id: Some("call_1".to_string()),
         tool_status: Some(ToolCallStatus::Finished),
         reasoning_content: None,
+        images: Vec::new(),
     };
     let wire = into_openai_messages(vec![message], false);
     assert_eq!(wire[0].content.as_deref(), Some("ok"));
@@ -231,6 +234,7 @@ fn an_empty_message_is_sent_as_an_empty_string_not_null() {
         tool_call_id: Some("call_1".to_string()),
         tool_status: Some(ToolCallStatus::Finished),
         reasoning_content: None,
+        images: Vec::new(),
     };
     let calls_only = Message {
         role: Role::Assistant,
@@ -243,6 +247,7 @@ fn an_empty_message_is_sent_as_an_empty_string_not_null() {
         tool_call_id: None,
         tool_status: None,
         reasoning_content: None,
+        images: Vec::new(),
     };
 
     let wire = into_openai_messages(vec![silent_tool, calls_only], false);
@@ -274,6 +279,7 @@ fn a_deepseek_turn_echoes_its_reasoning_content() {
         tool_call_id: None,
         tool_status: None,
         reasoning_content: Some("I should read the file.".to_string()),
+        images: Vec::new(),
     };
     let answer = Message {
         role: Role::Assistant,
@@ -282,6 +288,7 @@ fn a_deepseek_turn_echoes_its_reasoning_content() {
         tool_call_id: None,
         tool_status: None,
         reasoning_content: Some("The file has no warnings.".to_string()),
+        images: Vec::new(),
     };
 
     let wire = into_openai_messages(vec![tool_turn, answer], true);
@@ -310,6 +317,7 @@ fn an_assistant_turn_without_stored_reasoning_sends_an_empty_string() {
         tool_call_id: None,
         tool_status: None,
         reasoning_content: None,
+        images: Vec::new(),
     };
 
     let wire = into_openai_messages(vec![turn], true);
@@ -328,6 +336,7 @@ fn reasoning_content_stays_on_assistant_turns() {
         tool_call_id: None,
         tool_status: None,
         reasoning_content: Some("not mine".to_string()),
+        images: Vec::new(),
     };
 
     let wire = into_openai_messages(vec![user], true);
@@ -364,6 +373,7 @@ fn a_non_thinking_provider_is_sent_no_reasoning_field() {
         tool_call_id: None,
         tool_status: None,
         reasoning_content: Some("private thinking".to_string()),
+        images: Vec::new(),
     };
 
     let wire = into_openai_messages(vec![answer], false);
@@ -447,4 +457,56 @@ fn a_body_cap_rejection_is_recognised() {
     assert!(!is_payload_too_large(
         "failed to POST to https://example.test"
     ));
+}
+
+
+/// A tool result carrying an admitted screenshot keeps its tool row intact and
+/// adds a multimodal user message with the data URL, because OpenAI-compatible
+/// tool messages cannot carry image parts.
+#[test]
+fn openai_sends_screenshot_attachment_as_an_image_url_content_part() {
+    let message = Message {
+        role: Role::Tool,
+        content: "{\"savedPath\":\"/tmp/shot.png\"}".to_string(),
+        tool_calls: None,
+        images: vec![MessageImage::png("QUJD")],
+        tool_call_id: Some("call_shot".to_string()),
+        tool_status: Some(ToolCallStatus::Finished),
+        reasoning_content: None,
+    };
+    let wire = into_openai_messages(vec![message], false);
+    assert_eq!(wire.len(), 2, "tool result followed by image user message");
+    assert_eq!(
+        wire[0].content.as_deref(),
+        Some("{\"savedPath\":\"/tmp/shot.png\"}")
+    );
+    let body = serde_json::to_value(&wire).expect("wire messages serialize");
+    assert_eq!(body[0]["content"], serde_json::json!("{\"savedPath\":\"/tmp/shot.png\"}"));
+    assert_eq!(body[1]["role"], "user");
+    let parts = body[1]["content"].as_array().expect("multimodal content array");
+    assert_eq!(parts[0]["type"], "text");
+    assert_eq!(parts[1]["type"], "image_url");
+    assert_eq!(
+        parts[1]["image_url"]["url"],
+        "data:image/png;base64,QUJD"
+    );
+}
+
+/// A user/assistant message with images also uses the content array wire
+/// shape; text-only messages keep the plain string used by every provider.
+#[test]
+fn openai_uses_content_array_only_for_messages_with_images() {
+    let message = Message {
+        role: Role::User,
+        content: "what is on screen?".to_string(),
+        tool_calls: None,
+        images: vec![MessageImage::png("QUJD")],
+        tool_call_id: None,
+        tool_status: None,
+        reasoning_content: None,
+    };
+    let wire = into_openai_messages(vec![message], false);
+    let body = serde_json::to_value(&wire).unwrap();
+    assert_eq!(body[0]["content"][0]["text"], "what is on screen?");
+    assert_eq!(body[0]["content"][1]["type"], "image_url");
 }

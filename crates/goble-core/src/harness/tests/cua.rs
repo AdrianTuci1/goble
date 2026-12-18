@@ -113,7 +113,7 @@ fn computer_use_execution_is_policy_gated_in_process() {
     let expected_platform = if cfg!(target_os = "windows") {
         "windows"
     } else if cfg!(target_os = "macos") {
-        "darwin"
+        "macos"
     } else {
         "linux"
     };
@@ -262,4 +262,105 @@ fn execute_tool_call_routes_computer_use_and_refuses_when_disabled() {
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&outcome.output).unwrap();
     assert_eq!(parsed["count"], 0);
+}
+
+/// A 1x1 transparent PNG used to exercise screenshot admission without a GUI.
+const TINY_PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l0w6WQAAAABJRU5ErkJggg==";
+
+#[tokio::test]
+async fn screenshot_is_admitted_to_the_attachment_store_and_model_history() {
+    use crate::harness::cua::admit_cua_screenshot;
+    use crate::harness::{ChatToolCall, ToolCallStatus};
+    use crate::llm::{MessageImage, Role};
+    use base64::Engine as _;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(TINY_PNG_BASE64)
+        .unwrap();
+    let mut result = json!({
+        "mimeType": "image/png",
+        "data": TINY_PNG_BASE64,
+        "pixelWidth": 1,
+        "pixelHeight": 1,
+        "windowId": "atspi:1:/root",
+        "bounds": {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
+        "coordinateSpace": "window-pixels",
+    });
+    admit_cua_screenshot(&mut result, Some(workspace.path())).unwrap();
+    assert!(result.get("data").is_none(), "inline PNG bytes are stripped");
+    assert_eq!(result["dataOmitted"], true);
+    let saved_path = result["savedPath"].as_str().expect("savedPath");
+    assert!(std::path::Path::new(saved_path).is_file());
+    assert_eq!(std::fs::read(saved_path).unwrap(), png);
+    assert_eq!(result["attachment"]["kind"], "image");
+    assert_eq!(result["attachment"]["mimeType"], "image/png");
+    assert_eq!(result["attachment"]["bytes"], png.len());
+    assert_eq!(result["attachment"]["width"], 1);
+    assert_eq!(result["attachment"]["height"], 1);
+    assert_eq!(
+        result["attachment"]["sha256"].as_str().unwrap().len(),
+        64
+    );
+    assert!(result["markdown"]
+        .as_str()
+        .unwrap()
+        .starts_with("![Computer-use screenshot"));
+    assert!(
+        saved_path.contains("/attachments/cua-screenshot-"),
+        "stored in the workspace attachment directory: {saved_path}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(saved_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "screenshot attachments are owner-only");
+    }
+
+    // The same result row replayed into model history carries the image bytes
+    // as a multimodal attachment, not just the JSON path text.
+    let store = Store::open_in_memory().unwrap();
+    let chat_id = chat(&store);
+    let now = chrono::Utc::now().to_rfc3339();
+    let record = ChatToolCall {
+        id: "tc-shot".to_string(),
+        name: COMPUTER_USE_TOOL.to_string(),
+        arguments: json!({"method": "screenshot", "params": {}}),
+        status: ToolCallStatus::Finished,
+        result: Some(result.to_string()),
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    store
+        .insert_chat_message(
+            "assistant-shot",
+            &chat_id,
+            "assistant",
+            "",
+            Some(&serde_json::to_string(&vec![record]).unwrap()),
+            &now,
+        )
+        .unwrap();
+    store
+        .insert_chat_message(
+            "tool-shot",
+            &chat_id,
+            "tool",
+            &format!("tc-shot\n{}", result),
+            None,
+            &now,
+        )
+        .unwrap();
+    let history = crate::reasoning::stored_history(&store, &chat_id).await;
+    let tool_message = history
+        .iter()
+        .find(|message| message.role == Role::Tool)
+        .expect("tool result message");
+    assert_eq!(
+        tool_message.images,
+        vec![MessageImage::png(TINY_PNG_BASE64)],
+        "history resolves the saved attachment into an image part"
+    );
+    assert!(!tool_message.content.contains(TINY_PNG_BASE64));
 }

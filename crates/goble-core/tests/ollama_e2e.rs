@@ -46,6 +46,7 @@ async fn test_ollama_provider_e2e() {
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         },
     ]);
     let mut stream = provider.complete_stream(request).await.expect("stream");

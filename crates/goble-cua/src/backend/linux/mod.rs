@@ -5,6 +5,8 @@
 pub mod atspi;
 pub mod dbus;
 pub mod keys;
+pub mod pipewire_capture;
+pub mod portal;
 pub mod wayland;
 pub mod x11;
 
@@ -19,6 +21,7 @@ use fs2::FileExt;
 use serde_json::{json, Value};
 
 use crate::backend::linux::atspi::{AccessibleRef, AtspiApp, ElementSnapshot, TreeOptions};
+use crate::backend::linux::portal::{PortalClient, PortalStream, SOURCE_WINDOW};
 use crate::backend::linux::wayland::{detect_session, wayland_status, DisplaySession, SessionInfo};
 use crate::backend::linux::x11::{
     installed_applications, running_applications, InstalledApp, X11Client, X11Window,
@@ -54,6 +57,39 @@ struct WindowObservation {
     screenshot_size: Option<(u32, u32)>,
 }
 
+/// How one Wayland window maps onto the portal's PipeWire stream.
+#[derive(Debug, Clone)]
+struct WaylandCaptureMapping {
+    stream_node: u32,
+    /// Logical compositor coordinates of the stream's (0, 0) origin.
+    stream_origin: (f64, f64),
+    /// Global logical origin of the window crop that became the screenshot.
+    crop_origin_global: (f64, f64),
+    /// Logical size of the cropped region represented by the screenshot.
+    crop_logical_size: (f64, f64),
+}
+
+#[derive(Debug, Clone)]
+struct WaylandObservation {
+    geometry: (i32, i32, i32, i32),
+    has_ax: bool,
+    has_screenshot: bool,
+    screenshot_size: Option<(u32, u32)>,
+    capture: Option<WaylandCaptureMapping>,
+}
+
+#[derive(Default)]
+struct WaylandState {
+    portal: Option<PortalClient>,
+    portal_connect_failed: bool,
+    observations: HashMap<String, WaylandObservation>,
+    /// Keysyms currently held through the portal (input cleanup).
+    held_keys: Vec<i32>,
+    /// Linux evdev button codes currently held through the portal.
+    held_buttons: Vec<i32>,
+    last_pointer: Option<(u32, f64, f64)>,
+}
+
 /// Cross-process lock for one shared desktop/display. Input, activation and
 /// capture serialize through it so two helpers/agents cannot interleave
 /// pointer gestures on the same user session.
@@ -79,6 +115,7 @@ pub struct LinuxBackend {
     observations: HashMap<String, WindowObservation>,
     next_snapshot: u64,
     atspi_windows: HashMap<String, (AccessibleRef, String, Bounds)>,
+    wayland: WaylandState,
 }
 
 impl LinuxBackend {
@@ -101,6 +138,563 @@ impl LinuxBackend {
             observations: HashMap::new(),
             next_snapshot: 1,
             atspi_windows: HashMap::new(),
+            wayland: WaylandState::default(),
+        }
+    }
+
+    fn is_wayland(&self) -> bool {
+        matches!(self.session.session, DisplaySession::Wayland)
+    }
+
+    /// Lazily connect the portal session bus client on a Wayland session.
+    fn ensure_portal_client(&mut self) -> CuaResult<()> {
+        if self.wayland.portal.is_some() {
+            return Ok(());
+        }
+        if self.wayland.portal_connect_failed {
+            return Err(CuaError::new(
+                "PORTAL_UNAVAILABLE",
+                "xdg-desktop-portal session bus is unavailable on this Wayland session",
+            ));
+        }
+        match PortalClient::connect() {
+            Ok(client) => {
+                self.wayland.portal = Some(client);
+                Ok(())
+            }
+            Err(error) => {
+                self.wayland.portal_connect_failed = true;
+                Err(CuaError::new(
+                    "PORTAL_UNAVAILABLE",
+                    format!("Cannot connect to xdg-desktop-portal: {}", error.message),
+                ))
+            }
+        }
+    }
+
+    fn ensure_portal_started(&mut self) -> CuaResult<()> {
+        if self.session.portal_available && self.wayland.portal.is_none() && !self.wayland.portal_connect_failed {
+            let _ = self.ensure_portal_client();
+        }
+        if !self.session.portal_available && self.wayland.portal.is_none() {
+            return Err(CuaError::new(
+                "PORTAL_UNAVAILABLE",
+                "xdg-desktop-portal is not available on this Wayland session",
+            ));
+        }
+        self.ensure_portal_client()?;
+        let portal = self.wayland.portal.as_mut().unwrap();
+        portal.ensure_started()
+    }
+
+    fn portal_streams(&mut self) -> CuaResult<Vec<PortalStream>> {
+        self.ensure_portal_started()?;
+        Ok(self
+            .wayland
+            .portal
+            .as_ref()
+            .map(|portal| portal.streams().to_vec())
+            .unwrap_or_default())
+    }
+
+    fn portal_permission_status(&self) -> Value {
+        if let Some(portal) = self.wayland.portal.as_ref() {
+            return portal.permission_payload();
+        }
+        json!({
+            "portalAvailable": self.session.portal_available,
+            "portalSessionActive": false,
+            "portalRestored": false,
+            "portalDevices": 0,
+            "portalStreams": 0,
+            "portalRestoreTokenStored": crate::backend::linux::portal::PortalStore::load(
+                &crate::backend::linux::portal::default_store_path()
+            ).restore_token.is_some(),
+            "portalPersistMode": crate::backend::linux::portal::default_persist_mode(),
+            "portalLastError": Value::Null,
+        })
+    }
+
+    fn wayland_window_bounds(&mut self, handle: &str, window_id: &str) -> CuaResult<(String, (i32, i32, i32, i32))> {
+        let entry = self.entry(handle)?.clone();
+        let windows = self.list_atspi_windows(&entry)?;
+        let window = windows
+            .iter()
+            .find(|window| window.window_id == window_id);
+        let Some(window) = window else {
+            return Err(CuaError::window_changed(format!(
+                "Window {window_id:?} does not belong to application {} or no longer exists",
+                entry.name
+            )));
+        };
+        let bounds = (
+            window.bounds.x as i32,
+            window.bounds.y as i32,
+            window.bounds.width as i32,
+            window.bounds.height as i32,
+        );
+        Ok((window.window_id.clone(), bounds))
+    }
+
+    /// Pick the portal stream that best covers `bounds` and compute the
+    /// stream-origin/logical-size mapping used for cropping and input.
+    fn wayland_select_stream(
+        &mut self,
+        bounds: (i32, i32, i32, i32),
+    ) -> CuaResult<(PortalStream, (f64, f64), (f64, f64))> {
+        let streams = self.portal_streams()?;
+        if streams.is_empty() {
+            return Err(CuaError::new(
+                "CAPTURE_FAILED",
+                "The portal session has no ScreenCast stream; approve a monitor or window source in the portal dialog",
+            ));
+        }
+        let (wx, wy, ww, wh) = (
+            f64::from(bounds.0),
+            f64::from(bounds.1),
+            f64::from(bounds.2.max(1)),
+            f64::from(bounds.3.max(1)),
+        );
+        let mut best: Option<(f64, PortalStream, (f64, f64), (f64, f64))> = None;
+        for stream in streams {
+            let source_type = stream.source_type.unwrap_or(0);
+            let (origin, size) = if source_type == SOURCE_WINDOW {
+                let origin = stream
+                    .position
+                    .map(|(x, y)| (f64::from(x), f64::from(y)))
+                    .unwrap_or((wx, wy));
+                let size = stream
+                    .size
+                    .map(|(w, h)| (f64::from(w), f64::from(h)))
+                    .unwrap_or((ww, wh));
+                (origin, size)
+            } else {
+                let origin = stream
+                    .position
+                    .map(|(x, y)| (f64::from(x), f64::from(y)))
+                    .unwrap_or((0.0, 0.0));
+                let size = stream
+                    .size
+                    .map(|(w, h)| (f64::from(w), f64::from(h)))
+                    .unwrap_or((0.0, 0.0));
+                (origin, size)
+            };
+            let (score, intersect_w, intersect_h) = if size.0 > 0.0 && size.1 > 0.0 {
+                let x0 = wx.max(origin.0);
+                let y0 = wy.max(origin.1);
+                let x1 = (wx + ww).min(origin.0 + size.0);
+                let y1 = (wy + wh).min(origin.1 + size.1);
+                let iw = (x1 - x0).max(0.0);
+                let ih = (y1 - y0).max(0.0);
+                (
+                    iw * ih + if source_type == SOURCE_WINDOW { 1.0e12 } else { 0.0 },
+                    iw,
+                    ih,
+                )
+            } else {
+                (
+                    ww * wh + if source_type == SOURCE_WINDOW { 1.0e12 } else { 0.0 },
+                    ww,
+                    wh,
+                )
+            };
+            if intersect_w <= 0.0 || intersect_h <= 0.0 {
+                continue;
+            }
+            if best.as_ref().map(|(best_score, ..)| score > *best_score).unwrap_or(true) {
+                best = Some((score, stream, origin, size));
+            }
+        }
+        let Some((_, stream, origin, size)) = best else {
+            return Err(CuaError::new(
+                "CAPTURE_OUTSIDE_STREAM",
+                "The selected window is outside the portal's captured stream; pick the monitor or window in the portal source dialog",
+            ));
+        };
+        Ok((stream, origin, size))
+    }
+
+    fn record_wayland_ax_observation(
+        &mut self,
+        window_id: &str,
+        bounds: (i32, i32, i32, i32),
+    ) {
+        let entry = self
+            .wayland
+            .observations
+            .entry(window_id.to_string())
+            .or_insert_with(|| WaylandObservation {
+                geometry: bounds,
+                has_ax: false,
+                has_screenshot: false,
+                screenshot_size: None,
+                capture: None,
+            });
+        if entry.geometry != bounds {
+            entry.geometry = bounds;
+            entry.has_screenshot = false;
+            entry.screenshot_size = None;
+            entry.capture = None;
+        }
+        entry.has_ax = true;
+    }
+
+    fn record_wayland_capture(
+        &mut self,
+        window_id: &str,
+        bounds: (i32, i32, i32, i32),
+        mapping: WaylandCaptureMapping,
+        pixel_size: (u32, u32),
+    ) {
+        self.wayland.observations.insert(
+            window_id.to_string(),
+            WaylandObservation {
+                geometry: bounds,
+                has_ax: self
+                    .wayland
+                    .observations
+                    .get(window_id)
+                    .map(|obs| obs.has_ax)
+                    .unwrap_or(false),
+                has_screenshot: true,
+                screenshot_size: Some(pixel_size),
+                capture: Some(mapping),
+            },
+        );
+    }
+
+    fn wayland_screenshot(
+        &mut self,
+        params: &ScreenshotParams,
+    ) -> CuaResult<NativeScreenshotResult> {
+        // Validate the app/window through the same AT-SPI window identities
+        // listWindows returned.
+        let _entry = self.entry(&params.app_handle)?.clone();
+        let (window_id, bounds) = self.wayland_window_bounds(&params.app_handle, &params.window_id)?;
+        let (stream, stream_origin, stream_size) = self.wayland_select_stream(bounds)?;
+        let timeout_ms = std::env::var("GOBLE_CUA_CAPTURE_TIMEOUT_MS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|value| *value >= 100)
+            .unwrap_or(5000);
+        let fd = self
+            .wayland
+            .portal
+            .as_mut()
+            .ok_or_else(|| CuaError::new("PORTAL_SESSION", "Portal client is not connected"))?
+            .open_pipewire_remote()?;
+        let captured = pipewire_capture::capture_frame(
+            fd,
+            stream.node_id,
+            Duration::from_millis(timeout_ms),
+        )?;
+        let (frame_w, frame_h) = (captured.width, captured.height);
+        let rgba = captured.to_rgba();
+        let (stream_w, stream_h) = if stream_size.0 > 0.0 && stream_size.1 > 0.0 {
+            stream_size
+        } else {
+            (f64::from(frame_w), f64::from(frame_h))
+        };
+        let scale_x = f64::from(frame_w) / stream_w;
+        let scale_y = f64::from(frame_h) / stream_h;
+        let window_rect = (
+            f64::from(bounds.0),
+            f64::from(bounds.1),
+            f64::from(bounds.2.max(1)),
+            f64::from(bounds.3.max(1)),
+        );
+        let x0 = window_rect.0.max(stream_origin.0);
+        let y0 = window_rect.1.max(stream_origin.1);
+        let x1 = (window_rect.0 + window_rect.2).min(stream_origin.0 + stream_w);
+        let y1 = (window_rect.1 + window_rect.3).min(stream_origin.1 + stream_h);
+        if x1 <= x0 || y1 <= y0 {
+            return Err(CuaError::new(
+                "CAPTURE_OUTSIDE_STREAM",
+                "The window does not intersect the portal's captured stream",
+            ));
+        }
+        let px = ((x0 - stream_origin.0) * scale_x).max(0.0);
+        let py = ((y0 - stream_origin.1) * scale_y).max(0.0);
+        let pw = (((x1 - x0) * scale_x).round() as i64).max(1);
+        let ph = (((y1 - y0) * scale_y).round() as i64).max(1);
+        let cropped = rgba.crop(px.round() as i64, py.round() as i64, pw as u32, ph as u32)?;
+        let png = cropped.encode_png()?;
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        let pixel_size = (cropped.width, cropped.height);
+        let mapping = WaylandCaptureMapping {
+            stream_node: stream.node_id,
+            stream_origin,
+            crop_origin_global: (x0, y0),
+            crop_logical_size: (x1 - x0, y1 - y0),
+        };
+        self.record_wayland_capture(&window_id, bounds, mapping, pixel_size);
+        Ok(NativeScreenshotResult {
+            mime_type: "image/png".to_string(),
+            data,
+            pixel_width: pixel_size.0,
+            pixel_height: pixel_size.1,
+            window_id,
+            bounds: Bounds {
+                x: f64::from(bounds.0),
+                y: f64::from(bounds.1),
+                width: f64::from(bounds.2),
+                height: f64::from(bounds.3),
+            },
+            coordinate_space: "window-pixels".to_string(),
+        })
+    }
+
+    /// Resolve a pointer target on Wayland to the portal stream node and
+    /// stream-local logical coordinates.
+    #[allow(clippy::too_many_arguments)]
+    fn wayland_pointer_point(
+        &mut self,
+        app_handle: &str,
+        window_id: Option<&str>,
+        snapshot_id: Option<&str>,
+        element_id: Option<&str>,
+        x: Option<f64>,
+        y: Option<f64>,
+        relative: Option<bool>,
+    ) -> CuaResult<(u32, f64, f64, String, (i32, i32, i32, i32))> {
+        let Some(window_id) = window_id.filter(|value| !value.trim().is_empty()) else {
+            return Err(CuaError::new(
+                "WINDOW_REQUIRED",
+                "Pointer operations require an explicit windowId from listWindows",
+            ));
+        };
+        let (window_id, bounds) = self.wayland_window_bounds(app_handle, window_id)?;
+        let observation = self.wayland.observations.get(&window_id).cloned();
+        let (global_x, global_y) = if let Some(element_id) = element_id {
+            let snapshot_id = snapshot_id.ok_or_else(|| {
+                CuaError::stale_snapshot(
+                    "Element target requires snapshotId from the latest getState read",
+                )
+            })?;
+            let snapshot = self.current_snapshot(app_handle, snapshot_id)?;
+            let element = snapshot.elements.get(element_id).cloned().ok_or_else(|| {
+                CuaError::stale_snapshot(format!(
+                    "Element {element_id:?} is not in the current {app_handle}-snapshot; read fresh state"
+                ))
+            })?;
+            if let Some(snapshot_window) = snapshot.window_id.as_deref() {
+                if snapshot_window != window_id {
+                    return Err(CuaError::window_changed(
+                        "Element belongs to a different window than the requested windowId",
+                    ));
+                }
+            }
+            let (ex, ey, ew, eh) = element.extents.ok_or_else(|| {
+                CuaError::new(
+                    "ELEMENT_BOUNDS_UNAVAILABLE",
+                    format!("Element {element_id:?} did not report screen bounds"),
+                )
+            })?;
+            (f64::from(ex) + f64::from(ew) / 2.0, f64::from(ey) + f64::from(eh) / 2.0)
+        } else {
+            let (Some(x), Some(y)) = (x, y) else {
+                return Err(CuaError::invalid_request("Missing coordinate target"));
+            };
+            let obs = observation.as_ref().ok_or_else(|| {
+                CuaError::new(
+                    "OBSERVATION_REQUIRED",
+                    "Wayland pointer input requires getState or a screenshot of this window first",
+                )
+            })?;
+            let relative = relative == Some(true);
+            if relative {
+                if !(obs.has_ax || obs.has_screenshot) {
+                    return Err(CuaError::new(
+                        "OBSERVATION_REQUIRED",
+                        "Relative coordinates require a successful AX observation covering the window or a screenshot",
+                    ));
+                }
+                if !(0.0..=999.0).contains(&x) || !(0.0..=999.0).contains(&y) {
+                    return Err(CuaError::new(
+                        "INVALID_PARAMS",
+                        "Relative coordinates must be integers from 0 to 999",
+                    ));
+                }
+                (
+                    f64::from(bounds.0) + x / 1000.0 * f64::from(bounds.2.max(1)),
+                    f64::from(bounds.1) + y / 1000.0 * f64::from(bounds.3.max(1)),
+                )
+            } else {
+                if !obs.has_screenshot {
+                    return Err(CuaError::new(
+                        "SCREENSHOT_REQUIRED",
+                        "Absolute pixel coordinates require a screenshot of this window first",
+                    ));
+                }
+                let pixel = obs.screenshot_size.ok_or_else(|| {
+                    CuaError::new("SCREENSHOT_REQUIRED", "Screenshot dimensions are unavailable")
+                })?;
+                if x < 0.0 || y < 0.0 || x >= f64::from(pixel.0) || y >= f64::from(pixel.1) {
+                    return Err(CuaError::new(
+                        "INVALID_PARAMS",
+                        format!(
+                            "Point ({x}, {y}) lies outside the {}x{} window screenshot",
+                            pixel.0, pixel.1
+                        ),
+                    ));
+                }
+                let mapping = obs.capture.as_ref().ok_or_else(|| {
+                    CuaError::new(
+                        "SCREENSHOT_REQUIRED",
+                        "No Wayland screenshot mapping is cached for this window; take a fresh screenshot",
+                    )
+                })?;
+                (
+                    mapping.crop_origin_global.0
+                        + x / f64::from(pixel.0) * mapping.crop_logical_size.0,
+                    mapping.crop_origin_global.1
+                        + y / f64::from(pixel.1) * mapping.crop_logical_size.1,
+                )
+            }
+        };
+        let (stream_node, stream_origin) = if let Some(mapping) = observation
+            .as_ref()
+            .and_then(|obs| obs.capture.as_ref())
+        {
+            (mapping.stream_node, mapping.stream_origin)
+        } else {
+            let (stream, origin, _size) = self.wayland_select_stream(bounds)?;
+            (stream.node_id, origin)
+        };
+        Ok((
+            stream_node,
+            global_x - stream_origin.0,
+            global_y - stream_origin.1,
+            window_id,
+            bounds,
+        ))
+    }
+
+    fn wayland_require_system_pointer(&self, requested: bool) -> CuaResult<()> {
+        if !requested {
+            return Err(CuaError::new(
+                "BACKGROUND_INPUT_UNAVAILABLE",
+                "Wayland has no window-directed background pointer input; use AT-SPI AX actions or retry with useSystemPointer=true (level 1, requires allow_system_input)",
+            ));
+        }
+        self.require_system_input()
+    }
+
+    fn wayland_require_system_input(&self, requested: bool) -> CuaResult<()> {
+        if !requested {
+            return Err(CuaError::new(
+                "BACKGROUND_INPUT_UNAVAILABLE",
+                "Wayland has no window-directed background keyboard input; use AT-SPI AX actions or retry with useSystemInput=true (level 1, requires allow_system_input)",
+            ));
+        }
+        self.require_system_input()
+    }
+
+    fn wayland_granted_devices(&mut self, want_keyboard: bool, want_pointer: bool) -> CuaResult<u32> {
+        self.ensure_portal_started()?;
+        let devices = self
+            .wayland
+            .portal
+            .as_ref()
+            .map(|portal| portal.devices())
+            .unwrap_or(0);
+        let mut needed = 0u32;
+        if want_keyboard {
+            needed |= crate::backend::linux::portal::DEVICE_KEYBOARD;
+        }
+        if want_pointer {
+            needed |= crate::backend::linux::portal::DEVICE_POINTER;
+        }
+        if devices & needed != needed {
+            return Err(CuaError::new(
+                "PORTAL_DEVICE_UNAVAILABLE",
+                format!(
+                    "The portal session granted devices 0x{devices:x}, not the requested 0x{needed:x}; re-approve keyboard/pointer access in the portal dialog"
+                ),
+            ));
+        }
+        Ok(devices)
+    }
+
+    fn wayland_modifier_keysyms(modifiers: &[String]) -> CuaResult<Vec<i32>> {
+        let mut keysyms = Vec::new();
+        for name in modifiers {
+            let modifier = keys::modifier(name)?;
+            keysyms.push(modifier.keysym as i32);
+        }
+        Ok(keysyms)
+    }
+
+    fn wayland_keysym_for_char(ch: char) -> i32 {
+        match ch {
+            '\n' | '\r' => 0xff0d,
+            '\t' => 0xff09,
+            ch if (ch as u32) <= 0xff => ch as i32,
+            ch => (0x0100_0000 | ch as u32) as i32,
+        }
+    }
+
+    fn wayland_type_text(&mut self, text: &str) -> CuaResult<()> {
+        self.wayland_granted_devices(true, false)?;
+        let keysyms: Vec<i32> = text.chars().map(Self::wayland_keysym_for_char).collect();
+        let portal = self.wayland.portal.as_mut().unwrap();
+        for keysym in keysyms {
+            portal.notify_keyboard_keysym(keysym, true)?;
+            thread::sleep(Duration::from_millis(2));
+            portal.notify_keyboard_keysym(keysym, false)?;
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    fn wayland_button_code(button: &str) -> CuaResult<i32> {
+        match button {
+            "left" => Ok(0x110),
+            "right" => Ok(0x111),
+            "middle" => Ok(0x112),
+            other => Err(CuaError::new(
+                "INVALID_PARAMS",
+                format!("Unsupported mouse button {other:?} on Wayland"),
+            )),
+        }
+    }
+
+    fn wayland_window_target(
+        &mut self,
+        app_handle: &str,
+        window_id: Option<&str>,
+    ) -> CuaResult<(String, (i32, i32, i32, i32), u32, f64, f64)> {
+        let Some(window_id) = window_id.filter(|value| !value.trim().is_empty()) else {
+            return Err(CuaError::new(
+                "WINDOW_REQUIRED",
+                "Pointer operations require an explicit windowId from listWindows",
+            ));
+        };
+        let (window_id, bounds) = self.wayland_window_bounds(app_handle, window_id)?;
+        let observation = self.wayland.observations.get(&window_id).cloned();
+        let (stream_node, stream_origin) = if let Some(mapping) =
+            observation.as_ref().and_then(|obs| obs.capture.as_ref())
+        {
+            (mapping.stream_node, mapping.stream_origin)
+        } else {
+            let (stream, origin, _) = self.wayland_select_stream(bounds)?;
+            (stream.node_id, origin)
+        };
+        let center_x = f64::from(bounds.0) + f64::from(bounds.2.max(1)) / 2.0 - stream_origin.0;
+        let center_y = f64::from(bounds.1) + f64::from(bounds.3.max(1)) / 2.0 - stream_origin.1;
+        Ok((window_id, bounds, stream_node, center_x, center_y))
+    }
+
+    fn wayland_release_held(&mut self) {
+        let keys = std::mem::take(&mut self.wayland.held_keys);
+        let buttons = std::mem::take(&mut self.wayland.held_buttons);
+        if let Some(portal) = self.wayland.portal.as_mut() {
+            for keysym in keys {
+                let _ = portal.notify_keyboard_keysym(keysym, false);
+            }
+            for button in buttons {
+                let _ = portal.notify_pointer_button(button, false);
+            }
         }
     }
 
@@ -127,7 +721,7 @@ impl LinuxBackend {
             if matches!(self.session.session, DisplaySession::Wayland) {
                 CuaError::new(
                     "UNSUPPORTED_ON_WAYLAND",
-                    wayland_status(&self.session, self.atspi_attempted),
+                    wayland_status(&self.session, self.atspi_attempted, self.wayland.portal.as_ref().map(|p| p.is_active()).unwrap_or(false), pipewire_capture::capture_available()),
                 )
             } else {
                 CuaError::new("DISPLAY_UNAVAILABLE", "No X11 display is available")
@@ -140,7 +734,7 @@ impl LinuxBackend {
             if matches!(self.session.session, DisplaySession::Wayland) {
                 return Err(CuaError::new(
                     "UNSUPPORTED_ON_WAYLAND",
-                    wayland_status(&self.session, self.atspi_attempted),
+                    wayland_status(&self.session, self.atspi_attempted, self.wayland.portal.as_ref().map(|p| p.is_active()).unwrap_or(false), pipewire_capture::capture_available()),
                 ));
             }
             return Err(CuaError::new(
@@ -599,6 +1193,7 @@ impl LinuxBackend {
     fn method_list(&mut self) -> Vec<String> {
         let x11 = self.x11.is_some();
         let atspi = self.atspi_available();
+        let portal = self.is_wayland() && self.session.portal_available;
         let mut methods: Vec<String> = vec![
             "getCapabilities",
             "findApps",
@@ -613,7 +1208,7 @@ impl LinuxBackend {
         .into_iter()
         .map(str::to_string)
         .collect();
-        if x11 {
+        if x11 || portal {
             for method in PUBLIC_METHODS {
                 if !matches!(
                     *method,
@@ -629,6 +1224,18 @@ impl LinuxBackend {
                     "invoke",
                     "setValue",
                     "selectText",
+                ] {
+                    methods.push(method.to_string());
+                }
+            }
+            if !x11 && !atspi {
+                for method in [
+                    "listApps",
+                    "findApps",
+                    "getApp",
+                    "launchApp",
+                    "listWindows",
+                    "getState",
                 ] {
                     methods.push(method.to_string());
                 }
@@ -719,20 +1326,36 @@ impl CuaBackend for LinuxBackend {
     fn capabilities(&mut self) -> CuaResult<CapabilitiesResult> {
         let x11 = self.x11.is_some();
         let atspi = self.atspi_available();
+        let portal = self.is_wayland() && self.session.portal_available;
+        let portal_active = self
+            .wayland
+            .portal
+            .as_ref()
+            .map(|client| client.is_active())
+            .unwrap_or(false);
         let session_locked = self.x11.as_ref().and_then(|client| client.session_locked());
         let system_pointer = self
             .x11
             .as_ref()
             .map(|client| client.xtest_available && self.config.allow_system_input)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || (portal && self.config.allow_system_input);
         let keyboard = if x11 {
             vec!["app".to_string(), "window".to_string()]
+        } else if portal {
+            vec!["app".to_string()]
         } else {
             Vec::new()
         };
-        let screen_recording = x11;
+        let screen_recording = x11
+            || (portal && pipewire_capture::capture_available());
         let status = match self.session.session {
-            DisplaySession::Wayland => wayland_status(&self.session, atspi),
+            DisplaySession::Wayland => wayland_status(
+                &self.session,
+                atspi,
+                portal_active,
+                pipewire_capture::capture_available(),
+            ),
             DisplaySession::Headless => {
                 "Headless Linux session: no X11 display is reachable; app discovery from desktop files works, but windows, AX trees, capture and input are unavailable".to_string()
             }
@@ -1420,6 +2043,29 @@ impl CuaBackend for LinuxBackend {
             let app_name = entry.name.clone();
             let selected_window = params.window_id.clone();
             let windows = self.list_atspi_windows(&entry)?;
+            let observed: Vec<(String, (i32, i32, i32, i32))> = windows
+                .iter()
+                .map(|window| {
+                    (
+                        window.window_id.clone(),
+                        (
+                            window.bounds.x as i32,
+                            window.bounds.y as i32,
+                            window.bounds.width as i32,
+                            window.bounds.height as i32,
+                        ),
+                    )
+                })
+                .collect();
+            for (window_id, window_bounds) in observed {
+                if selected_window
+                    .as_deref()
+                    .map(|selected| selected == window_id)
+                    .unwrap_or(true)
+                {
+                    self.record_wayland_ax_observation(&window_id, window_bounds);
+                }
+            }
             let bounds = params
                 .window_id
                 .as_deref()
@@ -1615,6 +2261,26 @@ impl CuaBackend for LinuxBackend {
         if system {
             self.require_system_input()?;
         }
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_pointer(system)?;
+            let (_window_id, _bounds, stream, center_x, center_y) =
+                self.wayland_window_target(&params.app_handle, params.window_id.as_deref())?;
+            self.wayland_granted_devices(false, true)?;
+            let button = Self::wayland_button_code(&params.mouse_button)?;
+            let down = params.direction == "down";
+            let portal = self.wayland.portal.as_mut().unwrap();
+            portal.notify_pointer_motion_absolute(stream, center_x, center_y)?;
+            portal.notify_pointer_button(button, down)?;
+            if down {
+                if !self.wayland.held_buttons.contains(&button) {
+                    self.wayland.held_buttons.push(button);
+                }
+            } else {
+                self.wayland.held_buttons.retain(|held| *held != button);
+            }
+            self.wayland.last_pointer = Some((stream, center_x, center_y));
+            return Ok(self.input_result());
+        }
         let window_id =
             self.resolve_pointer_window(&params.app_handle, params.window_id.as_deref())?;
         self.validate_window_observation(window_id)?;
@@ -1629,6 +2295,31 @@ impl CuaBackend for LinuxBackend {
         let system = params.use_system_pointer.unwrap_or(false);
         if system {
             self.require_system_input()?;
+        }
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_pointer(system)?;
+            let (stream, stream_x, stream_y, _window_id, _bounds) = self.wayland_pointer_point(
+                &params.app_handle,
+                params.window_id.as_deref(),
+                params.snapshot_id.as_deref(),
+                params.element_id.as_deref(),
+                params.x,
+                params.y,
+                params.relative,
+            )?;
+            self.wayland_granted_devices(false, true)?;
+            self.wayland
+                .portal
+                .as_mut()
+                .unwrap()
+                .notify_pointer_motion_absolute(stream, stream_x, stream_y)?;
+            self.wayland.last_pointer = Some((stream, stream_x, stream_y));
+            return Ok(HoverResult {
+                dispatched: true,
+                foreground_changed: None,
+                hover_route: "portal-remote-desktop".to_string(),
+                system_pointer_moved: true,
+            });
         }
         let (window_id, x, y) = self.resolve_coordinates(&CoordinateInput {
             app_handle: &params.app_handle,
@@ -1666,6 +2357,55 @@ impl CuaBackend for LinuxBackend {
         if system {
             self.require_system_input()?;
         }
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_pointer(system)?;
+            let (stream, stream_x, stream_y, _window_id, _bounds) = self.wayland_pointer_point(
+                &params.app_handle,
+                params.window_id.as_deref(),
+                params.snapshot_id.as_deref(),
+                params.element_id.as_deref(),
+                params.x,
+                params.y,
+                params.relative,
+            )?;
+            let modifiers = Self::wayland_modifier_keysyms(&params.modifiers)?;
+            self.wayland_granted_devices(!modifiers.is_empty(), true)?;
+            let button = Self::wayland_button_code(&params.mouse_button)?;
+            let click_count = params.click_count.unwrap_or(1).clamp(1, 2);
+            let hold_ms = params.hold_ms.unwrap_or(0).min(5000);
+            let result = (|| -> CuaResult<()> {
+                let portal = self.wayland.portal.as_mut().unwrap();
+                for modifier in &modifiers {
+                    portal.notify_keyboard_keysym(*modifier, true)?;
+                }
+                portal.notify_pointer_motion_absolute(stream, stream_x, stream_y)?;
+                for index in 0..click_count {
+                    portal.notify_pointer_button(button, true)?;
+                    if hold_ms > 0 {
+                        thread::sleep(Duration::from_millis(hold_ms));
+                    }
+                    portal.notify_pointer_button(button, false)?;
+                    if index + 1 < click_count {
+                        thread::sleep(Duration::from_millis(80));
+                    }
+                }
+                for modifier in modifiers.iter().rev() {
+                    portal.notify_keyboard_keysym(*modifier, false)?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                if let Some(portal) = self.wayland.portal.as_mut() {
+                    let _ = portal.notify_pointer_button(button, false);
+                    for modifier in &modifiers {
+                        let _ = portal.notify_keyboard_keysym(*modifier, false);
+                    }
+                }
+            }
+            result?;
+            self.wayland.last_pointer = Some((stream, stream_x, stream_y));
+            return Ok(self.input_result());
+        }
         let (window_id, x, y) = self.resolve_coordinates(&CoordinateInput {
             app_handle: &params.app_handle,
             window_id: params.window_id.as_deref(),
@@ -1695,6 +2435,67 @@ impl CuaBackend for LinuxBackend {
         let system = params.use_system_pointer.unwrap_or(false);
         if system {
             self.require_system_input()?;
+        }
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_pointer(system)?;
+            let (stream, from_x, from_y, _, _) = self.wayland_pointer_point(
+                &params.app_handle,
+                params.window_id.as_deref(),
+                params.snapshot_id.as_deref(),
+                None,
+                params.from_x,
+                params.from_y,
+                params.relative,
+            )?;
+            let (_, to_x, to_y, _, _) = self.wayland_pointer_point(
+                &params.app_handle,
+                params.window_id.as_deref(),
+                params.snapshot_id.as_deref(),
+                None,
+                params.to_x,
+                params.to_y,
+                params.relative,
+            )?;
+            let modifiers = Self::wayland_modifier_keysyms(&params.modifiers)?;
+            self.wayland_granted_devices(!modifiers.is_empty(), true)?;
+            let button = Self::wayland_button_code(&params.mouse_button)?;
+            let steps = params.steps.unwrap_or(20).clamp(1, 240);
+            let duration = params.duration_ms.unwrap_or(400).min(5000);
+            let result = (|| -> CuaResult<()> {
+                let portal = self.wayland.portal.as_mut().unwrap();
+                for modifier in &modifiers {
+                    portal.notify_keyboard_keysym(*modifier, true)?;
+                }
+                portal.notify_pointer_motion_absolute(stream, from_x, from_y)?;
+                portal.notify_pointer_button(button, true)?;
+                for step in 1..=steps {
+                    let fraction = f64::from(step) / f64::from(steps);
+                    let x = from_x + (to_x - from_x) * fraction;
+                    let y = from_y + (to_y - from_y) * fraction;
+                    portal.notify_pointer_motion_absolute(stream, x, y)?;
+                    if duration > 0 && steps > 0 {
+                        thread::sleep(Duration::from_millis(
+                            duration / u64::from(steps),
+                        ));
+                    }
+                }
+                portal.notify_pointer_button(button, false)?;
+                for modifier in modifiers.iter().rev() {
+                    portal.notify_keyboard_keysym(*modifier, false)?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                if let Some(portal) = self.wayland.portal.as_mut() {
+                    let _ = portal.notify_pointer_button(button, false);
+                    for modifier in &modifiers {
+                        let _ = portal.notify_keyboard_keysym(*modifier, false);
+                    }
+                }
+            }
+            result?;
+            self.wayland.last_pointer = Some((stream, to_x, to_y));
+            return Ok(self.input_result());
         }
         let (window_id, from_x, from_y) = self.resolve_coordinates(&CoordinateInput {
             app_handle: &params.app_handle,
@@ -1731,6 +2532,34 @@ impl CuaBackend for LinuxBackend {
 
     fn scroll(&mut self, params: &ScrollParams) -> CuaResult<ActionResult> {
         let _lock = self.desktop_lock()?;
+        if self.x11.is_none() && self.is_wayland() {
+            let system = params.use_system_pointer.unwrap_or(false);
+            self.wayland_require_system_pointer(system)?;
+            let (stream, stream_x, stream_y, _, _) = self.wayland_pointer_point(
+                &params.app_handle,
+                params.window_id.as_deref(),
+                params.snapshot_id.as_deref(),
+                None,
+                params.x,
+                params.y,
+                params.relative,
+            )?;
+            self.wayland_granted_devices(false, true)?;
+            let portal = self.wayland.portal.as_mut().unwrap();
+            portal.notify_pointer_motion_absolute(stream, stream_x, stream_y)?;
+            // X11 wheel convention: positive dy reveals content above; the
+            // Wayland discrete axis is positive down/right, so invert.
+            let vertical = -params.delta_lines_y;
+            let horizontal = -params.delta_lines_x;
+            if vertical != 0 {
+                portal.notify_pointer_axis_discrete(0, vertical)?;
+            }
+            if horizontal != 0 {
+                portal.notify_pointer_axis_discrete(1, horizontal)?;
+            }
+            self.wayland.last_pointer = Some((stream, stream_x, stream_y));
+            return Ok(self.input_result());
+        }
         let (window_id, x, y) = self.resolve_coordinates(&CoordinateInput {
             app_handle: &params.app_handle,
             window_id: params.window_id.as_deref(),
@@ -1753,6 +2582,35 @@ impl CuaBackend for LinuxBackend {
     fn press_key(&mut self, params: &PressKeyParams) -> CuaResult<ActionResult> {
         let _lock = self.desktop_lock()?;
         let system = params.use_system_input.unwrap_or(false);
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_input(system)?;
+            let key = keys::keysym_for_key(&params.key)? as i32;
+            let modifiers = Self::wayland_modifier_keysyms(&params.modifiers)?;
+            self.wayland_granted_devices(true, false)?;
+            let result = (|| -> CuaResult<()> {
+                let portal = self.wayland.portal.as_mut().unwrap();
+                for modifier in &modifiers {
+                    portal.notify_keyboard_keysym(*modifier, true)?;
+                }
+                portal.notify_keyboard_keysym(key, true)?;
+                thread::sleep(Duration::from_millis(2));
+                portal.notify_keyboard_keysym(key, false)?;
+                for modifier in modifiers.iter().rev() {
+                    portal.notify_keyboard_keysym(*modifier, false)?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                if let Some(portal) = self.wayland.portal.as_mut() {
+                    let _ = portal.notify_keyboard_keysym(key, false);
+                    for modifier in &modifiers {
+                        let _ = portal.notify_keyboard_keysym(*modifier, false);
+                    }
+                }
+            }
+            result?;
+            return Ok(self.input_result());
+        }
         if system {
             self.require_system_input()?;
             self.require_x11_mut()?
@@ -1769,6 +2627,25 @@ impl CuaBackend for LinuxBackend {
     fn send_key_event(&mut self, params: &SendKeyEventParams) -> CuaResult<ActionResult> {
         let _lock = self.desktop_lock()?;
         let system = params.use_system_input.unwrap_or(false);
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_input(system)?;
+            let key = keys::keysym_for_key(&params.key)? as i32;
+            self.wayland_granted_devices(true, false)?;
+            let down = params.direction == "down";
+            self.wayland
+                .portal
+                .as_mut()
+                .unwrap()
+                .notify_keyboard_keysym(key, down)?;
+            if down {
+                if !self.wayland.held_keys.contains(&key) {
+                    self.wayland.held_keys.push(key);
+                }
+            } else {
+                self.wayland.held_keys.retain(|held| *held != key);
+            }
+            return Ok(self.input_result());
+        }
         if system {
             self.require_system_input()?;
         }
@@ -1786,6 +2663,11 @@ impl CuaBackend for LinuxBackend {
     fn type_text(&mut self, params: &TypeTextParams) -> CuaResult<ActionResult> {
         let _lock = self.desktop_lock()?;
         let system = params.use_system_input.unwrap_or(false);
+        if self.x11.is_none() && self.is_wayland() {
+            self.wayland_require_system_input(system)?;
+            self.wayland_type_text(&params.text)?;
+            return Ok(self.input_result());
+        }
         if system {
             self.require_system_input()?;
             self.require_x11_mut()?.type_text_system(&params.text)?;
@@ -1810,6 +2692,12 @@ impl CuaBackend for LinuxBackend {
                 ),
             ));
         }
+        if self.x11.is_none() && self.is_wayland() {
+            let system = params.use_system_input.unwrap_or(false);
+            self.wayland_require_system_input(system)?;
+            self.wayland_type_text(&params.text)?;
+            return Ok(self.input_result());
+        }
         let format = params.format.as_deref().unwrap_or("text");
         let target = self
             .resolve_keyboard_window(&params.app_handle, params.window_id.as_deref())?
@@ -1825,10 +2713,7 @@ impl CuaBackend for LinuxBackend {
         let entry = self.entry(&params.app_handle)?.clone();
         if self.x11.is_none() {
             if matches!(self.session.session, DisplaySession::Wayland) {
-                return Err(CuaError::new(
-                    "UNSUPPORTED_ON_WAYLAND",
-                    wayland_status(&self.session, self.atspi_attempted),
-                ));
+                return self.wayland_screenshot(params);
             }
             return Err(CuaError::new(
                 "DISPLAY_UNAVAILABLE",
@@ -1887,33 +2772,72 @@ impl CuaBackend for LinuxBackend {
     fn permission_status(&mut self) -> CuaResult<Value> {
         let atspi = self.atspi_available();
         let x11 = self.x11.is_some();
+        let wayland = self.is_wayland() && self.session.portal_available;
         let session_locked = self.x11.as_ref().and_then(|client| client.session_locked());
         let xtest = self
             .x11
             .as_ref()
             .map(|client| client.xtest_available)
             .unwrap_or(false);
-        let system_input_allowed = self.config.allow_system_input && xtest;
+        let system_input_allowed = self.config.allow_system_input && (xtest || wayland);
+        let screen_recording = x11 || (wayland && pipewire_capture::capture_available());
+        let portal_status = self.portal_permission_status();
         Ok(json!({
             "platform": "linux",
             "sessionType": self.session.session_type,
             "display": self.session.x11_display,
             "waylandDisplay": self.session.wayland_display,
             "accessibility": atspi,
-            "screenRecording": x11,
+            "screenRecording": screen_recording,
             "sessionLocked": session_locked,
             "systemPointer": system_input_allowed,
             "systemInputAllowed": system_input_allowed,
             "xtestAvailable": xtest,
             "portalAvailable": self.session.portal_available,
+            "portalPipeWireCapture": wayland && pipewire_capture::capture_available(),
+            "portal": portal_status,
             "status": match self.session.session {
-                DisplaySession::Wayland => wayland_status(&self.session, atspi),
+                DisplaySession::Wayland => wayland_status(
+                    &self.session,
+                    atspi,
+                    self.wayland.portal.as_ref().map(|client| client.is_active()).unwrap_or(false),
+                    pipewire_capture::capture_available(),
+                ),
                 _ => if x11 { "X11 display reachable".to_string() } else { "No X11 display reachable".to_string() },
             },
         }))
     }
 
     fn request_permission(&mut self, permission: &str) -> CuaResult<Value> {
+        if self.x11.is_none() && self.is_wayland() {
+            if matches!(permission, "screenRecording" | "systemInput" | "input") {
+                self.ensure_portal_started()?;
+                let response = self
+                    .wayland
+                    .portal
+                    .as_mut()
+                    .unwrap()
+                    .request_permission(permission)?;
+                let status = self.permission_status()?;
+                let mut object = response.as_object().cloned().unwrap_or_default();
+                let granted = object
+                    .get("granted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                object.insert("platform".to_string(), json!("linux"));
+                object.insert("opened".to_string(), json!(true));
+                object.insert(
+                    "message".to_string(),
+                    json!(
+                        "Linux Wayland permissions come from the xdg-desktop-portal ScreenCast + RemoteDesktop user dialog; the grant and single-use restore token are recorded in the Goble portal store"
+                    ),
+                );
+                let mut result = Value::Object(object);
+                result["status"] = status;
+                result["granted"] = json!(granted);
+                return Ok(result);
+            }
+        }
         let status = self.permission_status()?;
         let granted = match permission {
             "accessibility" => status["accessibility"].as_bool().unwrap_or(false),
@@ -1940,10 +2864,19 @@ impl CuaBackend for LinuxBackend {
     }
 
     fn get_held_inputs(&mut self) -> CuaResult<Value> {
-        let (keys, buttons) = match self.x11.as_ref() {
-            Some(client) => (client.held_keys.clone(), client.held_buttons.clone()),
+        let (mut keys, mut buttons) = match self.x11.as_ref() {
+            Some(client) => (
+                client.held_keys.iter().map(|key| json!(key)).collect::<Vec<_>>(),
+                client.held_buttons.iter().map(|key| json!(key)).collect::<Vec<_>>(),
+            ),
             None => (Vec::new(), Vec::new()),
         };
+        for keysym in &self.wayland.held_keys {
+            keys.push(json!(format!("keysym:0x{:x}", keysym)));
+        }
+        for button in &self.wayland.held_buttons {
+            buttons.push(json!(format!("button:0x{:x}", button)));
+        }
         Ok(json!({
             "keys": keys,
             "buttons": buttons,
@@ -1958,6 +2891,7 @@ impl CuaBackend for LinuxBackend {
             client.held_keys.clear();
             client.held_buttons.clear();
         }
+        self.wayland_release_held();
         Ok(json!({
             "released": true,
             "keys": released["keys"],

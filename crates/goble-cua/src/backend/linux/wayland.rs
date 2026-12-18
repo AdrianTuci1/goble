@@ -92,27 +92,61 @@ fn probe_portal() -> (bool, Option<u32>) {
     if !has_owner {
         return (false, None);
     }
-    let mut writer = Writer::new();
-    writer.write_string("org.freedesktop.portal.Desktop");
-    writer.write_string("org.freedesktop.DBus.Properties");
-    let mut body = Writer::new();
-    body.write_string("org.freedesktop.portal.Desktop");
-    body.write_string("org.freedesktop.DBus.Properties");
-    // Simplest presence check: NameHasOwner succeeded; version looked up via
-    // Properties.Get would require knowing the interface name. Report true.
-    let _ = body;
-    (true, None)
+    let mut version = None;
+    for interface in [
+        "org.freedesktop.portal.RemoteDesktop",
+        "org.freedesktop.portal.ScreenCast",
+    ] {
+        let mut writer = Writer::new();
+        writer.write_string(interface);
+        writer.write_string("version");
+        if let Ok((values, _)) = connection.call(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            "ss",
+            &writer.buf,
+        ) {
+            if let Some(value) = values
+                .first()
+                .and_then(|value| value.unwrap_variant().as_u32())
+            {
+                version = Some(version.map_or(value, |current: u32| current.max(value)));
+            }
+        }
+    }
+    (true, version)
 }
 
 /// Human-readable Wayland capability summary used in `platformStatus`.
-pub fn wayland_status(info: &SessionInfo, atspi_available: bool) -> String {
+pub fn wayland_status(
+    info: &SessionInfo,
+    atspi_available: bool,
+    portal_active: bool,
+    pipewire_capture: bool,
+) -> String {
     let portal = if info.portal_available {
-        "xdg-desktop-portal is present but this phase does not open a ScreenCast/RemoteDesktop session"
+        if portal_active {
+            "xdg-desktop-portal ScreenCast+RemoteDesktop session is active"
+        } else {
+            "xdg-desktop-portal is present; a ScreenCast+RemoteDesktop session is created on first capture/input (user approval may be required)"
+        }
     } else {
         "xdg-desktop-portal is unavailable"
     };
+    let capture = if pipewire_capture {
+        "PipeWire capture is built in and uses portal per-frame buffers"
+    } else {
+        "PipeWire capture needs a build with --features wayland-pipewire and libpipewire-0.3"
+    };
+    let input = if info.portal_available {
+        "portal RemoteDesktop input is system-level (level 1: requires allow_system_input plus useSystemPointer/useSystemInput); background pointer/keyboard input does not exist on Wayland, use AT-SPI AX actions at level 4"
+    } else {
+        "portal input is unavailable; use AT-SPI AX actions at level 4 or an X11 session"
+    };
     format!(
-        "Wayland session: AT-SPI accessibility is {}; screen capture and system/window input are not available in this phase ({portal}). Install/drive the desktop portal session or use an X11 session for capture/input.",
+        "Wayland session: AT-SPI accessibility is {}; {portal}; {capture}; {input}.",
         if atspi_available { "available" } else { "unavailable" }
     )
 }

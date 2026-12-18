@@ -13,9 +13,9 @@ consent surface on every platform.
 | Platform | Status |
 | --- | --- |
 | Linux X11 | Implemented: EWMH app/window discovery, AT-SPI AX tree, XGetImage screenshots, background window-directed input, opt-in XTEST system input, clipboard/paste, scroll/drag, consent/policy gating, locks, snapshots, held-input release. |
-| Linux Wayland | Partial: AT-SPI observation + xdg-desktop-portal presence reported; ScreenCast/RemoteDesktop capture/input session not implemented and reported unsupported (`UNSUPPORTED_ON_WAYLAND`). |
-| macOS | Implemented: Rust provider over the bundled signed MIT-licensed DSH Swift helper app (`goble-cua-helper.app`); native AX/CoreGraphics/ScreenCaptureKit/AppKit helper with TCC identity, permission prompts/status, app icons, window Space flags, screenshots with coordinate metadata, window-directed background input, opt-in system pointer/keyboard input, held-input release, session lock, stale/window-changed checks. Build/verify on macOS with `scripts/verify-macos-cua.sh`. |
-| Windows | Implemented: MIT DSH-derived `.NET`/UIA helper (`goble-cua-windows.exe`) behind the same Goble protocol/helper surface; AppsFolder/AUMID discovery, running windows, HWND window IDs, UIA tree/actions/value/text, Windows Graphics Capture screenshots, background window-message input (no cursor), explicit SendInput system input, held-input release, input gaps, session lock, consent/policy gating. |
+| Linux Wayland | Implemented on Linux with xdg-desktop-portal ScreenCast + RemoteDesktop session (D-Bus request/response, session restore tokens, permissions store, RemoteDesktop pointer/keyboard input) and optional PipeWire capture (`--features wayland-pipewire`); AT-SPI observation remains available. Portal input is system-level level 1; background pointer/keyboard input does not exist on Wayland. Live Wayland qualification is blocked on this host (no compositor/portal/PipeWire session); mock portal session/restore/input/fd tests and feature compile are green. |
+| macOS | Implemented: Rust provider over the bundled signed MIT-licensed DSH Swift helper app (`goble-cua-helper.app`); native AX/CoreGraphics/ScreenCaptureKit/AppKit helper with TCC identity, permission prompts/status, app icons, window Space flags, screenshots with coordinate metadata, window-directed background input, opt-in system pointer/keyboard input, held-input release, session lock, stale/window-changed checks. Build/verify on macOS with `scripts/verify-macos-cua.sh`; opt-in live AppKit desktop qualification with `--desktop-qualification` (`native/macos/tests/desktop_qualify.py`). Live macOS qualification was not run here (Linux host, blocked by OS); unit/adapter tests are green. |
+| Windows | Implemented: MIT DSH-derived `.NET`/UIA helper (`goble-cua-windows.exe`) behind the same Goble protocol/helper surface; AppsFolder/AUMID discovery, running windows, HWND window IDs, UIA tree/actions/value/text, Windows Graphics Capture screenshots, background window-message input (no cursor), explicit SendInput system input, held-input release, input gaps, session lock, consent/policy gating. Portable protocol/contract tests and the WinForms fixture smoke exist; live Windows CI/UIA fixture/VM qualification was not run in this Linux session and is not claimed as passed (`scripts/verify-windows-cua.ps1`, workflow_dispatch `qualify_desktop`). |
 
 ## Configuration (`~/.goble/config.toml`)
 
@@ -83,6 +83,46 @@ remembered/session grants and revocation identically to Linux.
 4. **Level 4 — background**: default AX `performAction`/`invoke`/`setValue`/
    `selectText` and window-directed input with no cursor movement.
 
+### Screenshot delivery into attachments and model transcript
+
+`computer_use` screenshot results are admitted into Goble's attachment store
+after the platform returns PNG: `goble-core` validates the PNG, writes it
+atomically (mode 0600) to `<workspace>/attachments/cua-screenshot-*.png` (or
+`~/.goble/attachments` when no workspace is supplied), strips the inline
+base64 `data`, and adds `savedPath`, `attachment` metadata (id, kind, path,
+mime type, bytes, sha256, width, height) and a `markdown` image link to the
+tool result. The persisted tool row therefore no longer balloons with base64.
+When history is rebuilt for a model request, the attachment path is read back
+into a `MessageImage` (base64) and sent as multimodal content: OpenAI-compatible
+providers get the tool result plus a following user `image_url` part (tool
+messages themselves stay text-only per the API), Anthropic gets base64 image
+blocks, and Ollama gets its `images` list. The expanded tool detail card
+decodes and draws the stored image inline. Providers/models without image
+support still receive the concise attachment path and may ignore the image
+part; the transcript keeps the path as the honest fallback.
+
+### Qualification status (honest, per environment)
+
+| Area | Implemented/verified on Linux here | Requires target OS/desktop (blocked here) |
+| --- | --- | --- |
+| Linux Wayland portal | Mock-portal D-Bus tests (session, restore token rotation, driver input notifications, SCM_RIGHTS fd), portal store unit tests, frame conversion/crop/PNG tests; optional `wayland-pipewire` feature compiles against libpipewire 0.3.65. No compositor/portal/PipeWire daemon in this container, so live Wayland capture/input qualification is blocked. | Live Wayland session with xdg-desktop-portal (`ScreenCast`/`RemoteDesktop`) and PipeWire; `cargo test -p goble-cua --features wayland-pipewire` plus manual `requestPermission`/screenshot/click checks. |
+| macOS | Rust adapter tests against fake Swift JSONL helper + Swift unit tests in source are runnable only with macOS toolchain; the build/sign/verify/desktop-qualify scripts and AppKit fixture are complete and checked for syntax here. | Logged-in macOS 14+ with Xcode CLT/Swift 6: `scripts/verify-macos-cua.sh --desktop-qualification --evidence target/cua-macos-qualification.json`, granting Accessibility + Screen Recording to the built `goble-cua-helper.app`. |
+| Windows | Rust contract tests (`windows_contract.rs`) and portable protocol tests are present; C# helper source and WinForms desktop fixture live under `native/windows/`. No Windows/.NET 10/interactive desktop on this Linux host, so Windows CI/UIA fixture/VM qualification is not claimed. | Windows `windows-latest` CI and/or unlocked interactive Windows 10 19041+/11 VM: `scripts/verify-windows-cua.ps1 -TargetRelease -RunDesktopFixture` (or workflow_dispatch with `qualify_desktop=true`). |
+
+### Four-level semantics across platforms
+
+| Level | Linux X11 | Linux Wayland | macOS | Windows |
+| --- | --- | --- | --- | --- |
+| 1 system input | XTEST, `useSystemPointer`/`useSystemInput`, helper/config gate, no sub-agents | RemoteDesktop Notify* input; only with explicit system flags + helper/config gate | CGEvent/HID opt-in `useSystemPointer`/`useSystemInput` + gate | SendInput opt-in `useSystemPointer`/`useSystemInput` + foreground/hit checks + gate |
+| 2 foreground activation | `activate` via EWMH | unsupported (portal has no activation API) | `activate` via AppKit/AX | `activate`, `FOREGROUND_DENIED` possible |
+| 3 window restore | `show` via EWMH | unsupported (no window-restore API) | `show` restores/unminimizes | `show` via `ShowWindowAsync` |
+| 4 background | AT-SPI AX + XSendEvent window-directed input, no cursor | AT-SPI AX actions; background pointer/keyboard does not exist (honest `BACKGROUND_INPUT_UNAVAILABLE`) | AX actions + PID/window-directed input, no cursor | UIA patterns + PostMessage window input, no cursor |
+
+Portal sessions and macOS/Windows permissions still require the platform's own
+consent prompt (xdg-desktop-portal ScreenCast/RemoteDesktop dialog, TCC grants,
+or Windows interactive desktop); per-app Goble consent/revocation and the
+`ask`/`always`/`deny` policy apply identically on top.
+
 ## Linux backend details
 
 - Pure-Rust X11 via `x11rb` (no libX11/libXtst/AT-SPI dev headers needed).
@@ -100,6 +140,38 @@ remembered/session grants and revocation identically to Linux.
 - Held input tracking: `sendKeyEvent`/`toggleMouse` track downs;
   `getHeldInputs` lists them; `releaseHeldInputs` releases tracked keys/buttons
   and helper EOF cleanup releases any remaining input.
+
+### Wayland portal details
+
+- Session flow: `RemoteDesktop.CreateSession` -> `SelectDevices`
+  (`types` keyboard|pointer, `persist_mode`, optional `restore_token`) ->
+  `ScreenCast.SelectSources` (monitor|window, cursor mode) ->
+  `RemoteDesktop.Start`; then `ScreenCast.OpenPipeWireRemote` returns the
+  PipeWire fd over SCM_RIGHTS. `Request.Response` waits honor
+  `GOBLE_CUA_PORTAL_TIMEOUT_MS` (default 60 s); timeout closes the request.
+  `GOBLE_CUA_PORTAL_SOURCES=monitor|window` narrows source selection;
+  `GOBLE_CUA_PORTAL_PERSIST_MODE=0|1|2` changes persistence (default 2).
+- Portal state is persisted at `~/.goble/cua-portal.json`
+  (`GOBLE_CUA_PORTAL_STORE` overrides) with mode 0600 and a single-use rotating
+  restore token, granted devices/source types/cursor mode and last denial/error.
+- `ScreenCast` streams are matched to AT-SPI window bounds by position/size;
+  screenshots crop the target window, record screenshot-pixel mapping, and
+  return `CAPTURE_OUTSIDE_STREAM` when the granted monitor/window does not
+  cover the window. PipeWire frames are copied per frame into owned pixels and
+  converted/cropped to RGBA before PNG encoding.
+- Build the real capture path with `cargo build -p goble-cua --features
+  wayland-pipewire` (needs `libpipewire-0.3-dev` and clang/bindgen for
+  `libspa-sys`). Without the feature the portal session/restore/input and
+  AT-SPI work, and capture returns `PIPEWIRE_UNAVAILABLE` honestly.
+- Portal input is system-level (level 1). `click`/`drag`/`scroll`/`mouseMove`/
+  `toggleMouse` require `useSystemPointer: true`, and keyboard/`typeText`/
+  `pressKey`/`sendKeyEvent`/`paste` require `useSystemInput: true`; all require
+  host `[cua] allow_system_input = true` and helper `--allow-system-input`.
+  Held keys/buttons are tracked and released by `releaseHeldInputs`/EOF.
+- Limitations: Wayland has no window-directed background input, no portal
+  `activate`/`show`, and no window-id-aware compositor capture; `paste` types
+  text via keysyms rather than replacing the desktop clipboard; rich HTML
+  clipboard and AT-SPI text offset byte/character verification remain open.
 
 ## macOS backend details
 
@@ -337,6 +409,12 @@ result/parameter wire shapes, and Linux/Xvfb backend smoke.
    UIA `getState`/element snapshot, screenshot capture, background click/type/
    key/scroll/drag without moving the cursor, held-input release, and the
    system-input gate (disabled unless explicitly enabled).
+   `scripts/verify-windows-cua.ps1 -TargetRelease -RunDesktopFixture` wraps
+   the build, portable tests, packaging artifact checks and live fixture smoke
+   and writes `target/**/cua-windows-qualification.json` evidence. The CI
+   workflow exposes the same live smoke as a manual `qualify_desktop` dispatch
+   input; no qualification result is claimed until it is run on a Windows
+   interactive desktop.
 4. Manual/real-application spot checks: select a visible app with `listApps` +
    `getApp` (`consent = "always"` for the test profile), exercise
    `listWindows`/`getState`/`screenshot`, then background input while the app is

@@ -1,13 +1,53 @@
 //! Minimal pure-Rust D-Bus client (little-endian, unix socket) used for AT-SPI
 //! and xdg-desktop-portal probes. No unsafe code and no system libdbus.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{IoSlice, IoSliceMut, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use nix::sys::socket::{
+    recvmsg, sendmsg, ControlMessage, ControlMessageOwned, MsgFlags,
+};
+use nix::unistd::close as close_fd;
 
 use crate::error::{CuaError, CuaResult};
+
+/// An owned file descriptor received over D-Bus (SCM_RIGHTS). Dropping it
+/// closes the descriptor, matching an OwnedFd's lifetime without requiring an
+/// unsafe `from_raw_fd` conversion in this crate.
+#[derive(Debug)]
+pub struct ReceivedFd {
+    raw: RawFd,
+}
+
+impl ReceivedFd {
+    fn new(raw: RawFd) -> Self {
+        Self { raw }
+    }
+
+    pub fn as_raw_fd(&self) -> RawFd {
+        self.raw
+    }
+
+    /// Relinquish ownership so another owner (for example a PipeWire client)
+    /// can take over the descriptor.
+    pub fn into_raw_fd(mut self) -> RawFd {
+        let raw = self.raw;
+        self.raw = -1;
+        raw
+    }
+}
+
+impl Drop for ReceivedFd {
+    fn drop(&mut self) {
+        if self.raw >= 0 {
+            let _ = close_fd(self.raw);
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DbusValue {
@@ -43,6 +83,32 @@ impl DbusValue {
             DbusValue::Int32(v) if *v >= 0 => Some(*v as u32),
             _ => None,
         }
+    }
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            DbusValue::Double(v) => Some(*v),
+            _ => None,
+        }
+    }
+    pub fn as_dict(&self) -> Option<Vec<(&str, &DbusValue)>> {
+        let values = match self {
+            DbusValue::Array(values) => values,
+            _ => return None,
+        };
+        let mut out = Vec::with_capacity(values.len());
+        for entry in values {
+            let DbusValue::DictEntry(pair) = entry else {
+                continue;
+            };
+            let Some(key) = pair.0.as_str() else {
+                continue;
+            };
+            out.push((key, pair.1.unwrap_variant()));
+        }
+        Some(out)
+    }
+    pub fn as_fixed(&self) -> &DbusValue {
+        self.unwrap_variant()
     }
     pub fn as_i32(&self) -> Option<i32> {
         match self {
@@ -446,24 +512,35 @@ impl HeaderFields {
             .get(&7)
             .and_then(|v| v.unwrap_variant().as_str())
     }
+    pub fn unix_fds(&self) -> usize {
+        self.fields
+            .get(&9)
+            .and_then(|v| v.unwrap_variant().as_u32())
+            .unwrap_or(0) as usize
+    }
 }
 
 pub fn encode_header_fields(fields: &[(u8, &str, DbusValue)]) -> Vec<u8> {
-    let mut writer = Writer::new();
-    writer.write_array("(yv)", |w| {
-        for (code, signature, value) in fields {
-            w.write_struct(|w| {
-                w.write_byte(*code);
-                w.write_variant(signature, |w| match value {
-                    DbusValue::ObjectPath(v) | DbusValue::String(v) => w.write_string(v),
-                    DbusValue::Signature(v) => w.write_signature(v),
-                    DbusValue::Uint32(v) | DbusValue::UnixFd(v) => w.write_u32(*v),
-                    _ => w.write_u32(0),
-                });
+    // The header-fields array starts at message offset 12; its 4-byte length
+    // already lands the data at offset 16 (8-aligned), so the entries must be
+    // aligned relative to their own start rather than having Writer add
+    // another padding gap after the length.
+    let mut entries = Writer::new();
+    for (code, signature, value) in fields {
+        entries.write_struct(|w| {
+            w.write_byte(*code);
+            w.write_variant(signature, |w| match value {
+                DbusValue::ObjectPath(v) | DbusValue::String(v) => w.write_string(v),
+                DbusValue::Signature(v) => w.write_signature(v),
+                DbusValue::Uint32(v) | DbusValue::UnixFd(v) => w.write_u32(*v),
+                _ => w.write_u32(0),
             });
-        }
-    });
-    writer.buf
+        });
+    }
+    let mut out = Vec::with_capacity(4 + entries.buf.len());
+    out.extend_from_slice(&(entries.buf.len() as u32).to_le_bytes());
+    out.extend_from_slice(&entries.buf);
+    out
 }
 
 /// Encode a METHOD_CALL message.
@@ -476,13 +553,41 @@ pub fn encode_method_call(
     signature: &str,
     body: &[u8],
 ) -> Vec<u8> {
-    let fields = encode_header_fields(&[
+    encode_method_call_with_fds(
+        serial,
+        destination,
+        path,
+        interface,
+        member,
+        signature,
+        body,
+        0,
+    )
+}
+
+/// Encode a METHOD_CALL message carrying `n_fds` Unix file descriptors. The
+/// body's `h` values are indices into the descriptor list sent alongside it.
+pub fn encode_method_call_with_fds(
+    serial: u32,
+    destination: &str,
+    path: &str,
+    interface: &str,
+    member: &str,
+    signature: &str,
+    body: &[u8],
+    n_fds: usize,
+) -> Vec<u8> {
+    let mut header_fields: Vec<(u8, &str, DbusValue)> = vec![
         (1, "o", DbusValue::ObjectPath(path.to_string())),
         (2, "s", DbusValue::String(interface.to_string())),
         (3, "s", DbusValue::String(member.to_string())),
         (6, "s", DbusValue::String(destination.to_string())),
         (8, "g", DbusValue::Signature(signature.to_string())),
-    ]);
+    ];
+    if n_fds > 0 {
+        header_fields.push((9, "u", DbusValue::Uint32(n_fds as u32)));
+    }
+    let fields = encode_header_fields(&header_fields);
     let mut message = Vec::with_capacity(16 + fields.len() + body.len() + 8);
     message.extend_from_slice(&[b'l', 1, 0, 1]);
     message.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -495,14 +600,7 @@ pub fn encode_method_call(
     message
 }
 
-struct ParsedMessage {
-    msg_type: u8,
-    serial: u32,
-    fields: HeaderFields,
-    body: Vec<u8>,
-}
-
-fn parse_header_fields(data: &[u8], offset: usize) -> CuaResult<(HeaderFields, usize)> {
+pub(crate) fn parse_header_fields(data: &[u8], offset: usize) -> CuaResult<(HeaderFields, usize)> {
     let mut reader = Reader::new(data, offset, data.len());
     let len = reader.u32()? as usize;
     reader.align(8)?;
@@ -553,12 +651,96 @@ fn parse_header_fields(data: &[u8], offset: usize) -> CuaResult<(HeaderFields, u
     ))
 }
 
-/// A synchronous D-Bus connection.
+/// A synchronous D-Bus connection with Unix-fd support for the desktop portal.
 pub struct DbusConnection {
-    reader: BufReader<UnixStream>,
+    reader: UnixStream,
     writer: UnixStream,
     serial: u32,
+    timeout: Duration,
+    signals: VecDeque<QueuedSignal>,
 }
+
+#[derive(Debug, Clone)]
+struct QueuedSignal {
+    path: String,
+    interface: String,
+    member: String,
+    values: Vec<DbusValue>,
+}
+
+/// Encode a METHOD_RETURN reply (also used by test doubles and tooling).
+pub fn encode_method_return(
+    serial: u32,
+    reply_serial: u32,
+    signature: &str,
+    body: &[u8],
+) -> Vec<u8> {
+    encode_method_return_with_fds(serial, reply_serial, signature, body, 0)
+}
+
+/// Encode a METHOD_RETURN carrying `n_fds` descriptors alongside the body.
+pub fn encode_method_return_with_fds(
+    serial: u32,
+    reply_serial: u32,
+    signature: &str,
+    body: &[u8],
+    n_fds: usize,
+) -> Vec<u8> {
+    let mut header_fields = vec![
+        (5, "u", DbusValue::Uint32(reply_serial)),
+        (8, "g", DbusValue::Signature(signature.to_string())),
+    ];
+    if n_fds > 0 {
+        header_fields.push((9, "u", DbusValue::Uint32(n_fds as u32)));
+    }
+    let fields = encode_header_fields(&header_fields);
+    encode_message(2, serial, body, fields)
+}
+
+/// Encode a SIGNAL message (also used by test doubles and tooling).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_signal(
+    serial: u32,
+    path: &str,
+    interface: &str,
+    member: &str,
+    signature: &str,
+    body: &[u8],
+) -> Vec<u8> {
+    let fields = encode_header_fields(&[
+        (1, "o", DbusValue::ObjectPath(path.to_string())),
+        (2, "s", DbusValue::String(interface.to_string())),
+        (3, "s", DbusValue::String(member.to_string())),
+        (8, "g", DbusValue::Signature(signature.to_string())),
+    ]);
+    encode_message(4, serial, body, fields)
+}
+
+fn encode_message(msg_type: u8, serial: u32, body: &[u8], fields: Vec<u8>) -> Vec<u8> {
+    let mut message = Vec::with_capacity(16 + fields.len() + body.len() + 8);
+    message.extend_from_slice(&[b'l', msg_type, 0, 1]);
+    message.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    message.extend_from_slice(&serial.to_le_bytes());
+    message.extend_from_slice(&fields);
+    while message.len() % 8 != 0 {
+        message.push(0);
+    }
+    message.extend_from_slice(body);
+    message
+}
+
+#[derive(Debug)]
+struct DecodedMessage {
+    msg_type: u8,
+    #[allow(dead_code)]
+    serial: u32,
+    fields: HeaderFields,
+    body: Vec<u8>,
+    fds: Vec<ReceivedFd>,
+}
+
+const DEFAULT_DBUS_TIMEOUT: Duration = Duration::from_millis(1500);
+const MAX_QUEUED_SIGNALS: usize = 64;
 
 impl DbusConnection {
     pub fn connect(address: &str) -> CuaResult<Self> {
@@ -574,17 +756,19 @@ impl DbusConnection {
                 format!("Cannot connect to D-Bus at {path}: {error}"),
             )
         })?;
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+        let _ = stream.set_read_timeout(Some(DEFAULT_DBUS_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(DEFAULT_DBUS_TIMEOUT));
         let writer = stream.try_clone().map_err(|error| {
             CuaError::new("DBUS", format!("Cannot clone D-Bus socket: {error}"))
         })?;
-        let mut reader = BufReader::new(stream);
+        let mut reader = stream;
         authenticate(&mut reader, &writer)?;
         Ok(Self {
             reader,
             writer,
             serial: 1,
+            timeout: DEFAULT_DBUS_TIMEOUT,
+            signals: VecDeque::new(),
         })
     }
 
@@ -600,6 +784,16 @@ impl DbusConnection {
         Self::connect(&address)
     }
 
+    /// Set the read timeout used by ordinary calls and signal waits.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+        let _ = self.reader.set_read_timeout(Some(timeout));
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     pub fn call(
         &mut self,
         destination: &str,
@@ -609,9 +803,35 @@ impl DbusConnection {
         signature: &str,
         body: &[u8],
     ) -> CuaResult<(Vec<DbusValue>, HeaderFields)> {
+        let (values, fields, fds) = self.call_with_fds(
+            destination,
+            path,
+            interface,
+            member,
+            signature,
+            body,
+            &[],
+        )?;
+        drop(fds);
+        Ok((values, fields))
+    }
+
+    /// Send a method call carrying `fds` with SCM_RIGHTS and return the reply
+    /// values plus any file descriptors that arrived on the reply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_with_fds(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        signature: &str,
+        body: &[u8],
+        fds: &[RawFd],
+    ) -> CuaResult<(Vec<DbusValue>, HeaderFields, Vec<ReceivedFd>)> {
         let serial = self.serial;
         self.serial = self.serial.wrapping_add(1).max(1);
-        let message = encode_method_call(
+        let message = encode_method_call_with_fds(
             serial,
             destination,
             path,
@@ -619,21 +839,29 @@ impl DbusConnection {
             member,
             signature,
             body,
+            fds.len(),
         );
-        self.writer.write_all(&message).map_err(|error| {
-            CuaError::new("DBUS", format!("Writing D-Bus call failed: {error}"))
-        })?;
-        self.writer.flush().map_err(|error| {
-            CuaError::new("DBUS", format!("Flushing D-Bus call failed: {error}"))
-        })?;
+        send_message(self.writer.as_raw_fd(), &message, fds)?;
         loop {
             let parsed = self.read_message()?;
             match parsed.msg_type {
                 2 => {
                     if parsed.fields.reply_serial == Some(serial) {
-                        let values = unmarshal_body(&parsed.fields.signature, &parsed.body)?;
-                        return Ok((values, parsed.fields));
+                        let values =
+                            unmarshal_body(&parsed.fields.signature, &parsed.body).map_err(
+                                |error| {
+                                    CuaError::new(
+                                        "DBUS",
+                                        format!(
+                                            "Malformed D-Bus reply to {interface}.{member}: {}",
+                                            error.message
+                                        ),
+                                    )
+                                },
+                            )?;
+                        return Ok((values, parsed.fields, parsed.fds));
                     }
+                    drop(parsed.fds);
                 }
                 3 => {
                     if parsed.fields.reply_serial == Some(serial) {
@@ -652,20 +880,141 @@ impl DbusConnection {
                             format!("{code}: {detail}"),
                         ));
                     }
+                    drop(parsed.fds);
+                }
+                4 => {
+                    self.queue_signal(parsed)?;
                 }
                 _ => {
-                    // Signals or replies for another request: keep reading.
-                    let _ = parsed.serial;
+                    drop(parsed.fds);
                 }
             }
         }
     }
 
-    fn read_message(&mut self) -> CuaResult<ParsedMessage> {
-        let mut fixed = [0u8; 12];
-        self.reader.read_exact(&mut fixed).map_err(|error| {
-            CuaError::new("DBUS", format!("Reading D-Bus header failed: {error}"))
+    /// Register a D-Bus signal match rule on the session bus.
+    pub fn add_match(&mut self, rule: &str) -> CuaResult<()> {
+        let mut writer = Writer::new();
+        writer.write_string(rule);
+        self.call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "AddMatch",
+            "s",
+            &writer.buf,
+        )?;
+        Ok(())
+    }
+
+    /// Wait for a signal matching `(path, interface, member)` until `timeout`.
+    /// The connection's normal timeout is restored before returning.
+    pub fn wait_signal(
+        &mut self,
+        path: &str,
+        interface: &str,
+        member: &str,
+        timeout: Duration,
+    ) -> CuaResult<Vec<DbusValue>> {
+        if let Some(position) = self.signals.iter().position(|signal| {
+            signal.path == path && signal.interface == interface && signal.member == member
+        }) {
+            let signal = self.signals.remove(position).unwrap();
+            return Ok(signal.values);
+        }
+        let deadline = Instant::now() + timeout;
+        let saved_timeout = self.timeout;
+        let _ = self.reader.set_read_timeout(Some(timeout));
+        let result = (|| -> CuaResult<Vec<DbusValue>> {
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(CuaError::new(
+                        "PORTAL_TIMEOUT",
+                        format!("Timed out waiting for {interface}.{member} on {path}"),
+                    ));
+                }
+                let _ = self.reader.set_read_timeout(Some(remaining));
+                self.timeout = remaining;
+                let parsed = match self.read_message() {
+                    Ok(parsed) => parsed,
+                    Err(error)
+                        if error.message.to_ascii_lowercase().contains("timed out")
+                            || error.message.to_ascii_lowercase().contains("would block") =>
+                    {
+                        return Err(CuaError::new(
+                            "PORTAL_TIMEOUT",
+                            format!("Timed out waiting for {interface}.{member} on {path}"),
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                };
+                if parsed.msg_type == 4
+                    && parsed.fields.path() == Some(path)
+                    && parsed.fields.interface() == Some(interface)
+                    && parsed.fields.member() == Some(member)
+                {
+                    let values = unmarshal_body(&parsed.fields.signature, &parsed.body)
+                        .unwrap_or_default();
+                    drop(parsed.fds);
+                    return Ok(values);
+                }
+                if parsed.msg_type == 4 {
+                    self.queue_signal(parsed)?;
+                } else {
+                    drop(parsed.fds);
+                }
+            }
+        })();
+        self.timeout = saved_timeout;
+        let _ = self.reader.set_read_timeout(Some(saved_timeout));
+        result
+    }
+
+    /// Remove and return the first queued signal matching the given
+    /// interface/member (and optional path).
+    pub fn take_signal(
+        &mut self,
+        interface: &str,
+        member: &str,
+        path: Option<&str>,
+    ) -> Option<Vec<DbusValue>> {
+        let position = self.signals.iter().position(|signal| {
+            signal.interface == interface
+                && signal.member == member
+                && path.map(|expected| signal.path == expected).unwrap_or(true)
         })?;
+        self.signals.remove(position).map(|signal| signal.values)
+    }
+
+    fn queue_signal(&mut self, parsed: DecodedMessage) -> CuaResult<()> {
+        let interface = parsed.fields.interface().unwrap_or("").to_string();
+        let member = parsed.fields.member().unwrap_or("").to_string();
+        let path = parsed.fields.path().unwrap_or("").to_string();
+        let values = unmarshal_body(&parsed.fields.signature, &parsed.body).unwrap_or_default();
+        drop(parsed.fds);
+        if self.signals.len() >= MAX_QUEUED_SIGNALS {
+            self.signals.pop_front();
+        }
+        self.signals.push_back(QueuedSignal {
+            path,
+            interface,
+            member,
+            values,
+        });
+        Ok(())
+    }
+
+    fn read_message(&mut self) -> CuaResult<DecodedMessage> {
+        let mut fds: Vec<ReceivedFd> = Vec::new();
+        let mut fixed = [0u8; 12];
+        read_exact_fds(
+            self.reader.as_raw_fd(),
+            &mut fixed,
+            &mut fds,
+            self.timeout,
+            "header",
+        )?;
         if fixed[0] != b'l' {
             return Err(CuaError::new(
                 "DBUS",
@@ -675,29 +1024,26 @@ impl DbusConnection {
         let msg_type = fixed[1];
         let body_len = u32::from_le_bytes(fixed[4..8].try_into().unwrap()) as usize;
         let serial = u32::from_le_bytes(fixed[8..12].try_into().unwrap());
-        // Read the rest of the header: at least the array length, then peek length.
         let mut len_bytes = [0u8; 4];
-        self.reader.read_exact(&mut len_bytes).map_err(|error| {
-            CuaError::new(
-                "DBUS",
-                format!("Reading D-Bus header length failed: {error}"),
-            )
-        })?;
+        read_exact_fds(
+            self.reader.as_raw_fd(),
+            &mut len_bytes,
+            &mut fds,
+            self.timeout,
+            "header length",
+        )?;
         let fields_len = u32::from_le_bytes(len_bytes) as usize;
-        // Header fields array data starts at 16; read up to fields_len + 8 padding.
-        // The total header ends at a multiple of 8 after start 12 + 4 + pad(4) = 16 + fields_len.
-        let header_end = {
-            let raw_end = 16 + fields_len;
-            (raw_end + 7) & !7
-        };
+        let raw_end = 16usize.saturating_add(fields_len);
+        let header_end = (raw_end + 7) & !7;
         let rest_len = header_end.saturating_sub(16);
         let mut rest = vec![0u8; rest_len];
-        self.reader.read_exact(&mut rest).map_err(|error| {
-            CuaError::new(
-                "DBUS",
-                format!("Reading D-Bus header fields failed: {error}"),
-            )
-        })?;
+        read_exact_fds(
+            self.reader.as_raw_fd(),
+            &mut rest,
+            &mut fds,
+            self.timeout,
+            "header fields",
+        )?;
         let mut header = Vec::with_capacity(16 + rest_len);
         header.extend_from_slice(&fixed);
         header.extend_from_slice(&len_bytes);
@@ -705,40 +1051,135 @@ impl DbusConnection {
         let (fields, _) = parse_header_fields(&header, 12)?;
         let mut body = vec![0u8; body_len];
         if body_len > 0 {
-            self.reader.read_exact(&mut body).map_err(|error| {
-                CuaError::new("DBUS", format!("Reading D-Bus body failed: {error}"))
-            })?;
+            read_exact_fds(
+                self.reader.as_raw_fd(),
+                &mut body,
+                &mut fds,
+                self.timeout,
+                "body",
+            )?;
         }
-        Ok(ParsedMessage {
+        Ok(DecodedMessage {
             msg_type,
             serial,
             fields,
             body,
+            fds,
         })
     }
 }
 
-fn authenticate(reader: &mut BufReader<UnixStream>, writer: &UnixStream) -> CuaResult<()> {
+fn send_message(fd: RawFd, message: &[u8], fds: &[RawFd]) -> CuaResult<()> {
+    let mut offset = 0usize;
+    let mut first = true;
+    while offset < message.len() {
+        let iov = [IoSlice::new(&message[offset..])];
+        let cmsgs = if first && !fds.is_empty() {
+            vec![ControlMessage::ScmRights(fds)]
+        } else {
+            Vec::new()
+        };
+        let sent = sendmsg::<()>(fd, &iov, &cmsgs, MsgFlags::MSG_NOSIGNAL, None).map_err(
+            |error| CuaError::new("DBUS", format!("Writing D-Bus call failed: {error}")),
+        )?;
+        if sent == 0 {
+            return Err(CuaError::new("DBUS", "D-Bus socket accepted no bytes"));
+        }
+        offset += sent;
+        first = false;
+    }
+    Ok(())
+}
+
+fn read_exact_fds(
+    fd: RawFd,
+    buffer: &mut [u8],
+    fds: &mut Vec<ReceivedFd>,
+    timeout: Duration,
+    what: &str,
+) -> CuaResult<()> {
+    let mut offset = 0usize;
+    let deadline = Instant::now() + timeout.max(Duration::from_millis(1));
+    let mut cmsg_space = nix::cmsg_space!([RawFd; 16]);
+    while offset < buffer.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(CuaError::new(
+                "DBUS",
+                format!("Reading D-Bus {what} timed out"),
+            ));
+        }
+        let mut iov = [IoSliceMut::new(&mut buffer[offset..])];
+        let flags = MsgFlags::MSG_CMSG_CLOEXEC;
+        let received = match recvmsg::<()>(fd, &mut iov, Some(&mut cmsg_space), flags) {
+            Ok(received) => received,
+            Err(nix::errno::Errno::EAGAIN) => {
+                return Err(CuaError::new(
+                    "DBUS",
+                    format!("Reading D-Bus {what} timed out"),
+                ));
+            }
+            Err(error) => {
+                return Err(CuaError::new(
+                    "DBUS",
+                    format!("Reading D-Bus {what} failed: {error}"),
+                ));
+            }
+        };
+        for cmsg in received.cmsgs() {
+            if let ControlMessageOwned::ScmRights(rights) = cmsg {
+                for raw in rights {
+                    fds.push(ReceivedFd::new(raw));
+                }
+            }
+        }
+        let count = received.bytes;
+        if count == 0 {
+            return Err(CuaError::new(
+                "DBUS",
+                format!("D-Bus closed while reading {what}"),
+            ));
+        }
+        offset += count;
+    }
+    Ok(())
+}
+
+fn read_line(stream: &mut UnixStream) -> CuaResult<String> {
+    let mut line = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        stream
+            .read_exact(&mut byte)
+            .map_err(|error| CuaError::new("DBUS", format!("D-Bus auth failed: {error}")))?;
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+        if line.len() > 4096 {
+            return Err(CuaError::new("DBUS", "D-Bus auth line is too long"));
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+fn authenticate(reader: &mut UnixStream, writer: &UnixStream) -> CuaResult<()> {
     let uid = current_uid().unwrap_or(1000);
     let uid_hex = hex::encode(uid.to_string());
-    let writer = writer;
     let mut writer = writer
         .try_clone()
         .map_err(|error| CuaError::new("DBUS", format!("Cannot write D-Bus auth: {error}")))?;
-    let mut line = String::new();
-    let _ = writer.write_all(format!("\0AUTH EXTERNAL {uid_hex}\r\n").as_bytes());
-    let _ = writer.flush();
-    reader
-        .read_line(&mut line)
-        .map_err(|error| CuaError::new("DBUS", format!("D-Bus auth failed: {error}")))?;
+    writer
+        .write_all(format!("\0AUTH EXTERNAL {uid_hex}\r\n").as_bytes())
+        .map_err(|error| CuaError::new("DBUS", format!("D-Bus auth write failed: {error}")))?;
+    writer
+        .flush()
+        .map_err(|error| CuaError::new("DBUS", format!("D-Bus auth flush failed: {error}")))?;
+    let mut line = read_line(reader)?;
     if !line.starts_with("OK ") {
-        // Fall back to anonymous auth for permissive test buses.
-        line.clear();
         let _ = writer.write_all(b"\0AUTH ANONYMOUS\r\n");
         let _ = writer.flush();
-        reader.read_line(&mut line).map_err(|error| {
-            CuaError::new("DBUS", format!("D-Bus anonymous auth failed: {error}"))
-        })?;
+        line = read_line(reader)?;
         if !line.starts_with("OK ") {
             return Err(CuaError::new(
                 "DBUS",
@@ -812,6 +1253,25 @@ mod tests {
         assert_eq!(tuple[0].as_str(), Some(":1.5"));
         assert_eq!(tuple[1].as_str(), Some("/org/a11y/atspi/accessible/root"));
         assert_eq!(values[3].unwrap_variant().as_i32(), Some(-7));
+    }
+
+    #[test]
+    fn header_fields_begin_at_offset_sixteen() {
+        let message = encode_method_call(
+            7,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "AddMatch",
+            "s",
+            b"",
+        );
+        let fields_len = u32::from_le_bytes(message[12..16].try_into().unwrap()) as usize;
+        assert!(fields_len > 0);
+        let (fields, end) = parse_header_fields(&message, 12).unwrap();
+        assert_eq!(fields.interface(), Some("org.freedesktop.DBus"));
+        assert_eq!(fields.member(), Some("AddMatch"));
+        assert_eq!(end, message.len());
     }
 
     #[test]

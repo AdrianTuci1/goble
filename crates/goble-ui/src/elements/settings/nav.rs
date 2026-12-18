@@ -410,11 +410,19 @@ impl Element for SettingsNav {
             ),
         );
         let content = self.root_mut(app).layout(inner, ctx, app);
-        let size = vec2f(SETTINGS_RAIL_WIDTH, constraint.max.y);
+        // A tight height (the pane's `Expanded` rail) fills that slot. Under a
+        // loose bound the rail takes only the height of its rows (plus the top
+        // padding it paints them at), so a caller can place a following section
+        // immediately after the last row instead of after a blank gap.
+        let tight_height =
+            constraint.max.y.is_finite() && (constraint.max.y - constraint.min.y).abs() < 0.5;
+        let height = if tight_height {
+            constraint.max.y
+        } else {
+            (content.y + SETTINGS_RAIL_PADDING).min(constraint.max.y)
+        };
+        let size = vec2f(SETTINGS_RAIL_WIDTH, height);
         self.size = Some(size);
-        // The content's height is what the pane may need to scroll; recorded on
-        // the child, but the rail itself fills the pane's height.
-        let _ = content;
         size
     }
 

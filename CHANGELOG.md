@@ -30,4 +30,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Work in progress features will be listed here.
+### Added
+
+- **Computer use — Windows backend (TODO JT3)**: MIT DSH-derived
+  `.NET`/UIA helper (`crates/goble-cua/native/windows/`, attribution in
+  `NOTICE.md`/`THIRD-PARTY-NOTICES.md`) behind the same Goble helper JSONL
+  protocol and `computer_use` tool. AppsFolder/AUMID + running-window
+  discovery, AUMID/executable consent identities with remembered/session
+  grants and revocation, HWND window enumeration, UIA trees/snapshots/actions/
+  value/text, Windows Graphics Capture screenshots, background window-message
+  input (no cursor), explicit SendInput system input, held-input release,
+  input gaps, session lock and stale/window-changed checks. Windows build/CI
+  and local VM verification plan in `docs/computer-use.md`. No release.

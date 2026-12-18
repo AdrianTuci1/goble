@@ -257,12 +257,16 @@ heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
 square+hue colour control, the composer's name-only model chip (same muted
-chrome ink as the approval label beside it) and its model popover listing every
-configured usable model first with `Manage models` / `Add model` after it, the
-chip's separate hover flyouts for the reasoning levels and the `Agent teamwork`
-toggle (`composer-model-chip-*`, `composer-model-open-*`,
-`composer-model-hover-*`, `composer-model-teamwork-*`,
-`popover-scale-model-*`) — and the permission tray, Settings
+chrome ink as the approval label beside it) and its one list-first model popover
+(every configured usable model first, a nested `Thinking effort` submenu
+anchored right of a reasoning model row, and the Goble footer below a divider:
+`Agent teamwork` with its live switch and `Add model` opening the Add model
+overlay directly — no `Manage models` / View Usage block; the chain paints on
+the window's highest layer above the sidebar, side panel, composer overlays,
+queued card and other popovers/toasts: `composer-model-chip-*`,
+`composer-model-open-*`, `composer-model-first-*`, `composer-model-nested-*`,
+`composer-model-footer-teamwork-*`, `composer-model-add-overlay-*`,
+`composer-model-zorder-*`, `popover-scale-model-*`) — and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat

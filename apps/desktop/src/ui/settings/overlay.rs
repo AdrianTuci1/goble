@@ -12,12 +12,14 @@ use std::rc::Rc;
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::settings::{
-    SettingsNav, SettingsNavGroup, SettingsNavItem, SETTINGS_SHEET_WIDTH,
+    SettingsNav, SettingsNavGroup, SettingsNavItem, SETTINGS_NAV_LABEL_SIZE, SETTINGS_NAV_ROW_GAP,
+    SETTINGS_NAV_ROW_HEIGHT, SETTINGS_NAV_ROW_INSET, SETTINGS_NAV_ROW_RADIUS,
+    SETTINGS_RAIL_PADDING, SETTINGS_RAIL_WIDTH, SETTINGS_SHEET_WIDTH,
 };
 use goble_ui::elements::{
     AppContext, Border, ConstrainedBox, Container, CrossAxisAlignment, Dialog, Divider, EdgeInsets,
-    Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, LayoutContext,
-    KeyHandler, MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
+    Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler, LayoutContext,
+    MainAxisAlignment, MainAxisSize, PaintContext, Point, PopupMenu, PopupMenuItem,
     PopupMenuPosition, Scrollable, SizeConstraint, Spacer, Stack, Text, Tooltip, TooltipPosition,
     TopbarButton,
 };
@@ -437,6 +439,12 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
 /// "Settings" heading and one clickable row per added project/folder. The old
 /// standalone Projects page is gone; clicking a row opens its project page in
 /// the content column.
+///
+/// The section follows the settings rows directly: its heading carries only the
+/// rail's between-row gap above it (the nav ends at its last row's bottom), and
+/// each project row reuses the nav row's width, inset, height, type and
+/// hover/selected treatment so Projects reads as part of the same list rather
+/// than a separate block.
 fn projects_rail_section(
     app: &AppContext,
     settings: &SettingsUiState,
@@ -449,11 +457,13 @@ fn projects_rail_section(
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(14.0, 14.0, 12.0, 6.0))
+    .with_padding(EdgeInsets::new(14.0, SETTINGS_NAV_ROW_GAP, 12.0, 6.0))
     .finish();
+    let row_width = SETTINGS_RAIL_WIDTH - SETTINGS_RAIL_PADDING * 2.0;
     let mut list = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(SETTINGS_NAV_ROW_GAP);
     if settings.projects.is_empty() {
         list = list.with_child(
             Container::new(
@@ -462,7 +472,7 @@ fn projects_rail_section(
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
-            .with_padding(EdgeInsets::new(14.0, 4.0, 12.0, 6.0))
+            .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 6.0))
             .finish(),
         );
     }
@@ -471,38 +481,64 @@ fn projects_rail_section(
         let dispatch = actions.dispatch.clone();
         let id = project.id.clone();
         let label = Text::new(project.name.clone())
-            .with_font_size(13.0)
+            .with_font_size(SETTINGS_NAV_LABEL_SIZE)
+            .with_line_height(1.4)
+            .with_weight(if selected {
+                FontWeight::Medium
+            } else {
+                FontWeight::Regular
+            })
             .with_max_lines(1)
-            .with_theme_color(ColorToken::Text, app)
+            .with_color(app.theme.color(ColorToken::Text))
             .finish();
+        let icon_size = (SETTINGS_NAV_ROW_HEIGHT - SETTINGS_NAV_ROW_INSET * 2.0).max(0.0);
         let content = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(8.0)
             .with_child(
                 Icon::new("folder-closed")
-                    .with_size(13.0)
+                    .with_size(icon_size)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             )
             .with_child(Expanded::new(label).finish())
             .finish();
         let row = HoverRow::new(content)
-            .with_padding(EdgeInsets::new(14.0, 7.0, 12.0, 7.0))
-            .with_fill_width()
             .with_selected(selected)
+            .with_hover_token(ColorToken::Hover)
+            .with_padding(EdgeInsets::new(
+                6.0,
+                SETTINGS_NAV_ROW_INSET,
+                6.0,
+                SETTINGS_NAV_ROW_INSET,
+            ))
+            .with_corner_radius(SETTINGS_NAV_ROW_RADIUS)
+            .with_fill_width()
             .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::OpenProject(id.clone())))
+            .finish();
+        let row = ConstrainedBox::new(row)
+            .with_width(row_width)
+            .with_height(SETTINGS_NAV_ROW_HEIGHT)
             .finish();
         list = list.with_child(row);
     }
+    let list = Container::new(
+        ConstrainedBox::new(list.finish())
+            .with_max_height(210.0)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(
+        SETTINGS_RAIL_PADDING,
+        0.0,
+        SETTINGS_RAIL_PADDING,
+        0.0,
+    ))
+    .finish();
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(heading)
-        .with_child(
-            ConstrainedBox::new(list.finish())
-                .with_max_height(210.0)
-                .finish(),
-        )
+        .with_child(list)
         .finish()
 }
 
@@ -619,8 +655,12 @@ fn rail_frame_with_projects(
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(title)
-            .with_child(Expanded::new(nav).finish())
+            // The nav takes only its rows' height (a loose bound), so Projects
+            // sits immediately below About. The flexible spacer keeps the
+            // feedback action pinned to the bottom of the rail.
+            .with_child(nav)
             .with_child(projects)
+            .with_child(Expanded::new(Empty::new().finish()).finish())
             .with_child(
                 Container::new(feedback)
                     .with_padding(EdgeInsets::new(0.0, 6.0, 0.0, 0.0))
@@ -680,6 +720,14 @@ fn photo_nav(
     settings: &super::SettingsUiState,
     actions: &UiActions,
 ) -> Box<dyn Element> {
+    let _ = app;
+    photo_nav_with(settings, actions.settings.dispatch.clone())
+}
+
+fn photo_nav_with(
+    settings: &super::SettingsUiState,
+    dispatch: Rc<RefCell<dyn FnMut(SettingsAction)>>,
+) -> Box<dyn Element> {
     let entries = rail_entries();
     let selected = rail_selected(&entries, settings.page);
     let items: Vec<SettingsNavItem> = entries
@@ -687,7 +735,6 @@ fn photo_nav(
         .map(|(label, _)| SettingsNavItem::new(*label))
         .collect();
     let pages: Vec<SettingsCategory> = entries.iter().map(|(_, page)| *page).collect();
-    let dispatch = actions.settings.dispatch.clone();
     let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(items)])
         .with_selected(selected)
         .without_surface()
@@ -701,7 +748,6 @@ fn photo_nav(
             }
         })
         .finish();
-    let _ = app;
     ConstrainedBox::new(nav).with_width(RAIL_WIDTH).finish()
 }
 
@@ -1445,6 +1491,310 @@ mod tests {
                 SettingsAction::SetInterfaceLayout(InterfaceLayout::SoftwareEngineering),
             ],
             "each card reports its own layout"
+        );
+    }
+
+    // ---- JV: Projects directly under the settings menu rows ----------------
+
+    fn test_settings_project(id: &str, name: &str) -> super::super::state::SettingsProject {
+        super::super::state::SettingsProject {
+            id: id.to_string(),
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn projects_settings(open_project: Option<&str>) -> SettingsUiState {
+        let mut settings = SettingsUiState::default();
+        settings.page = SettingsCategory::General;
+        settings.open_project = open_project.map(str::to_string);
+        settings.projects = vec![
+            test_settings_project("/tmp/alpha", "Alpha Studio"),
+            test_settings_project("/tmp/beta", "Beta Analytics"),
+            test_settings_project("/tmp/gamma", "Gamma Notes"),
+        ];
+        settings
+    }
+
+    fn build_test_rail(
+        app: &AppContext,
+        settings: &SettingsUiState,
+        actions: &SettingsActions,
+    ) -> Box<dyn Element> {
+        let nav_dispatch: Rc<RefCell<dyn FnMut(SettingsAction)>> =
+            Rc::new(RefCell::new(|_: SettingsAction| {}));
+        let nav = photo_nav_with(settings, nav_dispatch);
+        let projects = projects_rail_section(app, settings, actions);
+        let feedback = Text::new("Give Feedback")
+            .with_font_size(13.0)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish();
+        rail_frame_with_projects(app, nav, projects, feedback)
+    }
+
+    fn rail_commands_with_cursor(
+        app: &AppContext,
+        settings: &SettingsUiState,
+        actions: &SettingsActions,
+        cursor: Option<Vector2F>,
+    ) -> Vec<RenderCommand> {
+        let mut rail = build_test_rail(app, settings, actions);
+        let _ = rail.layout(
+            SizeConstraint::loose(vec2f(RAIL_WIDTH, 600.0)),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut paint = PaintContext::new(Renderer::new());
+        if let Some(position) = cursor {
+            paint.cursor_inside = true;
+            paint.cursor_position = position;
+        }
+        rail.paint(vec2f(0.0, 0.0), &mut paint, app);
+        paint
+            .renderer
+            .take()
+            .expect("the rail renderer")
+            .commands()
+            .to_vec()
+    }
+
+    fn rail_draw_text(
+        commands: &[RenderCommand],
+        label: &str,
+    ) -> (Vector2F, f32, f32, FontWeight, goble_ui::color::ColorU) {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    font_size,
+                    line_height,
+                    font_weight,
+                    color,
+                    ..
+                } if text == label => {
+                    Some((*origin, *font_size, *line_height, *font_weight, *color))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the rail draws {label:?}"))
+    }
+
+    fn hover_rect_near(commands: &[RenderCommand], text: &Vector2F) -> goble_ui::geometry::RectF {
+        let row_top = text.y - SETTINGS_NAV_ROW_INSET;
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (rect.height() - SETTINGS_NAV_ROW_HEIGHT).abs() < 0.5
+                    && (rect.width() - (SETTINGS_RAIL_WIDTH - SETTINGS_RAIL_PADDING * 2.0))
+                        .abs()
+                        < 0.5
+                    && (*corner_radius - SETTINGS_NAV_ROW_RADIUS).abs() < 0.5
+                    && (rect.origin.y - row_top).abs() < 0.5 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a full-width rail row highlight near {text:?}"))
+    }
+
+    /// JV: the Projects heading follows the last settings menu row by exactly
+    /// one rail-row gap, and each project row has the menu row's typography,
+    /// inset, height and selected fill — in both colour schemes.
+    #[test]
+    fn projects_follow_the_menu_rows_with_matching_typography_and_states() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let mut app = AppContext::default();
+            app.theme = theme;
+            let settings = projects_settings(Some("/tmp/alpha"));
+            let actions = SettingsActions::new(|_: SettingsAction| {});
+            let commands = rail_commands_with_cursor(&app, &settings, &actions, None);
+
+            let (general_pos, general_size, general_lh, general_weight, general_color) =
+                rail_draw_text(&commands, "General");
+            let (about_pos, about_size, about_lh, about_weight, about_color) =
+                rail_draw_text(&commands, "About");
+            let (projects_pos, ..) = rail_draw_text(&commands, "Projects");
+            let (alpha_pos, alpha_size, alpha_lh, alpha_weight, alpha_color) =
+                rail_draw_text(&commands, "Alpha Studio");
+            let (beta_pos, beta_size, beta_lh, beta_weight, beta_color) =
+                rail_draw_text(&commands, "Beta Analytics");
+            let _ = rail_draw_text(&commands, "Gamma Notes");
+
+            assert_eq!(general_size, SETTINGS_NAV_LABEL_SIZE);
+            assert_eq!(general_lh, 1.4);
+            assert_eq!(general_weight, FontWeight::Medium);
+            assert_eq!(general_color, app.theme.color(ColorToken::Text));
+            assert_eq!(about_size, SETTINGS_NAV_LABEL_SIZE);
+            assert_eq!(about_lh, 1.4);
+            assert_eq!(about_weight, FontWeight::Regular);
+
+            assert_eq!(
+                (alpha_size, alpha_lh, alpha_weight, alpha_color),
+                (general_size, general_lh, general_weight, general_color),
+                "a selected project row matches the selected menu row in {:?}",
+                app.theme.name
+            );
+            assert_eq!(
+                (beta_size, beta_lh, beta_weight, beta_color),
+                (about_size, about_lh, about_weight, about_color),
+                "an unselected project row matches an unselected menu row in {:?}",
+                app.theme.name
+            );
+
+            // The heading sits one between-row gap below the last menu row,
+            // not after a blank section break.
+            let last_row_bottom = about_pos.y - SETTINGS_NAV_ROW_INSET + SETTINGS_NAV_ROW_HEIGHT;
+            assert!(
+                (projects_pos.y - last_row_bottom - SETTINGS_NAV_ROW_GAP).abs() < 0.5,
+                "Projects follows About by the menu-row gap in {:?}: title y {}, row bottom {}",
+                app.theme.name,
+                projects_pos.y,
+                last_row_bottom
+            );
+            assert!(
+                (beta_pos.y - alpha_pos.y - (SETTINGS_NAV_ROW_HEIGHT + SETTINGS_NAV_ROW_GAP)).abs()
+                    < 0.5,
+                "project rows keep the menu row pitch in {:?}: {:?} vs {:?}",
+                app.theme.name,
+                alpha_pos,
+                beta_pos
+            );
+
+            // Selected rows carry the same inset band: 8px from the rail edge,
+            // 184px wide, 32px high, radius 8.
+            let selected = app.theme.color(ColorToken::Selected);
+            let selected_rect = |label_pos: &Vector2F| {
+                commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::FillRect {
+                            rect,
+                            color,
+                            corner_radius,
+                        } if *color == selected
+                            && (rect.height() - SETTINGS_NAV_ROW_HEIGHT).abs() < 0.5
+                            && (rect.width()
+                                - (SETTINGS_RAIL_WIDTH - SETTINGS_RAIL_PADDING * 2.0))
+                                .abs()
+                                < 0.5
+                            && (*corner_radius - SETTINGS_NAV_ROW_RADIUS).abs() < 0.5
+                            && label_pos.y >= rect.origin.y
+                            && label_pos.y < rect.origin.y + rect.height() =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("the selected row fill in {:?}", app.theme.name))
+            };
+            let menu_selected = selected_rect(&general_pos);
+            let project_selected = selected_rect(&alpha_pos);
+            assert!((project_selected.origin.x - menu_selected.origin.x).abs() < 0.5);
+            assert!((project_selected.width() - menu_selected.width()).abs() < 0.5);
+            assert!((project_selected.height() - menu_selected.height()).abs() < 0.5);
+            assert!((project_selected.origin.x - SETTINGS_RAIL_PADDING).abs() < 0.5);
+
+            // Every project keeps its folder icon, aligned to the menu label's
+            // left inset, and the row height is unchanged.
+            let folder_icons: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawIcon { origin, name, .. } if name == "folder-closed" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(folder_icons.len(), 3, "all three projects are listed");
+            assert!((folder_icons[0].x - general_pos.x).abs() < 0.5);
+
+            // Hovering a project row paints the same band as hovering a menu
+            // row: same token, inset, width, height and radius.
+            let beta_row_top = beta_pos.y - SETTINGS_NAV_ROW_INSET;
+            let project_hover = rail_commands_with_cursor(
+                &app,
+                &settings,
+                &actions,
+                Some(vec2f(
+                    RAIL_WIDTH / 2.0,
+                    beta_row_top + SETTINGS_NAV_ROW_HEIGHT / 2.0,
+                )),
+            );
+            let project_band = hover_rect_near(&project_hover, &beta_pos);
+            let appearance_pos = rail_draw_text(&commands, "Appearance").0;
+            let appearance_row_top = appearance_pos.y - SETTINGS_NAV_ROW_INSET;
+            let menu_hover = rail_commands_with_cursor(
+                &app,
+                &settings,
+                &actions,
+                Some(vec2f(
+                    RAIL_WIDTH / 2.0,
+                    appearance_row_top + SETTINGS_NAV_ROW_HEIGHT / 2.0,
+                )),
+            );
+            let menu_band = hover_rect_near(&menu_hover, &appearance_pos);
+            assert!((project_band.origin.x - menu_band.origin.x).abs() < 0.5);
+            assert!((project_band.width() - menu_band.width()).abs() < 0.5);
+            assert!((project_band.height() - menu_band.height()).abs() < 0.5);
+            assert!((project_band.origin.y - beta_row_top).abs() < 0.5);
+            assert!(
+                project_hover.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, color, corner_radius }
+                        if *rect == project_band
+                            && *color == app.theme.color(ColorToken::Hover)
+                            && (*corner_radius - SETTINGS_NAV_ROW_RADIUS).abs() < 0.5
+                )),
+                "the project hover uses the menu Hover band in {:?}",
+                app.theme.name
+            );
+        }
+    }
+
+    /// JV keeps the Projects click behavior: clicking a project row opens that
+    /// project.
+    #[test]
+    fn clicking_a_project_row_still_opens_that_project() {
+        let app = AppContext::default();
+        let settings = projects_settings(None);
+        let seen = Rc::new(RefCell::new(Vec::<SettingsAction>::new()));
+        let sink = Rc::clone(&seen);
+        let actions = SettingsActions::new(move |action| sink.borrow_mut().push(action));
+        let mut rail = build_test_rail(&app, &settings, &actions);
+        let commands = render_element(&mut rail, vec2f(RAIL_WIDTH, 600.0), &app);
+        let beta_pos = rail_draw_text(&commands, "Beta Analytics").0;
+        let point = vec2f(
+            60.0,
+            beta_pos.y - SETTINGS_NAV_ROW_INSET + SETTINGS_NAV_ROW_HEIGHT / 2.0,
+        );
+        let mut ctx = EventContext::default();
+        rail.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: point,
+                button: BUTTON_PRIMARY,
+            },
+            &mut ctx,
+            &app,
+        );
+        rail.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: point,
+                button: BUTTON_PRIMARY,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![SettingsAction::OpenProject("/tmp/beta".to_string())],
+            "the clicked project row dispatches OpenProject"
         );
     }
 }

@@ -760,9 +760,7 @@ fn an_open_app_menu_re_measures_inside_a_resized_window() {
         Some("composer.model"),
         "the model card is the open menu"
     );
-    // The model card lists configured models first; its fixed footer/actions
-    // can sit below the fold on a short window, so the open-menu state and
-    // surface are the stable signal that the card is actually drawn.
+    assert!(text_origin(&commands, "Agent teamwork").is_some());
 
     let small = vec2f(520.0, 360.0);
     let commands = frame_at(&mut root, &app, small, None);
@@ -789,9 +787,254 @@ fn an_open_app_menu_re_measures_inside_a_resized_window() {
             "the card ends inside the smaller window: {surface:?} in {small:?}"
         );
     }
-    assert_eq!(
-        state.borrow().open_menu,
-        Some("composer.model"),
-        "the model card is still the open menu after the resize"
+    assert!(
+        text_origin(&commands, "Agent teamwork").is_some(),
+        "the model list is still drawn after the resize"
     );
+}
+
+/// Seed the focused composer's model tray with one reasoning model and open the
+/// first popover (the model list) on it.
+fn open_model_list(
+    root: &mut Box<dyn Element>,
+    app: &AppContext,
+    state: &Rc<RefCell<UiState>>,
+) -> u64 {
+    let _ = frame(root, app, None);
+    let pane_id = state.borrow().active_pane_id;
+    {
+        use goble_harness_types::HarnessModel;
+        let mut s = state.borrow_mut();
+        s.model_groups = vec![ModelGroup {
+            harness: "anthropic".to_string(),
+            label: "Anthropic".to_string(),
+            models: vec![
+                HarnessModel::new("claude-opus-4", "Claude Opus 4")
+                    .with_thinking(vec!["low".to_string(), "high".to_string()]),
+                HarnessModel::new("claude-sonnet-4", "Claude Sonnet 4")
+                    .with_thinking(vec!["low".to_string(), "medium".to_string(), "high".to_string()]),
+            ],
+        }];
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "claude-sonnet-4".to_string();
+        controls.thinking = "high".to_string();
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    state.borrow_mut().composer_focused = true;
+    let _ = frame(root, app, None);
+    let commands = frame(root, app, None);
+    assert!(
+        text_origin(&commands, "Agent teamwork").is_some(),
+        "the list-first popover and its footer paint"
+    );
+    pane_id
+}
+
+/// JS/JU: the model popover and its nested Thinking effort submenu are drawn
+/// above the sidebar, the side panel, the composer and the queued card; the
+/// nested flyout draws above its parent, and the chain stays topmost across a
+/// resize and focus change.
+#[test]
+fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
+    let app = AppContext {
+        theme: Theme::dark(),
+        ..AppContext::default()
+    };
+    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let pane_id = state.borrow().active_pane_id;
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_split_ratio = 0.34;
+        s.side_tabs = vec![crate::state::SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.pane_runtime.entry(pane_id).or_default().queued_prompts =
+            vec!["Follow up after this turn".to_string()];
+        // A non-empty draft keeps the composer in its normal card (with the
+        // model chip) when focus leaves it, so the chain can prove its z-order
+        // across the focus change instead of collapsing to the resting pill.
+        s.pane_sessions.entry(pane_id).or_default().draft =
+            "Keep the chain open".to_string();
+    }
+    let _ = open_model_list(&mut root, &app, &state);
+    let texts_of = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let index_of = |texts: &[String], label: &str| -> usize {
+        texts
+            .iter()
+            .rposition(|text| text == label)
+            .unwrap_or_else(|| panic!("the frame draws {label:?}: {texts:?}"))
+    };
+    let row_pointer = |commands: &[RenderCommand]| -> Vector2F {
+        let mut rows: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == "Claude Sonnet 4" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+        rows.first().copied().expect("the reasoning model row paints") + vec2f(30.0, 8.0)
+    };
+
+    // Park the pointer on the reasoning model row: the nested Thinking effort
+    // flyout opens beside it while the parent stays visible.
+    let mut commands = frame(&mut root, &app, None);
+    let pointer = row_pointer(&commands);
+    for _ in 0..3 {
+        commands = frame(&mut root, &app, Some(pointer));
+    }
+    let texts = texts_of(&commands);
+    for label in [
+        "Claude Opus 4",
+        "Claude Sonnet 4",
+        "Agent teamwork",
+        "Add model",
+        "Thinking effort",
+        "Low",
+        "Medium",
+        "High",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the model chain draws {label:?}: {texts:?}"
+        );
+    }
+    let queued = index_of(&texts, "Queued Messages");
+    let menu_footer = index_of(&texts, "Agent teamwork");
+    let nested = index_of(&texts, "Thinking effort");
+    assert!(
+        menu_footer > queued,
+        "the model popover paints above the queued card: {texts:?}"
+    );
+    assert!(
+        nested > menu_footer,
+        "the nested Thinking effort flyout paints above its parent popover: {texts:?}"
+    );
+    assert!(
+        app.open_menus.surfaces().len() >= 2,
+        "the open model chain reports both the parent and the nested flyout surfaces"
+    );
+    assert_eq!(state.borrow().open_menu, Some("composer.model"));
+
+    // Stable across a resize: the chain is still drawn above the surfaces
+    // after the window shrinks, with the nested flyout still open.
+    let resized = vec2f(900.0, 720.0);
+    commands = frame_at(&mut root, &app, resized, None);
+    let pointer = row_pointer(&commands);
+    for _ in 0..3 {
+        commands = frame_at(&mut root, &app, resized, Some(pointer));
+    }
+    let texts = texts_of(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Agent teamwork")
+            && texts.iter().any(|text| text == "Thinking effort"),
+        "the model chain survives the resize: {texts:?}"
+    );
+    let queued = index_of(&texts, "Queued Messages");
+    let menu_footer = index_of(&texts, "Agent teamwork");
+    let nested = index_of(&texts, "Thinking effort");
+    assert!(
+        menu_footer > queued && nested > menu_footer,
+        "the resized chain stays topmost and nested above parent: {texts:?}"
+    );
+
+    // Stable across a focus change too: losing composer focus keeps the draft
+    // and the open chain topmost.
+    state.borrow_mut().composer_focused = false;
+    let focus_commands = frame_at(&mut root, &app, resized, Some(pointer));
+    let focus_texts = texts_of(&focus_commands);
+    assert!(
+        focus_texts.iter().any(|text| text == "Agent teamwork")
+            && focus_texts.iter().any(|text| text == "Thinking effort"),
+        "losing focus does not drop or cover the chain: {focus_texts:?}"
+    );
+    let queued = index_of(&focus_texts, "Queued Messages");
+    let menu_footer = index_of(&focus_texts, "Agent teamwork");
+    let nested = index_of(&focus_texts, "Thinking effort");
+    assert!(menu_footer > queued && nested > menu_footer);
+}
+
+/// JS/JU: the footer's Add model row opens the Add model overlay directly (the
+/// same overlay as Settings/Add model), and closing it back leaves the window
+/// in a clean state where reopening the model chain still paints on top.
+#[test]
+fn the_footer_add_model_opens_the_overlay_directly_and_closing_back_is_clean() {
+    let app = AppContext::default();
+    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let pane_id = open_model_list(&mut root, &app, &state);
+    let commands = frame(&mut root, &app, None);
+    let add = text_origin(&commands, "Add model").expect("the footer draws Add model");
+    click(&mut root, &app, add + vec2f(20.0, 8.0));
+    let commands = frame(&mut root, &app, None);
+    {
+        let s = state.borrow();
+        assert!(s.settings_overlay_open, "Add model opens the overlay directly");
+        assert_eq!(s.settings.page, crate::ui::SettingsCategory::Providers);
+        assert!(
+            matches!(
+                s.settings.form,
+                Some(crate::ui::settings::SettingsForm::Model(_))
+            ),
+            "the Add model form opens directly from the footer"
+        );
+        assert!(
+            !*s.pane_controls(pane_id).model_tray_open.borrow(),
+            "the model list closes when the overlay opens"
+        );
+    }
+    assert!(
+        text_origin(&commands, "Add model provider").is_some(),
+        "the Add model overlay card draws"
+    );
+    assert!(
+        text_origin(&commands, "Cancel").is_some()
+            && text_origin(&commands, "Create provider").is_some(),
+        "the same centred Add model overlay as Settings/Add model"
+    );
+
+    // Close the model overlay, then the Settings sheet it opened with it.
+    key(&mut root, &app, "Escape");
+    let _ = frame(&mut root, &app, None);
+    assert!(
+        state.borrow().settings.form.is_none(),
+        "Escape closes the Add model overlay back to the sheet"
+    );
+    key(&mut root, &app, "Escape");
+    let commands = frame(&mut root, &app, None);
+    assert!(!state.borrow().settings_overlay_open);
+    assert!(!commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawText { text, .. } if text == "Add model provider"
+    )));
+
+    // Reopen the model list from the composer: it is topmost again.
+    *state
+        .borrow_mut()
+        .pane_controls(pane_id)
+        .model_tray_open
+        .borrow_mut() = true;
+    let _ = frame(&mut root, &app, None);
+    let commands = frame(&mut root, &app, None);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.contains(&"Agent teamwork") && texts.contains(&"Add model"),
+        "reopening the chain paints the list and footer again: {texts:?}"
+    );
+    assert_eq!(state.borrow().open_menu, Some("composer.model"));
 }

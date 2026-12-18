@@ -16,6 +16,7 @@ use crate::elements::{
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
 use crate::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
 use crate::platform::text_atlas::{advance_width, FontWeight};
+use crate::render::{RenderCommand, Renderer};
 use crate::theme::{ColorToken, FontFamily};
 
 // Every menu row and casing comes from the Overview popover's measured scale
@@ -629,6 +630,13 @@ pub struct PopupMenu {
     /// `None` leaves the panel exactly the items it was given. Shared so the
     /// footer survives a resize, where the panel is rebuilt around new caps.
     footer_row: Option<Rc<RefCell<Box<dyn Element>>>>,
+    /// The first item index that belongs to a pinned footer list: those rows
+    /// render below the scrolling body, under a divider, so a long model list
+    /// never pushes the Goble footer out of the popover.
+    footer_start: Option<usize>,
+    /// The measured height of the pinned footer items, used to place their row
+    /// bounds from the panel's bottom edge.
+    footer_items_height: f32,
     /// Told when the menu closes *itself* — a press outside the panel — so the
     /// app's own open state hears about it. Without this the app would not know
     /// the menu had closed and would open it again on the next frame.
@@ -640,6 +648,12 @@ pub struct PopupMenu {
     /// [`DEFAULT_MENU_ID`]; the app names the menus that matter
     /// (`"sidebar.view-options"`, `"composer.dir"`…).
     menu_id: MenuId,
+    /// Paint the open panel and its tray on the frame's highest layer instead
+    /// of at this element's tree position. The trigger still paints and
+    /// dispatches in the tree, so the chip dims with its composer while the
+    /// popover chain stays above every surface. The composer model popover
+    /// sets this; every ordinary menu paints in place or uses `TopLayer`.
+    last_layer_panel: bool,
     /// Whether an open menu takes the keyboard. A background pane's popover
     /// sets this false so the active pane keeps its keys.
     keys_enabled: bool,
@@ -737,8 +751,11 @@ impl PopupMenu {
             submenu_highlight: Rc::new(RefCell::new(0)),
             submenu_keyboard: Rc::new(Cell::new(false)),
             footer_row: None,
+            footer_start: None,
+            footer_items_height: 0.0,
             on_close: None,
             menu_id: DEFAULT_MENU_ID,
+            last_layer_panel: false,
             keys_enabled: true,
             on_trigger: None,
             state: InteractiveState::default(),
@@ -803,6 +820,16 @@ impl PopupMenu {
 
     pub fn with_menu_id(mut self, id: MenuId) -> Self {
         self.menu_id = id;
+        self
+    }
+
+    /// Paint the open panel (and its submenu tray) on the window's highest
+    /// layer while keeping the trigger inline in the tree. The panel is
+    /// captured during this element's paint and replayed after every other
+    /// chip, so the model popover chain stays above the sidebar, panes,
+    /// overlays, other menus and toasts.
+    pub fn with_last_layer_panel(mut self, enabled: bool) -> Self {
+        self.last_layer_panel = enabled;
         self
     }
 
@@ -985,6 +1012,14 @@ impl PopupMenu {
     /// item (see `app/src/tab.rs::dot_color_option_menu_items`).
     pub fn with_footer_row(mut self, row: Box<dyn Element>) -> Self {
         self.footer_row = Some(Rc::new(RefCell::new(row)));
+        self
+    }
+
+    /// Pin every item from `start` onward below the scrolling body (the model
+    /// popover's footer: Agent teamwork + Add model). The pinned rows stay in
+    /// the same menu, keyboard order and action index space as the list.
+    pub fn with_pinned_footer(mut self, start: Option<usize>) -> Self {
+        self.footer_start = start.map(|start| start.min(self.items.len()));
         self
     }
 
@@ -1295,6 +1330,13 @@ impl PopupMenu {
         let x = origin.x() + self.panel_origin.x + padding;
         let width = (panel_size.x - padding * 2.0).max(0.0);
         let height = self.item_height(index);
+        if let Some(offset) = self.footer_row_offset(index) {
+            let y = origin.y() + self.panel_origin.y + panel_size.y
+                - padding
+                - self.footer_items_height
+                + offset;
+            return Some(RectF::new(PointF::new(x, y), Size2F::new(width, height)));
+        }
         let top = self.item_top(index) - self.scroll_offset();
         if self.scrollable {
             let window = (panel_size.y - padding * 2.0).max(0.0);
@@ -1947,12 +1989,74 @@ impl PopupMenu {
         }
     }
 
-    /// The stacked height of every item row, separators included.
+    /// How many items belong to the scrolling list (everything before a
+    /// pinned footer).
+    fn list_len(&self) -> usize {
+        self.footer_start.unwrap_or(self.items.len()).min(self.items.len())
+    }
+
+    /// The stacked height of the scrolling list rows, separators included.
     fn rows_height(&self) -> f32 {
-        match self.items.len() {
+        match self.list_len() {
             0 => 0.0,
             len => self.item_top(len - 1) + self.height_for(&self.items[len - 1]),
         }
+    }
+
+    /// One pinned footer row's top, relative to the footer block's top.
+    fn footer_row_offset(&self, index: usize) -> Option<f32> {
+        let start = self.footer_start?;
+        if index < start || index >= self.items.len() {
+            return None;
+        }
+        let mut y = 0.0;
+        let mut children = 0usize;
+        for i in start..self.items.len() {
+            let item = &self.items[i];
+            if item.separator_before {
+                if children > 0 {
+                    y += POPUP_ITEM_SPACING;
+                }
+                y += POPUP_SEPARATOR_HEIGHT;
+                children += 1;
+            }
+            if children > 0 {
+                y += POPUP_ITEM_SPACING;
+            }
+            if i == index {
+                return Some(y);
+            }
+            y += self.height_for(item);
+            children += 1;
+        }
+        None
+    }
+
+    /// The stacked height of the pinned footer items.
+    fn footer_items_height(&self) -> f32 {
+        let Some(start) = self.footer_start else {
+            return 0.0;
+        };
+        if start >= self.items.len() {
+            return 0.0;
+        }
+        let mut y = 0.0;
+        let mut children = 0usize;
+        for item in self.items.iter().skip(start) {
+            if item.separator_before {
+                if children > 0 {
+                    y += POPUP_ITEM_SPACING;
+                }
+                y += POPUP_SEPARATOR_HEIGHT;
+                children += 1;
+            }
+            if children > 0 {
+                y += POPUP_ITEM_SPACING;
+            }
+            y += self.height_for(item);
+            children += 1;
+        }
+        y
     }
 
     fn rebuild(&mut self, app: &AppContext) {
@@ -2004,11 +2108,108 @@ impl PopupMenu {
         )
     }
 
+    /// Build one menu row view with its action closure, shared by the
+    /// scrolling list and the pinned footer items.
+    fn build_item_row(
+        &self,
+        index: usize,
+        item: &PopupMenuItem,
+        open: &Rc<RefCell<bool>>,
+        highlight: &Rc<RefCell<Option<usize>>>,
+        on_select: &Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    ) -> Box<dyn Element> {
+        let menu_keeps_open = self.keep_open_on_select;
+        let row_radius = self
+            .style
+            .row_radius
+            .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
+        let label = item.label.clone();
+        let icon = item.icon;
+        let selected = item.selected;
+        let disabled = item.disabled;
+        let is_open = open.clone();
+        let cb = on_select.clone();
+        let own_action = item.on_select.clone();
+        let diff = item.diff;
+        let description = item.description.clone();
+        let shortcut = item.shortcut.clone();
+        let trailing = item.trailing.clone();
+        let switch = item.switch;
+        let chevron = item.chevron;
+        let row_keeps_open = item.keep_open;
+        let has_children = item.has_children();
+        let header = item.header;
+        let item_search = item.search.clone();
+        let submenu_index = self.submenu_index.clone();
+        let submenu_highlight = self.submenu_highlight.clone();
+        let submenu_keyboard = self.submenu_keyboard.clone();
+        let hover_index = self.hover_index.clone();
+        PopupMenuItemView::new(
+            index,
+            highlight.clone(),
+            label,
+            icon,
+            selected,
+            disabled,
+            diff,
+            description,
+            shortcut,
+            trailing,
+            switch,
+            chevron,
+            self.style.label_size,
+            has_children,
+            header,
+            self.selected_color.unwrap_or(ColorToken::Accent),
+            self.max_width,
+            row_radius,
+            self.height_for(item),
+            self.style.label_size,
+            self.style.description_size,
+            self.style.hover_fill,
+            self.icon_size,
+            move || {
+                if disabled {
+                    return;
+                }
+                if has_children {
+                    // A parent row opens its flyout instead of acting (and
+                    // keeps the menu open behind it). A parent that also
+                    // carries its own action (a model row with a Thinking
+                    // effort flyout) runs it too, so picking the row still
+                    // selects the model while its submenu opens beside it.
+                    if let Some(action) = own_action.as_ref() {
+                        (action.borrow_mut())();
+                    }
+                    *submenu_index.borrow_mut() = Some(index);
+                    *submenu_highlight.borrow_mut() = 0;
+                    // A click-opened flyout stays up (like the keyboard's)
+                    // until Escape/Left/selection; otherwise a click with
+                    // no pointer move would close it on the next frame.
+                    submenu_keyboard.set(true);
+                    *hover_index.borrow_mut() = Some(index);
+                    if let Some(search) = item_search.as_ref() {
+                        search.clear();
+                    }
+                    return;
+                }
+                if let Some(action) = own_action.as_ref() {
+                    (action.borrow_mut())();
+                } else if let Some(cb) = cb.as_ref() {
+                    (cb.borrow_mut())(index);
+                }
+                if !menu_keeps_open && !row_keeps_open {
+                    *is_open.borrow_mut() = false;
+                }
+            },
+        )
+        .finish()
+    }
+
     fn build_panel(&mut self, app: &AppContext) -> Box<dyn Element> {
         let on_select = self.on_select.clone();
         let open = self.open.clone();
         let highlight = self.highlight_index.clone();
-        let menu_keeps_open = self.keep_open_on_select;
         let title = self.build_title(app);
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -2016,11 +2217,8 @@ impl PopupMenu {
         // A row inside a rounded casing is a control of its own: it is as round
         // as the reference's menu rows, never as round as the panel (whose
         // curve holds it), and never square (the diff menu's old look is gone).
-        let row_radius = self
-            .style
-            .row_radius
-            .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
-        for (index, item) in self.items.iter().enumerate() {
+        let list_len = self.list_len();
+        for (index, item) in self.items.iter().enumerate().take(list_len) {
             // A pane separator is a full-width 1px rule between two groups of
             // rows, with four points of air above and below it.
             if item.separator_before {
@@ -2030,81 +2228,7 @@ impl PopupMenu {
                         .finish(),
                 );
             }
-            let label = item.label.clone();
-            let icon = item.icon.clone();
-            let selected = item.selected;
-            let disabled = item.disabled;
-            let is_open = open.clone();
-            let cb = on_select.clone();
-            let own_action = item.on_select.clone();
-            let diff = item.diff;
-            let description = item.description.clone();
-            let shortcut = item.shortcut.clone();
-            let trailing = item.trailing.clone();
-            let switch = item.switch;
-            let chevron = item.chevron;
-            let row_keeps_open = item.keep_open;
-            let has_children = item.has_children();
-            let header = item.header;
-            let item_search = item.search.clone();
-            let submenu_index = self.submenu_index.clone();
-            let submenu_highlight = self.submenu_highlight.clone();
-            let submenu_keyboard = self.submenu_keyboard.clone();
-            let hover_index = self.hover_index.clone();
-            let row = PopupMenuItemView::new(
-                index,
-                highlight.clone(),
-                label,
-                icon,
-                selected,
-                disabled,
-                diff,
-                description,
-                shortcut,
-                trailing,
-                switch,
-                chevron,
-                self.style.label_size,
-                has_children,
-                header,
-                self.selected_color.unwrap_or(ColorToken::Accent),
-                self.max_width,
-                row_radius,
-                self.height_for(item),
-                self.style.label_size,
-                self.style.description_size,
-                self.style.hover_fill,
-                self.icon_size,
-                move || {
-                    if disabled {
-                        return;
-                    }
-                    if has_children {
-                        // A parent row opens its flyout instead of acting (and
-                        // keeps the menu open behind it).
-                        *submenu_index.borrow_mut() = Some(index);
-                        *submenu_highlight.borrow_mut() = 0;
-                        // A click-opened flyout stays up (like the keyboard's)
-                        // until Escape/Left/selection; otherwise a click with
-                        // no pointer move would close it on the next frame.
-                        submenu_keyboard.set(true);
-                        *hover_index.borrow_mut() = Some(index);
-                        if let Some(search) = item_search.as_ref() {
-                            search.clear();
-                        }
-                        return;
-                    }
-                    if let Some(action) = own_action.as_ref() {
-                        (action.borrow_mut())();
-                    } else if let Some(cb) = cb.as_ref() {
-                        (cb.borrow_mut())(index);
-                    }
-                    if !menu_keeps_open && !row_keeps_open {
-                        *is_open.borrow_mut() = false;
-                    }
-                },
-            )
-            .finish();
+            let row = self.build_item_row(index, item, &open, &highlight, &on_select);
             column = column.with_child(row);
         }
         // A capped panel is a viewport over the rows — the explicit row cap,
@@ -2116,8 +2240,12 @@ impl PopupMenu {
         // The panel cap covers the casing, the pinned title and the pinned
         // footer; only what is left is the scrolling body. Without this
         // subtraction a capped menu would push its footer past the casing.
+        let has_footer_items = self
+            .footer_start
+            .is_some_and(|start| start < self.items.len());
+        let has_footer = self.footer_row.is_some() || has_footer_items;
         let extra_gaps = POPUP_ITEM_SPACING
-            * (usize::from(title.is_some()) + usize::from(self.footer_row.is_some())) as f32;
+            * (usize::from(title.is_some()) + usize::from(has_footer)) as f32;
         let max_body = (self.panel_max_height
             - POPUP_PANEL_PADDING * 2.0
             - self.title_height
@@ -2125,8 +2253,8 @@ impl PopupMenu {
             - extra_gaps)
             .max(0.0);
         let row_cap_height = self.max_visible_rows.map(|max_rows| {
-            let visible = max_rows.max(1).min(self.items.len().max(1));
-            if self.items.is_empty() {
+            let visible = max_rows.max(1).min(list_len.max(1));
+            if list_len == 0 {
                 0.0
             } else {
                 self.item_top(visible - 1) + self.height_for(&self.items[visible - 1])
@@ -2157,6 +2285,24 @@ impl PopupMenu {
         content = content.with_child(list);
         if let Some(row) = self.footer_row.clone() {
             content = content.with_child(crate::elements::MemoizedElement::new(row).finish());
+        } else if let Some(start) = self.footer_start {
+            if start < self.items.len() {
+                let mut footer = Flex::column()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_spacing(POPUP_ITEM_SPACING);
+                for (index, item) in self.items.iter().enumerate().skip(start) {
+                    if item.separator_before {
+                        footer = footer.with_child(
+                            Container::new(Divider::horizontal().finish())
+                                .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
+                                .finish(),
+                        );
+                    }
+                    let row = self.build_item_row(index, item, &open, &highlight, &on_select);
+                    footer = footer.with_child(row);
+                }
+                content = content.with_child(footer.finish());
+            }
         }
         Container::new(content.finish())
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
@@ -2181,6 +2327,9 @@ impl PopupMenu {
         let Some(index) = *self.highlight_index.borrow() else {
             return;
         };
+        if self.footer_start.is_some_and(|start| index >= start) {
+            return;
+        }
         let scroll = self.scroll();
         if scroll.revealed() == Some(index) {
             return;
@@ -2206,6 +2355,64 @@ impl PopupMenu {
         };
         state.borrow_mut().scroll_by(wanted - offset);
         scroll.mark_revealed(index);
+    }
+
+    /// Paint the open panel and its side tray: the casing, shadow, rows and
+    /// nested flyout. Called from [`Self::paint`] either in place or into a
+    /// captured command list for the frame's highest layer.
+    fn paint_panel_layers(
+        &mut self,
+        origin: Vector2F,
+        ctx: &mut PaintContext,
+        app: &AppContext,
+    ) {
+        // The pointer on the panel belongs to the menu: behind it, nothing
+        // hovers while the menu paints over it (see `PaintContext::hovered`).
+        ctx.enter_menu_surface();
+        self.fit_panel_to_room(origin, app);
+        self.place_panel_in_window(origin, app);
+        if self.style.shadow {
+            self.paint_panel_shadow(ctx, app);
+        }
+        if let Some(panel) = self.panel.as_mut() {
+            panel.paint(origin + self.panel_origin, ctx, app);
+        }
+        if let Some(tray) = self.tray.as_mut() {
+            // The tray's absolute placement also needs the window, which
+            // only paint has. Flip it left of the panel when it would run
+            // past the window's right edge, then move it up/down until its
+            // whole height is inside: a nested pane is never clipped.
+            let window = app.window_size();
+            let limit = self.window_width.or_else(|| window.map(|window| window.x));
+            if let (Some(limit), Some(tray_size), Some(panel_size)) =
+                (limit, self.tray_size, self.panel_size)
+            {
+                let margin = popover::EDGE_MARGIN;
+                let gap = if self.tray_is_submenu {
+                    SUBMENU_GAP
+                } else {
+                    TRAY_GAP
+                };
+                let right = origin.x + self.panel_origin.x + panel_size.x + gap;
+                let left = origin.x + self.panel_origin.x - gap - tray_size.x;
+                let x = if right + tray_size.x <= limit - margin {
+                    right
+                } else {
+                    left
+                }
+                .clamp(margin, (limit - tray_size.x - margin).max(margin));
+                self.tray_origin.x = x - origin.x;
+            }
+            if let (Some(window), Some(tray_size)) = (window, self.tray_size) {
+                let margin = popover::EDGE_MARGIN;
+                let y = (origin.y + self.tray_origin.y)
+                    .clamp(margin, (window.y - tray_size.y - margin).max(margin));
+                self.tray_origin.y = y - origin.y;
+            }
+            tray.paint(origin + self.tray_origin, ctx, app);
+        }
+        self.track_hover(ctx, app);
+        ctx.leave_menu_surface();
     }
 }
 
@@ -2268,6 +2475,7 @@ impl Element for PopupMenu {
                     .y
             })
             .unwrap_or(0.0);
+        self.footer_items_height = self.footer_items_height();
         self.footer_height = self
             .footer_row
             .clone()
@@ -2280,7 +2488,7 @@ impl Element for PopupMenu {
                     )
                     .y
             })
-            .unwrap_or(0.0);
+            .unwrap_or(self.footer_items_height);
 
         // A resize can change either cap; retire the old panel so its rows
         // re-wrap and its viewport re-windows on this very frame.
@@ -2344,53 +2552,28 @@ impl Element for PopupMenu {
             return;
         }
         if self.panel.is_some() {
-            // The pointer on the panel belongs to the menu: behind it, nothing
-            // hovers while the menu paints over it (see `PaintContext::hovered`).
-            ctx.enter_menu_surface();
-            self.fit_panel_to_room(origin, app);
-            self.place_panel_in_window(origin, app);
-            if self.style.shadow {
-                self.paint_panel_shadow(ctx, app);
-            }
-            if let Some(panel) = self.panel.as_mut() {
-                panel.paint(origin + self.panel_origin, ctx, app);
-            }
-            if let Some(tray) = self.tray.as_mut() {
-                // The tray's absolute placement also needs the window, which
-                // only paint has. Flip it left of the panel when it would run
-                // past the window's right edge, then move it up/down until its
-                // whole height is inside: a nested pane is never clipped.
-                let window = app.window_size();
-                let limit = self.window_width.or_else(|| window.map(|window| window.x));
-                if let (Some(limit), Some(tray_size), Some(panel_size)) =
-                    (limit, self.tray_size, self.panel_size)
-                {
-                    let margin = popover::EDGE_MARGIN;
-                    let gap = if self.tray_is_submenu {
-                        SUBMENU_GAP
-                    } else {
-                        TRAY_GAP
-                    };
-                    let right = origin.x + self.panel_origin.x + panel_size.x + gap;
-                    let left = origin.x + self.panel_origin.x - gap - tray_size.x;
-                    let x = if right + tray_size.x <= limit - margin {
-                        right
-                    } else {
-                        left
-                    }
-                    .clamp(margin, (limit - tray_size.x - margin).max(margin));
-                    self.tray_origin.x = x - origin.x;
+            if self.last_layer_panel {
+                // Paint the panel and its tray into a private command list now
+                // (so the paint-time hover/submenu state still advances on the
+                // tree pass), then replay those commands on the frame's highest
+                // layer after every other surface.
+                let previous = ctx.renderer.take();
+                ctx.renderer = Some(Renderer::new());
+                self.paint_panel_layers(origin, ctx, app);
+                let commands = ctx
+                    .renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default();
+                ctx.renderer = previous;
+                if !commands.is_empty() {
+                    app.hover_chips
+                        .borrow_mut()
+                        .push_top(Vector2F::zero(), Box::new(ReplayCommands { commands }));
                 }
-                if let (Some(window), Some(tray_size)) = (window, self.tray_size) {
-                    let margin = popover::EDGE_MARGIN;
-                    let y = (origin.y + self.tray_origin.y)
-                        .clamp(margin, (window.y - tray_size.y - margin).max(margin));
-                    self.tray_origin.y = y - origin.y;
-                }
-                tray.paint(origin + self.tray_origin, ctx, app);
+            } else {
+                self.paint_panel_layers(origin, ctx, app);
             }
-            self.track_hover(ctx, app);
-            ctx.leave_menu_surface();
         }
         // Register the surface the menu owns. The root view reads it next frame
         // to gate hover behind it, and to decide that a press is inside the
@@ -2523,6 +2706,36 @@ impl Element for PopupMenu {
         let cb = self.trigger_toggle(app);
         let mut toggle = move || (cb.borrow_mut())();
         handle_mouse_event(&mut self.state, event, bounds, ctx, &mut toggle)
+    }
+}
+
+/// Replays a captured open-panel command list on the frame's highest layer.
+struct ReplayCommands {
+    commands: Vec<RenderCommand>,
+}
+
+impl Element for ReplayCommands {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        _ctx: &mut LayoutContext,
+        _app: &AppContext,
+    ) -> Vector2F {
+        Vector2F::zero()
+    }
+
+    fn paint(&mut self, _origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.append_commands(&self.commands, Vector2F::zero());
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        None
+    }
+
+    fn origin(&self) -> Option<Point> {
+        None
     }
 }
 

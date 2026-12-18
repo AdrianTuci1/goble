@@ -348,4 +348,38 @@ impl Renderer {
     pub fn clear(&mut self) {
         self.commands.clear();
     }
+
+    /// Append already-built commands, in paint order. A deferred layer uses
+    /// this to replay a panel captured on the tree pass at the frame's top.
+    pub(crate) fn append_commands(&mut self, commands: &[RenderCommand], offset: Vector2F) {
+        for command in commands {
+            let mut command = command.clone();
+            offset_command(&mut command, offset);
+            self.commands.push(command);
+        }
+    }
+}
+
+fn offset_command(command: &mut RenderCommand, offset: Vector2F) {
+    if offset == Vector2F::zero() {
+        return;
+    }
+    match command {
+        RenderCommand::FillRect { rect, .. }
+        | RenderCommand::FillRectFadeRight { rect, .. }
+        | RenderCommand::FillRectFadeLeft { rect, .. }
+        | RenderCommand::FillRectFadeTop { rect, .. }
+        | RenderCommand::FillRectFadeBottom { rect, .. }
+        | RenderCommand::StrokeRect { rect, .. }
+        | RenderCommand::DrawImage { rect, .. }
+        | RenderCommand::ClipRect(rect) => {
+            rect.origin.x += offset.x;
+            rect.origin.y += offset.y;
+        }
+        RenderCommand::DrawText { origin, .. } | RenderCommand::DrawIcon { origin, .. } => {
+            origin.x += offset.x;
+            origin.y += offset.y;
+        }
+        RenderCommand::PopClip => {}
+    }
 }

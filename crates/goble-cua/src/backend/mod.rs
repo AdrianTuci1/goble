@@ -8,7 +8,9 @@ use crate::protocol::*;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
-#[cfg(target_os = "macos")]
+// The macOS provider is a pure-Rust adapter over the bundled Swift helper, so
+// it is compiled (and unit-testable) on Linux too; only the platform alias is
+// selected by `cfg(target_os = "macos")`.
 pub mod macos;
 
 #[cfg(target_os = "windows")]

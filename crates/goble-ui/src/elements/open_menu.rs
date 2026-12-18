@@ -40,6 +40,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::elements::Element;
 use crate::event::DispatchedEvent;
 use crate::geometry::{RectF, Vector2F};
 
@@ -81,6 +82,12 @@ struct OpenMenu {
     /// menu through the element rather than reading as an outside dismiss.
     anchor: Option<RectF>,
     pointer: MenuPointer,
+    /// The open menu's own element, when it paints on the top layer and must
+    /// receive presses on its surface before the surfaces it overlaps: the
+    /// model popover chain paints above every pane, overlay, queued card and
+    /// other menu, so a click on its rows must reach it, not the element that
+    /// was painted there underneath.
+    pointer_target: Option<Rc<RefCell<Box<dyn Element>>>>,
 }
 
 /// What one menu reported while it painted this frame.
@@ -97,6 +104,8 @@ struct State {
     open: Option<OpenMenu>,
     /// The menus that painted open during the current frame.
     reports: Vec<MenuReport>,
+    /// Pointer-dispatch targets reported by top-layer menus this frame.
+    target_reports: Vec<(MenuId, Rc<RefCell<Box<dyn Element>>>)>,
     /// The ids that painted open on the frame before, so a menu that appears
     /// without claiming can be told apart from one that was already up.
     last_ids: Vec<MenuId>,
@@ -148,6 +157,17 @@ impl OpenMenus {
         })
     }
 
+    /// The open menu's pointer-dispatch element, when it registered one. The
+    /// root view routes presses on the open menu's surface to it before the
+    /// tree can hand them to an overlapping surface underneath.
+    pub fn pointer_target(&self) -> Option<Rc<RefCell<Box<dyn Element>>>> {
+        self.state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.pointer_target.clone())
+    }
+
     /// How the open menu wants pointer moves handled (see [`MenuPointer`]).
     pub fn pointer(&self) -> MenuPointer {
         self.state
@@ -172,6 +192,7 @@ impl OpenMenus {
             surfaces: Vec::new(),
             anchor: None,
             pointer: MenuPointer::Paint,
+            pointer_target: None,
         });
     }
 
@@ -186,7 +207,15 @@ impl OpenMenus {
     /// Clear the reports gathered by the last frame. Called by the root view
     /// before the tree paints.
     pub fn begin_paint(&self) {
-        self.state.borrow_mut().reports.clear();
+        let mut state = self.state.borrow_mut();
+        state.reports.clear();
+        state.target_reports.clear();
+    }
+
+    /// Report the element that should receive pointer presses on `id`'s
+    /// surface (a top-layer menu that can overlap other interactive elements).
+    pub fn report_pointer_target(&self, id: MenuId, target: Rc<RefCell<Box<dyn Element>>>) {
+        self.state.borrow_mut().target_reports.push((id, target));
     }
 
     /// Report that `id` is painting its surface this frame. A menu that paints
@@ -215,6 +244,7 @@ impl OpenMenus {
     pub fn end_paint(&self) {
         let mut state = self.state.borrow_mut();
         let reports = std::mem::take(&mut state.reports);
+        let targets = std::mem::take(&mut state.target_reports);
         let last = std::mem::take(&mut state.last_ids);
         state.last_ids = reports.iter().map(|report| report.id).collect();
 
@@ -250,6 +280,7 @@ impl OpenMenus {
                 surfaces: report.surfaces.clone(),
                 anchor: None,
                 pointer: report.pointer,
+                pointer_target: None,
             });
         }
 
@@ -264,6 +295,7 @@ impl OpenMenus {
                     surfaces: report.surfaces.clone(),
                     anchor: None,
                     pointer: report.pointer,
+                    pointer_target: None,
                 });
             }
         }
@@ -279,6 +311,13 @@ impl OpenMenus {
             }
         }
 
+        if let Some(standing) = open.as_mut() {
+            standing.pointer_target = targets
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == standing.id)
+                .map(|(_, target)| Rc::clone(target));
+        }
         state.open = open;
     }
 }

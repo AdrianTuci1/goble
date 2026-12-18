@@ -8,9 +8,10 @@
 //! cancellation frame `{"type":"cancel","id":"<id>"}` is accepted by the helper.
 //!
 //! The codebase compiles one native backend per target with `cfg(target_os)`:
-//! Linux (X11 + AT-SPI, Wayland capability reporting) is implemented in this
-//! phase; macOS and Windows are declared behind the same trait/protocol and
-//! report `PLATFORM_PENDING` until their phases land.
+//! Linux (X11 + AT-SPI, Wayland capability reporting), macOS (Rust provider
+//! over the bundled signed MIT-licensed Swift helper app) and Windows (the
+//! separately packaged MIT-DSH-derived `.NET`/UIA helper behind this same
+//! helper/protocol surface) are implemented.
 
 pub mod audit;
 pub mod backend;

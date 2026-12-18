@@ -101,8 +101,10 @@ pub use media_preview::{
 pub use memo::MemoizedElement;
 pub use modal::Modal;
 pub use model_tray::{
-    level_label, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
-    ModelTrayState, MODEL_TRAY_MENU_ID, MODEL_TRAY_ROWS,
+    level_label, model_tray_display_label, model_tray_selections, provider_icon, ComposerModelTray,
+    ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTraySelection, ModelTrayState,
+    MODEL_MENU_ICON_SIZE, MODEL_MENU_MAX_HEIGHT_FACTOR, MODEL_MENU_RADIUS, MODEL_MENU_WIDTH,
+    MODEL_TRAY_MENU_ID, MODEL_TRAY_ROWS,
 };
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;

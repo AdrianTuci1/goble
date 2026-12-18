@@ -515,7 +515,7 @@ impl MenuFlags {
 /// enough to overflow the chip's 360pt cap, the menu's 240pt cells and the
 /// menu's 420pt list cap, so the ellipsis passes are visible in the PNGs.
 fn model_tray_harnesses(long: bool) -> Vec<ModelTrayHarness> {
-    let thinking = || vec!["off".to_string(), "high".to_string(), "max".to_string()];
+    let thinking = || vec!["low".to_string(), "medium".to_string(), "high".to_string()];
     if long {
         return vec![
             ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
@@ -537,7 +537,7 @@ fn model_tray_harnesses(long: bool) -> Vec<ModelTrayHarness> {
             .with_thinking(thinking())]),
         ];
     }
-    let thinking = || vec!["off".to_string(), "on".to_string()];
+    let thinking = || vec!["low".to_string(), "high".to_string()];
     vec![
         ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
             ModelTrayModel::new("deepseek-flash", "DeepSeek Flash").with_thinking(thinking()),

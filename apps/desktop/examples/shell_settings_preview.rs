@@ -380,6 +380,20 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
     );
 }
 
+/// The model row a model-popover preview hovers to open its nested flyout.
+/// Non-reasoning/teamwork-less rows return None (they must show no submenu).
+fn composer_model_hover_row(name: &str) -> Option<&'static str> {
+    match name {
+        "composer-model-nested"
+        | "composer-model-zorder"
+        | "composer-model-anthropic"
+        | "composer-model-teamwork" => Some("Claude Sonnet 4"),
+        "composer-model-deepseek" => Some("DeepSeek Reasoner"),
+        "composer-model-non-reasoning" => Some("Gemini 2.5 Pro"),
+        _ => None,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // A private output root keeps another lane's concurrent preview run from
     // overwriting this one's PNGs in the shared /tmp/goble-work/out.
@@ -849,7 +863,49 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "composer-model-footer-teamwork",
+                "composer-model-deepseek",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-anthropic",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-non-reasoning",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-teamwork",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-harness",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-compact-normal",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-compact-narrow",
+                vec2f(760.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-many",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1800,103 +1856,115 @@ fn main() -> anyhow::Result<()> {
                     s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
                     s.active_side_tab = 0;
                 }
-                if name == "composer-model-open"
-                    || name == "composer-model-first"
-                    || name == "composer-model-chip"
-                    || name == "composer-model-nested"
-                    || name == "composer-model-footer-teamwork"
-                    || name == "composer-model-add-overlay"
-                    || name == "composer-model-zorder"
-                {
+                if name.starts_with("composer-model-") {
                     use goble_desktop_service::ModelGroup;
                     use goble_harness_types::HarnessModel;
-                    s.model_groups = vec![
+                    let anthropic_levels = goble_core::llm::reasoning_levels(
+                        "anthropic",
+                        "claude-sonnet-4-20250514",
+                    );
+                    let openai_levels = goble_core::llm::reasoning_levels("openai", "gpt-5");
+                    let deepseek_levels = goble_core::llm::reasoning_levels(
+                        "deepseek",
+                        "deepseek-reasoner",
+                    );
+                    let mut groups = vec![
                         ModelGroup {
                             harness: "anthropic".to_string(),
                             label: "Anthropic".to_string(),
                             models: vec![
-                                HarnessModel::new("claude-opus-4", "Claude Opus 4").with_thinking(
-                                    vec!["low".into(), "medium".into(), "high".into()],
-                                ),
+                                HarnessModel::new("claude-opus-4", "Claude Opus 4")
+                                    .with_thinking(anthropic_levels.clone()),
                                 HarnessModel::new("claude-sonnet-4", "Claude Sonnet 4")
-                                    .with_thinking(vec![
-                                        "low".into(),
-                                        "medium".into(),
-                                        "high".into(),
-                                    ]),
+                                    .with_thinking(anthropic_levels.clone()),
                             ],
                         },
                         ModelGroup {
                             harness: "openai".to_string(),
                             label: "OpenAI".to_string(),
-                            models: vec![HarnessModel::new("gpt-5", "GPT-5").with_thinking(vec![
-                                "minimal".into(),
-                                "low".into(),
-                                "high".into(),
-                            ])],
+                            models: vec![HarnessModel::new("gpt-5", "GPT-5")
+                                .with_thinking(openai_levels)],
                         },
                         ModelGroup {
                             harness: "google".to_string(),
                             label: "Google".to_string(),
-                            models: vec![HarnessModel::new("gemini-2.5-pro", "Gemini 2.5 Pro")],
+                            models: vec![
+                                HarnessModel::new("gemini-2.5-pro", "Gemini 2.5 Pro")
+                                    .with_teamwork(false),
+                            ],
                         },
                         ModelGroup {
                             harness: "deepseek".to_string(),
                             label: "DeepSeek".to_string(),
-                            models: vec![HarnessModel::new(
-                                "deepseek-v4-flash",
-                                "DeepSeek-V4-Flash",
-                            )
-                            .with_thinking(vec!["low".into(), "high".into()])],
+                            models: vec![
+                                HarnessModel::new("deepseek-reasoner", "DeepSeek Reasoner")
+                                    .with_thinking(deepseek_levels),
+                                HarnessModel::new("deepseek-chat", "DeepSeek Chat")
+                                    .with_teamwork(false),
+                            ],
                         },
                         ModelGroup {
                             harness: "acme".to_string(),
                             label: "Acme (custom)".to_string(),
-                            models: vec![HarnessModel::new("acme-1", "Acme-1")],
+                            models: vec![HarnessModel::new("acme-1", "Acme-1")
+                                .with_teamwork(false)],
+                        },
+                        ModelGroup {
+                            harness: "antigravity".to_string(),
+                            label: "Antigravity".to_string(),
+                            models: vec![
+                                HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                                    .with_thinking(vec![
+                                        "medium".to_string(),
+                                        "high".to_string(),
+                                    ])
+                                    .with_harness_backed(true)
+                                    .with_teamwork(false),
+                                HarnessModel::new("claude-sonnet-4-5", "Claude Sonnet 4.5")
+                                    .with_harness_backed(true)
+                                    .with_teamwork(false),
+                            ],
                         },
                     ];
-                    {
-                        use goble_core::integration::{
-                            IntegrationHealth, IntegrationModel, IntegrationSnapshot,
-                        };
-                        s.integrations = vec![IntegrationSnapshot {
-                            id: "antigravity".to_string(),
-                            name: "Antigravity".to_string(),
-                            icon: "harness-antigravity".to_string(),
-                            installed: true,
-                            version: Some("agy_acp_server_20250115_1".to_string()),
-                            path: Some("/opt/antigravity/bin/agy".to_string()),
-                            health: IntegrationHealth::Connected,
-                            auth: "authenticated · CLI session".to_string(),
-                            models: vec![
-                                IntegrationModel {
-                                    id: "gemini-3-pro".to_string(),
-                                    name: "Gemini 3 Pro".to_string(),
-                                    efforts: vec!["low".to_string(), "high".to_string()],
-                                },
-                                IntegrationModel {
-                                    id: "claude-sonnet-4-5".to_string(),
-                                    name: "Claude Sonnet 4.5".to_string(),
-                                    efforts: Vec::new(),
-                                },
-                            ],
-                            config_path: Some("/home/me/.config/antigravity".to_string()),
-                            detail: "`agy` is connected and reports 2 model(s).".to_string(),
-                        }];
+                    if name == "composer-model-many" {
+                        groups.push(ModelGroup {
+                            harness: "openrouter".to_string(),
+                            label: "OpenRouter".to_string(),
+                            models: (1..=28)
+                                .map(|index| {
+                                    HarnessModel::new(
+                                        format!("openrouter-model-{index:02}"),
+                                        format!("OpenRouter Model {index:02}"),
+                                    )
+                                    .with_teamwork(false)
+                                })
+                                .collect(),
+                        });
                     }
+                    s.model_groups = groups;
+                    // These composer scenes inject their own model catalog
+                    // (including the harness-backed Antigravity group), so a
+                    // background CLI probe cannot replace it mid-scene.
+                    s.integrations.clear();
                     s.llm_credential_source = Some("environment".to_string());
                     let pane = s.active_pane_id;
-                    s.selected_model = "claude-sonnet-4".to_string();
-                    let teammate_on = name == "composer-model-footer-teamwork";
+                    let harness_scene = name == "composer-model-harness";
+                    let selected_model = if harness_scene {
+                        "gemini-4-hydrogen"
+                    } else {
+                        "claude-sonnet-4"
+                    };
+                    s.selected_model = selected_model.to_string();
+                    let teammate_on = name == "composer-model-teamwork";
                     s.agent_teamwork = teammate_on;
                     let controls = s.pane_controls_mut(pane);
-                    controls.model = "claude-sonnet-4".to_string();
+                    controls.model = selected_model.to_string();
                     controls.thinking = "high".to_string();
                     {
                         let mut tray = controls.model_tray_state.borrow_mut();
                         tray.seeded = true;
                         tray.pane = goble_ui::elements::ModelTrayPane::Root;
-                        tray.row = 1;
+                        tray.row = if harness_scene { 2 } else { 1 };
                         tray.teamwork = teammate_on;
                     }
                     let click_open = name != "composer-model-chip";
@@ -2839,18 +2907,17 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             }
-            if name == "composer-model-nested" || name == "composer-model-zorder" {
-                // Hover the current reasoning model row so its nested Thinking
-                // effort flyout opens anchored right of the row. Each call is
-                // one frame: the hover opens the submenu on the first pass and
-                // the next layout/paint places and paints it beside its parent.
+            if let Some(row_label) = composer_model_hover_row(name) {
+                // Hover the target model row so its nested Thinking effort /
+                // Agent teamwork flyout opens anchored right of the row. Each
+                // call is one frame: the hover opens the submenu on the first
+                // pass and the next layout/paint places and paints it beside
+                // its parent.
                 let commands = raster::render_commands(&mut root, size, &app);
                 let mut rows: Vec<_> = commands
                     .iter()
                     .filter_map(|command| match command {
-                        RenderCommand::DrawText { text, origin, .. }
-                            if text == "Claude Sonnet 4" =>
-                        {
+                        RenderCommand::DrawText { text, origin, .. } if text == row_label => {
                             Some(*origin)
                         }
                         _ => None,
@@ -3275,8 +3342,7 @@ fn main() -> anyhow::Result<()> {
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"
                 && name != "overview-menu-hover"
-                && name != "composer-model-nested"
-                && name != "composer-model-zorder"
+                && composer_model_hover_row(name).is_none()
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

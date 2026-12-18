@@ -3316,8 +3316,8 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
 }
 
 /// FC/FE: the standalone footer switch is gone and the model chip carries no
-/// level; the click popover lists the models first and the Goble footer below
-/// a divider (Agent teamwork + Add model).
+/// level; the click popover lists the models first and the footer below a
+/// divider keeps only Add model.
 #[test]
 fn the_composer_footer_lists_models_first_and_keeps_controls_inside_the_popover() {
     use crate::elements::{ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState};
@@ -3332,7 +3332,7 @@ fn the_composer_footer_lists_models_first_and_keeps_controls_inside_the_popover(
         vec![
             ModelTrayHarness::new("goble", "Goble").with_models(vec![
                 ModelTrayModel::new("m0", "Model Zero"),
-                ModelTrayModel::new("m1", "Model One").with_thinking(vec!["on".to_string()]),
+                ModelTrayModel::new("m1", "Model One").with_thinking(vec!["low".to_string(), "high".to_string()]),
             ]),
         ],
         state.clone(),
@@ -3463,7 +3463,7 @@ fn the_model_chip_names_only_the_catalogue_model() {
                 "deepseek-flash",
                 "DeepSeek Flash",
             )
-            .with_thinking(vec!["off".to_string(), "high".to_string()])]),
+            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
         ],
         Rc::new(RefCell::new(ModelTrayState::default())),
         Rc::new(RefCell::new(false)),
@@ -3735,12 +3735,12 @@ fn opening_the_model_card_puts_the_slash_band_away() {
                 "m1",
                 "Model One",
             )
-            .with_thinking(vec!["off".to_string()])]),
+            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
         ],
         Rc::new(RefCell::new(ModelTrayState::default())),
         tray_open.clone(),
     )
-    .with_current("m1", "off")
+    .with_current("m1", "high")
     .with_on_select_model(|_| {})
     .with_on_select_level(|_| {});
     let mut composer = ChatComposer::new()
@@ -3798,12 +3798,12 @@ fn the_model_chip_opens_its_card_and_takes_the_keyboard() {
                 "m1",
                 "Model One",
             )
-            .with_thinking(vec!["on".to_string()])]),
+            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
         ],
         Rc::new(RefCell::new(ModelTrayState::default())),
         open.clone(),
     )
-    .with_current("m1", "on")
+    .with_current("m1", "high")
     .with_on_select_model(|_| {})
     .with_on_select_level(|_| {});
     let mut composer = ChatComposer::new()

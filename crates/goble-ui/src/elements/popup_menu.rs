@@ -133,22 +133,6 @@ pub fn hover_grace_pending() -> bool {
             .any(|state| state.pending.is_some())
     })
 }
-
-/// Drop every ephemeral interaction state this module keeps for its menus:
-/// the shared panel/submenu scroll offsets and the submenu hover-grace timers.
-///
-/// These cells are keyed only by a static [`MenuId`] and live on the thread, so
-/// two independently mounted app trees (previews, render tests) that open the
-/// same menu in turn would otherwise inherit each other's scroll position or a
-/// pending hover timer. Previews and tests call this between scenes/tests; the
-/// real window keeps one app tree alive for the process lifetime, so its open
-/// menus keep their state as before.
-#[doc(hidden)]
-pub fn reset_menu_interactions() {
-    SUBMENU_GRACES.with(|graces| graces.borrow_mut().clear());
-    MENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().clear());
-    SUBMENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().clear());
-}
 /// The shared switch a row may carry as its trailing control. The geometry is
 /// the app's one switch shape: a 32x18 capsule track with an 18/2 radius and a
 /// circular knob, so a menu row's toggle cannot drift from Settings.
@@ -184,6 +168,29 @@ pub struct PopupMenuStyle {
     pub shadow: bool,
     /// The width a submenu flyout asks for; `None` keeps the shared 80% cap.
     pub submenu_width: Option<f32>,
+    /// The panel casing's inset around its rows.
+    pub panel_padding: f32,
+    /// The vertical gap between adjacent rows/separators.
+    pub item_spacing: f32,
+    /// The height of a pane separator rule in the row flow.
+    pub separator_height: f32,
+    /// The vertical padding around a separator rule.
+    pub separator_padding_y: f32,
+    /// A row's horizontal content padding.
+    pub row_padding_x: f32,
+    /// The gap between a row's leading icon and its label.
+    pub content_gap: f32,
+    /// The vertical breathing room a row leaves around its content.
+    pub content_inset_y: f32,
+    /// A plain section heading's height.
+    pub header_height: f32,
+    /// A section heading with an icon's height.
+    pub header_with_icon_height: f32,
+    /// The trailing switch's track dimensions.
+    pub switch_width: f32,
+    pub switch_height: f32,
+    /// The trailing check/disclosure glyph size.
+    pub indicator_size: f32,
 }
 
 impl PopupMenuStyle {
@@ -203,6 +210,48 @@ impl PopupMenuStyle {
             panel_fill: ColorToken::Surface,
             shadow: true,
             submenu_width: None,
+            panel_padding: popover::PADDING,
+            item_spacing: POPUP_ITEM_SPACING,
+            separator_height: POPUP_SEPARATOR_HEIGHT,
+            separator_padding_y: 4.0,
+            row_padding_x: POPUP_ITEM_PADDING_X,
+            content_gap: 8.0,
+            content_inset_y: 8.0,
+            header_height: 26.0,
+            header_with_icon_height: 34.0,
+            switch_width: POPUP_SWITCH_WIDTH,
+            switch_height: POPUP_SWITCH_HEIGHT,
+            indicator_size: 14.0,
+        }
+    }
+
+    /// The composer MODEL popover chain's compact scale: text and icon sizes
+    /// are 2pt smaller than the popover scale (14→12, 12→10, 14→12) and the
+    /// card's row heights, padding, gaps, separators, width and radii derive
+    /// from the same shrink. Only the model tray asks for this; every other
+    /// menu keeps the shared popover/default scale unchanged.
+    pub fn compact_model() -> Self {
+        let base = Self::popover();
+        Self {
+            label_size: 12.0,
+            description_size: 10.0,
+            row_height: Some(26.0),
+            row_radius: Some(7.0),
+            description_row_height: 38.0,
+            submenu_width: Some(186.0),
+            panel_padding: 7.0,
+            item_spacing: 1.5,
+            separator_height: 8.0,
+            separator_padding_y: 3.0,
+            row_padding_x: 5.0,
+            content_gap: 7.0,
+            content_inset_y: 6.0,
+            header_height: 23.0,
+            header_with_icon_height: 29.0,
+            switch_width: 28.0,
+            switch_height: 16.0,
+            indicator_size: 12.0,
+            ..base
         }
     }
 
@@ -227,6 +276,18 @@ impl Default for PopupMenuStyle {
             panel_fill: ColorToken::SurfaceRaised,
             shadow: false,
             submenu_width: None,
+            panel_padding: POPUP_PANEL_PADDING,
+            item_spacing: POPUP_ITEM_SPACING,
+            separator_height: POPUP_SEPARATOR_HEIGHT,
+            separator_padding_y: 4.0,
+            row_padding_x: POPUP_ITEM_PADDING_X,
+            content_gap: 8.0,
+            content_inset_y: 8.0,
+            header_height: 26.0,
+            header_with_icon_height: 34.0,
+            switch_width: POPUP_SWITCH_WIDTH,
+            switch_height: POPUP_SWITCH_HEIGHT,
+            indicator_size: 14.0,
         }
     }
 }
@@ -922,6 +983,14 @@ impl PopupMenu {
         self
     }
 
+    /// Set the panel's height cap without the shared Overview floor. Used by
+    /// the composer model popover chain, whose 20%-smaller cap must survive a
+    /// short window as well while every other menu keeps the shared floor.
+    pub fn with_scaled_max_height(mut self, height: f32) -> Self {
+        self.max_height = height.max(1.0);
+        self
+    }
+
     /// The panel's corner radius, and the source of its rows' radius. A row is
     /// as round as the panel: a full-bleed row sits on the panel's own edges, so
     /// the two must share the corner curve to keep the row inside the panel's
@@ -1032,8 +1101,8 @@ impl PopupMenu {
     }
 
     /// Pin every item from `start` onward below the scrolling body (the model
-    /// popover's footer: Agent teamwork + Add model). The pinned rows stay in
-    /// the same menu, keyboard order and action index space as the list.
+    /// popover's footer: Add model). The pinned rows stay in the same menu,
+    /// keyboard order and action index space as the list.
     pub fn with_pinned_footer(mut self, start: Option<usize>) -> Self {
         self.footer_start = start.map(|start| start.min(self.items.len()));
         self
@@ -1170,7 +1239,7 @@ impl PopupMenu {
         // keep the anchor clear; leave the panel at the window cap rather than
         // laying out a zero-height body.
         let cap = room.max(0.0);
-        if cap < POPUP_PANEL_PADDING * 2.0 {
+        if cap < self.style.panel_padding * 2.0 {
             return;
         }
         self.panel_max_height = cap;
@@ -1271,7 +1340,11 @@ impl PopupMenu {
     /// described row's two lines, or a plain row.
     fn height_for(&self, item: &PopupMenuItem) -> f32 {
         if item.header {
-            return if item.icon.is_some() { 34.0 } else { 26.0 };
+            return if item.icon.is_some() {
+                self.style.header_with_icon_height
+            } else {
+                self.style.header_height
+            };
         }
         if let Some(padding) = self.style.row_padding_y {
             // The row's content is the label line plus, when present, the
@@ -1309,10 +1382,10 @@ impl PopupMenu {
         let mut top = 0.0;
         for (i, item) in self.items.iter().enumerate().take(index + 1) {
             if i > 0 {
-                top += POPUP_ITEM_SPACING;
+                top += self.style.item_spacing;
             }
             if item.separator_before {
-                top += POPUP_SEPARATOR_HEIGHT + POPUP_ITEM_SPACING;
+                top += self.style.separator_height + self.style.item_spacing;
             }
             if i == index {
                 break;
@@ -1342,7 +1415,7 @@ impl PopupMenu {
     fn row_bounds(&self, index: usize, _app: &AppContext) -> Option<RectF> {
         let origin = self.origin?;
         let panel_size = self.panel_size?;
-        let padding = POPUP_PANEL_PADDING;
+        let padding = self.style.panel_padding;
         let x = origin.x() + self.panel_origin.x + padding;
         let width = (panel_size.x - padding * 2.0).max(0.0);
         let height = self.item_height(index);
@@ -1416,7 +1489,7 @@ impl PopupMenu {
         // row's top edge and sits just past the panel's trailing edge. Rows
         // start one casing padding inside the panel's top edge.
         let row_top = self.panel_origin.y
-            + POPUP_PANEL_PADDING
+            + self.style.panel_padding
             + self.item_top(submenu.or_else(|| *self.hover_index.borrow()).unwrap_or(0))
             - self.scroll_offset();
         let panel_right = self.panel_origin.x + panel_size.x;
@@ -1487,7 +1560,7 @@ impl PopupMenu {
                 .finish()
         });
         let inner_width = (self.style.submenu_width.unwrap_or(POPUP_MAX_WIDTH * 0.8)
-            - POPUP_PANEL_PADDING * 2.0)
+            - self.style.panel_padding * 2.0)
             .max(0.0);
         let search_height = search
             .as_mut()
@@ -1505,23 +1578,29 @@ impl PopupMenu {
         self.submenu_row_heights.clear();
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(POPUP_ITEM_SPACING);
+            .with_spacing(self.style.item_spacing);
         let mut natural = 0.0_f32;
         for (child_index, child) in item.children.iter().enumerate() {
             if child.separator_before {
                 column = column.with_child(
                     Container::new(Divider::horizontal().finish())
-                        .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
+                        .with_padding(EdgeInsets::new(
+                            0.0,
+                            self.style.separator_padding_y,
+                            0.0,
+                            self.style.separator_padding_y,
+                        ))
                         .finish(),
                 );
-                natural += POPUP_SEPARATOR_HEIGHT + POPUP_ITEM_SPACING;
+                natural += self.style.separator_height + self.style.item_spacing;
             }
             self.submenu_row_tops.push(natural);
             self.submenu_row_heights.push(self.height_for(child));
-            natural += self.height_for(child) + POPUP_ITEM_SPACING;
+            natural += self.height_for(child) + self.style.item_spacing;
             let action = child.on_select.clone();
             let is_open = open.clone();
             let disabled = child.disabled;
+            let child_keeps_open = child.keep_open;
             let row = PopupMenuItemView::new(
                 child_index,
                 highlight.clone(),
@@ -1546,6 +1625,7 @@ impl PopupMenu {
                 self.style.description_size,
                 self.style.hover_fill,
                 self.icon_size,
+                self.style,
                 move || {
                     if disabled {
                         return;
@@ -1553,7 +1633,7 @@ impl PopupMenu {
                     if let Some(action) = action.as_ref() {
                         (action.borrow_mut())();
                     }
-                    if !keep_open {
+                    if !keep_open && !child_keeps_open {
                         *is_open.borrow_mut() = false;
                     }
                 },
@@ -1561,14 +1641,14 @@ impl PopupMenu {
             .finish();
             column = column.with_child(row);
         }
-        let natural = (natural - POPUP_ITEM_SPACING).max(0.0);
+        let natural = (natural - self.style.item_spacing).max(0.0);
         let gaps = if search.is_some() {
-            POPUP_ITEM_SPACING
+            self.style.item_spacing
         } else {
             0.0
         };
         let body_cap =
-            (self.panel_max_height - POPUP_PANEL_PADDING * 2.0 - search_height - gaps).max(0.0);
+            (self.panel_max_height - self.style.panel_padding * 2.0 - search_height - gaps).max(0.0);
         let scrollable = natural > body_cap + 0.01;
         self.submenu_scroll = scrollable.then(|| shared_submenu_scroll(self.menu_id, index));
         let rows: Box<dyn Element> = if scrollable {
@@ -1585,7 +1665,7 @@ impl PopupMenu {
         };
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(POPUP_ITEM_SPACING);
+            .with_spacing(self.style.item_spacing);
         if let Some(search) = search {
             content = content.with_child(search);
         }
@@ -1594,7 +1674,7 @@ impl PopupMenu {
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
-            .with_padding(EdgeInsets::uniform(POPUP_PANEL_PADDING))
+            .with_padding(EdgeInsets::uniform(self.style.panel_padding))
             .finish()
     }
 
@@ -1901,8 +1981,10 @@ impl PopupMenu {
                         if let Some(action) = child.on_select.as_ref() {
                             (action.borrow_mut())();
                         }
-                        *self.open.borrow_mut() = false;
-                        self.submenu_keyboard.set(false);
+                        if !child.keep_open {
+                            *self.open.borrow_mut() = false;
+                            self.submenu_keyboard.set(false);
+                        }
                     }
                     true
                 }
@@ -2031,13 +2113,13 @@ impl PopupMenu {
             let item = &self.items[i];
             if item.separator_before {
                 if children > 0 {
-                    y += POPUP_ITEM_SPACING;
+                    y += self.style.item_spacing;
                 }
-                y += POPUP_SEPARATOR_HEIGHT;
+                y += self.style.separator_height;
                 children += 1;
             }
             if children > 0 {
-                y += POPUP_ITEM_SPACING;
+                y += self.style.item_spacing;
             }
             if i == index {
                 return Some(y);
@@ -2061,13 +2143,13 @@ impl PopupMenu {
         for item in self.items.iter().skip(start) {
             if item.separator_before {
                 if children > 0 {
-                    y += POPUP_ITEM_SPACING;
+                    y += self.style.item_spacing;
                 }
-                y += POPUP_SEPARATOR_HEIGHT;
+                y += self.style.separator_height;
                 children += 1;
             }
             if children > 0 {
-                y += POPUP_ITEM_SPACING;
+                y += self.style.item_spacing;
             }
             y += self.height_for(item);
             children += 1;
@@ -2184,6 +2266,7 @@ impl PopupMenu {
             self.style.description_size,
             self.style.hover_fill,
             self.icon_size,
+            self.style,
             move || {
                 if disabled {
                     return;
@@ -2229,7 +2312,7 @@ impl PopupMenu {
         let title = self.build_title(app);
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(POPUP_ITEM_SPACING);
+            .with_spacing(self.style.item_spacing);
         // A row inside a rounded casing is a control of its own: it is as round
         // as the reference's menu rows, never as round as the panel (whose
         // curve holds it), and never square (the diff menu's old look is gone).
@@ -2240,7 +2323,12 @@ impl PopupMenu {
             if item.separator_before {
                 column = column.with_child(
                     Container::new(Divider::horizontal().finish())
-                        .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
+                        .with_padding(EdgeInsets::new(
+                            0.0,
+                            self.style.separator_padding_y,
+                            0.0,
+                            self.style.separator_padding_y,
+                        ))
                         .finish(),
                 );
             }
@@ -2260,10 +2348,10 @@ impl PopupMenu {
             .footer_start
             .is_some_and(|start| start < self.items.len());
         let has_footer = self.footer_row.is_some() || has_footer_items;
-        let extra_gaps = POPUP_ITEM_SPACING
+        let extra_gaps = self.style.item_spacing
             * (usize::from(title.is_some()) + usize::from(has_footer)) as f32;
         let max_body = (self.panel_max_height
-            - POPUP_PANEL_PADDING * 2.0
+            - self.style.panel_padding * 2.0
             - self.title_height
             - self.footer_height
             - extra_gaps)
@@ -2294,7 +2382,7 @@ impl PopupMenu {
         // neither scrolled away with them nor counted in.
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(POPUP_ITEM_SPACING);
+            .with_spacing(self.style.item_spacing);
         if let Some(title) = title {
             content = content.with_child(title);
         }
@@ -2305,12 +2393,17 @@ impl PopupMenu {
             if start < self.items.len() {
                 let mut footer = Flex::column()
                     .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_spacing(POPUP_ITEM_SPACING);
+                    .with_spacing(self.style.item_spacing);
                 for (index, item) in self.items.iter().enumerate().skip(start) {
                     if item.separator_before {
                         footer = footer.with_child(
                             Container::new(Divider::horizontal().finish())
-                                .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
+                                .with_padding(EdgeInsets::new(
+                                    0.0,
+                                    self.style.separator_padding_y,
+                                    0.0,
+                                    self.style.separator_padding_y,
+                                ))
                                 .finish(),
                         );
                     }
@@ -2324,7 +2417,7 @@ impl PopupMenu {
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
-            .with_padding(EdgeInsets::uniform(POPUP_PANEL_PADDING))
+            .with_padding(EdgeInsets::uniform(self.style.panel_padding))
             .finish()
     }
 
@@ -2470,7 +2563,7 @@ impl Element for PopupMenu {
             // window then scrolls the rows instead of painting past the edge.
             panel_max_height = panel_max_height.min(popover::max_height(window.y)).min(
                 (window.y - popover::EDGE_MARGIN * 2.0 - POPUP_GAP - trigger_size.y)
-                    .max(POPUP_PANEL_PADDING * 2.0),
+                    .max(self.style.panel_padding * 2.0),
             );
         }
         available_width = available_width.min(self.max_width).max(0.0);
@@ -2478,7 +2571,7 @@ impl Element for PopupMenu {
 
         // The pinned rows are measured before the panel is built, so the body's
         // cap can be the panel cap less what the pinned rows will occupy.
-        let inner_width = (available_width - POPUP_PANEL_PADDING * 2.0).max(0.0);
+        let inner_width = (available_width - self.style.panel_padding * 2.0).max(0.0);
         self.title_height = self
             .build_title(app)
             .map(|mut title| {
@@ -2818,6 +2911,9 @@ struct PopupMenuItemView {
     /// The explicit pointer/keyboard band, when the menu asks for a token.
     hover_fill: Option<ColorToken>,
     icon_size: f32,
+    /// The menu's compact/card scale, so row padding, gaps, switches and
+    /// indicators shrink with the casing.
+    style: PopupMenuStyle,
     state: InteractiveState,
     on_select: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     content: Option<Box<dyn Element>>,
@@ -2855,6 +2951,7 @@ impl PopupMenuItemView {
         description_size: f32,
         hover_fill: Option<ColorToken>,
         icon_size: f32,
+        style: PopupMenuStyle,
         on_select: impl FnMut() + 'static,
     ) -> Self {
         Self {
@@ -2880,6 +2977,7 @@ impl PopupMenuItemView {
             description_size,
             hover_fill,
             icon_size,
+            style,
             state: InteractiveState::default(),
             on_select: Some(Rc::new(RefCell::new(on_select))),
             content: None,
@@ -2907,7 +3005,7 @@ impl PopupMenuItemView {
             let mut line = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(8.0);
+                .with_spacing(self.style.content_gap);
             if let Some(icon_name) = self.icon.clone() {
                 line = line.with_child(
                     Icon::new(icon_name)
@@ -2951,7 +3049,7 @@ impl PopupMenuItemView {
         let mut line = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(8.0);
+            .with_spacing(self.style.content_gap);
         if let Some(icon_name) = self.icon.clone() {
             let icon = Icon::new(icon_name)
                 .with_size(self.icon_size)
@@ -3007,7 +3105,7 @@ impl PopupMenuItemView {
         if self.switch.is_some() {
             line = line.with_child(
                 Empty::new()
-                    .with_size(vec2f(POPUP_SWITCH_WIDTH, POPUP_SWITCH_HEIGHT))
+                    .with_size(vec2f(self.style.switch_width, self.style.switch_height))
                     .finish(),
             );
         }
@@ -3017,7 +3115,7 @@ impl PopupMenuItemView {
         if self.submenu || self.chevron {
             line = line.with_child(
                 Icon::new("chevron-right")
-                    .with_size(14.0)
+                    .with_size(self.style.indicator_size)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
             );
@@ -3028,7 +3126,7 @@ impl PopupMenuItemView {
         // file selector can show which file the comparison is for.
         if self.selected && !self.disabled {
             let check = Icon::new("check")
-                .with_size(14.0)
+                .with_size(self.style.indicator_size)
                 .with_theme_color(ColorToken::Text, app)
                 .finish();
             let check = if self.description.is_some() {
@@ -3053,7 +3151,7 @@ impl PopupMenuItemView {
             // The description starts on the label's pen: past the icon and
             // its gap, not at the row's own left padding.
             let indent = if self.icon.is_some() {
-                self.icon_size + 8.0
+                self.icon_size + self.style.content_gap
             } else {
                 0.0
             };
@@ -3160,18 +3258,21 @@ impl Element for PopupMenuItemView {
         app: &AppContext,
     ) -> Vector2F {
         let size = vec2f(constraint.max.x.min(self.max_width), self.height());
-        let content_width = (size.x - POPUP_ITEM_PADDING_X * 2.0).max(0.0);
+        let content_width = (size.x - self.style.row_padding_x * 2.0).max(0.0);
         self.build_content(app, content_width);
         self.size = Some(size);
         let content = self.content.as_mut().unwrap();
         let _ = content.layout(
-            SizeConstraint::loose(vec2f(content_width, (size.y - 8.0).max(0.0))),
+            SizeConstraint::loose(vec2f(
+                content_width,
+                (size.y - self.style.content_inset_y).max(0.0),
+            )),
             ctx,
             app,
         );
         let content_size = content.size().unwrap_or(Vector2F::zero());
         self.content_origin = vec2f(
-            POPUP_ITEM_PADDING_X,
+            self.style.row_padding_x,
             (size.y - content_size.y).max(0.0) / 2.0,
         );
         size
@@ -3207,10 +3308,10 @@ impl Element for PopupMenuItemView {
         let switch_hovered = !self.disabled && ctx.hovered(hit);
         if let (Some(checked), Some(renderer)) = (self.switch, ctx.renderer.as_mut()) {
             let track = rectf(
-                origin.x + size.x - POPUP_ITEM_PADDING_X - POPUP_SWITCH_WIDTH,
-                origin.y + (size.y - POPUP_SWITCH_HEIGHT) / 2.0,
-                POPUP_SWITCH_WIDTH,
-                POPUP_SWITCH_HEIGHT,
+                origin.x + size.x - self.style.row_padding_x - self.style.switch_width,
+                origin.y + (size.y - self.style.switch_height) / 2.0,
+                self.style.switch_width,
+                self.style.switch_height,
             );
             let progress = progress_for(vec2f(track.min_x(), track.min_y()), checked, true);
             paint_round_switch(
@@ -3235,8 +3336,8 @@ impl Element for PopupMenuItemView {
         let size = self.size.unwrap_or(Vector2F::zero());
         switch_wants_animation(
             vec2f(
-                origin.x() + size.x - POPUP_ITEM_PADDING_X - POPUP_SWITCH_WIDTH,
-                origin.y() + (size.y - POPUP_SWITCH_HEIGHT) / 2.0,
+                origin.x() + size.x - self.style.row_padding_x - self.style.switch_width,
+                origin.y() + (size.y - self.style.switch_height) / 2.0,
             ),
             checked,
             true,

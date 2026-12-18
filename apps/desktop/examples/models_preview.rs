@@ -233,12 +233,6 @@ fn main() -> anyhow::Result<()> {
 
     for dark in [true, false] {
         render_scene(&assets, &desktop, &preview_dir, size, "list", dark, |_| {})?;
-        // KE: Integrations renders the shared provider/model list (same entries,
-        // icons, grouping and order as Models), with no row action buttons.
-        render_scene(&assets, &desktop, &preview_dir, size, "integrations-list", dark, |s| {
-            s.settings_set_page(SettingsCategory::Integrations);
-            s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
-        })?;
         // KE: clicking a model row opens the provider configuration overlay
         // (provider/model settings with Cancel/Save) over the same list.
         render_scene(&assets, &desktop, &preview_dir, size, "config-overlay", dark, |s| {

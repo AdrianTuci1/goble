@@ -758,7 +758,6 @@ fn rail_entries() -> Vec<(&'static str, SettingsCategory)> {
         ("Notifications", SettingsCategory::Updates),
         ("Environment", SettingsCategory::Secrets),
         ("Models", SettingsCategory::Providers),
-        ("Integrations", SettingsCategory::Integrations),
         ("Browser", SettingsCategory::Connectors),
         ("About", SettingsCategory::About),
     ]
@@ -1003,7 +1002,6 @@ mod tests {
                 "Notifications",
                 "Environment",
                 "Models",
-                "Integrations",
                 "Browser",
                 "About",
             ]
@@ -1012,21 +1010,9 @@ mod tests {
             !labels.iter().any(|label| *label == "Conversations"),
             "the Conversations settings menu is gone: {labels:?}"
         );
-        let models = labels
-            .iter()
-            .position(|label| *label == "Models")
-            .expect("the Models row");
-        assert_eq!(
-            labels.get(models + 1),
-            Some(&"Integrations"),
-            "Integrations follows Models as the shared provider/model list"
-        );
-        assert_eq!(
-            entries
-                .iter()
-                .find(|(label, _)| *label == "Integrations")
-                .map(|(_, page)| *page),
-            Some(SettingsCategory::Integrations)
+        assert!(
+            !labels.iter().any(|label| *label == "Integrations"),
+            "the Integrations entry is gone: {labels:?}"
         );
         let environment = labels
             .iter()
@@ -1067,7 +1053,13 @@ mod tests {
             !grouped.contains(&SettingsCategory::Hosts),
             "the grouped rail no longer lists the Conversations/Hosts page: {grouped:?}"
         );
-        assert!(grouped.contains(&SettingsCategory::Integrations));
+        assert!(
+            !crate::ui::settings::rail_groups()
+                .into_iter()
+                .flat_map(|(_, pages)| pages)
+                .any(|page| page.label() == "Integrations"),
+            "the grouped rail has no Integrations page"
+        );
     }
 
     /// A hidden page (a saved layout or a deep link) still maps to a valid row:
@@ -1099,14 +1091,6 @@ mod tests {
             rail_selected(&entries, SettingsCategory::Hosts),
             0,
             "the removed Conversations page falls back instead of pointing past the rail"
-        );
-        assert_eq!(
-            rail_selected(&entries, SettingsCategory::Integrations),
-            entries
-                .iter()
-                .position(|(label, _)| *label == "Integrations")
-                .expect("the Integrations row"),
-            "Integrations selects its own rail row"
         );
     }
 

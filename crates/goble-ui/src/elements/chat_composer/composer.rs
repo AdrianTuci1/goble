@@ -368,6 +368,10 @@ pub struct ChatComposer {
     context_progress: Option<f32>,
     pub(super) on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_send: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+    /// Whether plain Enter submits the draft. False when the Send message
+    /// preference is Cmd+Enter: Enter inserts a newline and Cmd+Enter sends
+    /// through the normal `on_send` path.
+    enter_submits: bool,
     /// Cmd/Ctrl+Enter submit: start a NEW agent conversation (warp-new). The
     /// host decides what "new conversation" means; the composer only reports
     /// the keybinding.
@@ -562,6 +566,7 @@ impl ChatComposer {
             stop_visible: false,
             on_change: None,
             on_send: None,
+            enter_submits: true,
             on_cmd_enter: None,
             on_send_to_cloud: None,
             on_attach: None,
@@ -1240,6 +1245,13 @@ impl ChatComposer {
 
     pub fn with_on_send<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
         self.on_send = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Choose which key sends: true keeps Enter as the send key; false makes
+    /// Enter insert a newline and Cmd/Ctrl+Enter the send gesture.
+    pub fn with_enter_submits(mut self, enter_submits: bool) -> Self {
+        self.enter_submits = enter_submits;
         self
     }
 
@@ -2344,6 +2356,7 @@ impl ChatComposer {
         let value_for_send = self.value.clone();
         let on_send = self.on_send.clone();
         let on_cmd_enter = self.on_cmd_enter.clone();
+        let enter_submits = self.enter_submits;
         // A narrow pane's mini composer has no send control either: Enter is
         // still the gesture, and while the mini is eligible the submit also
         // drops the composer's focus so the sent turn lands on the not-focused
@@ -2352,7 +2365,7 @@ impl ChatComposer {
         Rc::new(RefCell::new(move |modifiers: ModifiersState| {
             let text = value_for_send.borrow().clone();
             let agent_submit = (modifiers.command || modifiers.ctrl) && !modifiers.shift;
-            if agent_submit {
+            if agent_submit && enter_submits {
                 // Cmd/Ctrl+Enter is the way into the agent, not only a submit:
                 // the host opens the pane's agent view even with an empty draft
                 // (warp-new's gesture), so the callback fires either way. An
@@ -2364,7 +2377,8 @@ impl ChatComposer {
             } else {
                 // An empty submit is the host's own gesture: while a prompt is
                 // queued it is the second Enter that sends it now, and every
-                // other host treats it as a no-op.
+                // other host treats it as a no-op. When Cmd+Enter is the send
+                // shortcut it goes through this same normal send path.
                 if let Some(cb) = on_send.as_ref() {
                     (cb.borrow_mut())(text.clone());
                 }
@@ -2478,6 +2492,7 @@ impl ChatComposer {
             .with_vim_opt(self.vim.clone())
             .with_clipboard_opt(self.clipboard.clone())
             .with_anchor_opt(self.anchor.clone())
+            .with_enter_submits(self.enter_submits)
             .with_on_change(move |text| {
                 *value.borrow_mut() = text.clone();
                 // The draft is the menu's query: the host re-filters the
@@ -2627,6 +2642,7 @@ impl ChatComposer {
             .with_vim_opt(self.vim.clone())
             .with_clipboard_opt(self.clipboard.clone())
             .with_anchor_opt(self.anchor.clone())
+            .with_enter_submits(self.enter_submits)
             .with_on_change(move |text| {
                 *value.borrow_mut() = text.clone();
                 if let Some(cb) = on_change.as_ref() {
@@ -2697,6 +2713,7 @@ impl ChatComposer {
             .with_vim_opt(self.vim.clone())
             .with_clipboard_opt(self.clipboard.clone())
             .with_anchor_opt(self.anchor.clone())
+            .with_enter_submits(self.enter_submits)
             .with_on_change(move |text| {
                 *value.borrow_mut() = text.clone();
                 if let Some(cb) = on_change.as_ref() {

@@ -555,7 +555,7 @@ pub fn rail_groups() -> Vec<(String, Vec<SettingsCategory>)> {
         (String::new(), vec![C::General, C::Appearance, C::Secrets]),
         (
             "Models".to_string(),
-            vec![C::Providers, C::Integrations, C::Connectors],
+            vec![C::Providers, C::Connectors],
         ),
         (
             "Agent".to_string(),
@@ -591,7 +591,7 @@ pub fn schema_page(page: SettingsCategory) -> Option<goble_core::config::Setting
     Some(match page {
         C::General => P::General,
         C::Appearance => P::Appearance,
-        C::Providers | C::Integrations => P::Providers,
+        C::Providers => P::Providers,
         C::Connectors => P::Connectors,
         C::Agent => P::Agent,
         C::Environments => P::Environments,

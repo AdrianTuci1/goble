@@ -179,6 +179,9 @@ pub struct ChatView {
     /// The system clipboard the composer's copy, cut, paste and its vim
     /// registers reach.
     composer_clipboard: Option<Rc<RefCell<dyn Clipboard>>>,
+    /// Whether plain Enter sends the draft. False for the Send message:
+    /// Cmd+Enter preference, where Enter inserts a newline.
+    composer_enter_submits: bool,
     /// Where the composer editor's selection began, shared with the host so a
     /// selection survives the per-frame rebuild.
     composer_anchor: Rc<RefCell<Option<usize>>>,
@@ -498,6 +501,7 @@ impl ChatView {
             composer_caret: Rc::new(RefCell::new(0)),
             composer_vim: None,
             composer_clipboard: None,
+            composer_enter_submits: true,
             composer_anchor: Rc::new(RefCell::new(None)),
             changed_files_open: Rc::new(RefCell::new(false)),
             on_review_changes: None,

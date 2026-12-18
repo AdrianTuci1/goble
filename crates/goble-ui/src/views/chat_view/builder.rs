@@ -562,6 +562,13 @@ impl ChatView {
         self
     }
 
+    /// Whether plain Enter sends the composer draft. False when Send message
+    /// is set to Cmd+Enter: Enter inserts a newline and Cmd+Enter sends.
+    pub fn with_composer_enter_submits(mut self, enter_submits: bool) -> Self {
+        self.composer_enter_submits = enter_submits;
+        self
+    }
+
     /// The system clipboard the composer's own copy, cut and paste use. Wired
     /// whether or not modal editing is on, so Cmd/Ctrl+C and Cmd/Ctrl+V work in
     /// the input the way they work in every other one.

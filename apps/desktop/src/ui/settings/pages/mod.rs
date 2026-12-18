@@ -5,8 +5,8 @@
 //! cannot drift. The pages are the DSH information architecture (the same one
 //! `goble_core::config::SettingsPage` enumerates); the rail lists ten of them:
 //!
-//! General · Appearance · Environment · Providers · Integrations · Connectors ·
-//! Agent · Environments · Shortcuts · About.
+//! General · Appearance · Environment · Providers · Connectors ·
+//! Application · Environments · Shortcuts · About.
 //!
 //! Updates and Advanced keep their page models and their place in the schema,
 //! so a saved settings pane or a deep link still opens them, but they are not
@@ -54,7 +54,6 @@ pub fn page_model(page: super::super::SettingsCategory, state: &SettingsUiState)
         C::General => general::page(state),
         C::Appearance => appearance::page(state),
         C::Providers => providers::page(state),
-        C::Integrations => providers::integrations_page(state),
         C::Connectors => browser::page(state),
         C::Agent => agent::page(state),
         C::Environments => environments::page(state),
@@ -79,7 +78,11 @@ pub fn toggle_row(
     hint: &str,
     default: bool,
 ) -> RowModel {
-    let value = super::fields::app_bool(state, last_segment(path), default);
+    let value = if path == "remote.enabled" {
+        super::fields::remote_enabled(state)
+    } else {
+        super::fields::app_bool(state, last_segment(path), default)
+    };
     let mut row = RowModel::new(path, label, hint).toggle(path, value);
     if !super::fields::is_default(state, path) {
         row = row.with_reset(SettingsAction::Reset {

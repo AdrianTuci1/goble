@@ -70,6 +70,8 @@ pub struct SetupHub {
 pub struct SetupStatus {
     pub config_path: String,
     pub hub_path: String,
+    /// Whether Remote control is enabled.
+    pub remote_enabled: bool,
     /// `platform` or `gateway`.
     pub remote_mode: String,
     pub gateway_url: Option<String>,
@@ -116,6 +118,7 @@ impl SetupStatus {
         Self {
             config_path: config_path.display().to_string(),
             hub_path: hub_path.display().to_string(),
+            remote_enabled: config.remote.enabled(),
             remote_mode: match config.remote.mode {
                 super::RemoteMode::Gateway => "gateway".to_string(),
                 super::RemoteMode::Platform => "platform".to_string(),
@@ -136,14 +139,17 @@ impl SetupStatus {
 
     /// Whether Remote already has somewhere to run.
     pub fn remote_configured(&self) -> bool {
-        (self.remote_mode == "gateway" && self.gateway_url.is_some() && self.gateway_token)
-            || self.agents.iter().any(|agent| agent.missing.is_empty())
+        self.remote_enabled
+            && ((self.remote_mode == "gateway" && self.gateway_url.is_some() && self.gateway_token)
+                || self.agents.iter().any(|agent| agent.missing.is_empty()))
     }
 
     /// The short report the setup commands and the brief both use.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        if self.remote_mode == "gateway" {
+        if !self.remote_enabled {
+            lines.push("remote: remote control is off".to_string());
+        } else if self.remote_mode == "gateway" {
             let url = self.gateway_url.as_deref().unwrap_or("no URL");
             let token = if self.gateway_token {
                 "token set"

@@ -1106,13 +1106,13 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "settings-integrations",
-                vec2f(1600.0, 1900.0),
+                "settings-wide",
+                vec2f(1600.0, 1000.0),
                 true,
-                SettingsCategory::Providers,
+                SettingsCategory::General,
             ),
             (
-                "settings-wide",
+                "settings-execution",
                 vec2f(1600.0, 1000.0),
                 true,
                 SettingsCategory::General,
@@ -1336,12 +1336,6 @@ fn main() -> anyhow::Result<()> {
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
-            ),
-            (
-                "settings-integrations",
-                vec2f(1600.0, 1900.0),
-                true,
-                SettingsCategory::Providers,
             ),
             (
                 "settings-narrow",
@@ -2046,54 +2040,6 @@ fn main() -> anyhow::Result<()> {
                 if name == "composer-permissions-open" {
                     let pane = s.active_pane_id;
                     *s.pane_controls_mut(pane).approval_menu_open.borrow_mut() = true;
-                }
-                if name == "settings-integrations" {
-                    use goble_core::integration::{
-                        IntegrationHealth, IntegrationModel, IntegrationSnapshot,
-                    };
-                    for harness in &mut s.settings.harnesses {
-                        if harness.id == "antigravity" {
-                            harness.installed = true;
-                            harness.configured = true;
-                            harness.enabled = true;
-                            harness.path = Some("/opt/antigravity/bin/agy".to_string());
-                            harness.version = Some("agy_acp_server_20250115_1".to_string());
-                        }
-                    }
-                    s.settings.folds.insert("harness.antigravity".to_string());
-                    s.settings.integrations = vec![
-                        IntegrationSnapshot {
-                            id: "antigravity".to_string(),
-                            name: "Antigravity".to_string(),
-                            icon: "harness-antigravity".to_string(),
-                            installed: true,
-                            version: Some("agy_acp_server_20250115_1".to_string()),
-                            path: Some("/opt/antigravity/bin/agy".to_string()),
-                            health: IntegrationHealth::Installed,
-                            auth: "sign-in not checked".to_string(),
-                            models: vec![IntegrationModel {
-                                id: "gemini-3-pro".to_string(),
-                                name: "Gemini 3 Pro".to_string(),
-                                efforts: vec!["low".to_string(), "high".to_string()],
-                            }],
-                            config_path: Some("/home/me/.config/antigravity".to_string()),
-                            detail: "`agy` is installed. Sign-in is checked when a session starts."
-                                .to_string(),
-                        },
-                        IntegrationSnapshot {
-                            id: "claude".to_string(),
-                            name: "Claude Code".to_string(),
-                            icon: "harness-claude".to_string(),
-                            installed: true,
-                            version: Some("2.1.0".to_string()),
-                            path: Some("/usr/local/bin/claude".to_string()),
-                            health: IntegrationHealth::Installed,
-                            auth: "CLI manages its own sign-in".to_string(),
-                            models: Vec::new(),
-                            config_path: None,
-                            detail: "`claude` is on PATH.".to_string(),
-                        },
-                    ];
                 }
                 if name == "settings-shortcuts-record" {
                     s.settings.shortcuts_recording = Some("Command palette".to_string());

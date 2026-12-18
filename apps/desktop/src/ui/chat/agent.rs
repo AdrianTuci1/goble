@@ -1131,6 +1131,9 @@ pub fn build_agent_chat(
     if let Some(on_escape) = on_escape {
         chat = chat.with_on_escape(move || (on_escape.borrow_mut())());
     }
+    // Execution -> Send message: Enter sends by default; Cmd+Enter inserts a
+    // newline instead and sends through the same normal send path.
+    let chat = chat.with_composer_enter_submits(!state.settings.send_with_cmd_enter);
     // The right "agent panel" (routines + scheduled tasks) is now a floating
     // overlay layered over the whole app in `build_ui`, not a docked sidebar
     // that shrinks the pane. It is toggled from the chat header's "Toggle

@@ -112,6 +112,10 @@ pub struct TextArea {
     on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_focus_change: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     on_submit: Option<Rc<RefCell<dyn FnMut(ModifiersState) + 'static>>>,
+    /// Whether a plain Enter submits instead of inserting a newline. When
+    /// false, only Cmd/Ctrl+Enter submits and plain Enter is a newline (the
+    /// Send message: Cmd+Enter preference).
+    enter_submits: bool,
     /// Whether a one-line field folds its text at its own width instead of
     /// running past it. Off by default: a search or a rename field is one line
     /// by definition. The rich input turns it on, so a long draft stays inside
@@ -152,6 +156,7 @@ impl TextArea {
             on_change: None,
             on_focus_change: None,
             on_submit: None,
+            enter_submits: true,
             wrapping: false,
             wrap_width: f32::INFINITY,
             size: None,
@@ -345,6 +350,13 @@ impl TextArea {
     /// (submit to agent).
     pub fn with_on_submit<F: FnMut(ModifiersState) + 'static>(mut self, callback: F) -> Self {
         self.on_submit = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// When false, plain Enter inserts a newline and only Cmd/Ctrl+Enter
+    /// submits; default true keeps Enter as the submit key.
+    pub fn with_enter_submits(mut self, enter_submits: bool) -> Self {
+        self.enter_submits = enter_submits;
         self
     }
 
@@ -1932,7 +1944,13 @@ impl Element for TextArea {
                         }
                     }
                     "Enter" => {
-                        if !modifiers.shift {
+                        let command_enter = modifiers.command || modifiers.ctrl;
+                        let submits = if self.enter_submits {
+                            !modifiers.shift
+                        } else {
+                            command_enter && !modifiers.shift
+                        };
+                        if submits {
                             if let Some(cb) = self.on_submit.as_ref() {
                                 (cb.borrow_mut())(*modifiers);
                                 return true;

@@ -180,9 +180,8 @@ fn every_page_renders_from_a_real_config_file() {
         (SettingsCategory::General, "Friendly name"),
         (SettingsCategory::Appearance, "Dark Theme"),
         (SettingsCategory::Providers, "Models"),
-        (SettingsCategory::Integrations, "Integrations"),
         (SettingsCategory::Connectors, "Built-in Browser"),
-        (SettingsCategory::Agent, "Approval"),
+        (SettingsCategory::Agent, "Notification settings"),
         (SettingsCategory::Environments, "Add a group"),
         (SettingsCategory::Secrets, "Network secrets"),
         (SettingsCategory::Shortcuts, "Keyboard"),
@@ -929,12 +928,12 @@ fn the_models_list_reuses_the_environment_list_geometry_without_row_buttons() {
     );
 }
 
-/// KE: Models and Integrations render the exact same provider/model list —
-/// same entries, provider icons, grouping and order — with no row action
-/// buttons. Clicking a model row opens the provider configuration overlay and
-/// Cancel/Save close it back to the same page.
+/// KE/KX: Models is the one provider/model list — same entries, provider
+/// icons, grouping and order — with no row action buttons. Clicking a model
+/// row opens the provider configuration overlay and Cancel/Save close it back
+/// to the same page.
 #[test]
-fn models_and_integrations_share_the_list_and_row_click_opens_config_overlay() {
+fn models_list_row_click_opens_config_overlay() {
     use goble_ui::event::DispatchedEvent;
     let config = format!(
         "{SEEDED_CONFIG}\n\
@@ -965,11 +964,10 @@ order = 0\n"
     let fixture = Fixture::new(&config);
     let app = AppContext::default();
 
-    let render_list = |page: SettingsCategory| -> (Vec<String>, Vec<String>) {
+    let render_list = || -> (Vec<String>, Vec<String>) {
         let actions = fixture.actions();
         let state = fixture.state.borrow();
-        let mut settings = state.settings.clone();
-        settings.page = page;
+        let settings = state.settings.clone();
         let mut section = pages::render_models_section(&app, &settings, &actions);
         let commands = render_element(&mut section, vec2f(900.0, 1200.0), &app);
         let texts = commands
@@ -989,23 +987,17 @@ order = 0\n"
         (texts, icons)
     };
 
-    let (models_texts, models_icons) = render_list(SettingsCategory::Providers);
-    let (integrations_texts, integrations_icons) = render_list(SettingsCategory::Integrations);
-    // The only copy difference is the list heading itself; entries, provider
-    // labels, icons and order are identical.
-    let strip_heading = |texts: &[String], heading: &str| -> Vec<String> {
-        texts
-            .iter()
-            .filter(|text| text.as_str() != heading)
-            .cloned()
-            .collect()
-    };
-    assert_eq!(
-        strip_heading(&models_texts, "Models"),
-        strip_heading(&integrations_texts, "Integrations"),
-        "Models and Integrations share the same provider/model entries and order"
+    let (models_texts, models_icons) = render_list();
+    assert!(
+        models_texts.iter().any(|text| text == "Models"),
+        "the list heading is Models: {models_texts:?}"
     );
-    assert_eq!(models_icons, integrations_icons, "same icons and order");
+    assert!(
+        !models_texts
+            .iter()
+            .any(|text| text == "Integrations"),
+        "the Integrations page is gone: {models_texts:?}"
+    );
     let provider_glyphs: Vec<&String> = models_icons
         .iter()
         .filter(|name| *name != "plus")
@@ -1052,22 +1044,22 @@ order = 0\n"
         "the shared list keeps provider/model order: {positions:?}"
     );
 
-    // Clicking a row on Models opens the provider configuration overlay; Cancel
-    // closes it back to the same page and list.
-    for (page, row_label, expected_route) in [
-        (SettingsCategory::Providers, "Seeded Model", "seeded"),
-        (SettingsCategory::Integrations, "DeepSeek V4 Flash", "deepseek"),
+    // Clicking a row on Models opens the provider configuration overlay;
+    // Cancel closes it back to the same page and list.
+    for (row_label, expected_route) in [
+        ("Seeded Model", "seeded"),
+        ("DeepSeek V4 Flash", "deepseek"),
     ] {
         {
             let mut state = fixture.state.borrow_mut();
-            state.settings.page = page;
+            state.settings.page = SettingsCategory::Providers;
             state.settings.form = None;
         }
         {
             let settings = {
                 let state = fixture.state.borrow();
                 let mut settings = state.settings.clone();
-                settings.page = page;
+                settings.page = SettingsCategory::Providers;
                 settings
             };
             let actions = fixture.actions();
@@ -1114,7 +1106,8 @@ order = 0\n"
                 "the overlay edits the clicked provider"
             );
             assert_eq!(
-                state.settings.page, page,
+                state.settings.page,
+                SettingsCategory::Providers,
                 "the page under the overlay is unchanged"
             );
         }
@@ -1149,7 +1142,8 @@ order = 0\n"
         let state = fixture.state.borrow();
         assert!(state.settings.form.is_none(), "Cancel closes the overlay");
         assert_eq!(
-            state.settings.page, page,
+            state.settings.page,
+            SettingsCategory::Providers,
             "closing returns to the same list/page"
         );
     }
@@ -4277,15 +4271,20 @@ fn settings_selector_triggers_are_pills_across_pages_and_themes() {
             triggers(&general, 240.0)
         );
 
-        // Application (the Agent page): Approval mode and Remote mode selects.
+        // Application: the Open System Preferences button is a full pill and
+        // the page has no leftover select triggers or old sections.
         let application = draw(SettingsCategory::Agent);
-        let app_triggers = triggers(&application, 160.0);
         assert!(
-            app_triggers.len() >= 2
-                && app_triggers
-                    .iter()
-                    .all(|radius| (*radius - PILL).abs() < 0.01),
-            "Application select triggers are pills in {}: {app_triggers:?}",
+            application.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (rect.height() - 28.0).abs() < 0.5
+                    && (*corner_radius - 14.0).abs() < 0.01
+            )),
+            "Application's Open System Preferences button is a pill in {}",
             theme.name
         );
 

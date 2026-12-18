@@ -90,8 +90,9 @@ pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 896.0;
 /// The page's own padding, all four sides (T3's `px-5 pt-6 pb-12` at desktop
 /// is 24/24/24/48; goble uses 24 uniformly, which the parity doc allows).
 pub const SETTINGS_PAGE_PADDING: f32 = 24.0;
-/// The gap between two sections on a page (T3's `gap-8`).
-pub const SETTINGS_SECTION_GAP: f32 = 32.0;
+/// The gap between two sections on a page: the same 24pt as the page's
+/// left/right padding so lists do not gain an oversized vertical band.
+pub const SETTINGS_SECTION_GAP: f32 = 24.0;
 /// A section header's line box (`min-h-7`).
 pub const SETTINGS_SECTION_HEADER_HEIGHT: f32 = 28.0;
 /// A section header's type size (`text-base font-semibold`).

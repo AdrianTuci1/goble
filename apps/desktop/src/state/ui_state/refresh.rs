@@ -945,6 +945,8 @@ impl UiState {
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,
+            send_with_cmd_enter: false,
+            remote_enabled: true,
             interface_layout: super::super::InterfaceLayout::default(),
             reduce_motion: false,
             ssh_reconnect_prompt: None,

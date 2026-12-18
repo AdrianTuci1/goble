@@ -1,186 +1,147 @@
-//! Settings → Agent: the approval policy, the input mode, and the remote
-//! configuration read from `[remote]` / `[remote_agents.*]`.
+//! Settings → Application: notifications, remote control, the app version and
+//! the advanced update-check preference.
 //!
-//! Remote is configured **by hand in the file** — the app reports what the file
-//! says and where it is, and nothing on this page provisions a sandbox or
-//! reaches a provider. That is the existing product decision, and the rows say
-//! so rather than offering a button that cannot work.
+//! The page is the reference Application composition: a Notifications card
+//! with the OS preferences button, the single Remote control toggle, the
+//! Version card with the running build and a collapsible Advanced Settings
+//! section holding the automatic update-check preference.
 
-use goble_core::config::{ConfigFile, RemoteAgentView};
+use goble_core::config::ConfigFile;
 
 use super::super::fields;
 use super::super::model::{ActionModel, PageModel, RowModel, SectionModel};
-use super::super::state::{SettingsAction, SettingsUiState, StatusKind};
-use super::{problem_section, secret_row, text_row, toggle_row};
+use super::super::state::{SettingsAction, SettingsUiState};
+use super::{problem_section, toggle_row};
+
+/// The fold id for Application's "Advanced Settings" heading. Its presence in
+/// the settings fold set means the user collapsed the section.
+pub const ADVANCED_FOLD_ID: &str = "application.advanced-settings";
 
 pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
     if let Some(problems) = problem_section(state, ConfigFile::Config) {
         sections.push(problems);
     }
-    let approval = fields::approval_index(state);
+
     sections.push(
-        SectionModel::new("approval", "Approval")
-            .with_description("How a proposed command reaches the shell.")
-            .with_row(
-                RowModel::new(
-                    "app.approval_mode",
-                    "Approval mode",
-                    "How a proposed command reaches the shell.",
-                )
-                .select(
-                    "app.approval_mode",
-                    fields::approval_modes()
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect(),
-                    approval,
-                ),
+        SectionModel::new("notifications", "Notifications").with_row(
+            RowModel::new(
+                "notifications.system",
+                "Notification settings",
+                "To modify notification settings, open your operating system's system preferences.",
             )
-            .with_row(toggle_row(
-                state,
-                "app.auto_approve",
-                "Auto-approve questions",
-                "Approve `ask_user` questions without waiting.",
-                false,
-            ))
-            .with_row(toggle_row(
-                state,
-                "app.vim_mode",
-                "Vim mode",
-                "Modal editing in the rich input.",
-                false,
-            )),
-    );
-    sections.push(
-        SectionModel::new("remote", "Remote")
-            .with_description("How harnesses run on other machines.")
-            .with_row(
-                RowModel::new(
-                    "remote.mode",
-                    "Remote mode",
-                    "Choose platform workers or a gateway.",
-                )
-                .select(
-                    "remote.mode",
-                    vec!["Platform".to_string(), "Gateway".to_string()],
-                    fields::remote_mode_index(state),
-                ),
+            .buttons(vec![ActionModel::new(
+                "Open System Preferences",
+                SettingsAction::OpenSystemNotificationSettings,
             )
-            .with_row(text_row(
-                state,
-                "remote.gateway_url",
-                "Gateway URL",
-                "The gateway workers connect to.",
-                fields::remote_text(state, "gateway_url"),
-                "https://gateway.example.com",
-            ))
-            .with_row(secret_row(
-                state,
-                "remote.worker_token",
-                "Worker token",
-                "The token the gateway was started with.",
-                fields::remote_worker_token_set(state),
-            ))
-            .with_row(
-                RowModel::new(
-                    "remote.summary",
-                    "Status",
-                    "What the configuration says right now.",
-                )
-                .read_only(state.remote_summary())
-                .with_status(StatusKind::Muted, state.remote_summary()),
-            ),
+            .pill()]),
+        ),
     );
 
-    let mut agent_rows: Vec<RowModel> = Vec::new();
-    let agents: Vec<RemoteAgentView> = state
-        .config
-        .as_ref()
-        .map(|view| view.sections.remote_agents.clone())
-        .unwrap_or_default();
-    for agent in &agents {
-        let status = if agent.enabled {
-            if agent.missing_credentials.is_empty() {
-                "ready".to_string()
-            } else {
-                format!("missing {}", agent.missing_credentials.join(", "))
-            }
-        } else {
-            "disabled".to_string()
-        };
-        let row = RowModel::new(
-            format!("remote-agent.{}", agent.name),
-            agent.name.clone(),
-            format!("{} · {}", agent.provider, status),
-        )
-        .read_only(status);
-        agent_rows.push(row);
-    }
-    if agent_rows.is_empty() {
-        agent_rows.push(
-            RowModel::new(
-                "remote-agents-empty",
-                "No remote agents configured",
-                "Add a remote agent in config.toml.",
-            )
-            .with_status(StatusKind::Muted, "Turns run on this machine."),
-        );
-    }
     sections.push(
-        SectionModel::new("remote-agents", "Environments")
-            .with_description("One table declares one sandbox provider.")
-            .with_header_action(ActionModel::new(
-                "Open config.toml",
-                SettingsAction::OpenFile(ConfigFile::Config),
-            ))
-            .with_rows(agent_rows)
-            .with_row(super::unavailable_row(
-                "remote-deploy",
-                "Deploy a sandbox from Settings",
-                "Provisioning happens in the app, not here.",
-                "the page reports the file; provisioning is done by the app's own actions",
-            )),
-    );
-    // The agent-led setup path stays: a conversation that asks for what is
-    // missing and writes it with `goble-cli setup`. It is the one writer of
-    // these sections besides the file itself.
-    sections.push(
-        SectionModel::new("agent-setup", "Set up with the agent")
-            .with_description("A conversation writes what is missing.")
-            .with_row(
-                RowModel::new(
-                    "setup.remote",
-                    "Set up Remote",
-                    "The agent writes the missing configuration.",
-                )
-                .buttons(vec![ActionModel::new(
-                    "Start setup",
-                    SettingsAction::SetupRemoteWithAgent,
-                )
-                .with_icon("robot")
-                .primary()]),
-            )
-            .with_row(
-                RowModel::new(
-                    "setup.hub",
-                    "Set up the hub",
-                    "The agent asks for the hub details.",
-                )
-                .buttons(vec![ActionModel::new(
-                    "Start setup",
-                    SettingsAction::SetupHubWithAgent,
-                )
-                .with_icon("robot")
-                .primary()]),
-            ),
-    );
-    sections.push(
-        SectionModel::new("files", "This file").with_row(super::open_file_row(
-            ConfigFile::Config,
-            "config.toml",
-            &state.file_line(),
+        SectionModel::new("remote-control", "Remote control").with_row(toggle_row(
+            state,
+            "remote.enabled",
+            "Enable Remote Control",
+            "Work with local agents from another device.",
+            true,
         )),
     );
+
+    sections.push(
+        SectionModel::new("version", "Version").with_row(
+            RowModel::new("app.version", "App version", "")
+                .read_only(crate::app_version()),
+        ),
+    );
+
+    let advanced_open = !state.folds.contains(ADVANCED_FOLD_ID);
+    sections.push(
+        SectionModel::new("advanced-settings", "Advanced Settings")
+            .with_fold(
+                advanced_open,
+                SettingsAction::ToggleFold(ADVANCED_FOLD_ID.to_string()),
+            )
+            .with_row(toggle_row(
+                state,
+                "app.automatic_update_check",
+                "Automatic check for updates",
+                "Automatically prompt you to restart the app when a new update is available. When disabled, you can check for updates manually from the app menu.",
+                true,
+            )),
+    );
+
     PageModel::new(sections)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::settings::model::ControlModel;
+
+    #[test]
+    fn application_sections_match_the_reference_composition() {
+        let state = SettingsUiState::default();
+        let model = page(&state);
+        let titles: Vec<&str> = model.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Notifications",
+                "Remote control",
+                "Version",
+                "Advanced Settings"
+            ]
+        );
+        let notification = model
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|row| row.id == "notifications.system")
+            .expect("the notification settings row");
+        assert_eq!(notification.label, "Notification settings");
+        assert_eq!(
+            notification.hint,
+            "To modify notification settings, open your operating system's system preferences."
+        );
+        let remote = model
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|row| row.id == "remote.enabled")
+            .expect("the remote control toggle");
+        assert_eq!(remote.label, "Enable Remote Control");
+        assert_eq!(remote.hint, "Work with local agents from another device.");
+        match &remote.control {
+            ControlModel::Toggle { path, value, .. } => {
+                assert_eq!(path, "remote.enabled");
+                assert!(*value);
+            }
+            other => panic!("Remote control is a toggle, got {other:?}"),
+        }
+        let version = model
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|row| row.id == "app.version")
+            .expect("the app version row");
+        assert_eq!(version.label, "App version");
+    }
+
+    #[test]
+    fn advanced_settings_folds_the_update_preference() {
+        let mut state = SettingsUiState::default();
+        let open = page(&state);
+        assert!(open
+            .interactive_rows()
+            .iter()
+            .any(|row| row.id == "app.automatic_update_check"));
+        state.folds.insert(ADVANCED_FOLD_ID.to_string());
+        let closed = page(&state);
+        assert!(!closed
+            .interactive_rows()
+            .iter()
+            .any(|row| row.id == "app.automatic_update_check"));
+        assert!(closed.sections.iter().any(|s| s.title == "Advanced Settings"));
+    }
 }

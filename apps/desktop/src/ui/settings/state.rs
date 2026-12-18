@@ -1689,6 +1689,9 @@ pub struct SettingsUiState {
     pub page: SettingsCategory,
     /// Execution preference: queue while busy (default) or send immediately.
     pub send_immediately: bool,
+    /// Execution preference: whether Cmd+Enter (rather than Enter) sends a
+    /// message from the composer. Loaded from `app.send_message_shortcut`.
+    pub send_with_cmd_enter: bool,
     /// Settings → General: Knowledge Work or Software Engineering (the
     /// default). Loaded from `app.interface_layout`; the cards write it back.
     pub interface_layout: InterfaceLayout,
@@ -1866,6 +1869,7 @@ impl Default for SettingsUiState {
         Self {
             page: SettingsCategory::General,
             send_immediately: false,
+            send_with_cmd_enter: false,
             interface_layout: InterfaceLayout::default(),
             browser_open_links: 0,
             browser_download_dir: default_download_dir(),
@@ -2289,6 +2293,9 @@ pub enum SettingsAction {
     },
     /// Remove a custom chord, restoring the built-in binding.
     ShortcutDelete(String),
+    /// Settings → Application → Notifications: open the OS notification
+    /// settings.
+    OpenSystemNotificationSettings,
     /// 521: update the live palette preview without touching disk.
     PreviewColor {
         channel: usize,

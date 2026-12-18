@@ -30,6 +30,11 @@ use crate::ui::settings::state::{
     NETWORK_SECRET_AUTH_FORMATS,
 };
 
+/// The shared inset for settings page list cards: top, bottom, left and right
+/// all use the same 12pt gap so the first/last rows never float in a taller
+/// blank band.
+pub(super) const SETTINGS_LIST_INSET: f32 = 12.0;
+
 /// The page title's muted orientation line (the reference copy, verbatim). The
 /// settings test asserts the page description is this exact sentence.
 #[allow(dead_code)]
@@ -115,7 +120,7 @@ pub fn render_body(
         children.push(full_width(card(app, rows)));
     }
 
-    children.push(gap(36.0));
+    children.push(gap(24.0));
 
     // ---- Environment variables ------------------------------------------
     children.push(section_header(
@@ -247,7 +252,7 @@ pub(super) fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
             .with_color(app.theme.color(ColorToken::Muted))
             .finish(),
     )
-    .with_padding(EdgeInsets::new(18.0, 16.0, 18.0, 16.0))
+    .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
     .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
     .with_corner_radius(14.0)
     .finish()
@@ -349,7 +354,7 @@ pub(super) fn action_row_with_icon(
         .with_child(actions)
         .finish();
     goble_ui::elements::HoverRow::new(content)
-        .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
         .with_corner_radius(12.0)
         .finish()
 }

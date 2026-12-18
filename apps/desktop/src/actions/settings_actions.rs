@@ -258,6 +258,18 @@ fn handle(
                 }
             }
         }
+        SettingsAction::OpenSystemNotificationSettings => {
+            match crate::state::open_system_notification_settings() {
+                Ok(()) => state.settings.set_status(
+                    StatusKind::Success,
+                    "Opened the system notification settings.",
+                ),
+                Err(error) => state.settings.set_status(
+                    StatusKind::Warning,
+                    format!("Could not open the system notification settings: {error}"),
+                ),
+            }
+        }
         SettingsAction::RefreshIntegrations => {
             // 1031: detection is a background pass; the page keeps the last
             // snapshot while the new one runs and the frame loop folds it in.
@@ -2519,6 +2531,12 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
                 let op = fields::select_op("app.approval_mode", Some(mode));
                 write_ops(state, desktop, ConfigFile::Config, vec![op]);
             }
+            return;
+        }
+        "app.send_message_shortcut" => {
+            let value = if index == 1 { "cmd-enter" } else { "enter" };
+            let op = fields::select_op("app.send_message_shortcut", Some(value));
+            write_ops(state, desktop, ConfigFile::Config, vec![op]);
             return;
         }
         "remote.mode" => {

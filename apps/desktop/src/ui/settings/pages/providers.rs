@@ -1,11 +1,9 @@
 //! Settings → Providers: the provider accounts this build can really reach.
 //!
-//! Three layers, all file-backed:
+//! Two layers, all file-backed:
 //!
-//! - **Models** — the `[model.<slug>]` tables and the `[models] default` pick;
-//! - **Integrations** — the same provider/model list as Models (same entries,
-//!   icons, grouping and order), where clicking a row opens the provider
-//!   configuration overlay;
+//! - **Models** — the `[model.<slug>]` tables and the `[models] default` pick,
+//!   with each row opening the provider configuration overlay;
 //! - **Agent CLIs** — one clickable list row per catalog harness with its
 //!   icon, running/configured state and launch command; a row click opens the
 //!   `[harness.<id>]` configuration overlay.
@@ -31,7 +29,7 @@ use super::super::model::{ActionModel, PageBody, PageModel, RowModel, SectionMod
 use super::super::state::{HarnessForm, SettingsAction, SettingsUiState, StatusKind};
 use super::environment::{
     action_button, action_row, card, empty_card, gap, icon_button, muted_line,
-    section_header,
+    section_header, SETTINGS_LIST_INSET,
 };
 use super::overlay_kit;
 use super::{add_action, problem_section};
@@ -72,7 +70,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 
     sections.push(model_list_section(state, "Models"));
 
-    // Agent CLIs: the same one-card list interaction as Models/Integrations.
+    // Agent CLIs: the same one-card list interaction as Models.
     // Rows are clickable and open the configuration overlay; the list carries
     // each CLI's icon, running/configured state and no per-row action buttons.
     sections.push(agent_cli_list_section(state));
@@ -87,22 +85,9 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     PageModel::new(sections).with_body(PageBody::Models)
 }
 
-/// Settings -> Integrations: the same provider/model list as Models, so both
-/// pages draw the identical entries, provider icons, grouping and order. A
-/// row click opens the provider configuration overlay through `EditModel`.
-pub fn integrations_page(state: &SettingsUiState) -> PageModel {
-    let mut sections = Vec::new();
-    if let Some(problems) = problem_section(state, ConfigFile::Config) {
-        sections.push(problems);
-    }
-    sections.push(model_list_section(state, "Integrations"));
-    PageModel::new(sections).with_body(PageBody::Models)
-}
-
-/// The page model for the provider/model list, shared by Models and
-/// Integrations. The rows stay in the keyboard model (one focus stop per
-/// model), while the rendered rows carry no action buttons: a row click opens
-/// the configuration overlay.
+/// The page model for the provider/model list. The rows stay in the keyboard
+/// model (one focus stop per model), while the rendered rows carry no action
+/// buttons: a row click opens the configuration overlay.
 fn model_list_section(state: &SettingsUiState, title: &str) -> SectionModel {
     let mut model_rows: Vec<RowModel> = Vec::new();
     for model in state.models() {
@@ -124,7 +109,7 @@ fn model_list_section(state: &SettingsUiState, title: &str) -> SectionModel {
         .with_rows(model_rows)
 }
 
-/// One provider group in the shared Models/Integrations list.
+/// One provider group in the Models list.
 struct ModelListGroup<'a> {
     label: String,
     icon: &'static str,
@@ -164,9 +149,8 @@ fn provider_icon(route: &str) -> &'static str {
     }
 }
 
-/// The shared provider/model grouping, in the config's provider order and each
-/// provider's explicit `order` (falling back to its config position). Both the
-/// Models and Integrations pages render this exact list.
+/// The provider/model grouping, in the config's provider order and each
+/// provider's explicit `order` (falling back to its config position).
 fn model_list_groups(settings: &SettingsUiState) -> Vec<ModelListGroup<'_>> {
     let mut groups: Vec<(String, Vec<(usize, &ModelView)>)> = Vec::new();
     for (index, model) in settings.models().iter().enumerate() {
@@ -215,24 +199,17 @@ fn model_list_detail(settings: &SettingsUiState, model: &ModelView) -> String {
 /// the same heading row with the count badge and blue action, the same muted
 /// explanation line and the same one-casing card. Rows carry the provider
 /// glyph and model copy only — no action buttons — and a row click opens the
-/// provider configuration overlay. Integrations reuses this exact renderer.
+/// provider configuration overlay.
 pub fn render_models_section(
     app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
-    let title = if settings.page == super::super::SettingsCategory::Integrations {
-        "Integrations"
-    } else {
-        "Models"
-    };
-    render_models_section_titled(app, settings, actions, title)
+    render_models_section_titled(app, settings, actions, "Models")
 }
 
-/// The shared provider/model list with an explicit heading. `render_page`
-/// passes the section model's own label so the heading follows the page model
-/// (`Models` on Models, `Integrations` on Integrations) even when a caller
-/// renders a page model without updating `settings.page` first.
+/// The provider/model list with an explicit heading. `render_page` passes the
+/// section model's own label so the heading follows the page model.
 pub fn render_models_section_titled(
     app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
@@ -274,7 +251,6 @@ pub fn render_models_section_titled(
         }
         children.push(super::environment::full_width(card(app, rows)));
     }
-    children.push(gap(36.0));
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_children(children)
@@ -301,7 +277,7 @@ fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: &'s
         )
         .finish();
     Container::new(row)
-        .with_padding(EdgeInsets::new(16.0, 10.0, 12.0, 4.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, 10.0, SETTINGS_LIST_INSET, 4.0))
         .finish()
 }
 
@@ -345,7 +321,7 @@ fn model_row_env(
     let dispatch = actions.dispatch.clone();
     let slug = model.slug.clone();
     HoverRow::new(content)
-        .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
         .with_corner_radius(12.0)
         .with_fill_width()
         .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::EditModel(slug.clone())))
@@ -353,7 +329,7 @@ fn model_row_env(
 }
 
 // ---------------------------------------------------------------------------
-// Agent CLIs (clickable list like Models/Integrations)
+// Agent CLIs (clickable list like Models)
 // ---------------------------------------------------------------------------
 
 /// One row in the Agent CLIs list, projected from either the live detection
@@ -517,7 +493,6 @@ pub fn render_agent_clis_section(
         }
         children.push(super::environment::full_width(card(app, list)));
     }
-    children.push(gap(36.0));
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_children(children)
@@ -561,7 +536,7 @@ fn agent_cli_row_env(
     let dispatch = actions.dispatch.clone();
     let id = row.id.clone();
     HoverRow::new(content)
-        .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
         .with_corner_radius(12.0)
         .with_fill_width()
         .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::EditHarness(id.clone())))

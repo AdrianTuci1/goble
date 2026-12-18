@@ -2570,6 +2570,7 @@ impl ChatView {
             .with_queued_prompt_present(!self.queued_messages.is_empty())
             .with_caret(self.composer_caret.clone())
             .with_anchor(self.composer_anchor.clone())
+            .with_enter_submits(self.composer_enter_submits)
             // While a turn is in flight the status row above the input carries
             // the one Stop control; an idle input keeps it in its action row.
             .with_stop_visible(self.composer_stop_visible || self.turn_status.is_in_flight())

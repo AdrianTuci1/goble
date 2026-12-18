@@ -372,6 +372,14 @@ pub struct AppConfig {
     pub vim_mode: Option<bool>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: Option<bool>,
+    /// Which key sends a message from the composer: `enter` (default) or
+    /// `cmd-enter`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_message_shortcut: Option<String>,
+    /// Whether the update checker runs its periodic check automatically.
+    /// Absent means the product default, on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_update_check: Option<bool>,
     /// The Settings → General interface layout: `knowledge-work` or
     /// `software-engineering`. Absent means the product default, Software
     /// Engineering.
@@ -843,6 +851,10 @@ impl RemoteMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct RemoteConfig {
+    /// Whether remote control is enabled. Absent means the product default,
+    /// enabled, so existing remote configurations keep working.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// `platform` (the default) or `gateway`.
     #[serde(skip_serializing_if = "RemoteMode::is_platform")]
     pub mode: RemoteMode,
@@ -857,12 +869,22 @@ pub struct RemoteConfig {
 impl RemoteConfig {
     /// Whether the section says nothing at all, so a save can leave it out.
     fn is_unset(&self) -> bool {
-        self.mode.is_platform() && self.gateway_url.is_none() && self.worker_token.is_none()
+        self.enabled.is_none()
+            && self.mode.is_platform()
+            && self.gateway_url.is_none()
+            && self.worker_token.is_none()
+    }
+
+    /// Whether remote control is enabled. Absent means the product default,
+    /// enabled.
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
     }
 
     /// Whether the gateway is both chosen and named: a URL and a worker token.
     pub fn gateway_ready(&self) -> bool {
-        self.mode == RemoteMode::Gateway
+        self.enabled()
+            && self.mode == RemoteMode::Gateway
             && non_empty(&self.gateway_url)
             && non_empty(&self.worker_token)
     }

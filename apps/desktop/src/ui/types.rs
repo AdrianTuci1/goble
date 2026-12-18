@@ -363,12 +363,9 @@ pub enum SettingsCategory {
     Appearance,
     /// The models `[model.*]` declare, plus the agent CLIs `[harness.*]`.
     Providers,
-    /// Integrations: the same provider/model list as Models, with each row
-    /// opening the provider configuration overlay.
-    Integrations,
     /// The MCP servers `[mcp_servers.*]` declare.
     Connectors,
-    /// Approval policy, input mode and the remote configuration.
+    /// Application: notifications, remote control, version and updates.
     Agent,
     /// The groups in `environment.toml`.
     Environments,
@@ -397,7 +394,6 @@ impl SettingsCategory {
         SettingsCategory::Appearance,
         SettingsCategory::Secrets,
         SettingsCategory::Providers,
-        SettingsCategory::Integrations,
         SettingsCategory::Connectors,
         SettingsCategory::Agent,
         SettingsCategory::Environments,
@@ -411,9 +407,8 @@ impl SettingsCategory {
             SettingsCategory::General => "General",
             SettingsCategory::Appearance => "Appearance",
             SettingsCategory::Providers => "Providers",
-            SettingsCategory::Integrations => "Integrations",
             SettingsCategory::Connectors => "Browser",
-            SettingsCategory::Agent => "Agent",
+            SettingsCategory::Agent => "Application",
             SettingsCategory::Environments => "Environments",
             SettingsCategory::Hosts => "Hosts",
             SettingsCategory::Secrets => "Environment",
@@ -432,11 +427,10 @@ impl SettingsCategory {
             SettingsCategory::General => "Agent execution, delivery and permissions",
             SettingsCategory::Appearance => "Theme, palette, text scale and editor",
             SettingsCategory::Providers => "Models and agent CLIs on this machine",
-            SettingsCategory::Integrations => "Model providers and their configurations",
             SettingsCategory::Connectors => {
                 "Configure built-in browser, link opening, and browser subagent preferences."
             }
-            SettingsCategory::Agent => "Approval policy, input mode and remote",
+            SettingsCategory::Agent => "Notifications, remote control and updates",
             SettingsCategory::Environments => "Environment variable groups for conversations",
             SettingsCategory::Hosts => "Saved SSH hosts and local connections",
             SettingsCategory::Secrets => {

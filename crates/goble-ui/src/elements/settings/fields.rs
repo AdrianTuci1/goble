@@ -753,10 +753,11 @@ const SEGMENT_TEXT_SIZE: f32 = SETTINGS_CONTROL_TEXT_SIZE;
 /// The control's inner padding and the 2px gap between segments.
 const SEGMENT_PADDING: f32 = 2.0;
 const SEGMENT_GAP: f32 = 2.0;
-/// The selected pill's radius (T3's `rounded-md`/`rounded-lg` register).
-const SEGMENT_RADIUS: f32 = 8.0;
-/// The control's own radius: the selected pill plus the 2px gutter.
-const SEGMENT_CONTROL_RADIUS: f32 = 10.0;
+/// The selected segment's radius: a full pill for its 28pt inner height.
+const SEGMENT_RADIUS: f32 = (SETTINGS_CONTROL_HEIGHT - SEGMENT_PADDING * 2.0) / 2.0;
+/// The control's own radius: half the 32pt height, so the outer track is a
+/// full pill too.
+const SEGMENT_CONTROL_RADIUS: f32 = SETTINGS_CONTROL_HEIGHT / 2.0;
 /// A segment's minimum width, and the horizontal room its label gets.
 const SEGMENT_MIN_WIDTH: f32 = 56.0;
 const SEGMENT_LABEL_PADDING: f32 = 14.0;
@@ -881,9 +882,9 @@ impl SettingsSegmented {
         self
     }
 
-    /// The outer control and selected-pill corner radii. A dialog's full-width
-    /// segmented control passes a capsule (`height / 2`); Settings keeps the
-    /// 10/8 register.
+    /// The outer control and selected-pill corner radii. Both default to full
+    /// pills (`height / 2`, and the inner height's half); a caller may still
+    /// override them (the circular theme segment).
     pub fn with_segment_radii(mut self, control: f32, segment: f32) -> Self {
         self.control_radius = control.max(0.0);
         self.segment_radius = segment.max(0.0);
@@ -1811,7 +1812,7 @@ mod tests {
                 command,
                 RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - SEGMENT_RADIUS).abs() < 0.01
             )),
-            "the selected segment is an 8px pill"
+            "the selected segment is a full pill"
         );
     }
 

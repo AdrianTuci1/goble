@@ -37,6 +37,9 @@ pub struct ActionModel {
     pub action: SettingsAction,
     pub style: ActionStyle,
     pub disabled: bool,
+    /// Draw the button as a full pill (the Application page's Open System
+    /// Preferences button).
+    pub pill: bool,
 }
 
 impl ActionModel {
@@ -47,7 +50,14 @@ impl ActionModel {
             action,
             style: ActionStyle::Default,
             disabled: false,
+            pill: false,
         }
+    }
+
+    /// Draw this action as a full pill.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
     }
 
     pub fn primary(mut self) -> Self {

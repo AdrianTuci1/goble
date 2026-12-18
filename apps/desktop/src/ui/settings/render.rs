@@ -398,9 +398,19 @@ pub fn render_page_content_with(
         .finish()
 }
 
-/// The About page's entire body: the Goble mark, the app name and the version.
-/// Nothing else — no rows, links, paths or controls.
+/// The About page's body: the Goble mark, the app name and version, and a
+/// short neutral description of what the app is. No settings rows, links or
+/// controls.
 fn render_about_body(app: &AppContext) -> Box<dyn Element> {
+    let info = Text::new(
+        "A native desktop agent workspace for projects, conversations, and local or remote agents.",
+    )
+    .with_font_size(13.0)
+    .with_line_height(1.45)
+    .with_max_lines(2)
+    .with_color(app.theme.color(ColorToken::Muted))
+    .finish();
+    let info = ConstrainedBox::new(info).with_max_width(420.0).finish();
     let content = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -415,11 +425,13 @@ fn render_about_body(app: &AppContext) -> Box<dyn Element> {
         )
         .with_child(Empty::new().with_size(vec2f(0.0, 6.0)).finish())
         .with_child(
-            Text::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            Text::new(format!("Version {}", crate::app_version()))
                 .with_font_size(13.0)
                 .with_color(app.theme.color(ColorToken::Muted))
                 .finish(),
         )
+        .with_child(Empty::new().with_size(vec2f(0.0, 14.0)).finish())
+        .with_child(info)
         .finish();
     let centered = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -1161,6 +1173,9 @@ fn action_button(
         ActionStyle::Destructive => button = button.destructive(),
         ActionStyle::Ghost => button = button.ghost(),
         ActionStyle::Default => {}
+    }
+    if action.pill {
+        button = button.pill();
     }
     button
         .with_on_click(move || {

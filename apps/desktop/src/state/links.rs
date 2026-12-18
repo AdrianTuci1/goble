@@ -85,3 +85,48 @@ pub(crate) fn platform_open_external(url: &str) -> Result<(), String> {
 pub(crate) fn platform_open_external(url: &str) -> Result<(), String> {
     Err(format!("no external opener on this platform: {url}"))
 }
+
+/// Open the operating system's notification preferences page from Settings →
+/// Application. Each platform is launched directly with fixed arguments, never
+/// through a shell.
+pub(crate) fn open_system_notification_settings() -> Result<(), String> {
+    platform_open_notification_settings()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_open_notification_settings() -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not launch `open`: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+fn platform_open_notification_settings() -> Result<(), String> {
+    let attempts: [(&str, &[&str]); 3] = [
+        ("gnome-control-center", &["notifications"]),
+        ("systemsettings5", &["kcm_notifications"]),
+        ("systemsettings", &["kcm_notifications"]),
+    ];
+    for (program, args) in attempts {
+        if std::process::Command::new(program).args(args).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    Err("no system settings application was found on PATH".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn platform_open_notification_settings() -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg("ms-settings:notifications")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not launch `explorer`: {e}"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn platform_open_notification_settings() -> Result<(), String> {
+    Err("no system notification settings page on this platform".to_string())
+}

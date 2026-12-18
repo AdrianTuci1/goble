@@ -1200,6 +1200,10 @@ pub struct UiState {
     pub side_swipe_accum: Rc<RefCell<f32>>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: bool,
+    /// Whether Cmd+Enter (rather than Enter) sends a message from the composer.
+    pub send_with_cmd_enter: bool,
+    /// Whether remote control is enabled in `[remote] enabled`.
+    pub remote_enabled: bool,
     /// Settings → General → Interface layout. Software Engineering is the
     /// default; Knowledge Work draws the stored work summary instead of the
     /// tool chain.

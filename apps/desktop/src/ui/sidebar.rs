@@ -652,12 +652,10 @@ fn session_row(
 
     let click_id = entry.id.clone();
     let on_select = actions.on_select_conversation.clone();
-    // The hover strip's quick actions (DSH's `rowActions`): Pin and Archive,
-    // wired to the same durable actions the tray's rows use. The pin is the
-    // store's `chats.starred` (Goble's pin), so this and the Pin session row
-    // are one action; an archived row's archive control is its restore.
-    let quick_pin = actions.on_toggle_star.clone();
-    let quick_pin_id = entry.id.clone();
+    // The hover strip's quick action is Archive (an archived row's control is
+    // its restore), wired to the same durable action the tray's row uses.
+    // Pin/Unpin lives in the ellipsis tray; the tray's trigger occupies the
+    // pin's old right-hand slot as a vertical ellipsis.
     let quick_archive = if entry.archived {
         actions.on_unarchive_conversation.clone()
     } else {
@@ -715,7 +713,6 @@ fn session_row(
         .with_drag(state.sidebar_drag.clone())
         .with_drop_handler(drop_handler)
         .with_on_click(move || (on_select.borrow_mut())(click_id.clone()))
-        .with_on_quick_pin(move || (quick_pin.borrow_mut())(quick_pin_id.clone()))
         .with_on_quick_archive(move || (quick_archive.borrow_mut())(quick_archive_id.clone()))
         // Archived rows keep the row's geometry but read as history; the app
         // blocks opening them and their menu has no Pin/Archive rows.
@@ -798,12 +795,13 @@ fn session_menu_items(
     }
     let id = entry.id.clone();
     let delete = actions.on_agent_delete.clone();
+    // Delete conversation is a normal menu row in the conversation tray: its
+    // label and icon use the usual Text/Muted ink, never the Error red.
     items.push(
         SidebarMenuItem::new("Delete conversation", "trash-02", move || {
             (delete.borrow_mut())(id.clone())
         })
-        .with_separator_before(true)
-        .with_danger(true),
+        .with_separator_before(true),
     );
     items
 }
@@ -3146,11 +3144,12 @@ mod workspace_row_tests {
         );
     }
 
-    /// A conversation row's hover strip offers Archive and Pin next to the
-    /// tray's dots, and both are the real durable actions: Pin writes
-    /// `chats.starred`, Archive writes `chats.archived_at`.
+    /// A conversation row's hover strip offers Archive and the vertical
+    /// ellipsis tray trigger in the pin's old right-hand slot; Pin/Unpin lives
+    /// in that ellipsis tray. Both are the real durable actions: the Pin row
+    /// writes `chats.starred`, Archive writes `chats.archived_at`.
     #[test]
-    fn a_hovered_conversation_row_pins_and_archives_for_real() {
+    fn a_hovered_conversation_row_pins_from_the_menu_and_archives_for_real() {
         let app = AppContext::default();
         let (mut root, state, desktop, _dir) = seeded();
         let id = state.borrow().conversations[0].id.clone();
@@ -3158,39 +3157,43 @@ mod workspace_row_tests {
 
         *state.borrow().sidebar_hover_row.borrow_mut() = Some(format!("session:{id}"));
         let commands = render(&mut root, &app);
-        let pin = sidebar_icon(&commands, "pin-outline");
+        let ellipsis = sidebar_icon(&commands, "ellipsis-vertical");
         let archive = sidebar_icon(&commands, "archive");
         assert!(
-            pin.x > archive.x,
-            "DSH's order is dots, Archive, Pin: {archive:?} then {pin:?}"
+            ellipsis.x > archive.x,
+            "the vertical ellipsis replaces the pin in the right-hand slot: {archive:?} then {ellipsis:?}"
         );
-        // The row's own ellipsis sits at the sheet's right edge. The sidebar's
-        // Customizations row also draws the three-dot glyph on the left, so
-        // scope this lookup to the row strip.
-        let dotted = commands
-            .iter()
-            .find_map(|command| match command {
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if (name == "pin-outline" || name == "pin-fill")
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "the hover strip no longer draws a pin quick control"
+        );
+        // The old horizontal dots are not the card's menu trigger any more.
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
                 RenderCommand::DrawIcon { name, origin, .. }
                     if name == "dots-horizontal"
                         && origin.x < crate::ui::SIDEBAR_WIDTH
                         && origin.x > 100.0
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
-                {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the hovered row draws its dots: {commands:?}"));
-        assert!(
-            archive.x > dotted.x,
-            "the tray's trigger leads the quick actions: {dotted:?}"
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "the conversation card uses the vertical ellipsis"
         );
 
-        // Pin: the store's starred column, and the row's own pin state.
-        click(&mut root, &app, pin + vec2f(8.0, 8.0));
+        // Pin: opens the ellipsis popover and clicks its Pin session row.
+        click(&mut root, &app, ellipsis + vec2f(8.0, 8.0));
+        let commands = render(&mut root, &app);
+        let pin_row = sidebar_text(&commands, "Pin session");
+        click(&mut root, &app, pin_row + vec2f(4.0, 4.0));
         assert!(
             desktop.chat_starred(&id).expect("the starred column"),
-            "the hover Pin writes the durable star"
+            "the menu's Pin session row writes the durable star"
         );
         assert!(
             state.borrow().starred_conversations.contains(&id),
@@ -3210,25 +3213,25 @@ mod workspace_row_tests {
             "the hover Archive writes the durable archive stamp"
         );
 
-        // The archived row's strip offers the restore, not the archive, and
-        // Pin is gone (DSH resolves the same list for an archived session). The
-        // default filter hides the row, so show archived rows first (DSH's
-        // archive action offers the same filter switch).
+        // The archived row's strip offers the restore and the vertical
+        // ellipsis trigger, and no pin quick control. The default filter hides
+        // the row, so show archived rows first.
         state
             .borrow_mut()
             .set_archived_filter(crate::ui::ArchivedFilter::Show);
         *state.borrow().sidebar_hover_row.borrow_mut() = Some(format!("session:{id}"));
         let commands = render(&mut root, &app);
         let unarchive = sidebar_icon(&commands, "unarchive");
+        let _ellipsis = sidebar_icon(&commands, "ellipsis-vertical");
         assert!(
             commands.iter().all(|command| !matches!(
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
-                    if name == "pin-outline"
+                    if (name == "pin-outline" || name == "pin-fill")
                         && origin.x < crate::ui::SIDEBAR_WIDTH
                         && origin.y > crate::ui::shell::TOPBAR_HEIGHT
             )),
-            "an archived row offers no pin control"
+            "an archived row offers no pin quick control"
         );
         click(&mut root, &app, unarchive + vec2f(8.0, 8.0));
         assert!(

@@ -248,7 +248,11 @@ grouping: a conversation created from **No project** sits flush under the plain
 group is drawn, and the same row moves under its project once one is chosen
 (`sidebar-noproject-conversations-*` and `sidebar-noproject-moved-*`; generator
 `apps/desktop/examples/sidebar_no_project_preview.rs`, real `RootView` and
-persisted `chats.working_dir`),
+persisted `chats.working_dir`), the conversation card's vertical ellipsis in the
+pin's old right-hand hover slot and its ellipsis popover with Pin session and
+Delete conversation in normal ink and the usual row hover
+(`sidebar-conversation-ellipsis-*`, `sidebar-conversation-ellipsis-menu-*`;
+generator `apps/desktop/examples/sidebar_ellipsis_preview.rs`, real `RootView`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the topbar More/Overview/side-panel icons at normal and narrow
 widths (`topbar-more-overview-{normal,narrow}-{dark,light}` plus the 4x

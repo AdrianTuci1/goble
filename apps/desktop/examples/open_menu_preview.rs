@@ -317,7 +317,7 @@ fn main() -> anyhow::Result<()> {
         let id = scene.first_conversation();
         scene.mark_row_hovered(&id);
         let commands = scene.frame(&app, None);
-        let dots = scene.icon(&commands, "dots-horizontal");
+        let dots = scene.icon(&commands, "ellipsis-vertical");
         scene.click(&app, dots);
         let _ = scene.frame(&app, None);
         let surface = app

@@ -800,7 +800,6 @@ impl SidebarSessionRow {
             on_click: None,
             on_toggle_star: None,
             on_delete: None,
-            on_quick_pin: None,
             on_quick_archive: None,
             child: None,
             tray: None,
@@ -953,15 +952,6 @@ impl SidebarSessionRow {
 
     pub fn with_on_delete<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_delete = Some(Rc::new(RefCell::new(callback)));
-        self
-    }
-
-    /// The hover strip's Pin control (DSH's `PinSessionRowButton`): toggle the
-    /// conversation's pin. Goble's pin is the store's durable `chats.starred`,
-    /// which is also the Starred section's membership, so the quick control and
-    /// the tray's Star row are one action.
-    pub fn with_on_quick_pin<F: FnMut() + 'static>(mut self, callback: F) -> Self {
-        self.on_quick_pin = Some(Rc::new(RefCell::new(callback)));
         self
     }
 

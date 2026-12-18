@@ -1817,7 +1817,6 @@ fn sidebar_session(
             .with_selected(selected)
             .with_hovered(hovered)
             .with_viewport_height(600.0)
-            .with_on_quick_pin(|| {})
             .with_on_quick_archive(|| {})
             .with_ui(Rc::new(RefCell::new(AgentCardUi::default())))
             .finish(),

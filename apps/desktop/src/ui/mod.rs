@@ -18,6 +18,10 @@
 #[cfg(test)]
 pub(crate) fn reset_open_menu_state() {
     goble_ui::elements::popup_menu::reset_menu_interactions();
+    // Switch rows (the model footer and Settings controls) keep a per-origin
+    // animation cell; a rebuilt app tree in the same process must not start
+    // from an earlier scene's mid-animation frame.
+    goble_ui::elements::reset_switch_animation();
     chrome::reset_menu_session_state();
     file_breadcrumbs::close_menus();
 }

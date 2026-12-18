@@ -244,26 +244,29 @@ impl PopupMenuStyle {
     /// The composer MODEL popover chain's compact scale: text and icon sizes
     /// are 2pt smaller than the popover scale (14→12, 12→10, 14→12) and the
     /// card's row heights, padding, gaps, separators, width and radii derive
-    /// from the same shrink. Only the model tray asks for this; every other
-    /// menu keeps the shared popover/default scale unchanged.
+    /// from the same shrink. The rows, headers, casing inset and spacing are
+    /// also tightened so the picker paints about 30% shorter than the earlier
+    /// 26pt-row compact card (even with the two-row Agent teamwork/Add model
+    /// footer). Only the model tray asks for this; every other menu keeps the
+    /// shared popover/default scale unchanged.
     pub fn compact_model() -> Self {
         let base = Self::popover();
         Self {
             label_size: 12.0,
             description_size: 10.0,
-            row_height: Some(26.0),
-            row_radius: Some(7.0),
-            description_row_height: 38.0,
-            submenu_width: Some(186.0),
-            panel_padding: 7.0,
-            item_spacing: 1.5,
-            separator_height: 8.0,
-            separator_padding_y: 3.0,
+            row_height: Some(18.0),
+            row_radius: Some(6.0),
+            description_row_height: 28.0,
+            submenu_width: Some(168.0),
+            panel_padding: 4.0,
+            item_spacing: 1.0,
+            separator_height: 5.0,
+            separator_padding_y: 2.0,
             row_padding_x: 5.0,
             content_gap: 7.0,
-            content_inset_y: 6.0,
-            header_height: 23.0,
-            header_with_icon_height: 29.0,
+            content_inset_y: 2.0,
+            header_height: 17.0,
+            header_with_icon_height: 19.0,
             switch_width: 28.0,
             switch_height: 16.0,
             indicator_size: 12.0,
@@ -1503,11 +1506,28 @@ impl PopupMenu {
         };
         // Menu-relative, like `panel_origin`: the tray hangs from the hovered
         // row's top edge and sits just past the panel's trailing edge. Rows
-        // start one casing padding inside the panel's top edge.
-        let row_top = self.panel_origin.y
-            + self.style.panel_padding
-            + self.item_top(submenu.or_else(|| *self.hover_index.borrow()).unwrap_or(0))
-            - self.scroll_offset();
+        // start one casing padding inside the panel's top edge; a pinned
+        // footer row (Agent teamwork) hangs from the footer block at the
+        // panel's bottom instead of the scrolling list's flow.
+        let anchor_index = submenu
+            .or_else(|| *self.hover_index.borrow())
+            .unwrap_or(0);
+        let row_top = if let Some(start) = self.footer_start {
+            if anchor_index >= start {
+                self.panel_origin.y + panel_size.y
+                    - self.style.panel_padding
+                    - self.footer_items_height
+                    + self.footer_row_offset(anchor_index).unwrap_or(0.0)
+            } else {
+                self.panel_origin.y + self.style.panel_padding
+                    + self.item_top(anchor_index)
+                    - self.scroll_offset()
+            }
+        } else {
+            self.panel_origin.y + self.style.panel_padding
+                + self.item_top(anchor_index)
+                - self.scroll_offset()
+        };
         let panel_right = self.panel_origin.x + panel_size.x;
 
         let max_height = if constraint.max.y.is_finite() {

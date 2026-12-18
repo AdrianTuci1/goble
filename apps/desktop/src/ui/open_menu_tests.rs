@@ -971,14 +971,18 @@ fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
     let queued = index_of(&texts, "Queued Messages");
     let menu_footer = index_of(&texts, "Add model");
     let nested = index_of(&texts, "Thinking effort");
-    let nested_teamwork = index_of(&texts, "Agent teamwork");
     assert!(
         menu_footer > queued,
         "the model popover paints above the queued card: {texts:?}"
     );
     assert!(
-        nested > menu_footer && nested_teamwork > menu_footer,
-        "the nested flyout (Thinking effort + Agent teamwork) paints above its parent popover: {texts:?}"
+        nested > menu_footer,
+        "the nested Thinking effort flyout paints above its parent popover: {texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        1,
+        "hovering a model row does not duplicate Agent teamwork in its submenu: {texts:?}"
     );
     assert!(
         app.open_menus.surfaces().len() >= 2,
@@ -1098,8 +1102,14 @@ fn the_footer_add_model_opens_the_overlay_directly_and_closing_back_is_clean() {
             "reopening the chain paints the list and Add model footer again: {texts:?}"
         );
         assert!(
-            !texts.contains(&"Agent teamwork"),
-            "the footer no longer duplicates Agent teamwork: {texts:?}"
+            texts.contains(&"Agent teamwork"),
+            "reopening the chain paints the Agent teamwork footer row: {texts:?}"
+        );
+        let teamwork = text_origin(&commands, "Agent teamwork").expect("Agent teamwork row");
+        let add = text_origin(&commands, "Add model").expect("Add model row");
+        assert!(
+            teamwork.y < add.y,
+            "Agent teamwork sits above Add model in the footer: {teamwork:?} vs {add:?}"
         );
         assert_eq!(state.borrow().open_menu, Some("composer.model"));
     });
@@ -1233,9 +1243,10 @@ fn model_list_uses_real_levels_harness_variants_and_deepseek_icon() {
         !harness_texts.iter().any(|text| text == "Thinking effort"),
         "harness variant rows never show the extra Thinking effort submenu: {harness_texts:?}"
     );
-    assert!(
-        !harness_texts.iter().any(|text| text == "Agent teamwork"),
-        "harness rows show no Goble teamwork submenu either: {harness_texts:?}"
+    assert_eq!(
+        harness_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        1,
+        "harness rows show only the footer Agent teamwork row, no duplicate submenu: {harness_texts:?}"
     );
     let high = top_text_origin(&harness_hover, "High").expect("High variant label paints");
     click(&mut root, &app, high + vec2f(6.0, 6.0));
@@ -1304,6 +1315,14 @@ fn model_list_uses_real_levels_harness_variants_and_deepseek_icon() {
             .any(|text| text == "Medium"),
         "DeepSeek declares low/high, not another provider's levels: {hovered_texts:?}"
     );
+    assert_eq!(
+        hovered_texts
+            .iter()
+            .filter(|text| *text == "Agent teamwork")
+            .count(),
+        1,
+        "the model submenu never duplicates the footer Agent teamwork row: {hovered_texts:?}"
+    );
 }
 
 /// Whether a frame draws the glyph `name` at all (truthy icon helper).
@@ -1311,13 +1330,15 @@ fn icons(commands: &[RenderCommand], name: &str) -> bool {
     icon_center(commands, name).is_some()
 }
 
-/// 2119-2121: Agent teamwork is a nested toggle beside the hovered model row,
-/// not a footer row; it keeps the chain open when toggled, and a model without
-/// teamwork support has no teamwork submenu.
+/// KT/KQ: Agent teamwork is a footer row ABOVE Add model. Hovering or
+/// opening that row shows a nested side popover carrying the On/Off switch;
+/// selecting it persists the mode and keeps the chain open. Thinking effort
+/// stays on the model row's hover submenu, and Agent teamwork is never
+/// duplicated in any model submenu.
 #[test]
-fn agent_teamwork_is_a_nested_model_submenu_toggle() {
+fn agent_teamwork_is_a_footer_row_with_a_nested_switch_popover() {
     let app = AppContext::default();
-    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let (mut root, state, desktop, _dir) = seeded(&app);
     let _ = frame(&mut root, &app, None);
     let pane_id = state.borrow().active_pane_id;
     {
@@ -1353,15 +1374,23 @@ fn agent_teamwork_is_a_nested_model_submenu_toggle() {
         })
         .collect();
     assert!(open_texts.iter().any(|text| text == "Add model"));
+    let teamwork_row =
+        top_text_origin(&commands, "Agent teamwork").expect("footer Agent teamwork row");
+    let add_row = top_text_origin(&commands, "Add model").expect("footer Add model row");
     assert!(
-        !open_texts.iter().any(|text| text == "Agent teamwork"),
-        "Agent teamwork is not in the footer: {open_texts:?}"
+        teamwork_row.y < add_row.y,
+        "Agent teamwork sits above Add model in the footer: {teamwork_row:?} vs {add_row:?}"
+    );
+    assert_eq!(
+        open_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        1,
+        "the open list starts with one Agent teamwork footer row: {open_texts:?}"
     );
 
-    // Hover the supporting model row: the nested flyout carries both the
-    // thinking levels and the Agent teamwork toggle with its current state.
+    // Hovering the model row opens only its Thinking effort flyout; Agent
+    // teamwork is not duplicated in that per-model submenu.
     let row = top_text_origin(&commands, "Claude Sonnet 4").expect("model row")
-        + vec2f(30.0, 8.0);
+        + vec2f(30.0, 6.0);
     let mut hovered = frame(&mut root, &app, Some(row));
     for _ in 0..2 {
         hovered = frame(&mut root, &app, Some(row));
@@ -1373,20 +1402,93 @@ fn agent_teamwork_is_a_nested_model_submenu_toggle() {
             _ => None,
         })
         .collect();
-    for label in ["Thinking effort", "Agent teamwork", "Off"] {
+    for label in ["Thinking effort", "Low", "Medium", "High"] {
         assert!(
             hovered_texts.iter().any(|text| text == label),
-            "the nested flyout draws {label:?}: {hovered_texts:?}"
+            "the model row's nested flyout draws {label:?}: {hovered_texts:?}"
         );
     }
-    let teamwork = text_origin(&hovered, "Agent teamwork")
-        .expect("nested Agent teamwork toggle")
-        + vec2f(20.0, 8.0);
-    click(&mut root, &app, teamwork);
-    let after = frame(&mut root, &app, Some(teamwork));
+    assert_eq!(
+        hovered_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        1,
+        "the model submenu does not duplicate Agent teamwork: {hovered_texts:?}"
+    );
+
+    // Reopen a fresh chain, then hover the footer's Agent teamwork row: a
+    // side popover opens beside it carrying the On/Off switch with the
+    // current state. (Reopening avoids waiting out the hover-grace timer that
+    // deliberately delays swapping one submenu parent for another.)
+    key(&mut root, &app, "Escape");
+    let _ = frame(&mut root, &app, None);
+    *state
+        .borrow_mut()
+        .pane_controls(pane_id)
+        .model_tray_open
+        .borrow_mut() = true;
+    let _ = frame(&mut root, &app, None);
+    let fresh_commands = frame(&mut root, &app, None);
+    let teamwork_row =
+        top_text_origin(&fresh_commands, "Agent teamwork").expect("footer Agent teamwork row");
+    let footer_point = teamwork_row + vec2f(24.0, 6.0);
+    let mut side = frame(&mut root, &app, Some(footer_point));
+    for _ in 0..3 {
+        side = frame(&mut root, &app, Some(footer_point));
+    }
+    let side_texts: Vec<String> = side
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        side_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        2,
+        "the footer row opens its side popover with the Agent teamwork switch: {side_texts:?}"
+    );
+    let teamwork_origins: Vec<Vector2F> = side
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Agent teamwork" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect();
+    let nested_origin = teamwork_origins
+        .iter()
+        .copied()
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("nested Agent teamwork row");
+    assert!(
+        nested_origin.x > teamwork_row.x + 100.0,
+        "the side popover opens beside the footer row: {nested_origin:?} vs {teamwork_row:?}"
+    );
+    assert!(
+        (nested_origin.y - teamwork_row.y).abs() < 24.0,
+        "the side popover is anchored to the Agent teamwork footer row: {nested_origin:?} vs {teamwork_row:?}"
+    );
+    assert!(
+        side_texts.iter().any(|text| text == "Off"),
+        "the switch shows its current Off state: {side_texts:?}"
+    );
+    assert!(
+        app.open_menus.surfaces().len() >= 2,
+        "the footer side popover reports a second surface beside the model list"
+    );
+
+    // Clicking the switch row toggles and persists the mode while the chain
+    // stays open, and both the parent state and the switch show On.
+    let switch_point = nested_origin + vec2f(20.0, 6.0);
+    click(&mut root, &app, switch_point);
+    let after = frame(&mut root, &app, Some(switch_point));
     assert!(
         state.borrow().agent_teamwork,
-        "clicking the nested toggle persists the mode"
+        "clicking the nested switch persists the mode"
+    );
+    assert!(
+        desktop.get_agent_teamwork(),
+        "the persisted desktop setting is updated too"
     );
     assert!(
         *state
@@ -1394,7 +1496,7 @@ fn agent_teamwork_is_a_nested_model_submenu_toggle() {
             .pane_controls(pane_id)
             .model_tray_open
             .borrow(),
-        "the chain stays open while the nested teamwork toggle is used"
+        "the chain stays open while the nested teamwork switch is used"
     );
     let after_texts: Vec<String> = after
         .iter()
@@ -1404,12 +1506,13 @@ fn agent_teamwork_is_a_nested_model_submenu_toggle() {
         })
         .collect();
     assert!(
-        after_texts.iter().any(|text| text == "On"),
-        "the toggle reflects its new state: {after_texts:?}"
+        after_texts.iter().filter(|text| *text == "On").count() >= 2,
+        "the footer state and nested switch both reflect On: {after_texts:?}"
     );
 
     // Close and reopen the chain fresh, then hover a model without teamwork
-    // support: no teamwork submenu appears.
+    // support: no teamwork or thinking submenu appears (the footer row is
+    // still the one global Agent teamwork row).
     key(&mut root, &app, "Escape");
     key(&mut root, &app, "Escape");
     let _ = frame(&mut root, &app, None);
@@ -1419,12 +1522,11 @@ fn agent_teamwork_is_a_nested_model_submenu_toggle() {
         .model_tray_open
         .borrow_mut() = true;
     let fresh = frame(&mut root, &app, None);
-    let fresh = frame(&mut root, &app, None);
-    let _ = fresh;
     let no_team_commands = frame(&mut root, &app, None);
+    let _ = fresh;
     let no_team_row = top_text_origin(&no_team_commands, "Claude No Team")
         .expect("no-team model row")
-        + vec2f(30.0, 8.0);
+        + vec2f(30.0, 6.0);
     let mut no_team = frame(&mut root, &app, Some(no_team_row));
     for _ in 0..3 {
         no_team = frame(&mut root, &app, Some(no_team_row));
@@ -1436,9 +1538,10 @@ fn agent_teamwork_is_a_nested_model_submenu_toggle() {
             _ => None,
         })
         .collect();
-    assert!(
-        !no_team_texts.iter().any(|text| text == "Agent teamwork"),
-        "a model without teamwork support has no teamwork submenu: {no_team_texts:?}"
+    assert_eq!(
+        no_team_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        1,
+        "only the footer Agent teamwork row paints for a no-team model: {no_team_texts:?}"
     );
     assert!(
         !no_team_texts.iter().any(|text| text == "Thinking effort"),

@@ -274,16 +274,19 @@ chrome ink as the approval label beside it) and its one list-first model popover
 (every configured usable model first, provider rows with the real DeepSeek
 logo at the same size/alignment as Anthropic/OpenAI/Google, direct API models
 with their declared real `Thinking effort` levels in a nested flyout anchored
-right of the hovered model row, and the Agent teamwork toggle in that same
-nested flyout only when the model/harness supports it; external harness models
+right of the hovered model row (no Agent teamwork duplicate there); external harness models
 such as Antigravity list each thinking variant inline in the same list with
 their icon and variant label and no extra Thinking effort submenu, selected
 like a model and reflected in the composer; the footer below a divider keeps
-only `Add model`, opening the Add model overlay directly — no `Manage models` /
-View Usage / Agent teamwork footer row; the whole model chain is the compact
-popover scale only: label/description/icon type 2 pt smaller, derived row
-heights, paddings, gaps, separators, width/radius/footer and a 20%-smaller max
-height with internal scrolling; the chain paints on the window's highest layer
+`Agent teamwork` above `Add model` — the Agent teamwork row opens a nested side
+popover with the On/Off switch (persisting the setting and staying open) and is
+never duplicated in the per-model Thinking effort submenus, while `Add model`
+stays the last row and opens the Add model overlay directly — no `Manage
+models` / View Usage row; the whole model chain is the compact popover scale
+only: label/description/icon type 2 pt smaller, tightened row/header/padding
+geometry (about 30% shorter than the earlier compact card) and a max height
+30% below the previous 0.8 compact factor with internal scrolling; the chain
+paints on the window's highest layer
 above the sidebar, side panel, composer overlays, queued card and other
 popovers/toasts: `composer-model-chip-*`, `composer-model-open-*`,
 `composer-model-first-*`, `composer-model-nested-*`,

@@ -24,4 +24,6 @@ pub mod state;
 pub mod telemetry;
 pub mod terminal;
 pub mod ui;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod update;

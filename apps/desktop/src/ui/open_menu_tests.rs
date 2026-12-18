@@ -30,6 +30,45 @@ fn window() -> Vector2F {
     vec2f(1024.0, 768.0)
 }
 
+/// Menu cells shared by every app tree mounted on one UI thread, plus the
+/// process-wide environment lock. Holding this across a test guarantees the
+/// open-menu chain starts from a clean menu state and no earlier test's
+/// `PATH`/`SHELL`/harness-home swap can land mid-frame.
+struct MenuIsolation {
+    _env: std::sync::MutexGuard<'static, ()>,
+}
+
+impl MenuIsolation {
+    fn new() -> Self {
+        let env = crate::test_support::lock_process_env();
+        crate::ui::reset_open_menu_state();
+        Self { _env: env }
+    }
+}
+
+impl Drop for MenuIsolation {
+    fn drop(&mut self) {
+        crate::ui::reset_open_menu_state();
+    }
+}
+
+/// Run a menu test on its own fresh thread with the shared menu cells reset
+/// before and after, so it cannot inherit another scene's scroll offset,
+/// hover-grace timer, open submenu or environment.
+fn in_isolated_menu_thread(test: impl FnOnce() + Send + 'static) {
+    let result = std::thread::Builder::new()
+        .name("open-menu-test".to_string())
+        .spawn(move || {
+            let _isolation = MenuIsolation::new();
+            test();
+        })
+        .expect("spawn the isolated menu test thread")
+        .join();
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 /// The app over a real store with two conversations, the sidebar showing.
 fn seeded(
     app: &AppContext,
@@ -69,6 +108,7 @@ fn seeded(
             .add_chat_message(&chat, "assistant", "ok")
             .expect("its reply");
     }
+    crate::ui::reset_open_menu_state();
     let view = RootView::new(app, &desktop, None);
     let state = view.state_rc();
     {
@@ -969,72 +1009,74 @@ fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
 /// in a clean state where reopening the model chain still paints on top.
 #[test]
 fn the_footer_add_model_opens_the_overlay_directly_and_closing_back_is_clean() {
-    let app = AppContext::default();
-    let (mut root, state, _desktop, _dir) = seeded(&app);
-    let pane_id = open_model_list(&mut root, &app, &state);
-    let commands = frame(&mut root, &app, None);
-    let add = text_origin(&commands, "Add model").expect("the footer draws Add model");
-    click(&mut root, &app, add + vec2f(20.0, 8.0));
-    let commands = frame(&mut root, &app, None);
-    {
-        let s = state.borrow();
-        assert!(s.settings_overlay_open, "Add model opens the overlay directly");
-        assert_eq!(s.settings.page, crate::ui::SettingsCategory::Providers);
+    in_isolated_menu_thread(|| {
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded(&app);
+        let pane_id = open_model_list(&mut root, &app, &state);
+        let commands = frame(&mut root, &app, None);
+        let add = text_origin(&commands, "Add model").expect("the footer draws Add model");
+        click(&mut root, &app, add + vec2f(20.0, 8.0));
+        let commands = frame(&mut root, &app, None);
+        {
+            let s = state.borrow();
+            assert!(s.settings_overlay_open, "Add model opens the overlay directly");
+            assert_eq!(s.settings.page, crate::ui::SettingsCategory::Providers);
+            assert!(
+                matches!(
+                    s.settings.form,
+                    Some(crate::ui::settings::SettingsForm::Model(_))
+                ),
+                "the Add model form opens directly from the footer"
+            );
+            assert!(
+                !*s.pane_controls(pane_id).model_tray_open.borrow(),
+                "the model list closes when the overlay opens"
+            );
+        }
         assert!(
-            matches!(
-                s.settings.form,
-                Some(crate::ui::settings::SettingsForm::Model(_))
-            ),
-            "the Add model form opens directly from the footer"
+            text_origin(&commands, "Add model provider").is_some(),
+            "the Add model overlay card draws"
         );
         assert!(
-            !*s.pane_controls(pane_id).model_tray_open.borrow(),
-            "the model list closes when the overlay opens"
+            text_origin(&commands, "Cancel").is_some()
+                && text_origin(&commands, "Create provider").is_some(),
+            "the same centred Add model overlay as Settings/Add model"
         );
-    }
-    assert!(
-        text_origin(&commands, "Add model provider").is_some(),
-        "the Add model overlay card draws"
-    );
-    assert!(
-        text_origin(&commands, "Cancel").is_some()
-            && text_origin(&commands, "Create provider").is_some(),
-        "the same centred Add model overlay as Settings/Add model"
-    );
 
-    // Close the model overlay, then the Settings sheet it opened with it.
-    key(&mut root, &app, "Escape");
-    let _ = frame(&mut root, &app, None);
-    assert!(
-        state.borrow().settings.form.is_none(),
-        "Escape closes the Add model overlay back to the sheet"
-    );
-    key(&mut root, &app, "Escape");
-    let commands = frame(&mut root, &app, None);
-    assert!(!state.borrow().settings_overlay_open);
-    assert!(!commands.iter().any(|command| matches!(
-        command,
-        RenderCommand::DrawText { text, .. } if text == "Add model provider"
-    )));
+        // Close the model overlay, then the Settings sheet it opened with it.
+        key(&mut root, &app, "Escape");
+        let _ = frame(&mut root, &app, None);
+        assert!(
+            state.borrow().settings.form.is_none(),
+            "Escape closes the Add model overlay back to the sheet"
+        );
+        key(&mut root, &app, "Escape");
+        let commands = frame(&mut root, &app, None);
+        assert!(!state.borrow().settings_overlay_open);
+        assert!(!commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Add model provider"
+        )));
 
-    // Reopen the model list from the composer: it is topmost again.
-    *state
-        .borrow_mut()
-        .pane_controls(pane_id)
-        .model_tray_open
-        .borrow_mut() = true;
-    let _ = frame(&mut root, &app, None);
-    let commands = frame(&mut root, &app, None);
-    let texts: Vec<&str> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        texts.contains(&"Agent teamwork") && texts.contains(&"Add model"),
-        "reopening the chain paints the list and footer again: {texts:?}"
-    );
-    assert_eq!(state.borrow().open_menu, Some("composer.model"));
+        // Reopen the model list from the composer: it is topmost again.
+        *state
+            .borrow_mut()
+            .pane_controls(pane_id)
+            .model_tray_open
+            .borrow_mut() = true;
+        let _ = frame(&mut root, &app, None);
+        let commands = frame(&mut root, &app, None);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"Agent teamwork") && texts.contains(&"Add model"),
+            "reopening the chain paints the list and footer again: {texts:?}"
+        );
+        assert_eq!(state.borrow().open_menu, Some("composer.model"));
+    });
 }

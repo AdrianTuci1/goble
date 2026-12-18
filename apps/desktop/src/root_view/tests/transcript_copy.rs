@@ -16,10 +16,6 @@ use goble_ui::geometry::vec2f;
 use goble_ui::render::RenderCommand;
 use goble_ui::test_util::render_element;
 
-/// `PATH` is process-wide, so the fake `pbcopy` must not overlap another test
-/// that runs a clipboard helper.
-static CLIPBOARD_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Restore `PATH` even when an assertion fails mid-test.
 struct PathGuard(std::ffi::OsString);
 
@@ -52,9 +48,7 @@ fn fake_clipboard(dir: &Path) -> std::path::PathBuf {
 
 #[test]
 fn a_transcript_drag_lands_on_the_system_clipboard() {
-    let _guard = CLIPBOARD_ENV
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = crate::test_support::lock_process_env();
     let clipboard_dir = tempfile::tempdir().expect("clipboard dir");
     let copied_path = fake_clipboard(clipboard_dir.path());
     let previous_path = std::env::var_os("PATH").unwrap_or_default();
@@ -197,9 +191,7 @@ fn a_transcript_drag_lands_on_the_system_clipboard() {
 /// the same clipboard path without dropping the highlight.
 #[test]
 fn keyboard_selection_copies_from_the_mounted_transcript() {
-    let _guard = CLIPBOARD_ENV
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = crate::test_support::lock_process_env();
     let clipboard_dir = tempfile::tempdir().expect("clipboard dir");
     let copied_path = fake_clipboard(clipboard_dir.path());
     let previous_path = std::env::var_os("PATH").unwrap_or_default();
@@ -323,9 +315,7 @@ fn keyboard_selection_copies_from_the_mounted_transcript() {
 /// app gets when a conversation is opened and the mouse is already moving.
 #[test]
 fn a_drag_before_the_first_paint_copies_nothing_and_does_not_panic() {
-    let _guard = CLIPBOARD_ENV
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = crate::test_support::lock_process_env();
     let dir = tempfile::tempdir().expect("temp thread-store dir");
     let desktop = Arc::new(DesktopState::new(
         Store::open_in_memory().expect("in-memory store"),

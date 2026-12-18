@@ -1341,3 +1341,24 @@ fn build_overview_section_page(
     ))
     .finish()
 }
+
+/// Reset every session-only menu/popover cell this module keeps on the UI
+/// thread. The cells are shared by any app tree mounted on the thread, so
+/// previews and tests reset them between scenes/tests; the running app keeps
+/// one tree and does not call this.
+#[cfg(test)]
+pub(crate) fn reset_menu_session_state() {
+    SIDE_TAB_SCROLL.with(|scroll| scroll.borrow_mut().reset());
+    OVERVIEW_SCROLL.with(|scroll| scroll.borrow_mut().reset());
+    OVERVIEW_HIGHLIGHT.with(|highlight| highlight.set(None));
+    OVERVIEW_REVEALED.with(|revealed| revealed.set(None));
+    OVERVIEW_WAS_OPEN.with(|open| open.set(false));
+    SIDE_TAB_REVEAL.with(|reveal| reveal.set(None));
+    let (submenu, highlight, keyboard) = more_submenu_state();
+    *submenu.borrow_mut() = None;
+    *highlight.borrow_mut() = 0;
+    keyboard.set(false);
+    *side_panel_menu_open().borrow_mut() = false;
+    helpers::reset_menu_session_state();
+    controls::reset_menu_session_state();
+}

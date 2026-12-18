@@ -5,10 +5,6 @@ use super::*;
 
 use std::path::Path;
 
-/// `GROK_HOME` and `ANTIGRAVITY_HOME` are process-wide, so a test that points
-/// one at a temp store must not overlap another that reads a store.
-static SESSION_STORE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Restores a harness's home even when an assertion fails mid-test.
 struct HomeGuard {
     key: &'static str,
@@ -88,9 +84,7 @@ fn sqlite3_available() -> bool {
 
 #[test]
 fn two_grok_conversations_in_one_directory_keep_their_own_sessions_and_titles() {
-    let _env = SESSION_STORE_ENV
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = crate::test_support::lock_process_env();
     let home = tempfile::tempdir().expect("temp grok home");
     let _grok = home_at("GROK_HOME", home.path());
     let cwd = "/Users/me/Projects/goble";
@@ -157,9 +151,7 @@ fn two_grok_conversations_in_one_directory_keep_their_own_sessions_and_titles() 
 
 #[test]
 fn a_conversation_keeps_the_session_it_claimed_when_a_newer_one_appears() {
-    let _env = SESSION_STORE_ENV
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = crate::test_support::lock_process_env();
     let home = tempfile::tempdir().expect("temp grok home");
     let _grok = home_at("GROK_HOME", home.path());
     let cwd = "/Users/me/Projects/goble";
@@ -234,9 +226,7 @@ fn an_antigravity_conversation_is_named_by_the_row_its_conversation_owns() {
         eprintln!("sqlite3 is not installed; skipping the antigravity mapping case");
         return;
     }
-    let _env = SESSION_STORE_ENV
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _env = crate::test_support::lock_process_env();
     let home = tempfile::tempdir().expect("temp antigravity home");
     let _antigravity = home_at("ANTIGRAVITY_HOME", home.path());
     let cwd = "/Users/me/Projects/goble";

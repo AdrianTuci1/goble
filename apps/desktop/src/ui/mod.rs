@@ -11,6 +11,17 @@
 //! builder itself ([`build`]). Their items are re-exported here, so
 //! `crate::ui::X` keeps naming them.
 
+/// Reset the process/thread-local menu interaction cells every mounted app
+/// tree shares. Open-menu tests call this around their chain so a previous
+/// scene's menu scroll offset, hover timer, breadcrumb flag or Overview cell
+/// cannot leak into the next one.
+#[cfg(test)]
+pub(crate) fn reset_open_menu_state() {
+    goble_ui::elements::popup_menu::reset_menu_interactions();
+    chrome::reset_menu_session_state();
+    file_breadcrumbs::close_menus();
+}
+
 pub mod agent_dashboard;
 pub mod chat;
 pub mod chrome;

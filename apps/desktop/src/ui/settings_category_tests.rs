@@ -180,10 +180,10 @@ fn every_page_renders_from_a_real_config_file() {
         (SettingsCategory::General, "Friendly name"),
         (SettingsCategory::Appearance, "Dark Theme"),
         (SettingsCategory::Providers, "Models"),
+        (SettingsCategory::Integrations, "Integrations"),
         (SettingsCategory::Connectors, "Built-in Browser"),
         (SettingsCategory::Agent, "Approval"),
         (SettingsCategory::Environments, "Add a group"),
-        (SettingsCategory::Hosts, "Saved hosts"),
         (SettingsCategory::Secrets, "Network secrets"),
         (SettingsCategory::Shortcuts, "Keyboard"),
         (SettingsCategory::Updates, "This build"),
@@ -434,7 +434,11 @@ fn unavailable_rows_are_disabled_and_honest() {
     // disabled and the model still reports why, which the assertions below
     // cover.
     let providers = fixture.drawn_text(SettingsCategory::Providers);
-    assert!(drawn_contains(&providers, "Sign in with Codex"));
+    assert!(drawn_contains(&providers, "Models"));
+    assert!(
+        !drawn_contains(&providers, "Sign in with Codex"),
+        "the removed Accounts section no longer draws its unavailable sign-ins"
+    );
     let environment = fixture.drawn_text(SettingsCategory::Secrets);
     assert!(drawn_contains(&environment, "Network secrets"));
     assert!(drawn_contains(&environment, "Environment variables"));
@@ -848,12 +852,12 @@ fn model_overlay_scrollbar_is_flush_with_the_casing_edge() {
     );
 }
 
-/// HG 1605: the Models list is drawn with the Environment page's own list
-/// primitives — the 16/600 heading, count badge, blue "+ Add model" action,
-/// the radius-14 one-casing card and the trailing icon actions. No bespoke
-/// model list geometry.
+/// HG 1605 + KE: the Models list is drawn with the Environment page's own
+/// list primitives — the 16/600 heading, count badge, blue "+ Add model"
+/// action and radius-14 one-casing card — but no row action buttons any more.
+/// The provider heading and model rows carry the provider glyph only.
 #[test]
-fn the_models_list_reuses_the_environment_list_geometry() {
+fn the_models_list_reuses_the_environment_list_geometry_without_row_buttons() {
     let fixture = Fixture::new(SEEDED_CONFIG);
     let app = AppContext::default();
     let state = fixture.state.borrow();
@@ -888,6 +892,12 @@ fn the_models_list_reuses_the_environment_list_geometry() {
         texts.iter().any(|(text, _)| text == "Seeded Model"),
         "the saved model row is drawn: {texts:?}"
     );
+    for action_label in ["Test", "Edit", "Delete", "Make default"] {
+        assert!(
+            !texts.iter().any(|(text, _)| text == action_label),
+            "the list has no row action {action_label:?}: {texts:?}"
+        );
+    }
     // The same radius-14 card casing Environment's list uses.
     assert!(
         commands.iter().any(|command| matches!(
@@ -898,8 +908,8 @@ fn the_models_list_reuses_the_environment_list_geometry() {
         )),
         "the model list is the Environment radius-14 card"
     );
-    // The row actions are icons (test/edit/default/delete), not the old text
-    // buttons. The atlas draws the shared `pencil` glyph for the edit action.
+    // No test/edit/default/delete row action glyphs survive in the list; the
+    // provider glyph is the only row icon.
     let icons: Vec<String> = commands
         .iter()
         .filter_map(|command| match command {
@@ -909,8 +919,233 @@ fn the_models_list_reuses_the_environment_list_geometry() {
         .collect();
     for icon in ["plug", "pencil", "check", "trash-02"] {
         assert!(
-            icons.iter().any(|name| name == icon),
-            "row icon {icon}: {icons:?}"
+            !icons.iter().any(|name| name == icon),
+            "row action icon {icon} is gone: {icons:?}"
+        );
+    }
+    assert!(
+        icons.iter().any(|name| name == "harness-goble"),
+        "the seeded provider's glyph is drawn: {icons:?}"
+    );
+}
+
+/// KE: Models and Integrations render the exact same provider/model list —
+/// same entries, provider icons, grouping and order — with no row action
+/// buttons. Clicking a model row opens the provider configuration overlay and
+/// Cancel/Save close it back to the same page.
+#[test]
+fn models_and_integrations_share_the_list_and_row_click_opens_config_overlay() {
+    use goble_ui::event::DispatchedEvent;
+    let config = format!(
+        "{SEEDED_CONFIG}\n\
+[model.deepseek]\n\
+model = \"deepseek-flash\"\n\
+name = \"DeepSeek V4 Flash\"\n\
+base_url = \"https://api.deepseek.com\"\n\
+api_key = \"sk-preview\"\n\
+provider = \"deepseek\"\n\
+order = 0\n\
+\n\
+[model.deepseek-pro]\n\
+model = \"deepseek-pro\"\n\
+name = \"DeepSeek V4 Pro\"\n\
+base_url = \"https://api.deepseek.com\"\n\
+api_key = \"sk-preview\"\n\
+provider = \"deepseek\"\n\
+order = 1\n\
+\n\
+[model.openai]\n\
+model = \"gpt-5\"\n\
+name = \"GPT-5\"\n\
+base_url = \"https://api.openai.com/v1\"\n\
+api_key = \"sk-preview\"\n\
+provider = \"openai\"\n\
+order = 0\n"
+    );
+    let fixture = Fixture::new(&config);
+    let app = AppContext::default();
+
+    let render_list = |page: SettingsCategory| -> (Vec<String>, Vec<String>) {
+        let actions = fixture.actions();
+        let state = fixture.state.borrow();
+        let mut settings = state.settings.clone();
+        settings.page = page;
+        let mut section = pages::render_models_section(&app, &settings, &actions);
+        let commands = render_element(&mut section, vec2f(900.0, 1200.0), &app);
+        let texts = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let icons = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        (texts, icons)
+    };
+
+    let (models_texts, models_icons) = render_list(SettingsCategory::Providers);
+    let (integrations_texts, integrations_icons) = render_list(SettingsCategory::Integrations);
+    // The only copy difference is the list heading itself; entries, provider
+    // labels, icons and order are identical.
+    let strip_heading = |texts: &[String], heading: &str| -> Vec<String> {
+        texts
+            .iter()
+            .filter(|text| text.as_str() != heading)
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        strip_heading(&models_texts, "Models"),
+        strip_heading(&integrations_texts, "Integrations"),
+        "Models and Integrations share the same provider/model entries and order"
+    );
+    assert_eq!(models_icons, integrations_icons, "same icons and order");
+    let provider_glyphs: Vec<&String> = models_icons
+        .iter()
+        .filter(|name| *name != "plus")
+        .collect();
+    assert!(
+        provider_glyphs.iter().any(|name| *name == "sparkle"),
+        "DeepSeek's provider glyph is drawn: {provider_glyphs:?}"
+    );
+    assert!(
+        provider_glyphs.iter().any(|name| *name == "harness-codex"),
+        "OpenAI's provider glyph is drawn: {provider_glyphs:?}"
+    );
+    for action_icon in ["plug", "pencil", "check", "trash-02"] {
+        assert!(
+            !models_icons.iter().any(|name| name == action_icon),
+            "no row action icon {action_icon}: {models_icons:?}"
+        );
+    }
+    for action_label in ["Test", "Edit", "Delete", "Make default"] {
+        assert!(
+            !models_texts.iter().any(|text| text == action_label),
+            "no row action button {action_label:?}: {models_texts:?}"
+        );
+    }
+    // Provider grouping/order: the config projection's provider groups
+    // (deepseek Flash -> Pro, then openai, then the legacy seeded model) stay
+    // contiguous and in the shared order.
+    let positions: Vec<usize> = [
+        "DeepSeek V4 Flash",
+        "DeepSeek V4 Pro",
+        "GPT-5",
+        "Seeded Model",
+    ]
+    .iter()
+    .map(|name| {
+        models_texts
+            .iter()
+            .position(|text| text == name)
+            .unwrap_or_else(|| panic!("{name} is drawn: {models_texts:?}"))
+    })
+    .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the shared list keeps provider/model order: {positions:?}"
+    );
+
+    // Clicking a row on Models opens the provider configuration overlay; Cancel
+    // closes it back to the same page and list.
+    for (page, row_label, expected_route) in [
+        (SettingsCategory::Providers, "Seeded Model", "seeded"),
+        (SettingsCategory::Integrations, "DeepSeek V4 Flash", "deepseek"),
+    ] {
+        {
+            let mut state = fixture.state.borrow_mut();
+            state.settings.page = page;
+            state.settings.form = None;
+        }
+        {
+            let actions = fixture.actions();
+            let state = fixture.state.borrow();
+            let mut section = pages::render_models_section(&app, &state.settings, &actions);
+            let commands = render_element(&mut section, vec2f(900.0, 1200.0), &app);
+            let origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    goble_ui::render::RenderCommand::DrawText { text, origin, .. }
+                        if text == row_label =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{row_label} row is drawn"));
+            let target = vec2f(200.0, origin.y + 6.0);
+            let mut ctx = goble_ui::elements::EventContext::default();
+            let _ = section.dispatch_event(
+                &DispatchedEvent::MouseDown {
+                    position: target,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+            let _ = section.dispatch_event(
+                &DispatchedEvent::MouseUp {
+                    position: target,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+        }
+        {
+            let state = fixture.state.borrow();
+            let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+                panic!("clicking {row_label} opens the provider configuration overlay");
+            };
+            assert_eq!(
+                form.editing.as_deref(),
+                Some(expected_route),
+                "the overlay edits the clicked provider"
+            );
+            assert_eq!(
+                state.settings.page, page,
+                "the page under the overlay is unchanged"
+            );
+        }
+        // The overlay renders the provider/model configuration with Cancel/Save.
+        {
+            let actions = fixture.actions();
+            let state = fixture.state.borrow();
+            let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+            let commands = render_element(&mut modal, vec2f(720.0, 1800.0), &app);
+            let texts: Vec<String> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|text| text == "Cancel"),
+                "the configuration overlay has Cancel: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text.starts_with("Save")),
+                "the configuration overlay has Save: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text.starts_with("Edit model provider")),
+                "the configuration overlay is the provider settings form: {texts:?}"
+            );
+        }
+        // Cancel closes the overlay back to the same list/page.
+        fixture.dispatch(SettingsAction::RequestCloseModel);
+        let state = fixture.state.borrow();
+        assert!(state.settings.form.is_none(), "Cancel closes the overlay");
+        assert_eq!(
+            state.settings.page, page,
+            "closing returns to the same list/page"
         );
     }
 }
@@ -1645,73 +1880,49 @@ fn the_settings_header_is_compact_and_its_x_closes_the_pane() {
 /// The Appearance page carries a real colour wheel for the selected channel;
 /// a pick writes that channel's `[theme]` override and the row keeps a swatch.
 
-/// The Accounts section reads the real provider account (key state, base URL,
-/// default pick) and the service's local CLI detection, with the real actions
-/// attached; the subscription sign-ins stay disabled and honest.
+/// KE: the Accounts section is gone from the Models page: no account rows, no
+/// unavailable subscription sign-ins, and no Accounts heading in copy.
 #[test]
-fn provider_accounts_render_real_accounts_and_local_cli_detection() {
-    // One configured override makes local detection deterministic on a host
-    // with no agent CLIs installed: /bin/sh is a real resolved command, so the
-    // page must draw its harness row from the service's scan.
+fn models_page_has_no_accounts_section() {
     let config = format!("{SEEDED_CONFIG}\n[harness.codex]\ncommand = \"/bin/sh\"\n");
     let fixture = Fixture::new(&config);
-    // The harness list is page-scoped: reading it happens when the Providers
-    // page is the one being shown, exactly as opening it in the app does.
     {
         let mut state = fixture.state.borrow_mut();
         state.settings.page = SettingsCategory::Providers;
         state.refresh_settings(&fixture.desktop);
     }
     let model = fixture.model(SettingsCategory::Providers);
-    let accounts = model
-        .sections
-        .iter()
-        .find(|section| section.id == "accounts")
-        .expect("the Accounts section");
-    let account = accounts
-        .rows
-        .iter()
-        .find(|row| row.id == "account.model.seeded")
-        .expect("the seeded provider is an account");
     assert!(
-        account.hint.contains("seeded-model"),
-        "the account names the real model id: {}",
-        account.hint
+        !model.sections.iter().any(|section| section.id == "accounts"),
+        "the Accounts section is removed: {:?}",
+        model
+            .sections
+            .iter()
+            .map(|section| section.id.as_str())
+            .collect::<Vec<_>>()
     );
     assert!(
-        account.status.as_ref().is_some_and(
-            |(text, kind)| text.contains("API key stored") && *kind == StatusKind::Success
-        ),
-        "the account's status is the file's key state: {:?}",
-        account.status
+        !model
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .any(|row| row.id.starts_with("account.") || row.id.starts_with("oauth-")),
+        "no account rows remain on the Models page"
     );
-    let actions: Vec<SettingsAction> = match &account.control {
-        ControlModel::Buttons(actions) => actions.iter().map(|a| a.action.clone()).collect(),
-        other => panic!("the account has real buttons, got {other:?}"),
-    };
-    assert!(actions.contains(&SettingsAction::TestModel("seeded".to_string())));
-    assert!(actions.contains(&SettingsAction::EditModel("seeded".to_string())));
-    // Local harness detection: one account row per catalog harness, drawn from
-    // the service's PATH scan.
-    let harness_rows = accounts
-        .rows
-        .iter()
-        .filter(|row| row.id.starts_with("account.harness."))
-        .count();
+    let drawn = fixture.drawn_text(SettingsCategory::Providers);
     assert!(
-        harness_rows > 0,
-        "Accounts lists the locally detected agent CLIs"
+        !drawn.iter().any(|text| text == "Accounts"),
+        "the Accounts heading is not drawn: {drawn:?}"
     );
-    // The unavailable sign-ins are still listed, disabled, never faked.
-    assert!(accounts
-        .rows
-        .iter()
-        .any(|row| row.id == "oauth-codex" && row.disabled));
-    assert!(accounts.rows.iter().any(|row| row.id == "oauth-codex"
-        && row
-            .status
-            .as_ref()
-            .is_some_and(|(text, _)| text.contains("no OAuth sign-in"))));
+    assert!(
+        !drawn.iter().any(|text| text == "Sign in with Codex"),
+        "the Accounts-only unavailable rows are not drawn: {drawn:?}"
+    );
+    // The CLI folds still render their own section, so local detection is not lost.
+    assert!(
+        model.sections.iter().any(|section| section.id == "harnesses"),
+        "the agent CLI folds remain on the page"
+    );
 }
 
 /// The agent-CLI list folds per CLI: the heading carries the detection summary,

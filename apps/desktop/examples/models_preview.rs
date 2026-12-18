@@ -45,6 +45,16 @@ model = "deepseek-flash"
 name = "DeepSeek V4 Flash"
 base_url = "https://api.deepseek.com"
 api_key = "sk-preview"
+provider = "deepseek"
+order = 0
+
+[model.deepseek-pro]
+model = "deepseek-pro"
+name = "DeepSeek V4 Pro"
+base_url = "https://api.deepseek.com"
+api_key = "sk-preview"
+provider = "deepseek"
+order = 1
 
 [model.local]
 model = "qwen3"
@@ -148,6 +158,26 @@ fn main() -> anyhow::Result<()> {
         state.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
     }
 
+    fn open_config_overlay(state: &mut UiState, slug: &str) {
+        let models = state.settings.models().to_vec();
+        let Some(selected) = models.iter().find(|model| model.slug == slug).cloned() else {
+            return;
+        };
+        let route = selected
+            .provider
+            .clone()
+            .unwrap_or_else(|| selected.slug.clone());
+        let group: Vec<_> = models
+            .iter()
+            .filter(|model| model.provider.clone().unwrap_or_else(|| model.slug.clone()) == route)
+            .cloned()
+            .collect();
+        state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::edit(
+            &route, &group,
+        ))));
+        state.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
+    }
+
     fn row(id: &str, name: &str, context: &str, max: &str, image: bool) -> ModelRowDraft {
         let mut row = ModelRowDraft::new(id);
         row.name = name.to_string();
@@ -161,6 +191,26 @@ fn main() -> anyhow::Result<()> {
 
     for dark in [true, false] {
         render_scene(&assets, &desktop, &preview_dir, size, "list", dark, |_| {})?;
+        // KE: Integrations renders the shared provider/model list (same entries,
+        // icons, grouping and order as Models), with no row action buttons.
+        render_scene(&assets, &desktop, &preview_dir, size, "integrations-list", dark, |s| {
+            s.settings_set_page(SettingsCategory::Integrations);
+            s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
+        })?;
+        // KE: clicking a model row opens the provider configuration overlay
+        // (provider/model settings with Cancel/Save) over the same list.
+        render_scene(&assets, &desktop, &preview_dir, size, "config-overlay", dark, |s| {
+            s.settings_set_page(SettingsCategory::Providers);
+            open_config_overlay(s, "deepseek");
+        })?;
+        // KE: closing the configuration overlay returns to the same Models page
+        // and list, with the overlay gone.
+        render_scene(&assets, &desktop, &preview_dir, size, "config-return", dark, |s| {
+            s.settings_set_page(SettingsCategory::Providers);
+            open_config_overlay(s, "deepseek");
+            s.settings.form = None;
+            s.settings.region = goble_app::ui::settings::SettingsRegion::Page;
+        })?;
         // The default add card: the mode switch, the third-party catalog and a
         // provider with two models.
         render_scene(

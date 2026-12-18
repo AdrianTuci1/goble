@@ -341,18 +341,16 @@ impl SidebarMenuItem {
 /// swaps between the resting cells (harness mark, relative time, pin) and the
 
 impl SidebarSessionRow {
-    /// The hover strip's controls, left to right, in DSH's order: the
-    /// context-menu trigger, the Archive toggle, then the Pin toggle. A control
-    /// whose action the app did not supply is not drawn (DSH's slot list
-    /// resolves the same way when access refuses a toggle).
+    /// The hover strip's controls, left to right: the Archive/Unarchive
+    /// toggle, then the vertical-ellipsis tray trigger in the pin's old
+    /// right-hand slot. Pin/Unpin is a tray item, not a quick button. A control
+    /// whose action the app did not supply is not drawn.
     pub(super) fn quick_kinds(&self) -> Vec<SessionQuick> {
-        let mut kinds = vec![SessionQuick::More];
+        let mut kinds = Vec::new();
         if self.on_quick_archive.is_some() {
             kinds.push(SessionQuick::Archive);
         }
-        if self.on_quick_pin.is_some() && !self.archived {
-            kinds.push(SessionQuick::Pin);
-        }
+        kinds.push(SessionQuick::More);
         kinds
     }
 }
@@ -382,12 +380,11 @@ impl SidebarSessionRow {
             }
         }
         if let Some(on_delete) = self.on_delete.clone() {
-            items.push(
-                SidebarMenuItem::new("Delete conversation", "trash-02", move || {
-                    (on_delete.borrow_mut())()
-                })
-                .with_danger(true),
-            );
+            items.push(SidebarMenuItem::new(
+                "Delete conversation",
+                "trash-02",
+                move || (on_delete.borrow_mut())(),
+            ));
         }
         items
     }

@@ -15,7 +15,7 @@ use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::render::RenderCommand;
 use goble_ui::test_util::render_element;
-use goble_ui::theme::ColorToken;
+use goble_ui::theme::{ColorToken, Theme};
 
 use crate::root_view::RootView;
 use crate::state::{PaneSession, ToastKind, UiState};
@@ -50,6 +50,19 @@ fn seeded() -> (
     Arc<DesktopState>,
     tempfile::TempDir,
 ) {
+    let app = AppContext::default();
+    seeded_with_app(&app)
+}
+
+/// The same fixture under an explicit theme (dark/light evidence).
+fn seeded_with_app(
+    app: &AppContext,
+) -> (
+    Box<dyn Element>,
+    Rc<RefCell<UiState>>,
+    Arc<DesktopState>,
+    tempfile::TempDir,
+) {
     let dir = tempfile::tempdir().expect("temp thread-store dir");
     // `DesktopState::new` already hands back the shared handle the app uses.
     let desktop = DesktopState::new(
@@ -74,8 +87,7 @@ fn seeded() -> (
     desktop
         .add_chat_message(&second, "assistant", "done")
         .expect("the agent's reply");
-    let app = AppContext::default();
-    let view = RootView::new(&app, &desktop, None);
+    let view = RootView::new(app, &desktop, None);
     let state = view.state_rc();
     {
         let mut s = state.borrow_mut();
@@ -152,9 +164,10 @@ fn open_row_menu(
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if name == "dots-horizontal"
+                if name == "ellipsis-vertical"
                     && origin.y > crate::ui::shell::TOPBAR_HEIGHT
-                    && origin.x > 100.0 =>
+                    && origin.x > 100.0
+                    && origin.x < crate::ui::SIDEBAR_WIDTH =>
             {
                 Some(*origin + vec2f(8.0, 8.0))
             }
@@ -290,6 +303,160 @@ fn the_archived_row_menu_offers_unarchive_not_star_or_archive() {
             "Delete conversation",
         ]
     );
+}
+
+/// Dark+light app-level evidence: the hovered conversation card's ellipsis is
+/// the vertical three-dot trigger, and its open popover draws Pin session and
+/// Delete conversation in normal ink (label Text, icon Muted) — never Error red.
+#[test]
+fn the_conversation_card_ellipsis_and_popover_ink_are_normal_dark_and_light() {
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _desktop, _dir) = seeded_with_app(&app);
+        let id = archive_id(&state);
+        *state.borrow_mut().sidebar_hover_row.borrow_mut() = Some(format!("session:{id}"));
+        let commands = render(&mut root, &app);
+
+        let ellipsis = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "ellipsis-vertical"
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.x > 100.0
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: the hovered conversation card draws a vertical ellipsis: {commands:?}",
+                    app.theme.name
+                )
+            });
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "dots-horizontal"
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.x > 100.0
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "{}: the conversation card no longer uses the horizontal ellipsis",
+            app.theme.name
+        );
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if (name == "pin-outline" || name == "pin-fill")
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "{}: Pin is no longer a quick icon on the card",
+            app.theme.name
+        );
+
+        press(&mut root, &app, ellipsis + vec2f(8.0, 8.0));
+        let commands = render(&mut root, &app);
+        let label_ink = |label: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        color,
+                        origin,
+                        ..
+                    } if text == label
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    {
+                        Some(*color)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("{}: the ellipsis popover draws {label:?}", app.theme.name)
+                })
+        };
+        assert_eq!(
+            label_ink("Pin session"),
+            app.theme.color(ColorToken::Text),
+            "{}: Pin session label is normal text ink",
+            app.theme.name
+        );
+        assert_eq!(
+            label_ink("Delete conversation"),
+            app.theme.color(ColorToken::Text),
+            "{}: Delete conversation label is normal text ink",
+            app.theme.name
+        );
+        assert_ne!(
+            label_ink("Delete conversation"),
+            app.theme.color(ColorToken::Error),
+            "{}: Delete conversation is not red",
+            app.theme.name
+        );
+
+        let icon_ink = |icon: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        color,
+                        origin,
+                        ..
+                    } if name == icon
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    {
+                        Some(*color)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: the popover draws icon {icon:?}", app.theme.name))
+        };
+        assert_eq!(
+            icon_ink("pin-outline"),
+            app.theme.color(ColorToken::Muted),
+            "{}: Pin icon is normal icon ink",
+            app.theme.name
+        );
+        assert_eq!(
+            icon_ink("trash-02"),
+            app.theme.color(ColorToken::Muted),
+            "{}: Delete icon is normal icon ink",
+            app.theme.name
+        );
+        assert_ne!(
+            icon_ink("trash-02"),
+            app.theme.color(ColorToken::Error),
+            "{}: Delete icon is not red",
+            app.theme.name
+        );
+        // No Error-red ink anywhere in the popover's label/icon commands.
+        assert!(
+            commands.iter().all(|command| match command {
+                RenderCommand::DrawText { color, origin, .. }
+                | RenderCommand::DrawIcon { color, origin, .. } => {
+                    origin.y <= crate::ui::shell::TOPBAR_HEIGHT
+                        || origin.x >= crate::ui::SIDEBAR_WIDTH
+                        || *color != app.theme.color(ColorToken::Error)
+                }
+                _ => true,
+            }),
+            "{}: the sidebar popover has no red text or icon",
+            app.theme.name
+        );
+    }
 }
 
 /// Pin/Unpin is durable: the row's menu writes `chats.starred` and the Starred

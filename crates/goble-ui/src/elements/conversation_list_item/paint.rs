@@ -786,20 +786,12 @@ impl Element for SidebarSessionRow {
         // content so they sit over the cell the title keeps clear of.
         for (kind, glyph, hit) in self.quick_action_boxes() {
             let (icon, icon_size) = match kind {
-                SessionQuick::More => (SIDEBAR_ICON_ELLIPSIS, SIDEBAR_ACTION_SLOT),
+                SessionQuick::More => (SIDEBAR_ICON_ELLIPSIS_VERTICAL, SIDEBAR_ACTION_SLOT),
                 SessionQuick::Archive => (
                     if self.archived {
                         SIDEBAR_ICON_UNARCHIVE
                     } else {
                         SIDEBAR_ICON_ARCHIVE
-                    },
-                    SIDEBAR_QUICK_ICON,
-                ),
-                SessionQuick::Pin => (
-                    if self.starred {
-                        SIDEBAR_ICON_PIN_FILL
-                    } else {
-                        SIDEBAR_ICON_PIN_OUTLINE
                     },
                     SIDEBAR_QUICK_ICON,
                 ),
@@ -912,10 +904,10 @@ impl Element for SidebarSessionRow {
         }
 
         // The hover strip's own controls take the press before the row does:
-        // the dots open or close the tray, Archive and Pin run their durable
-        // actions. Only the press acts (the release is consumed with it), so the
-        // row's own click never fires from the same click and the tray never
-        // toggles twice.
+        // the vertical ellipsis opens or closes the tray, Archive/Unarchive
+        // runs its durable action. Pin/Unpin is inside the tray. Only the press
+        // acts (the release is consumed with it), so the row's own click never
+        // fires from the same click and the tray never toggles twice.
         if self.hovered || self.ui.borrow().menu_open {
             for (kind, _, hit) in self.quick_action_boxes() {
                 if !pointer_inside(event, hit) {
@@ -945,11 +937,6 @@ impl Element for SidebarSessionRow {
                             }
                             SessionQuick::Archive => {
                                 if let Some(callback) = self.on_quick_archive.clone() {
-                                    (callback.borrow_mut())();
-                                }
-                            }
-                            SessionQuick::Pin => {
-                                if let Some(callback) = self.on_quick_pin.clone() {
                                     (callback.borrow_mut())();
                                 }
                             }

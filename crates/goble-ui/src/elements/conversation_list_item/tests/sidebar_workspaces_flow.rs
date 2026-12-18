@@ -107,10 +107,11 @@ fn the_title_cell_gives_its_trailing_room_to_the_hover_strip() {
                 "[{time} remote={remote} starred={starred}] the resting slot in the formula: {}",
                 rest.title_width
             );
-            // The app's rows carry the Archive and Pin controls too, so the
-            // hover strip is three buttons; the tray-open row keeps the same
-            // strip (the menu holds the row's hover state, DSH's menuOpen).
-            let strip = sidebar_quick_strip_width(3);
+            // The app's rows carry Archive/Unarchive plus the vertical
+            // ellipsis tray trigger, so the hover strip is two buttons; the
+            // tray-open row keeps the same strip (the menu holds the row's
+            // hover state, DSH's menuOpen).
+            let strip = sidebar_quick_strip_width(session_quick_buttons(false));
             let hover_expected = (284.0
                 - 2.0 * SIDEBAR_PAINT_INSET
                 - SIDEBAR_ROW_PADDING_START
@@ -245,7 +246,7 @@ fn the_sidebar_tray_wears_the_dsh_menu_metrics() {
         .with_menu_items(vec![
             SidebarMenuItem::new("Pin session", SIDEBAR_ICON_PIN_OUTLINE, || {}),
             SidebarMenuItem::new("Copy Session ID", "copy", || {}).with_separator_before(true),
-            SidebarMenuItem::new("Delete conversation", "trash-02", || {}).with_danger(true),
+            SidebarMenuItem::new("Delete conversation", "trash-02", || {}),
         ])
         .finish();
     let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
@@ -271,7 +272,7 @@ fn the_sidebar_tray_wears_the_dsh_menu_metrics() {
             - sidebar_menu_width(&[
                 SidebarMenuItem::new("Pin session", SIDEBAR_ICON_PIN_OUTLINE, || {}),
                 SidebarMenuItem::new("Copy Session ID", "copy", || {}).with_separator_before(true),
-                SidebarMenuItem::new("Delete conversation", "trash-02", || {}).with_danger(true),
+                SidebarMenuItem::new("Delete conversation", "trash-02", || {}),
             ]))
         .abs()
             < 0.01,
@@ -361,8 +362,9 @@ fn the_sidebar_tray_wears_the_dsh_menu_metrics() {
         "the rule spans the inset content width: {rule:?}"
     );
 
-    // The destructive row is the error colour, its label too.
-    let danger_label = commands
+    // Delete conversation is a normal row: the label uses Text ink and its
+    // trash icon uses the usual Muted icon ink, never the Error red.
+    let delete_label = commands
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, color, .. } if text == "Delete conversation" => {
@@ -370,11 +372,28 @@ fn the_sidebar_tray_wears_the_dsh_menu_metrics() {
             }
             _ => None,
         })
-        .expect("the destructive row is drawn");
+        .expect("the Delete row is drawn");
     assert_eq!(
-        danger_label,
+        delete_label,
+        app.theme.color(ColorToken::Text),
+        "Delete conversation uses the normal text ink"
+    );
+    let delete_icon = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, color, .. } if name == "trash-02" => Some(*color),
+            _ => None,
+        })
+        .expect("the Delete row draws its trash icon");
+    assert_eq!(
+        delete_icon,
+        app.theme.color(ColorToken::Muted),
+        "the Delete icon uses the normal icon ink, never red"
+    );
+    assert_ne!(
+        delete_label,
         app.theme.color(ColorToken::Error),
-        "the Delete row reads in the error ink"
+        "Delete conversation is not painted in Error red"
     );
 }
 
@@ -587,7 +606,7 @@ fn the_session_tray_lists_the_app_supplied_rows_in_order() {
             ("Fork session", "branch", false, false),
             ("Copy Session ID", "copy", true, false),
             ("Archive session", "archive", true, false),
-            ("Delete conversation", "trash-02", true, true),
+            ("Delete conversation", "trash-02", true, false),
         ];
         let counters: Vec<Rc<RefCell<usize>>> = (0..labels.len())
             .map(|_| Rc::new(RefCell::new(0usize)))
@@ -977,11 +996,12 @@ fn enter_on_a_freshly_opened_tray_runs_the_first_row() {
     assert!(!ui.borrow().menu_open, "and closes the tray");
 }
 
-/// A conversation row's hover strip is DSH's three controls in order — the
-/// tray trigger, Archive, Pin — and both quick actions run their callbacks
-/// without opening the tray.
+/// A conversation row's hover strip is two controls in order — Archive, then
+/// the vertical ellipsis tray trigger in the pin's old right-hand slot — and
+/// Archive runs its callback without opening the tray. Pin is no longer a
+/// quick button; `Pin session` lives in the ellipsis tray.
 #[test]
-fn a_session_row_draws_archive_and_pin_and_runs_them() {
+fn a_session_row_draws_archive_and_a_vertical_ellipsis_tray_trigger() {
     let app = app();
     let mut row: Box<dyn Element> = session_row("4min", false, false)
         .with_hovered(true)
@@ -1001,47 +1021,38 @@ fn a_session_row_draws_archive_and_pin_and_runs_them() {
             })
             .unwrap_or_else(|| panic!("the row draws {name:?}: {commands:?}"))
     };
-    for icon in [
-        SIDEBAR_ICON_ELLIPSIS,
-        SIDEBAR_ICON_ARCHIVE,
-        SIDEBAR_ICON_PIN_OUTLINE,
-    ] {
+    for icon in [SIDEBAR_ICON_ELLIPSIS_VERTICAL, SIDEBAR_ICON_ARCHIVE] {
         assert!(
             drawn.iter().any(|name| name == icon),
             "the strip draws {icon:?}"
         );
     }
-    assert!(position(SIDEBAR_ICON_ELLIPSIS).x < position(SIDEBAR_ICON_ARCHIVE).x);
-    assert!(position(SIDEBAR_ICON_ARCHIVE).x < position(SIDEBAR_ICON_PIN_OUTLINE).x);
+    assert!(
+        !drawn.iter().any(|name| name == SIDEBAR_ICON_PIN_OUTLINE),
+        "Pin is no longer a quick control: {drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|name| name == SIDEBAR_ICON_PIN_FILL),
+        "a pinned row's hover strip does not draw the pin quick button: {drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|name| name == SIDEBAR_ICON_ELLIPSIS),
+        "the conversation card's tray trigger is the vertical ellipsis, not horizontal dots"
+    );
+    assert!(
+        position(SIDEBAR_ICON_ARCHIVE).x < position(SIDEBAR_ICON_ELLIPSIS_VERTICAL).x,
+        "the vertical ellipsis occupies the pin's old right-hand slot"
+    );
 
     let archived = Rc::new(RefCell::new(false));
-    let pinned = Rc::new(RefCell::new(false));
     let archive_flag = Rc::clone(&archived);
-    let pin_flag = Rc::clone(&pinned);
     let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
         .with_hovered(true)
         .with_on_quick_archive(move || *archive_flag.borrow_mut() = true)
-        .with_on_quick_pin(move || *pin_flag.borrow_mut() = true)
         .finish();
     let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
-    let pin = position(SIDEBAR_ICON_PIN_OUTLINE);
-    let mut ctx = EventContext::default();
-    for event in [
-        DispatchedEvent::MouseDown {
-            position: pin + vec2f(8.0, 8.0),
-            button: 0,
-        },
-        DispatchedEvent::MouseUp {
-            position: pin + vec2f(8.0, 8.0),
-            button: 0,
-        },
-    ] {
-        row.dispatch_event(&event, &mut ctx, &app);
-    }
-    assert!(*pinned.borrow(), "the Pin control runs its action");
-
-    let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
     let archive = position(SIDEBAR_ICON_ARCHIVE);
+    let mut ctx = EventContext::default();
     for event in [
         DispatchedEvent::MouseDown {
             position: archive + vec2f(8.0, 8.0),
@@ -1058,8 +1069,9 @@ fn a_session_row_draws_archive_and_pin_and_runs_them() {
     let _ = commands;
 }
 
-/// An archived conversation row offers the restore instead of Archive and
-/// no Pin at all (DSH resolves the same list for an archived session).
+/// An archived conversation row offers the restore instead of Archive and no
+/// Pin quick control; its vertical ellipsis tray trigger still occupies the
+/// right-hand slot.
 #[test]
 fn an_archived_session_row_offers_only_the_restore() {
     let app = app();
@@ -1067,7 +1079,6 @@ fn an_archived_session_row_offers_only_the_restore() {
         .with_archived(true)
         .with_hovered(true)
         .with_on_quick_archive(|| {})
-        .with_on_quick_pin(|| {})
         .finish();
     let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
     let drawn: Vec<String> = icons(&commands);
@@ -1075,4 +1086,165 @@ fn an_archived_session_row_offers_only_the_restore() {
     assert!(!drawn.iter().any(|name| name == SIDEBAR_ICON_ARCHIVE));
     assert!(!drawn.iter().any(|name| name == SIDEBAR_ICON_PIN_OUTLINE));
     assert!(!drawn.iter().any(|name| name == SIDEBAR_ICON_PIN_FILL));
+    assert!(drawn
+        .iter()
+        .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL));
+}
+
+/// Dark+light: in the conversation card's ellipsis popover the Pin and Delete
+/// rows both read in normal ink (Pin label Text / icon Muted; Delete label
+/// Text / icon Muted — never Error red), and hovering Delete paints the usual
+/// menu row hover band with no red tint anywhere on that row.
+#[test]
+fn the_conversation_popover_pin_and_delete_use_normal_ink_dark_and_light() {
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let items = vec![
+            SidebarMenuItem::new("Pin session", SIDEBAR_ICON_PIN_OUTLINE, || {}),
+            SidebarMenuItem::new("Delete conversation", "trash-02", || {})
+                .with_separator_before(true),
+        ];
+        let ui = Rc::new(RefCell::new(AgentCardUi {
+            menu_open: true,
+            highlight: usize::MAX,
+            ..Default::default()
+        }));
+        let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
+            .with_hovered(true)
+            .with_ui(Rc::clone(&ui))
+            .with_menu_items(items)
+            .with_viewport_height(1000.0)
+            .finish();
+        let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
+
+        let label_ink = |label: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        color,
+                        origin,
+                        ..
+                    } if text == label && origin.y > SIDEBAR_ROW_HEIGHT => Some(*color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: the popover draws {label:?}", app.theme.name))
+        };
+        assert_eq!(
+            label_ink("Pin session"),
+            app.theme.color(ColorToken::Text),
+            "{}: Pin session uses normal text ink",
+            app.theme.name
+        );
+        assert_eq!(
+            label_ink("Delete conversation"),
+            app.theme.color(ColorToken::Text),
+            "{}: Delete conversation uses normal text ink",
+            app.theme.name
+        );
+        assert_ne!(
+            label_ink("Delete conversation"),
+            app.theme.color(ColorToken::Error),
+            "{}: Delete is not red",
+            app.theme.name
+        );
+
+        let icon_ink = |icon: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        color,
+                        origin,
+                        ..
+                    } if name == icon && origin.y > SIDEBAR_ROW_HEIGHT => Some(*color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("{}: the popover draws the {icon:?} icon", app.theme.name)
+                })
+        };
+        assert_eq!(
+            icon_ink(SIDEBAR_ICON_PIN_OUTLINE),
+            app.theme.color(ColorToken::Muted),
+            "{}: the Pin icon uses the normal icon ink",
+            app.theme.name
+        );
+        assert_eq!(
+            icon_ink("trash-02"),
+            app.theme.color(ColorToken::Muted),
+            "{}: the Delete icon uses the normal icon ink",
+            app.theme.name
+        );
+        assert_ne!(
+            icon_ink("trash-02"),
+            app.theme.color(ColorToken::Error),
+            "{}: no red Delete icon",
+            app.theme.name
+        );
+
+        // Hovering the Delete row still paints the usual menu-row hover band
+        // (ColorToken::Selected on the raised tray surface), not a red fill.
+        let delete_y = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Delete conversation" => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+            .expect("Delete conversation row origin");
+        let mut hovered: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
+            .with_hovered(true)
+            .with_ui(Rc::clone(&ui))
+            .with_menu_items(vec![
+                SidebarMenuItem::new("Pin session", SIDEBAR_ICON_PIN_OUTLINE, || {}),
+                SidebarMenuItem::new("Delete conversation", "trash-02", || {})
+                    .with_separator_before(true),
+            ])
+            .with_viewport_height(1000.0)
+            .finish();
+        let _ = hovered.layout(
+            SizeConstraint::loose(vec2f(284.0, 1000.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(crate::render::Renderer::new());
+        ctx.cursor_inside = true;
+        ctx.cursor_position = vec2f(150.0, delete_y + 8.0);
+        hovered.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let hovered_commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        assert!(
+            hovered_commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, corner_radius }
+                    if *color == app.theme.color(ColorToken::Selected)
+                        && (*corner_radius - SIDEBAR_MENU_ROW_RADIUS).abs() < 0.01
+                        && rect.min_y() <= delete_y
+                        && rect.max_y() >= delete_y
+            )),
+            "{}: hovering Delete paints the usual row hover band: {hovered_commands:?}",
+            app.theme.name
+        );
+        assert!(
+            hovered_commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::FillRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Error)
+            )),
+            "{}: no red fill on the Delete row",
+            app.theme.name
+        );
+    }
 }

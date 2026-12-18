@@ -68,9 +68,7 @@ fn full_menu_items() -> Vec<SidebarMenuItem> {
         SidebarMenuItem::new("Fork session", "branch", || {}),
         SidebarMenuItem::new("Copy Session ID", "copy", || {}).with_separator_before(true),
         SidebarMenuItem::new("Archive session", "archive", || {}).with_separator_before(true),
-        SidebarMenuItem::new("Delete conversation", "trash-02", || {})
-            .with_separator_before(true)
-            .with_danger(true),
+        SidebarMenuItem::new("Delete conversation", "trash-02", || {}).with_separator_before(true),
     ]
 }
 
@@ -151,9 +149,8 @@ fn session(
         .with_harness("claude")
         .with_directory("/Users/adrian.tucicovencogmail.com/Projects/goble")
         .with_viewport_height(SIDEBAR_H)
-        // The app's rows carry both quick actions, so a hovered row draws the
-        // full DSH strip: More, Archive, Pin.
-        .with_on_quick_pin(|| {})
+        // The app's row carries the Archive quick action and the vertical
+        // ellipsis tray trigger; Pin/Unpin lives in the tray.
         .with_on_quick_archive(|| {})
         .with_ui(row_ui())
         .finish()

@@ -1011,7 +1011,7 @@ order = 0\n"
         .filter(|name| *name != "plus")
         .collect();
     assert!(
-        provider_glyphs.iter().any(|name| *name == "sparkle"),
+        provider_glyphs.iter().any(|name| *name == "harness-deepseek"),
         "DeepSeek's provider glyph is drawn: {provider_glyphs:?}"
     );
     assert!(

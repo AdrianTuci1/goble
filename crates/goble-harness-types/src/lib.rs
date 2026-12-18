@@ -227,9 +227,33 @@ pub struct HarnessModel {
     /// The label the picker shows; the id when the harness names none.
     pub name: String,
     /// The thinking levels the model offers, in the order a picker lists them.
-    /// Empty means the model has nothing to choose.
+    /// Empty means the model has nothing to choose. For a direct API model
+    /// these are runtime Thinking effort levels; for a harness-backed model
+    /// they are the inline variants the harness reports.
     #[serde(default)]
     pub thinking: Vec<String>,
+    /// Whether this model is imported from an external harness/CLI (for
+    /// example Antigravity) rather than run directly against the provider API.
+    /// Harness-backed models list their variants inline in the model list and
+    /// never get a separate Thinking effort submenu. This is catalog metadata;
+    /// provider names alone do not decide it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub harness_backed: bool,
+    /// Whether the model/harness supports Goble's agent-teamwork toggle.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub teamwork: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl HarnessModel {
@@ -238,11 +262,27 @@ impl HarnessModel {
             id: id.into(),
             name: name.into(),
             thinking: Vec::new(),
+            harness_backed: false,
+            teamwork: true,
         }
     }
 
     pub fn with_thinking(mut self, levels: Vec<String>) -> Self {
         self.thinking = levels;
+        self
+    }
+
+    /// Mark this model as imported from an external harness. Harness models
+    /// render each thinking level as its own inline model row and never open a
+    /// separate Thinking effort submenu.
+    pub fn with_harness_backed(mut self, backed: bool) -> Self {
+        self.harness_backed = backed;
+        self
+    }
+
+    /// Declare whether the model/harness supports the Agent teamwork toggle.
+    pub fn with_teamwork(mut self, supported: bool) -> Self {
+        self.teamwork = supported;
         self
     }
 }
@@ -434,7 +474,7 @@ mod tests {
             ])
             .with_models(vec![
                 HarnessModel::new("deepseek-flash", "Deepseek-V4-Flash")
-                    .with_thinking(vec!["off".into(), "on".into()]),
+                    .with_thinking(vec!["low".into(), "high".into()]),
             ]);
 
         let slash = catalog.commands_for(ComposerTrigger::Slash);
@@ -449,7 +489,7 @@ mod tests {
         assert!(skills[0].action.is_empty(), "the harness loads its own skill");
         assert_eq!(ComposerTrigger::Skill.prefix(), '$');
 
-        assert_eq!(catalog.models[0].thinking, vec!["off", "on"]);
+        assert_eq!(catalog.models[0].thinking, vec!["low", "high"]);
         assert!(!catalog.is_empty());
         assert!(HarnessCatalog::empty().is_empty());
     }
@@ -458,9 +498,20 @@ mod tests {
     fn a_catalog_roundtrips_through_the_wire() {
         let catalog = HarnessCatalog::empty()
             .with_commands(vec![HarnessCommand::slash("clear", "Clear", "clear")])
-            .with_models(vec![HarnessModel::new("m", "M")]);
+            .with_models(vec![
+                HarnessModel::new("m", "M"),
+                HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                    .with_thinking(vec!["medium".into(), "high".into()])
+                    .with_harness_backed(true)
+                    .with_teamwork(false),
+            ]);
         let json = serde_json::to_string(&catalog).unwrap();
         let decoded: HarnessCatalog = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, catalog);
+        assert!(!decoded.models[0].harness_backed);
+        assert!(decoded.models[0].teamwork, "ordinary direct models support teamwork");
+        assert!(decoded.models[1].harness_backed);
+        assert!(!decoded.models[1].teamwork);
+        assert_eq!(decoded.models[1].thinking, vec!["medium", "high"]);
     }
 }

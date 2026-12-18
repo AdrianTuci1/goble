@@ -67,3 +67,63 @@ pub fn default_model_for(provider: &str) -> &'static str {
         _ => "goble-agent",
     }
 }
+
+/// The real thinking/reasoning levels a provider declares for `model`, in the
+/// order a picker lists them. An empty list means the model exposes no
+/// reasoning choice and the composer draws no Thinking effort submenu.
+///
+/// This is metadata, not a UI placeholder: only families whose endpoint
+/// actually accepts effort levels are listed, and a `[model.<slug>]` entry can
+/// override the answer with its own `thinking` array. Model ids are matched
+/// case-insensitively because configuration preserves the user's casing.
+pub fn reasoning_levels(provider: &str, model: &str) -> Vec<String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    let model = model.trim().to_ascii_lowercase();
+    let levels: &[&str] = match provider.as_str() {
+        "openai" | "codex" => {
+            if model.contains("gpt-5") || model.contains("reasoning") {
+                &["minimal", "low", "medium", "high"]
+            } else if model.starts_with("o1")
+                || model.starts_with("o3")
+                || model.starts_with("o4")
+            {
+                &["low", "medium", "high"]
+            } else {
+                &[]
+            }
+        }
+        "anthropic" | "claude" => {
+            if model.contains("claude-3-7")
+                || model.contains("claude-3.7")
+                || model.contains("claude-sonnet-4")
+                || model.contains("claude-opus-4")
+                || model.contains("claude-4")
+                || model.contains("claude-haiku-4")
+            {
+                &["low", "medium", "high"]
+            } else {
+                &[]
+            }
+        }
+        "deepseek" | "octomus" => {
+            if model.contains("reasoner")
+                || model.contains("r1")
+                || model.contains("v4")
+                || model.contains("thinking")
+            {
+                &["low", "high"]
+            } else {
+                &[]
+            }
+        }
+        "kimi" | "moonshot" => {
+            if model.contains("k2") || model.contains("thinking") {
+                &["low", "medium", "high"]
+            } else {
+                &[]
+            }
+        }
+        _ => &[],
+    };
+    levels.iter().map(|level| (*level).to_string()).collect()
+}

@@ -197,6 +197,8 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("harness-crow-cli", "harness-crow-cli.svg"),
     icon_bytes!("harness-cursor", "harness-cursor.svg"),
     icon_bytes!("harness-deepagents", "harness-deepagents.svg"),
+    // DeepSeek's own brand mark for the provider/model rows and schemas.
+    icon_bytes!("harness-deepseek", "harness-deepseek.svg"),
     icon_bytes!("harness-devin", "harness-devin.svg"),
     icon_bytes!("harness-dimcode", "harness-dimcode.svg"),
     icon_bytes!("harness-dirac", "harness-dirac.svg"),

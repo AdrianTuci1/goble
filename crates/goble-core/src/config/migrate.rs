@@ -94,6 +94,7 @@ impl GobleConfig {
                 protocol: None,
                 input_types: None,
                 order: None,
+                thinking: None,
             };
             self.model.insert(slug.clone(), entry);
             if legacy.default_model == model.id

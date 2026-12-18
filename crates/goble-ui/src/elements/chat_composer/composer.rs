@@ -1790,13 +1790,10 @@ impl ChatComposer {
     /// than a model name.
     fn model_control(&self, app: &AppContext, label: String) -> Box<dyn Element> {
         // The catalogue's own display name, with the host label as the fallback
-        // when the catalogue no longer holds the model.
+        // when the catalogue no longer holds the model. A harness-backed model
+        // also carries its selected inline variant in the chip.
         let catalogue_label = self.model_tray.as_ref().and_then(|tray| {
-            tray.harnesses
-                .iter()
-                .flat_map(|group| group.models.iter())
-                .find(|model| model.id == tray.model)
-                .map(|model| model.name.clone())
+            tray.current_label()
                 .filter(|name| !name.trim().is_empty())
         });
         let text = match catalogue_label {

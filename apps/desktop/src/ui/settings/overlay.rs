@@ -47,6 +47,10 @@ const MODEL_DIALOG_MARGIN: f32 = 32.0;
 /// The settings rail column: the nav element's own 200px width, so the one
 /// grey column and its hairline edge line up exactly.
 const RAIL_WIDTH: f32 = 200.0;
+/// A small breathing gap between the last rail menu row (About) and the
+/// Projects section: distinct from the 2px menu-row gap without becoming a
+/// full section break.
+pub(super) const PROJECTS_SECTION_GAP: f32 = 12.0;
 
 /// Build the Environment add/edit modal. It is a real dialog over the window
 /// (scrim + centred rounded card), not the settings side sheet, and it is
@@ -457,7 +461,7 @@ fn projects_rail_section(
             .with_theme_color(ColorToken::Muted, app)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(14.0, SETTINGS_NAV_ROW_GAP, 12.0, 6.0))
+    .with_padding(EdgeInsets::new(14.0, PROJECTS_SECTION_GAP, 12.0, 6.0))
     .finish();
     let row_width = SETTINGS_RAIL_WIDTH - SETTINGS_RAIL_PADDING * 2.0;
     let mut list = Flex::column()
@@ -699,8 +703,8 @@ fn rail_entries() -> Vec<(&'static str, SettingsCategory)> {
         ("Notifications", SettingsCategory::Updates),
         ("Environment", SettingsCategory::Secrets),
         ("Models", SettingsCategory::Providers),
+        ("Integrations", SettingsCategory::Integrations),
         ("Browser", SettingsCategory::Connectors),
-        ("Conversations", SettingsCategory::Hosts),
         ("About", SettingsCategory::About),
     ]
 }
@@ -944,10 +948,30 @@ mod tests {
                 "Notifications",
                 "Environment",
                 "Models",
+                "Integrations",
                 "Browser",
-                "Conversations",
                 "About",
             ]
+        );
+        assert!(
+            !labels.iter().any(|label| *label == "Conversations"),
+            "the Conversations settings menu is gone: {labels:?}"
+        );
+        let models = labels
+            .iter()
+            .position(|label| *label == "Models")
+            .expect("the Models row");
+        assert_eq!(
+            labels.get(models + 1),
+            Some(&"Integrations"),
+            "Integrations follows Models as the shared provider/model list"
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|(label, _)| *label == "Integrations")
+                .map(|(_, page)| *page),
+            Some(SettingsCategory::Integrations)
         );
         let environment = labels
             .iter()
@@ -984,6 +1008,11 @@ mod tests {
                 .any(|page| matches!(page, SettingsCategory::Updates | SettingsCategory::Advanced)),
             "the grouped rail hides Updates and Advanced: {grouped:?}"
         );
+        assert!(
+            !grouped.contains(&SettingsCategory::Hosts),
+            "the grouped rail no longer lists the Conversations/Hosts page: {grouped:?}"
+        );
+        assert!(grouped.contains(&SettingsCategory::Integrations));
     }
 
     /// A hidden page (a saved layout or a deep link) still maps to a valid row:
@@ -1010,6 +1039,19 @@ mod tests {
             rail_selected(&entries, SettingsCategory::Advanced),
             0,
             "an unlisted deep link falls back to the first row"
+        );
+        assert_eq!(
+            rail_selected(&entries, SettingsCategory::Hosts),
+            0,
+            "the removed Conversations page falls back instead of pointing past the rail"
+        );
+        assert_eq!(
+            rail_selected(&entries, SettingsCategory::Integrations),
+            entries
+                .iter()
+                .position(|(label, _)| *label == "Integrations")
+                .expect("the Integrations row"),
+            "Integrations selects its own rail row"
         );
     }
 
@@ -1670,15 +1712,22 @@ mod tests {
                 app.theme.name
             );
 
-            // The heading sits one between-row gap below the last menu row,
-            // not after a blank section break.
+            // The heading sits after a small breathing gap below the last
+            // menu row: more than the zero/row gap, less than a full section
+            // break.
             let last_row_bottom = about_pos.y - SETTINGS_NAV_ROW_INSET + SETTINGS_NAV_ROW_HEIGHT;
+            let gap = projects_pos.y - last_row_bottom;
             assert!(
-                (projects_pos.y - last_row_bottom - SETTINGS_NAV_ROW_GAP).abs() < 0.5,
-                "Projects follows About by the menu-row gap in {:?}: title y {}, row bottom {}",
+                (gap - PROJECTS_SECTION_GAP).abs() < 0.5,
+                "Projects follows About by the small section gap in {:?}: gap {gap}, title y {}, row bottom {}",
                 app.theme.name,
                 projects_pos.y,
                 last_row_bottom
+            );
+            assert!(
+                gap > SETTINGS_NAV_ROW_GAP && gap < 24.0,
+                "the Projects gap is small, not zero and not a full section break in {:?}: {gap}",
+                app.theme.name
             );
             assert!(
                 (beta_pos.y - alpha_pos.y - (SETTINGS_NAV_ROW_HEIGHT + SETTINGS_NAV_ROW_GAP)).abs()

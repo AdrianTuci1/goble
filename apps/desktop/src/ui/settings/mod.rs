@@ -526,10 +526,13 @@ pub fn rail_groups() -> Vec<(String, Vec<SettingsCategory>)> {
     use SettingsCategory as C;
     vec![
         (String::new(), vec![C::General, C::Appearance, C::Secrets]),
-        ("Models".to_string(), vec![C::Providers, C::Connectors]),
+        (
+            "Models".to_string(),
+            vec![C::Providers, C::Integrations, C::Connectors],
+        ),
         (
             "Agent".to_string(),
-            vec![C::Agent, C::Environments, C::Hosts, C::Shortcuts],
+            vec![C::Agent, C::Environments, C::Shortcuts],
         ),
         ("System".to_string(), vec![C::About]),
     ]
@@ -561,7 +564,7 @@ pub fn schema_page(page: SettingsCategory) -> Option<goble_core::config::Setting
     Some(match page {
         C::General => P::General,
         C::Appearance => P::Appearance,
-        C::Providers => P::Providers,
+        C::Providers | C::Integrations => P::Providers,
         C::Connectors => P::Connectors,
         C::Agent => P::Agent,
         C::Environments => P::Environments,

@@ -363,6 +363,9 @@ pub enum SettingsCategory {
     Appearance,
     /// The models `[model.*]` declare, plus the agent CLIs `[harness.*]`.
     Providers,
+    /// Integrations: the same provider/model list as Models, with each row
+    /// opening the provider configuration overlay.
+    Integrations,
     /// The MCP servers `[mcp_servers.*]` declare.
     Connectors,
     /// Approval policy, input mode and the remote configuration.
@@ -394,10 +397,10 @@ impl SettingsCategory {
         SettingsCategory::Appearance,
         SettingsCategory::Secrets,
         SettingsCategory::Providers,
+        SettingsCategory::Integrations,
         SettingsCategory::Connectors,
         SettingsCategory::Agent,
         SettingsCategory::Environments,
-        SettingsCategory::Hosts,
         SettingsCategory::Shortcuts,
         SettingsCategory::About,
     ];
@@ -408,6 +411,7 @@ impl SettingsCategory {
             SettingsCategory::General => "General",
             SettingsCategory::Appearance => "Appearance",
             SettingsCategory::Providers => "Providers",
+            SettingsCategory::Integrations => "Integrations",
             SettingsCategory::Connectors => "Browser",
             SettingsCategory::Agent => "Agent",
             SettingsCategory::Environments => "Environments",
@@ -428,6 +432,7 @@ impl SettingsCategory {
             SettingsCategory::General => "Agent execution, delivery and permissions",
             SettingsCategory::Appearance => "Theme, palette, text scale and editor",
             SettingsCategory::Providers => "Models and agent CLIs on this machine",
+            SettingsCategory::Integrations => "Model providers and their configurations",
             SettingsCategory::Connectors => {
                 "Configure built-in browser, link opening, and browser subagent preferences."
             }

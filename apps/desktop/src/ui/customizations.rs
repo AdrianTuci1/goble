@@ -329,6 +329,8 @@ pub struct PluginsPageState {
     pub agent_loop: PluginSurfaceState,
     /// Plugins → Shell: timeout and output-cap drafts, in that order.
     pub shell: PluginSurfaceState,
+    /// Plugins → Computer use: enabled, allow system input, consent mode drafts.
+    pub cua: PluginSurfaceState,
     status: Rc<RefCell<Option<String>>>,
     flags: Rc<RefCell<HashMap<String, Rc<RefCell<bool>>>>>,
     next_id: u64,
@@ -357,6 +359,7 @@ impl Default for PluginsPageState {
             search: PluginSurfaceState::new(&["automatic"]),
             agent_loop: PluginSurfaceState::new(&["10"]),
             shell: PluginSurfaceState::new(&["60000", "64000"]),
+            cua: PluginSurfaceState::new(&["false", "false", "ask"]),
             status: Rc::new(RefCell::new(None)),
             flags: Rc::new(RefCell::new(HashMap::new())),
             next_id: 1,
@@ -480,11 +483,16 @@ impl PluginsPageState {
         self.search.close();
         self.agent_loop.close();
         self.shell.close();
+        self.cua.close();
     }
 
     /// Whether any settings surface is stacked over the Plugins page.
     pub fn surface_open(&self) -> bool {
-        self.limits_open() || self.search_open() || self.agent_loop_open() || self.shell_open()
+        self.limits_open()
+            || self.search_open()
+            || self.agent_loop_open()
+            || self.shell_open()
+            || self.cua_open()
     }
 
     /// Escape/Back from the top: close the one open surface and leave the page.
@@ -497,6 +505,8 @@ impl PluginsPageState {
             self.close_agent_loop();
         } else if self.shell_open() {
             self.close_shell();
+        } else if self.cua_open() {
+            self.close_cua();
         }
     }
 
@@ -605,6 +615,82 @@ impl PluginsPageState {
 
     pub fn set_shell_error(&self, message: String) {
         self.shell.set_error(message);
+    }
+
+    // ---- Plugins → Computer use ----------------------------------------
+
+    pub fn cua_open(&self) -> bool {
+        self.cua.is_open()
+    }
+
+    pub fn open_cua(&self, enabled: bool, allow_system_input: bool, consent: &str) {
+        self.hide_overlay_surfaces();
+        self.cua.open(&[
+            enabled.to_string(),
+            allow_system_input.to_string(),
+            consent.to_string(),
+        ]);
+    }
+
+    pub fn close_cua(&self) {
+        self.cua.close();
+    }
+
+    pub fn cua_enabled_draft(&self) -> bool {
+        self.cua.draft(0) == "true"
+    }
+
+    pub fn cua_allow_system_input_draft(&self) -> bool {
+        self.cua.draft(1) == "true"
+    }
+
+    pub fn cua_consent_draft(&self) -> String {
+        let value = self.cua.draft(2);
+        if value.is_empty() {
+            "ask".to_string()
+        } else {
+            value
+        }
+    }
+
+    pub fn set_cua_enabled(&self, enabled: bool) {
+        self.cua.set_draft(0, enabled.to_string());
+    }
+
+    pub fn set_cua_allow_system_input(&self, allowed: bool) {
+        self.cua.set_draft(1, allowed.to_string());
+    }
+
+    pub fn set_cua_consent(&self, consent: &str) {
+        self.cua.set_draft(2, consent.to_string());
+    }
+
+    pub fn mark_cua_saved(
+        &self,
+        enabled: bool,
+        allow_system_input: bool,
+        consent: &str,
+        message: String,
+    ) {
+        self.cua.mark_saved(
+            &[
+                enabled.to_string(),
+                allow_system_input.to_string(),
+                consent.to_string(),
+            ],
+            message,
+        );
+    }
+
+    pub fn mark_cua_reset(&self, message: String) {
+        self.cua.mark_reset(
+            &["false".to_string(), "false".to_string(), "ask".to_string()],
+            message,
+        );
+    }
+
+    pub fn set_cua_error(&self, message: String) {
+        self.cua.set_error(message);
     }
 
     /// Add a custom plugin card (the Plugins section's `+ Create`).
@@ -1032,6 +1118,22 @@ pub fn stored_shell_limits(state: &UiSnapshot) -> (u32, u32) {
     (timeout, cap)
 }
 
+/// The stored Plugins → Computer use settings, defaulting to disabled,
+/// background-only input and ask consent.
+pub fn stored_cua_config(state: &UiSnapshot) -> (bool, bool, String) {
+    let cua = state
+        .settings
+        .config
+        .as_ref()
+        .map(|view| view.sections.cua.clone())
+        .unwrap_or_default();
+    (
+        cua.enabled.unwrap_or(false),
+        cua.allow_system_input.unwrap_or(false),
+        cua.consent.unwrap_or_else(|| "ask".to_string()),
+    )
+}
+
 /// The Plugins entry row for one overlay surface: same geometry as a plugin
 /// row, a leading icon, the name and Built In badge, a one-line description,
 /// the current stored value and a trailing chevron.
@@ -1173,6 +1275,38 @@ fn shell_limits_entry(
         "Command timeout and per-stream output cap.",
         format!("{} ms · {} bytes", stored.0, stored.1),
         move |page| page.open_shell(stored.0, stored.1),
+    )
+}
+
+fn cua_entry(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    view: &PluginsPageState,
+    stored: (bool, bool, String),
+) -> Box<dyn Element> {
+    let summary = if stored.0 {
+        format!(
+            "On · {} · consent {}",
+            if stored.1 {
+                "system input"
+            } else {
+                "background"
+            },
+            stored.2
+        )
+    } else {
+        "Off".to_string()
+    };
+    settings_entry(
+        app,
+        page,
+        view,
+        "plugin:computer-use",
+        "monitor",
+        "Computer use",
+        "Observe and control native applications through the helper (background-first, four disruption levels).",
+        summary,
+        move |page| page.open_cua(stored.0, stored.1, &stored.2),
     )
 }
 
@@ -1740,6 +1874,167 @@ fn build_search_surface(
     )
 }
 
+/// The Plugins → Computer use surface: enablement, system-input approval and
+/// per-application consent mode for the goble-cua helper.
+fn build_cua_surface(
+    app: &AppContext,
+    page: &Rc<RefCell<PluginsPageState>>,
+    actions: &UiActions,
+    area_width: f32,
+) -> Box<dyn Element> {
+    let (enabled, allow_system_input, consent, status, scroll) = {
+        let model = page.borrow();
+        (
+            model.cua_enabled_draft(),
+            model.cua_allow_system_input_draft(),
+            model.cua_consent_draft(),
+            model.cua.status(),
+            model.cua.scroll(),
+        )
+    };
+    let enabled_menu = page.borrow().flag("cua-enabled-menu");
+    let system_menu = page.borrow().flag("cua-system-input-menu");
+    let consent_menu = page.borrow().flag("cua-consent-menu");
+
+    let enabled_page = Rc::clone(page);
+    let enabled_select = SettingsSelect::new(["Off", "On"])
+        .with_selected(usize::from(enabled))
+        .with_width(200.0)
+        .with_open(enabled_menu)
+        .with_on_change(move |index| enabled_page.borrow().set_cua_enabled(index == 1))
+        .finish();
+    let enabled_row = SettingsRow::new(
+        app,
+        "Computer use",
+        "Expose the computer_use tool and allow the native helper to run.",
+    )
+    .with_control(enabled_select)
+    .finish();
+
+    let system_page = Rc::clone(page);
+    let system_select = SettingsSelect::new(["Disabled", "Allowed"])
+        .with_selected(usize::from(allow_system_input))
+        .with_width(200.0)
+        .with_open(system_menu)
+        .with_on_change(move |index| system_page.borrow().set_cua_allow_system_input(index == 1))
+        .finish();
+    let system_row = SettingsRow::new(
+        app,
+        "Allow system input",
+        "Level 1 physical pointer/keyboard input stays disabled unless allowed; background AX/window input is always the default.",
+    )
+    .with_control(system_select)
+    .finish();
+
+    let consent_options = ["Ask", "Always", "Deny"];
+    let consent_index = match consent.as_str() {
+        "always" => 1,
+        "deny" => 2,
+        _ => 0,
+    };
+    let consent_page = Rc::clone(page);
+    let consent_select = SettingsSelect::new(consent_options)
+        .with_selected(consent_index)
+        .with_width(200.0)
+        .with_open(consent_menu)
+        .with_on_change(move |index| {
+            consent_page
+                .borrow()
+                .set_cua_consent(consent_options[index.min(2)]);
+        })
+        .finish();
+    let consent_row = SettingsRow::new(
+        app,
+        "Application consent",
+        "Ask requires a saved per-app grant (getApp), Always grants on selection, Deny refuses all applications.",
+    )
+    .with_control(consent_select)
+    .finish();
+
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(14.0);
+    if let Some((success, text)) = status {
+        column = column.with_child(
+            Text::new(text)
+                .with_font_size(12.0)
+                .with_theme_color(
+                    if success {
+                        ColorToken::Success
+                    } else {
+                        ColorToken::Error
+                    },
+                    app,
+                )
+                .finish(),
+        );
+    }
+    column = column.with_child(
+        SettingsSection::new("Computer use")
+            .with_row(enabled_row)
+            .with_row(system_row)
+            .with_row(consent_row)
+            .finish(),
+    );
+    column = column.with_child(
+        Text::new(
+            "Disruption levels: 4 background (AX invoke/window-directed input, no cursor) · 3 window restore · 2 foreground activation · 1 system input (explicit approval). Linux X11 is available now; macOS and Windows backends are declared and pending in the same helper protocol.",
+        )
+        .with_font_size(12.0)
+        .with_line_height(1.35)
+        .with_theme_color(ColorToken::Muted, app)
+        .finish(),
+    );
+
+    let reset_page = Rc::clone(page);
+    let reset_dispatch = actions.settings.clone();
+    let reset = SettingsButton::new("Reset").with_on_click(move || {
+        reset_dispatch.dispatch(SettingsAction::ResetCuaConfig);
+        let _ = reset_page;
+    });
+    let save_page = Rc::clone(page);
+    let save_dispatch = actions.settings.clone();
+    let save = SettingsButton::new("Save")
+        .primary()
+        .with_on_click(move || {
+            let (enabled, allow, consent) = {
+                let model = save_page.borrow();
+                (
+                    model.cua_enabled_draft(),
+                    model.cua_allow_system_input_draft(),
+                    model.cua_consent_draft(),
+                )
+            };
+            save_dispatch.dispatch(SettingsAction::SaveCuaConfig {
+                enabled,
+                allow_system_input: allow,
+                consent,
+            });
+        });
+    let footer = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::End)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(reset.finish())
+        .with_child(save.finish())
+        .finish();
+    column = column.with_child(footer);
+
+    plugins_overlay_surface(
+        app,
+        page,
+        area_width,
+        "Plugins / Computer use".to_string(),
+        "Computer use",
+        "Control native applications through goble-cua-helper. Background-first: level 4 AX/window input moves no cursor; activation and system input are explicit and policy-gated.",
+        column.finish(),
+        scroll,
+        PluginsPageState::close_cua,
+    )
+}
+
 /// The Plugins → Agent Loop surface: one numeric parallel tool-call cap.
 fn build_agent_loop_surface(
     app: &AppContext,
@@ -2042,6 +2337,7 @@ pub fn build_customizations_page(
     let stored_search = stored_search_mode(state);
     let stored_parallel = stored_parallel_tool_calls(state);
     let stored_shell = stored_shell_limits(state);
+    let stored_cua = stored_cua_config(state);
     let surface_area = available + 2.0 * PLUGINS_PAGE_PADDING;
 
     let mut section = Flex::column()
@@ -2088,7 +2384,7 @@ pub fn build_customizations_page(
     let plugin_count = if view.cards.is_empty() {
         0
     } else {
-        view.cards.len() + 4
+        view.cards.len() + 5
     };
     section = section.with_child(group_section(
         app,
@@ -2105,6 +2401,7 @@ pub fn build_customizations_page(
         stored_search,
         stored_parallel,
         stored_shell,
+        stored_cua.clone(),
         create_menu(
             app,
             &page,
@@ -2131,6 +2428,7 @@ pub fn build_customizations_page(
         stored_search,
         stored_parallel,
         stored_shell,
+        stored_cua.clone(),
         create_menu(
             app,
             &page,
@@ -2162,6 +2460,7 @@ pub fn build_customizations_page(
         stored_search,
         stored_parallel,
         stored_shell,
+        stored_cua.clone(),
         create_menu(
             app,
             &page,
@@ -2188,6 +2487,7 @@ pub fn build_customizations_page(
         stored_search,
         stored_parallel,
         stored_shell,
+        stored_cua.clone(),
         create_menu(
             app,
             &page,
@@ -2241,13 +2541,14 @@ pub fn build_customizations_page(
     // A settings surface is a second page stacked over Plugins, not a dialog:
     // it fills the content sheet, and Back/Escape returns to the page (and its
     // scroll position) still mounted underneath. Only one is ever open.
-    let (limits_open, search_open, agent_loop_open, shell_open) = {
+    let (limits_open, search_open, agent_loop_open, shell_open, cua_open) = {
         let page = state.plugins_page.borrow();
         (
             page.limits_open(),
             page.search_open(),
             page.agent_loop_open(),
             page.shell_open(),
+            page.cua_open(),
         )
     };
     let surface = if limits_open {
@@ -2273,6 +2574,13 @@ pub fn build_customizations_page(
         ))
     } else if shell_open {
         Some(build_shell_surface(
+            app,
+            &state.plugins_page,
+            actions,
+            surface_area,
+        ))
+    } else if cua_open {
+        Some(build_cua_surface(
             app,
             &state.plugins_page,
             actions,
@@ -2538,6 +2846,7 @@ fn group_section(
     stored_search: WebSearchMode,
     stored_parallel: u32,
     stored_shell: (u32, u32),
+    stored_cua: (bool, bool, String),
     create: Box<dyn Element>,
 ) -> Box<dyn Element> {
     let header = collapsible_header(app, page, key, title, count, create);
@@ -2571,7 +2880,8 @@ fn group_section(
                 rows = rows.with_child(agent_loop_entry(app, page, view, stored_parallel));
                 rows = rows.with_child(shell_limits_entry(app, page, view, stored_shell));
                 rows = rows.with_child(subagent_limits_entry(app, page, view, stored_limits));
-                painted += 4;
+                rows = rows.with_child(cua_entry(app, page, view, stored_cua));
+                painted += 5;
             }
         }
         GroupKind::Skills => {

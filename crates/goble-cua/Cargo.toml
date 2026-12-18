@@ -1,0 +1,35 @@
+[package]
+name = "goble-cua"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Goble computer-use protocol, consent/policy, and per-OS native backends"
+
+[lib]
+name = "goble_cua"
+path = "src/lib.rs"
+
+[[bin]]
+name = "goble-cua-helper"
+path = "src/bin/goble-cua-helper.rs"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hex.workspace = true
+image.workspace = true
+fs2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xtest", "screensaver"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

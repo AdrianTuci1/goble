@@ -106,6 +106,7 @@ impl DesktopState {
             .with_web_search(self.get_web_search_setting())
             .with_subagent_limits(self.config().subagent_limits())
             .with_parallel_tool_calls(self.config().parallel_tool_calls())
+            .with_cua_config(self.config().cua.clone(), format!("workflow-{run_id}"))
             .with_runner(runner)
             .with_id(harness_id.clone());
         // A workflow's turns belong to the workflow, not to the project the app

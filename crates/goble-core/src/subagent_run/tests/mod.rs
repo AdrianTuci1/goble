@@ -250,6 +250,7 @@ fn host_with_wait(
         foreground_wait,
         max_depth: SubagentLimits::default().max_depth,
         max_parallel: SubagentLimits::default().max_parallel,
+        cua: None,
     }
 }
 

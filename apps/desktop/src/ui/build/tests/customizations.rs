@@ -77,7 +77,12 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
             "the duplicate {removed:?} plugin card is gone: {texts:?}"
         );
     }
-    for surface in ["Search mode", "Agent loop", "Shell limits", "Subagent limits"] {
+    for surface in [
+        "Search mode",
+        "Agent loop",
+        "Shell limits",
+        "Subagent limits",
+    ] {
         assert_eq!(
             texts.iter().filter(|text| *text == surface).count(),
             1,
@@ -1925,4 +1930,82 @@ fn agent_loop_and_shell_validate_persist_and_reset_to_defaults() {
             && !reset_text.contains("shell_output_cap_bytes"),
         "Reset removes both keys: {reset_text:?}"
     );
+}
+
+/// Plugins → Computer use: the entry shows the stored policy, opens its own
+/// surface, and Save/Reset write/unset the `[cua]` section in config.toml.
+#[test]
+fn plugins_lists_computer_use_entry_and_persists_cua_policy() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 950.0);
+    let (mut root, state, dir, _desktop) = open_customizations_page_with_desktop(&app, size);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Computer use"),
+        "the Plugins page lists the Computer use entry: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Off"),
+        "the entry shows the default disabled policy: {texts:?}"
+    );
+    let entry = exact_text_origin(&commands, "Computer use").expect("the Computer use entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    for expected in [
+        "Back",
+        "Plugins / Computer use",
+        "Allow system input",
+        "Application consent",
+        "Disruption levels:",
+    ] {
+        assert!(
+            texts.iter().any(|text| text.contains(expected)),
+            "the Computer use surface draws {expected:?}: {texts:?}"
+        );
+    }
+    assert!(state.borrow().plugins_page.borrow().cua_open());
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().set_cua_enabled(true);
+        page.borrow().set_cua_allow_system_input(true);
+        page.borrow().set_cua_consent("always");
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(dir.path().join("config.toml")).expect("config.toml");
+    assert!(
+        saved.contains("[cua]"),
+        "the cua section is written: {saved:?}"
+    );
+    assert!(saved.contains("enabled = true"), "{saved:?}");
+    assert!(saved.contains("allow_system_input = true"), "{saved:?}");
+    assert!(saved.contains("consent = \"always\""), "{saved:?}");
+    let plugins = state.borrow().plugins_page.clone();
+    assert!(plugins.borrow().cua_enabled_draft());
+    assert!(plugins.borrow().cua_allow_system_input_draft());
+    assert_eq!(plugins.borrow().cua_consent_draft(), "always");
+
+    let commands = render_element(&mut root, size, &app);
+    let reset = exact_text_origin(&commands, "Reset").expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let reset_text = std::fs::read_to_string(dir.path().join("config.toml")).expect("config.toml");
+    assert!(
+        !reset_text.contains("allow_system_input"),
+        "Reset unsets the cua policy: {reset_text:?}"
+    );
+    assert!(
+        !reset_text.contains("consent = \"always\""),
+        "Reset restores consent ask: {reset_text:?}"
+    );
+    assert!(!plugins.borrow().cua_enabled_draft());
 }

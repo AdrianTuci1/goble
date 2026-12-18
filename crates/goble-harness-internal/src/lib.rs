@@ -157,6 +157,16 @@ impl InternalHarness {
         self
     }
 
+    /// Apply the configured `[cua]` computer-use section to the inner harness.
+    pub fn with_cua_config(
+        mut self,
+        config: goble_core::config::CuaConfig,
+        session_id: impl Into<String>,
+    ) -> Self {
+        self.harness = self.harness.with_cua_config(config, session_id);
+        self
+    }
+
     /// The model's context window, forwarded to the inner harness: a turn that
     /// would fill it compacts its history first.
     pub fn with_context_window(mut self, window: Option<u64>) -> Self {

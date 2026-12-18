@@ -550,9 +550,10 @@ fn workspaces_header(
         .with_hovered(is_hovered(state, KEY_HEADER_NEW))
         .with_hover_cell(state.sidebar_hover_row.clone(), KEY_HEADER_NEW)
         .finish();
-    // DSH/T3's add-workspace menu: a small anchored casing with the local
-    // directory flow and the SSH host flow. The popup owns the press on the
-    // trigger, so the button itself takes no click.
+    // JX: the add-workspace menu is exactly two plain rows, New project (the
+    // local directory flow) and SSH host (the existing SSH target flow), with
+    // no submenu parents, sections or trailing chevrons. The popup owns the
+    // press on the trigger, so the button itself takes no click.
     let menu_actions = actions.clone();
     let add_menu = PopupMenu::new(
         Tooltip::new(add, "Add workspace")
@@ -2836,11 +2837,11 @@ mod workspace_row_tests {
         }
         *state.borrow().conversations_add_menu_open.borrow_mut() = false;
 
-        // The Workspaces header "+" uses the same picker, without the checked
-        // "No Project" row.
+        // The Workspaces header "+" has its own two-row add menu: New project
+        // and SSH host, both in normal label ink.
         *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
         let commands = render(&mut root, &app);
-        for label in ["Remote", "SSH Host", "New Project"] {
+        for label in ["New project", "SSH host"] {
             let inks = label_inks(&commands, label);
             assert!(
                 !inks.is_empty(),
@@ -2853,30 +2854,149 @@ mod workspace_row_tests {
         }
     }
 
-    /// The header's "+" opens the two-row add menu: New Project (the local
-    /// picker flow) and SSH Host… (the remote overlay). A remote workspace's
-    /// row carries the cloud badge without growing a second line.
+    /// JX: the sidebar Add workspace menu is exactly two plain rows, `New
+    /// project` then `SSH host`, with equal row heights, no Remote entry, no
+    /// section/separator and no chevrons or submenu affordances, in dark and
+    /// light. Both click flows still open their real surfaces.
     #[test]
-    fn the_add_menu_offers_project_and_ssh_and_remote_rows_wear_a_badge() {
-        let app = AppContext::default();
-        let (mut root, state, desktop, _dir) = seeded();
-        state
-            .borrow_mut()
-            .add_ssh_workspace("controlpanel", "controlpanel", Some(&desktop));
-        *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
-        let commands = render(&mut root, &app);
-        let remote = sidebar_text(&commands, "Remote");
-        let ssh = sidebar_text(&commands, "SSH Host");
-        let project = sidebar_text(&commands, "New Project");
-        assert!(
-            remote.y < ssh.y && ssh.y < project.y,
-            "the shared picker groups Remote, SSH Host, then New Project: {remote:?} / {ssh:?} / {project:?}"
-        );
-        let _badge = sidebar_icon(&commands, "environment-cloud");
+    fn the_add_menu_is_exactly_new_project_and_ssh_host_without_arrows() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme;
+            let (mut root, state, desktop, _dir) = seeded();
+            state
+                .borrow_mut()
+                .add_ssh_workspace("controlpanel", "controlpanel", Some(&desktop));
+            *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
+            let commands = render(&mut root, &app);
+            let project = sidebar_text(&commands, "New project");
+            let ssh = sidebar_text(&commands, "SSH host");
+            assert!(
+                project.y < ssh.y,
+                "the add menu lists New project then SSH host in {:?}: {project:?} / {ssh:?}",
+                app.theme.name
+            );
+            let pitch = popover::ROW_HEIGHT + popover::ROW_SPACING;
+            assert!(
+                (ssh.y - project.y - pitch).abs() < 0.5,
+                "both add-menu rows have the same plain height in {:?}: {project:?} / {ssh:?}",
+                app.theme.name
+            );
+            let texts: Vec<&str> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if origin.x < crate::ui::SIDEBAR_WIDTH =>
+                    {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for gone in ["Remote", "No Project", "Set up Remote…", "Choose SSH Host…"] {
+                assert!(
+                    !texts.contains(&gone),
+                    "the add menu has no {gone:?} entry in {:?}: {texts:?}",
+                    app.theme.name
+                );
+            }
+            let new_project_draws: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "New project" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let ssh_draws: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "SSH host" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !new_project_draws.is_empty()
+                    && new_project_draws
+                        .iter()
+                        .all(|origin| *origin == new_project_draws[0]),
+                "New project appears at one menu row in {:?}: {new_project_draws:?}",
+                app.theme.name
+            );
+            assert!(
+                !ssh_draws.is_empty() && ssh_draws.iter().all(|origin| *origin == ssh_draws[0]),
+                "SSH host appears at one menu row in {:?}: {ssh_draws:?}",
+                app.theme.name
+            );
+            let top = project.y - 32.0;
+            let bottom = ssh.y + 32.0;
+            let arrows: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if origin.x < crate::ui::SIDEBAR_WIDTH
+                            && origin.y >= top
+                            && origin.y <= bottom
+                            && (name.contains("chevron") || name.contains("arrow")) =>
+                    {
+                        Some((name.clone(), *origin))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                arrows.is_empty(),
+                "neither add-menu row draws a chevron or arrow in {:?}: {arrows:?}",
+                app.theme.name
+            );
+            // A remote workspace row still wears its cloud badge.
+            let _badge = sidebar_icon(&commands, "environment-cloud");
+        }
 
-        // The SSH row is a submenu parent; its flyout's child owns the
-        // existing SSH target flow. The shared picker rows are what this test
-        // covers; the flow itself is exercised by the SSH overlay tests.
+        // Click flows: New project opens the Create Project modal targeting the
+        // Workspaces list; SSH host opens the SSH target overlay.
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded();
+        let commands = render(&mut root, &app);
+        let plus = sidebar_icon(&commands, "project-add");
+        click(&mut root, &app, plus + vec2f(8.0, 8.0));
+        assert!(*state.borrow().sidebar_add_menu_open.borrow());
+        let commands = render(&mut root, &app);
+        let project = sidebar_text(&commands, "New project");
+        click(&mut root, &app, project + vec2f(24.0, 6.0));
+        {
+            let state = state.borrow();
+            assert!(state.new_project.open, "New project opens its modal");
+            assert_eq!(
+                state.new_project.target,
+                crate::ui::new_project::NewProjectTarget::Projects,
+                "the pick targets the workspaces list"
+            );
+            assert!(
+                !*state.sidebar_add_menu_open.borrow(),
+                "picking a row closes the add menu"
+            );
+        }
+        state.borrow_mut().new_project.open = false;
+        *state.borrow_mut().sidebar_add_menu_open.borrow_mut() = true;
+        let commands = render(&mut root, &app);
+        let ssh = sidebar_text(&commands, "SSH host");
+        click(&mut root, &app, ssh + vec2f(24.0, 6.0));
+        {
+            let state = state.borrow();
+            assert!(
+                state.ssh_target_open,
+                "SSH host opens the existing Open SSH Host surface"
+            );
+            assert!(!state.new_project.open);
+            assert!(!*state.sidebar_add_menu_open.borrow());
+        }
     }
 
     /// The Workspaces header's "+" adds a workspace    }
@@ -2903,8 +3023,8 @@ mod workspace_row_tests {
             "the plus opens the add-workspace menu"
         );
         let menu = render(&mut root, &app);
-        sidebar_text(&menu, "New Project");
-        sidebar_text(&menu, "SSH Host");
+        sidebar_text(&menu, "New project");
+        sidebar_text(&menu, "SSH host");
         assert_eq!(
             state.borrow().spaces.len(),
             before_spaces,

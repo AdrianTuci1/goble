@@ -19,6 +19,11 @@ on:
       - 'scripts/cua-windows-build.ps1'
       - '.github/workflows/cua-windows.yml'
   workflow_dispatch:
+    inputs:
+      qualify_desktop:
+        description: 'Attempt the live UIA desktop fixture smoke on the runner desktop'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,6 +88,16 @@ jobs:
         # windows_smoke is opt-in against an unlocked interactive desktop; the
         # helper process and common contract tests run unconditionally here.
         run: cargo test -p goble-cua
+
+      - name: Live UIA desktop fixture qualification (manual opt-in)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.qualify_desktop }}
+        continue-on-error: true
+        env:
+          GOBLE_CUA_WINDOWS_DESKTOP_TEST: '1'
+          GOBLE_CUA_WINDOWS_FIXTURE: ${{ github.workspace }}/target/debug/goble-cua-desktop-fixture.exe
+        run: |
+          cargo test -p goble-cua --test windows_smoke -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   linux-cua-common:
     name: linux / common goble-cua

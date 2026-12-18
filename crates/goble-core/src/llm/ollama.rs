@@ -85,6 +85,8 @@ struct OllamaMessage {
     content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<OllamaToolCall>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -128,6 +130,8 @@ fn into_ollama_messages(messages: Vec<Message>) -> Vec<OllamaMessage> {
             }
             .to_string(),
             content: provider_content(&m),
+            images: (!m.images.is_empty())
+                .then(|| m.images.into_iter().map(|image| image.data).collect()),
             tool_calls: m.tool_calls.map(|calls| {
                 calls
                     .into_iter()
@@ -278,5 +282,29 @@ impl LlmProvider for OllamaProvider {
             yield CompletionStreamEvent::Done;
         };
         Ok(Box::pin(stream))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::MessageImage;
+
+    #[test]
+    fn ollama_passes_image_base64_list() {
+        let message = Message {
+            role: Role::Tool,
+            content: "screenshot saved".to_string(),
+            tool_calls: None,
+            images: vec![MessageImage::png("QUJD")],
+            tool_call_id: Some("call_shot".to_string()),
+            tool_status: Some(crate::harness::ToolCallStatus::Finished),
+            reasoning_content: None,
+        };
+        let wire = into_ollama_messages(vec![message]);
+        let body = serde_json::to_value(&wire).unwrap();
+        assert_eq!(body[0]["images"][0], "QUJD");
+        assert_eq!(body[0]["content"], "screenshot saved");
     }
 }

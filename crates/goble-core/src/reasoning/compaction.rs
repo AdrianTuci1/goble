@@ -322,6 +322,7 @@ pub(super) async fn summarize(
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         }]);
     let response = llm.complete(request).await?;
     let summary = parse_summary(&response.content);
@@ -580,6 +581,7 @@ mod tests {
                 tool_call_id: Some("call_1".to_string()),
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             }])
             .with_tools(vec![crate::llm::ToolDefinition {
                 name: "read_file".to_string(),

@@ -32,6 +32,22 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **Computer use — Wayland portal backend (TODO 2150)**: xdg-desktop-portal
+  ScreenCast + RemoteDesktop D-Bus session/restore-token/permission store,
+  PipeWire fd transfer over SCM_RIGHTS, RemoteDesktop pointer/keyboard input
+  behind the level-1 gate, optional `wayland-pipewire` capture feature over
+  libpipewire-0.3 (per-frame strided buffer copy, crop, PNG), mock-portal
+  session/restore/input/fd tests.
+- **Computer use — screenshot delivery (TODO 2151)**: CUA PNG results are
+  admitted into `<workspace>/attachments` (mode 0600, metadata/markdown),
+  inline base64 is stripped, stored attachments replay into model requests as
+  multimodal images (OpenAI-compatible, Anthropic, Ollama) and render in the
+  expanded tool card.
+- **Computer use — qualification (TODO 2152-2154)**: macOS AppKit desktop
+  fixture + `--desktop-qualification` verify flow, Windows
+  `verify-windows-cua.ps1` + manual CI desktop fixture input, and honest
+  qualification/limitations documentation in `docs/cua-qualification.md`.
+
 - **Computer use — Windows backend (TODO JT3)**: MIT DSH-derived
   `.NET`/UIA helper (`crates/goble-cua/native/windows/`, attribution in
   `NOTICE.md`/`THIRD-PARTY-NOTICES.md`) behind the same Goble helper JSONL

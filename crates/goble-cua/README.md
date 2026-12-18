@@ -79,12 +79,45 @@ Implemented in `src/backend/linux/`:
     `atspi.rs`): tree projection with opaque element IDs, actions/invoke,
     setValue (Value/EditableText), selectText with prefix/suffix and cursor
     modes, action schema.
-- **Wayland**: detects session type and probes
-  `org.freedesktop.portal.Desktop` availability; reports AT-SPI accessibility
-  honestly, supports AT-SPI app/window observation when available, and reports
-  screen capture/input unsupported with an explicit `platformStatus` and
-  `UNSUPPORTED_ON_WAYLAND` (no pretend X11 capture/input). A real
-  ScreenCast + RemoteDesktop/PipeWire session is next-phase work.
+- **Wayland portal** (`portal.rs`, `pipewire_capture.rs`, `wayland.rs`):
+  - Real xdg-desktop-portal combined ScreenCast + RemoteDesktop session:
+    `RemoteDesktop.CreateSession` -> `SelectDevices` (keyboard/pointer +
+    `persist_mode`/`restore_token`) -> `ScreenCast.SelectSources`
+    (monitor/window, cursor mode) -> `RemoteDesktop.Start`, plus
+    `ScreenCast.OpenPipeWireRemote` for the PipeWire fd. Request/Response
+    signals, cancellation/denial recording, `Request.Close`, `Session.Close`
+    and `Session::Closed` handling are implemented over the pure-Rust D-Bus
+    client (Unix-fd SCM_RIGHTS passing included).
+  - Durable portal state at `~/.goble/cua-portal.json` (override
+    `GOBLE_CUA_PORTAL_STORE`, mode 0600): stores the single-use restore token,
+    persisted permission mode, granted devices/source types/cursor mode, last
+    session streams and error/denial records. Every Start rotates the token and
+    a later connection sends it to `SelectDevices`; the session is closed on
+    drop/rebuild.
+  - `RemoteDesktop` input: absolute pointer motion/button (Linux evdev codes),
+    discrete axis scroll, keyboard keysyms (including Unicode and modifier
+    chords), held-key/button tracking and release. Input is system-level on
+    Wayland (no window-directed background input exists): the normal click/
+    drag/scroll/mouse/keyboard methods require `useSystemPointer` or
+    `useSystemInput: true` (level 1: host `[cua] allow_system_input`,
+    explicit helper `--allow-system-input`, no sub-agents). Without the flag
+    they fail honestly with `BACKGROUND_INPUT_UNAVAILABLE` and point at AT-SPI
+    AX actions instead.
+  - PipeWire capture: optional `wayland-pipewire` Cargo feature links
+    libpipewire-0.3 (`pipewire` crate) to connect the capture stream to the
+    portal node, negotiate raw video (RGBA/RGBx/BGRx/BGRA/RGB/BGR), copy each
+    dequeued frame into owned pixels, crop the target window from the portal
+    stream mapping and encode PNG. Without the feature the portal session,
+    restore/input and AT-SPI still work and capture fails honestly with
+    `PIPEWIRE_UNAVAILABLE`. Build with
+    `cargo build -p goble-cua --features wayland-pipewire` on systems with
+    `libpipewire-0.3-dev` (and libclang/bindgen for `libspa-sys`).
+  - Limitations: portal chooser selects monitors/windows at desktop level, so
+    screenshots crop the target AT-SPI window bounds from the granted stream
+    (outside the stream returns `CAPTURE_OUTSIDE_STREAM`); `activate`/`show`
+    have no portal equivalent and remain unsupported on Wayland; clipboard
+    paste types text via keysyms rather than modifying the desktop clipboard;
+    portal input is global/system-level and follows the level-1 gate.
 
 ## macOS backend
 
@@ -117,15 +150,21 @@ MIT-licensed DSH Swift helper:
   `native/macos/README.md`. The Rust adapter itself is compiled and tested on
   Linux against a fake JSONL helper (`tests/macos_adapter.rs`).
 
-### Stubbed / next phase
+### Qualification status and remaining stubs
 
-- **Wayland portal ScreenCast + RemoteDesktop**: not implemented; only portal
-  presence detection and clear capability reporting plus AT-SPI observation.
+- **Wayland portal ScreenCast + RemoteDesktop**: implemented on Linux in pure
+  Rust D-Bus plus optional PipeWire capture; the mock-portal session/restore/
+  input/fd tests run on Linux. Live Wayland qualification needs an unlocked
+  Wayland compositor with xdg-desktop-portal and PipeWire (not available in
+  the container host); see `docs/cua-qualification.md` for exact blocked
+  evidence.
 - **macOS desktop end-to-end qualification**: real AX/capture/input behavior
   requires granting Accessibility + Screen Recording to the built helper app in
-  a logged-in macOS desktop session and running `scripts/verify-macos-cua.sh`
-  plus targeted desktop fixtures; release signing/notarization is deferred to
-  the release pipeline.
+  a logged-in macOS desktop session and running
+  `scripts/verify-macos-cua.sh --desktop-qualification --evidence <file>`; the
+  AppKit fixture and script are in `native/macos/tests/desktop_qualify.py` /
+  `DesktopFixture.swift`. Release signing/notarization is deferred to the
+  release pipeline.
 - **Windows backend (TODO JT3)**: implemented via the separately packaged,
   MIT-DSH-derived `.NET`/UIA helper `goble-cua-windows.exe` (source under
   `native/windows/`, attribution in `native/windows/NOTICE.md` and
@@ -142,6 +181,13 @@ MIT-licensed DSH Swift helper:
 - **Clipboard HTML** is exposed as a target but treated as text payload for
   the common paste path; rich HTML clipboard serialization needs portal/toolkit
   verification.
-- **Screenshot image delivery into the model transcript** is not yet wired in
-  Goble's core harness (the tool returns the protocol PNG result; image
-  attachment admission is a separate UI/session phase).
+- **Screenshot image delivery** is wired: `computer_use` screenshot results are
+  decoded, validated as PNG, written atomically to
+  `<workspace>/attachments/cua-screenshot-*.png` (or `~/.goble/attachments`,
+  mode 0600), stripped of inline base64, and returned with `savedPath`,
+  `attachment` metadata and a markdown image link. The stored path is replayed
+  into the model tool result as a `MessageImage` attachment (OpenAI-compatible
+  endpoints receive a following user image_url part; Anthropic receives base64
+  image blocks; Ollama receives its images list) and rendered in the expanded
+  tool card. Remaining limit: providers/models without vision support will
+  ignore or reject image parts; the tool result still names the attachment path.

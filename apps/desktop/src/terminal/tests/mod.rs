@@ -139,7 +139,10 @@ impl TestDaemon {
         // Set once: the tests start daemons in parallel.
         static SHELL: std::sync::Once = std::sync::Once::new();
         SHELL.call_once(|| {
-            if Path::new("/bin/bash").exists() {
+            if Path::new("/bin/bash").exists()
+                && std::env::var("SHELL").as_deref() != Ok("/bin/bash")
+            {
+                let _env = crate::test_support::lock_process_env();
                 std::env::set_var("SHELL", "/bin/bash");
             }
         });

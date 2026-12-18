@@ -256,7 +256,10 @@ fn the_pane_keeps_its_own_shell_process_across_the_switch() {
     // The developer's own rc has nothing to do with the pane's shell and would
     // only add startup to the waits below. No other test in this binary starts
     // a shell.
-    std::env::set_var("GOBLE_SKIP_USER_RC", "1");
+    {
+        let _env = crate::test_support::lock_process_env();
+        std::env::set_var("GOBLE_SKIP_USER_RC", "1");
+    }
     let mut h = harness();
     let daemon = TestDaemon::start();
     let dir = tempfile::tempdir().expect("temp dir");

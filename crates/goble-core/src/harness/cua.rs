@@ -4,12 +4,14 @@
 //! tests).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use base64::Engine as _;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use goble_cua::backend::{BackendConfig, PlatformBackend};
 use goble_cua::client::{CuaClient, HelperConfig, LocalTransport};
@@ -159,6 +161,19 @@ impl CuaToolRuntime {
     /// Execute one `computer_use` tool call. `depth` is the sub-agent depth
     /// (0 for the main agent); sub-agents cannot use system input.
     pub fn execute(&self, arguments: &Value, depth: u32) -> Result<String> {
+        self.execute_with_context(arguments, depth, None)
+    }
+
+    /// Execute one `computer_use` call with the turn's workspace directory so
+    /// screenshot PNGs are admitted into `<workspace>/attachments` (matching
+    /// the worker attachment store) instead of staying inline base64 in the
+    /// transcript and model request.
+    pub fn execute_with_context(
+        &self,
+        arguments: &Value,
+        depth: u32,
+        workspace_dir: Option<&Path>,
+    ) -> Result<String> {
         let method = arguments
             .get("method")
             .and_then(Value::as_str)
@@ -242,6 +257,9 @@ impl CuaToolRuntime {
                 .unwrap()
                 .request(method, params.clone())
                 .map_err(cua_to_anyhow)?;
+            if method == "screenshot" {
+                admit_cua_screenshot(&mut result, workspace_dir)?;
+            }
             if method == "getCapabilities" {
                 if let Some(object) = result.as_object_mut() {
                     object.insert(
@@ -312,13 +330,156 @@ pub(crate) fn execute_computer_use(
     runtime: Option<&CuaToolRuntime>,
     arguments: &Value,
     depth: u32,
+    workspace_dir: Option<&Path>,
 ) -> Result<String> {
     let Some(runtime) = runtime else {
         return Err(anyhow::anyhow!(
             "CUA_DISABLED: Computer use is disabled; enable [cua] enabled = true in config.toml (Plugins → Computer Use)"
         ));
     };
-    runtime.execute(arguments, depth)
+    runtime.execute_with_context(arguments, depth, workspace_dir)
+}
+
+/// Largest screenshot PNG accepted into the attachment store.
+pub const MAX_CUA_SCREENSHOT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Admit a `computer_use` screenshot result into Goble's file attachment
+/// store (`<workspace>/attachments`, or `~/.goble/attachments` when there is
+/// no workspace) and replace the inline base64 in the protocol result with an
+/// attachment reference, a markdown image link and metadata. The PNG bytes are
+/// written atomically with owner-only permissions.
+pub(crate) fn admit_cua_screenshot(
+    result: &mut Value,
+    workspace_dir: Option<&Path>,
+) -> Result<()> {
+    let object = result.as_object_mut().ok_or_else(|| {
+        anyhow::anyhow!("ATTACHMENT_FAILED: screenshot result is not a JSON object")
+    })?;
+    let Some(data) = object.get("data").and_then(Value::as_str) else {
+        // A backend that already returned an admitted attachment is a no-op.
+        return Ok(());
+    };
+    let mime_type = object
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("image/png")
+        .to_string();
+    if mime_type != "image/png" {
+        return Err(anyhow::anyhow!(
+            "ATTACHMENT_FAILED: unsupported screenshot mime type {mime_type:?}"
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| anyhow::anyhow!("ATTACHMENT_FAILED: invalid screenshot base64: {error}"))?;
+    if bytes.is_empty() {
+        return Err(anyhow::anyhow!("ATTACHMENT_FAILED: screenshot PNG is empty"));
+    }
+    if bytes.len() > MAX_CUA_SCREENSHOT_BYTES {
+        return Err(anyhow::anyhow!(
+            "ATTACHMENT_FAILED: screenshot is {} bytes; the limit is {}",
+            bytes.len(),
+            MAX_CUA_SCREENSHOT_BYTES
+        ));
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(anyhow::anyhow!(
+            "ATTACHMENT_FAILED: screenshot payload is not a PNG image"
+        ));
+    }
+    let directory = screenshot_store_dir(workspace_dir)?;
+    std::fs::create_dir_all(&directory).with_context(|| {
+        format!(
+            "ATTACHMENT_FAILED: cannot create attachment directory {}",
+            directory.display()
+        )
+    })?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let id = uuid::Uuid::new_v4().to_string();
+    let short_id: String = id.chars().take(8).collect();
+    let file_name = format!("cua-screenshot-{now_ms}-{short_id}.png");
+    let final_path = directory.join(&file_name);
+    let temporary = directory.join(format!(".{file_name}.tmp"));
+    let write = (|| -> std::io::Result<()> {
+        std::fs::write(&temporary, &bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&temporary, &final_path)?;
+        Ok(())
+    })();
+    if let Err(error) = write {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(anyhow::anyhow!(
+            "ATTACHMENT_FAILED: cannot write screenshot attachment {}: {error}",
+            final_path.display()
+        ));
+    }
+    let saved_path = std::fs::canonicalize(&final_path).unwrap_or(final_path);
+    let path_text = saved_path.to_string_lossy().into_owned();
+    let width = object.get("pixelWidth").and_then(Value::as_u64);
+    let height = object.get("pixelHeight").and_then(Value::as_u64);
+    let window_id = object
+        .get("windowId")
+        .and_then(Value::as_str)
+        .unwrap_or("window");
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let alt = format!("Computer-use screenshot of window {window_id}");
+    let markdown = format!(
+        "![{}]({})",
+        alt.replace('[', "(").replace(']', ")"),
+        markdown_path(&path_text)
+    );
+    object.remove("data");
+    object.insert("dataOmitted".to_string(), Value::Bool(true));
+    object.insert("savedPath".to_string(), Value::String(path_text.clone()));
+    object.insert(
+        "attachment".to_string(),
+        json!({
+            "id": id,
+            "kind": "image",
+            "path": path_text,
+            "mimeType": mime_type,
+            "bytes": bytes.len(),
+            "sha256": sha256,
+            "width": width,
+            "height": height,
+        }),
+    );
+    object.insert("markdown".to_string(), Value::String(markdown));
+    Ok(())
+}
+
+fn screenshot_store_dir(workspace_dir: Option<&Path>) -> Result<PathBuf> {
+    if let Some(directory) = workspace_dir.filter(|path| !path.as_os_str().is_empty()) {
+        return Ok(directory.join("attachments"));
+    }
+    let home = crate::app_home::home_dir()
+        .context("ATTACHMENT_FAILED: cannot resolve the Goble home directory")?;
+    Ok(home.join("attachments"))
+}
+
+/// Percent-encode the characters that would end or alter a markdown link
+/// destination while keeping the absolute path readable.
+fn markdown_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// All method names exposed by the `computer_use` tool schema.

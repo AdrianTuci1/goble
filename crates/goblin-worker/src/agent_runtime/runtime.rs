@@ -85,6 +85,7 @@ impl AgentRuntime {
                 tool_call_id: None,
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             },
             Message {
                 role: Role::User,
@@ -93,6 +94,7 @@ impl AgentRuntime {
                 tool_call_id: None,
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             },
         ];
 
@@ -184,6 +186,7 @@ impl AgentRuntime {
                 tool_call_id: None,
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             });
             for (tool_call_id, content) in tool_results {
                 messages.push(Message {
@@ -193,6 +196,7 @@ impl AgentRuntime {
                     tool_call_id: Some(tool_call_id),
                     tool_status: None,
                     reasoning_content: None,
+                    images: Vec::new(),
                 });
             }
 
@@ -280,6 +284,7 @@ async fn summarize_if_needed(
         tool_call_id: None,
         tool_status: None,
         reasoning_content: None,
+        images: Vec::new(),
     };
     messages.push(summary);
     Ok(messages)

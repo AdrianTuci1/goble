@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
 use super::read_excerpt::{read_excerpt, read_excerpt_column, EXPANDED_LINE_CAP};
 use super::tool_call::{
     argument_str, call_diff_totals, clipped_line, tool_body_row, tool_body_span_row,
@@ -90,6 +91,7 @@ struct DetailBlock {
     title: String,
     rows: Vec<Box<dyn Element>>,
     controls: Vec<Box<dyn Element>>,
+    max_height: f32,
 }
 
 impl DetailBlock {
@@ -98,11 +100,17 @@ impl DetailBlock {
             title: title.into(),
             rows,
             controls: Vec::new(),
+            max_height: DETAIL_BLOCK_HEIGHT,
         }
     }
 
     fn with_controls(mut self, controls: Vec<Box<dyn Element>>) -> Self {
         self.controls = controls;
+        self
+    }
+
+    fn with_max_height(mut self, height: f32) -> Self {
+        self.max_height = height;
         self
     }
 }
@@ -399,7 +407,7 @@ fn detail_block(
         .with_fit_content(true)
         .finish();
     let viewport = ConstrainedBox::new(scroll)
-        .with_max_height(DETAIL_BLOCK_HEIGHT)
+        .with_max_height(block.max_height)
         .finish();
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -443,6 +451,9 @@ pub(super) fn tool_detail_card(
     if let Some(block) = content_detail(kind, call, mode, None, &arguments, app) {
         blocks.push(block);
     }
+    if let Some(block) = screenshot_detail(call, app) {
+        blocks.push(block);
+    }
     if let Some(stderr) = structured_result(call)
         .and_then(|value| value.get("stderr").cloned())
         .and_then(|value| value.as_str().map(str::to_string))
@@ -475,6 +486,29 @@ pub(super) fn tool_detail_card(
             .with_padding(chat_typography::CARD_PADDING)
             .finish(),
     )
+}
+
+/// A `computer_use` screenshot result carries an admitted attachment path in
+/// its JSON result (see the host CUA runtime). Render the stored image inline
+/// in the expanded tool card, using the transcript's local-image decoder.
+fn screenshot_detail(
+    call: &ToolCall,
+    app: &crate::elements::AppContext,
+) -> Option<DetailBlock> {
+    let result = call.result.as_deref()?;
+    if !result.contains("\"attachment\"") && !result.contains("\"savedPath\"") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(result).ok()?;
+    let path = value
+        .pointer("/attachment/path")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| value.get("savedPath").and_then(serde_json::Value::as_str))?;
+    let target = resolve_image_target(path);
+    let decoded = decoded_image(&target)?;
+    let image = ChatImage::new(decoded, false, app);
+    let figure = ImageFigure::new(image.finish(), None).finish();
+    Some(DetailBlock::new("Screenshot", vec![figure]).with_max_height(300.0))
 }
 
 /// The expanded run-command detail: the command line as the card's one-line

@@ -1151,6 +1151,7 @@ impl TurnRequest<'_> {
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         });
         if self.stationarity_nudge {
             history.push(Message {
@@ -1160,6 +1161,7 @@ impl TurnRequest<'_> {
                 tool_call_id: None,
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             });
         }
         CompletionRequest::new(self.provider, self.model)

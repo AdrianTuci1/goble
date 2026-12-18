@@ -70,6 +70,25 @@ The smoke checks do not request Accessibility/Screen Recording or operate on
 other applications. Full desktop behavior requires granting both permissions
 to the built helper app in System Settings → Privacy & Security.
 
+After granting both permissions, run the targeted live desktop qualification:
+
+```sh
+scripts/verify-macos-cua.sh --desktop-qualification \
+  --evidence target/cua-macos-qualification.json
+# optional explicit level-1 system pointer check (moves the real cursor):
+scripts/verify-macos-cua.sh --desktop-qualification --system-input
+```
+
+`tests/desktop_qualify.py` builds `tests/DesktopFixture.swift` (an AppKit
+window with an editable field and a button that only mutates its own state),
+drives it through the Rust `goble-cua-helper`, and verifies capabilities/four
+levels, permissionStatus, getApp/listWindows/getState, level-4 AX invoke and
+setValue without cursor movement, screenshot capture, level-4 background
+click without cursor movement, the system-input disabled gate, and held-input
+cleanup. Missing TCC permissions exit with code 2 and a concrete blocked
+reason in the evidence file; run this on a logged-in macOS 14+ desktop
+session (it cannot run on Linux).
+
 ## Protocol and Goble additions
 
 The helper keeps the DSH JSONL vocabulary (`getCapabilities`, `listApps`,

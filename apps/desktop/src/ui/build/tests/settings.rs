@@ -1008,12 +1008,13 @@ fn settings_rail_projects_list_opens_the_project_page_and_no_longer_has_a_projec
         .map(|(_, origin, _)| origin.unwrap())
         .expect("the project row in the rail");
     assert!(alpha.y > heading.0.y, "the list sits under its heading");
-    // Click the project row: its individual page opens in the settings content.
+    // Click the project row: the sidebar stays visible, the project row takes
+    // the normal selected state, and its page opens in the right-hand pane.
     click(&mut root, &app, alpha + vec2f(30.0, 7.0));
     assert_eq!(
         state.borrow().settings.open_project.as_deref(),
         Some("/tmp/preview-alpha"),
-        "clicking a project opens its individual page"
+        "clicking a project selects its individual page"
     );
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
@@ -1025,7 +1026,6 @@ fn settings_rail_projects_list_opens_the_project_page_and_no_longer_has_a_projec
         })
         .collect();
     for needle in [
-        "Back",
         "Manage project folders and settings.",
         "Folders",
         "+ Add Folder",
@@ -1039,9 +1039,117 @@ fn settings_rail_projects_list_opens_the_project_page_and_no_longer_has_a_projec
             "the project page draws {needle:?}: {page_texts:?}"
         );
     }
-    // Back / Escape returns to the settings page, not closes Settings.
-    let actions = lane_actions(&state);
-    (actions.settings.dispatch.borrow_mut())(SettingsAction::CloseProject);
-    assert!(state.borrow().settings.open_project.is_none());
+    assert!(
+        !page_texts.iter().any(|text| text == "Back"),
+        "the project page has no Back button: {page_texts:?}"
+    );
+    // Settings rail still visible, with the project page in the right pane.
+    for label in ["Settings", "General", "About", "Projects"] {
+        assert!(
+            page_texts.iter().any(|text| text == label),
+            "the settings sidebar stays visible with {label:?}: {page_texts:?}"
+        );
+    }
+    let selected = app.theme.color(ColorToken::Selected);
+    let selected_under = |commands: &[RenderCommand], label: &Vector2F| -> bool {
+        commands.iter().any(|command| match command {
+            RenderCommand::FillRect { rect, color, .. } => {
+                *color == selected
+                    && (rect.height() - goble_ui::elements::settings::SETTINGS_NAV_ROW_HEIGHT).abs()
+                        < 0.5
+                    && rect.width() > 150.0
+                    && label.y >= rect.origin.y
+                    && label.y < rect.origin.y + rect.height()
+            }
+            _ => false,
+        })
+    };
+    let text_in = |commands: &[RenderCommand], needle: &str, min_x: f32, max_x: f32| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == needle && origin.x > min_x && origin.x < max_x =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+    let general_pos = text_in(&commands, "General", 250.0, 520.0)
+        .expect("the General row in the settings sidebar");
+    let alpha_pos = text_in(&commands, "preview-alpha", 250.0, 520.0)
+        .expect("the selected project row in the settings sidebar");
+    let beta_pos = text_in(&commands, "preview-beta", 250.0, 520.0)
+        .expect("the second project row in the settings sidebar");
+    assert!(
+        selected_under(&commands, &alpha_pos),
+        "the selected project row carries the normal selected band"
+    );
+    assert!(
+        !selected_under(&commands, &general_pos),
+        "the normal menu row drops its selected band while a project is selected"
+    );
+
+    // Clicking another project swaps the page and the selected row.
+    click(&mut root, &app, beta_pos + vec2f(30.0, 7.0));
+    assert_eq!(
+        state.borrow().settings.open_project.as_deref(),
+        Some("/tmp/preview-beta"),
+        "clicking another project switches the page"
+    );
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        text_in(&commands, "preview-beta", 400.0, 1600.0).is_some(),
+        "the new project's page title is in the right-hand content pane"
+    );
+    assert!(
+        selected_under(&commands, &beta_pos),
+        "the newly chosen project row is selected"
+    );
+    assert!(
+        !selected_under(&commands, &alpha_pos),
+        "the previous project row is no longer selected"
+    );
+    let page_texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        page_texts
+            .iter()
+            .any(|text| text == "Manage project folders and settings."),
+        "the project page stays in the right-hand content pane: {page_texts:?}"
+    );
+    // Selecting a normal menu row takes the sidebar selection back and swaps
+    // to that page, exactly like General/Application.
+    let general_pos = text_in(&commands, "General", 250.0, 520.0)
+        .expect("the General row after switching to a project");
+    click(&mut root, &app, general_pos + vec2f(30.0, 7.0));
+    assert!(
+        state.borrow().settings.open_project.is_none(),
+        "choosing a menu row leaves the project page"
+    );
+    assert_eq!(
+        state.borrow().settings.page,
+        crate::ui::SettingsCategory::General
+    );
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let general_page: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !general_page
+            .iter()
+            .any(|text| text == "Manage project folders and settings."),
+        "the project page is swapped out for the General page: {general_page:?}"
+    );
     assert!(state.borrow().settings_overlay_open);
 }

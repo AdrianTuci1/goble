@@ -751,6 +751,22 @@ impl RootView {
                 // landed on take it, now that the menu is out of the way.
                 false
             }
+            DispatchedEvent::MouseUp { position, button } => {
+                // The matching release of a press on a top-layer menu's own
+                // surface belongs to that menu too (row clicks fire on the
+                // release); do not let it fall through to an overlapping
+                // element underneath.
+                if *button != BUTTON_PRIMARY {
+                    return false;
+                }
+                if app.open_menus.pointer_on_surface(*position) {
+                    if let Some(target) = app.open_menus.pointer_target() {
+                        let _ = target.borrow_mut().dispatch_event(event, ctx, app);
+                        return true;
+                    }
+                }
+                false
+            }
             DispatchedEvent::MouseMove { position } => {
                 app.open_menus.pointer() == MenuPointer::Paint
                     && app.open_menus.pointer_on_surface(*position)

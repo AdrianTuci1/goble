@@ -842,6 +842,13 @@ impl ModelKeyRouter {
             }
             "ArrowLeft" => false,
             "Escape" => {
+                if self.state.borrow().pane == ModelTrayPane::Effort {
+                    // The legacy drilled stage backs out to the model list
+                    // first; a second Escape closes the popover.
+                    self.state.borrow_mut().pane = ModelTrayPane::Root;
+                    *self.highlight.borrow_mut() = None;
+                    return true;
+                }
                 *self.open.borrow_mut() = false;
                 self.close_submenu();
                 *self.highlight.borrow_mut() = None;

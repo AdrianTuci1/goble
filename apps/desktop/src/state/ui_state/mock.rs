@@ -102,17 +102,17 @@ impl UiState {
                 label: "Goble".to_string(),
                 models: vec![
                     goble_harness_types::HarnessModel::new("goble-agent", "goble-agent")
-                        .with_thinking(vec!["off".to_string(), "on".to_string()]),
+                        .with_thinking(vec!["low".to_string(), "high".to_string()]),
                     goble_harness_types::HarnessModel::new(
                         "goble-agent-fast",
                         "goble-agent (fast)",
                     )
-                    .with_thinking(vec!["off".to_string(), "on".to_string()]),
+                    .with_thinking(vec!["low".to_string(), "high".to_string()]),
                     goble_harness_types::HarnessModel::new(
                         "goble-agent-reasoning",
                         "goble-agent (reasoning)",
                     )
-                    .with_thinking(vec!["off".to_string(), "on".to_string()]),
+                    .with_thinking(vec!["low".to_string(), "high".to_string()]),
                 ],
             }],
             integrations: Vec::new(),

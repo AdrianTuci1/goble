@@ -213,6 +213,22 @@ fn text_origin(commands: &[RenderCommand], text: &str) -> Option<Vector2F> {
     })
 }
 
+/// The topmost drawn run of text with this label: the popover row rather than
+/// the composer chip under it when both show the same model name.
+fn top_text_origin(commands: &[RenderCommand], text: &str) -> Option<Vector2F> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                text: drawn,
+                origin,
+                ..
+            } if drawn == text => Some(*origin),
+            _ => None,
+        })
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+}
+
 /// A point inside the open menu's first reported surface (a fifth of the way
 /// into it, clear of the outer border).
 fn point_inside_open_menu(app: &AppContext) -> Vector2F {
@@ -669,10 +685,9 @@ fn open_session_tray(root: &mut Box<dyn Element>, state: &Rc<RefCell<UiState>>, 
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if name == "ellipsis-vertical"
+                if name == "dots-horizontal"
                     && origin.y > crate::ui::shell::TOPBAR_HEIGHT
-                    && origin.x > 100.0
-                    && origin.x < crate::ui::SIDEBAR_WIDTH =>
+                    && origin.x > 100.0 =>
             {
                 Some(*origin + vec2f(8.0, 8.0))
             }
@@ -801,7 +816,7 @@ fn an_open_app_menu_re_measures_inside_a_resized_window() {
         Some("composer.model"),
         "the model card is the open menu"
     );
-    assert!(text_origin(&commands, "Agent teamwork").is_some());
+    assert!(text_origin(&commands, "Add model").is_some());
 
     let small = vec2f(520.0, 360.0);
     let commands = frame_at(&mut root, &app, small, None);
@@ -829,7 +844,7 @@ fn an_open_app_menu_re_measures_inside_a_resized_window() {
         );
     }
     assert!(
-        text_origin(&commands, "Agent teamwork").is_some(),
+        text_origin(&commands, "Add model").is_some(),
         "the model list is still drawn after the resize"
     );
 }
@@ -865,7 +880,7 @@ fn open_model_list(
     let _ = frame(root, app, None);
     let commands = frame(root, app, None);
     assert!(
-        text_origin(&commands, "Agent teamwork").is_some(),
+        text_origin(&commands, "Add model").is_some(),
         "the list-first popover and its footer paint"
     );
     pane_id
@@ -951,15 +966,16 @@ fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
         );
     }
     let queued = index_of(&texts, "Queued Messages");
-    let menu_footer = index_of(&texts, "Agent teamwork");
+    let menu_footer = index_of(&texts, "Add model");
     let nested = index_of(&texts, "Thinking effort");
+    let nested_teamwork = index_of(&texts, "Agent teamwork");
     assert!(
         menu_footer > queued,
         "the model popover paints above the queued card: {texts:?}"
     );
     assert!(
-        nested > menu_footer,
-        "the nested Thinking effort flyout paints above its parent popover: {texts:?}"
+        nested > menu_footer && nested_teamwork > menu_footer,
+        "the nested flyout (Thinking effort + Agent teamwork) paints above its parent popover: {texts:?}"
     );
     assert!(
         app.open_menus.surfaces().len() >= 2,
@@ -967,8 +983,8 @@ fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
     );
     assert_eq!(state.borrow().open_menu, Some("composer.model"));
 
-    // Stable across a resize: the chain is still drawn above the surfaces
-    // after the window shrinks, with the nested flyout still open.
+    // Stable across a resize. The nested flyout is sticky after the pointer
+    // reaches it (like the real hover chain), and the parent stays visible.
     let resized = vec2f(900.0, 720.0);
     commands = frame_at(&mut root, &app, resized, None);
     let pointer = row_pointer(&commands);
@@ -977,12 +993,12 @@ fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
     }
     let texts = texts_of(&commands);
     assert!(
-        texts.iter().any(|text| text == "Agent teamwork")
+        texts.iter().any(|text| text == "Add model")
             && texts.iter().any(|text| text == "Thinking effort"),
         "the model chain survives the resize: {texts:?}"
     );
     let queued = index_of(&texts, "Queued Messages");
-    let menu_footer = index_of(&texts, "Agent teamwork");
+    let menu_footer = index_of(&texts, "Add model");
     let nested = index_of(&texts, "Thinking effort");
     assert!(
         menu_footer > queued && nested > menu_footer,
@@ -995,12 +1011,12 @@ fn the_model_popover_chain_is_topmost_above_overlapping_surfaces() {
     let focus_commands = frame_at(&mut root, &app, resized, Some(pointer));
     let focus_texts = texts_of(&focus_commands);
     assert!(
-        focus_texts.iter().any(|text| text == "Agent teamwork")
+        focus_texts.iter().any(|text| text == "Add model")
             && focus_texts.iter().any(|text| text == "Thinking effort"),
         "losing focus does not drop or cover the chain: {focus_texts:?}"
     );
     let queued = index_of(&focus_texts, "Queued Messages");
-    let menu_footer = index_of(&focus_texts, "Agent teamwork");
+    let menu_footer = index_of(&focus_texts, "Add model");
     let nested = index_of(&focus_texts, "Thinking effort");
     assert!(menu_footer > queued && nested > menu_footer);
 }
@@ -1075,9 +1091,354 @@ fn the_footer_add_model_opens_the_overlay_directly_and_closing_back_is_clean() {
             })
             .collect();
         assert!(
-            texts.contains(&"Agent teamwork") && texts.contains(&"Add model"),
-            "reopening the chain paints the list and footer again: {texts:?}"
+            texts.contains(&"Add model"),
+            "reopening the chain paints the list and Add model footer again: {texts:?}"
+        );
+        assert!(
+            !texts.contains(&"Agent teamwork"),
+            "the footer no longer duplicates Agent teamwork: {texts:?}"
         );
         assert_eq!(state.borrow().open_menu, Some("composer.model"));
     });
+}
+
+/// Seed the focused composer with a direct API group plus an Antigravity-style
+/// harness integration and open the model list.
+fn open_mixed_model_list(
+    root: &mut Box<dyn Element>,
+    app: &AppContext,
+    state: &Rc<RefCell<UiState>>,
+) -> u64 {
+    let _ = frame(root, app, None);
+    let pane_id = state.borrow().active_pane_id;
+    {
+        use goble_harness_types::HarnessModel;
+        let mut s = state.borrow_mut();
+        s.model_groups = vec![
+            ModelGroup {
+                harness: "deepseek".to_string(),
+                label: "DeepSeek".to_string(),
+                models: vec![HarnessModel::new("deepseek-reasoner", "DeepSeek Reasoner")
+                    .with_thinking(vec!["low".to_string(), "high".to_string()])],
+            },
+            ModelGroup {
+                harness: "anthropic".to_string(),
+                label: "Anthropic".to_string(),
+                models: vec![HarnessModel::new("claude-sonnet-4", "Claude Sonnet 4")
+                    .with_thinking(vec![
+                        "low".to_string(),
+                        "medium".to_string(),
+                        "high".to_string(),
+                    ])
+                    .with_teamwork(false)],
+            },
+            ModelGroup {
+                harness: "antigravity".to_string(),
+                label: "Antigravity".to_string(),
+                models: vec![
+                    HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                        .with_thinking(vec!["medium".to_string(), "high".to_string()])
+                        .with_harness_backed(true)
+                        .with_teamwork(false),
+                    HarnessModel::new("claude-sonnet-4-5", "Claude Sonnet 4.5")
+                        .with_harness_backed(true)
+                        .with_teamwork(false),
+                ],
+            },
+        ];
+        s.integrations.clear();
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "gemini-4-hydrogen".to_string();
+        controls.thinking = "high".to_string();
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    state.borrow_mut().composer_focused = true;
+    let _ = frame(root, app, None);
+    let _ = frame(root, app, None);
+    pane_id
+}
+
+/// 2111-2117: DeepSeek rows carry the DeepSeek logo; direct API models list
+/// their declared reasoning levels in a nested flyout; Antigravity-style
+/// harness variants are separate inline model rows with no Thinking effort
+/// submenu, and selecting one persists model + variant and shows it in the
+/// composer.
+#[test]
+fn model_list_uses_real_levels_harness_variants_and_deepseek_icon() {
+    let app = AppContext::default();
+    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let pane_id = open_mixed_model_list(&mut root, &app, &state);
+    let commands = frame(&mut root, &app, None);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for label in [
+        "DeepSeek",
+        "DeepSeek Reasoner",
+        "Anthropic",
+        "Claude Sonnet 4",
+        "Antigravity",
+        "Gemini 4 Hydrogen",
+        "Medium",
+        "High",
+        "Claude Sonnet 4.5",
+        "Add model",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the model list draws {label:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|text| text == "Thinking effort"),
+        "no Thinking effort submenu is open before hovering: {texts:?}"
+    );
+    assert!(
+        texts.iter().filter(|text| *text == "Gemini 4 Hydrogen").count() >= 2,
+        "the harness model draws one row per variant: {texts:?}"
+    );
+    assert!(
+        icons(&commands, "harness-deepseek"),
+        "the DeepSeek rows draw their real provider logo"
+    );
+    assert!(
+        icons(&commands, "harness-antigravity"),
+        "the Antigravity rows draw their provider icon"
+    );
+
+    // Hovering a harness variant row must not open the extra Thinking effort
+    // submenu, and clicking the High variant feels like selecting a model.
+    let variant_row = top_text_origin(&commands, "Gemini 4 Hydrogen")
+        .expect("harness variant row paints")
+        + vec2f(30.0, 8.0);
+    let mut harness_hover = frame(&mut root, &app, Some(variant_row));
+    for _ in 0..3 {
+        harness_hover = frame(&mut root, &app, Some(variant_row));
+    }
+    let harness_texts: Vec<String> = harness_hover
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !harness_texts.iter().any(|text| text == "Thinking effort"),
+        "harness variant rows never show the extra Thinking effort submenu: {harness_texts:?}"
+    );
+    assert!(
+        !harness_texts.iter().any(|text| text == "Agent teamwork"),
+        "harness rows show no Goble teamwork submenu either: {harness_texts:?}"
+    );
+    let high = top_text_origin(&harness_hover, "High").expect("High variant label paints");
+    click(&mut root, &app, high + vec2f(6.0, 6.0));
+    let after = frame(&mut root, &app, None);
+    {
+        let s = state.borrow();
+        let controls = s.pane_controls(pane_id);
+        assert_eq!(controls.model, "gemini-4-hydrogen");
+        assert_eq!(controls.thinking, "high");
+        assert!(
+            !*controls.model_tray_open.borrow(),
+            "picking a harness variant closes the model list like a model pick"
+        );
+    }
+    let after_texts: Vec<String> = after
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        after_texts
+            .iter()
+            .any(|text| text == "Gemini 4 Hydrogen · High"),
+        "the composer chip shows the persisted harness variant: {after_texts:?}"
+    );
+
+    // Reopen on the direct API reasoning model and hover its row: the nested
+    // Thinking effort flyout lists DeepSeek's declared low/high levels.
+    {
+        let mut s = state.borrow_mut();
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "deepseek-reasoner".to_string();
+        controls.thinking = "high".to_string();
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    let reopened = frame(&mut root, &app, None);
+    let row = top_text_origin(&reopened, "DeepSeek Reasoner")
+        .expect("DeepSeek model row paints")
+        + vec2f(30.0, 8.0);
+    let mut hovered = frame(&mut root, &app, Some(row));
+    for _ in 0..3 {
+        hovered = frame(&mut root, &app, Some(row));
+    }
+    let hovered_texts: Vec<String> = hovered
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for label in ["Thinking effort", "Low", "High"] {
+        assert!(
+            hovered_texts.iter().any(|text| text == label),
+            "the nested Thinking effort flyout draws {label:?}: {hovered_texts:?}"
+        );
+    }
+    let nested_start = hovered_texts
+        .iter()
+        .position(|text| text == "Thinking effort")
+        .expect("nested flyout header");
+    assert!(
+        !hovered_texts[nested_start..]
+            .iter()
+            .any(|text| text == "Medium"),
+        "DeepSeek declares low/high, not another provider's levels: {hovered_texts:?}"
+    );
+}
+
+/// Whether a frame draws the glyph `name` at all (truthy icon helper).
+fn icons(commands: &[RenderCommand], name: &str) -> bool {
+    icon_center(commands, name).is_some()
+}
+
+/// 2119-2121: Agent teamwork is a nested toggle beside the hovered model row,
+/// not a footer row; it keeps the chain open when toggled, and a model without
+/// teamwork support has no teamwork submenu.
+#[test]
+fn agent_teamwork_is_a_nested_model_submenu_toggle() {
+    let app = AppContext::default();
+    let (mut root, state, _desktop, _dir) = seeded(&app);
+    let _ = frame(&mut root, &app, None);
+    let pane_id = state.borrow().active_pane_id;
+    {
+        use goble_harness_types::HarnessModel;
+        let mut s = state.borrow_mut();
+        s.model_groups = vec![ModelGroup {
+            harness: "anthropic".to_string(),
+            label: "Anthropic".to_string(),
+            models: vec![
+                HarnessModel::new("claude-sonnet-4", "Claude Sonnet 4").with_thinking(vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ]),
+                HarnessModel::new("claude-no-team", "Claude No Team").with_teamwork(false),
+            ],
+        }];
+        s.integrations.clear();
+        s.agent_teamwork = false;
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "claude-sonnet-4".to_string();
+        controls.thinking = "high".to_string();
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    state.borrow_mut().composer_focused = true;
+    let _ = frame(&mut root, &app, None);
+    let commands = frame(&mut root, &app, None);
+    let open_texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(open_texts.iter().any(|text| text == "Add model"));
+    assert!(
+        !open_texts.iter().any(|text| text == "Agent teamwork"),
+        "Agent teamwork is not in the footer: {open_texts:?}"
+    );
+
+    // Hover the supporting model row: the nested flyout carries both the
+    // thinking levels and the Agent teamwork toggle with its current state.
+    let row = top_text_origin(&commands, "Claude Sonnet 4").expect("model row")
+        + vec2f(30.0, 8.0);
+    let mut hovered = frame(&mut root, &app, Some(row));
+    for _ in 0..2 {
+        hovered = frame(&mut root, &app, Some(row));
+    }
+    let hovered_texts: Vec<String> = hovered
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for label in ["Thinking effort", "Agent teamwork", "Off"] {
+        assert!(
+            hovered_texts.iter().any(|text| text == label),
+            "the nested flyout draws {label:?}: {hovered_texts:?}"
+        );
+    }
+    let teamwork = text_origin(&hovered, "Agent teamwork")
+        .expect("nested Agent teamwork toggle")
+        + vec2f(20.0, 8.0);
+    click(&mut root, &app, teamwork);
+    let after = frame(&mut root, &app, Some(teamwork));
+    assert!(
+        state.borrow().agent_teamwork,
+        "clicking the nested toggle persists the mode"
+    );
+    assert!(
+        *state
+            .borrow()
+            .pane_controls(pane_id)
+            .model_tray_open
+            .borrow(),
+        "the chain stays open while the nested teamwork toggle is used"
+    );
+    let after_texts: Vec<String> = after
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        after_texts.iter().any(|text| text == "On"),
+        "the toggle reflects its new state: {after_texts:?}"
+    );
+
+    // Close and reopen the chain fresh, then hover a model without teamwork
+    // support: no teamwork submenu appears.
+    key(&mut root, &app, "Escape");
+    key(&mut root, &app, "Escape");
+    let _ = frame(&mut root, &app, None);
+    *state
+        .borrow_mut()
+        .pane_controls(pane_id)
+        .model_tray_open
+        .borrow_mut() = true;
+    let fresh = frame(&mut root, &app, None);
+    let fresh = frame(&mut root, &app, None);
+    let _ = fresh;
+    let no_team_commands = frame(&mut root, &app, None);
+    let no_team_row = top_text_origin(&no_team_commands, "Claude No Team")
+        .expect("no-team model row")
+        + vec2f(30.0, 8.0);
+    let mut no_team = frame(&mut root, &app, Some(no_team_row));
+    for _ in 0..3 {
+        no_team = frame(&mut root, &app, Some(no_team_row));
+    }
+    let no_team_texts: Vec<String> = no_team
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !no_team_texts.iter().any(|text| text == "Agent teamwork"),
+        "a model without teamwork support has no teamwork submenu: {no_team_texts:?}"
+    );
+    assert!(
+        !no_team_texts.iter().any(|text| text == "Thinking effort"),
+        "a non-reasoning model has no thinking submenu either: {no_team_texts:?}"
+    );
 }

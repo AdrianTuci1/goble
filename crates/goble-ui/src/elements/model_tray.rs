@@ -39,9 +39,15 @@ pub const MODEL_TRAY_MENU_ID: &str = "composer.model";
 /// it. The standard popover scrolls by the window height, not a fixed row count.
 pub const MODEL_TRAY_ROWS: usize = 8;
 
-/// The width of the nested Thinking effort flyout: the standard popover's row
-/// scale, narrow enough for the level labels.
-const THINKING_SUBMENU_WIDTH: f32 = 190.0;
+/// The composer MODEL popover chain's compact card scale (the shared popover
+/// chain is the only place 2123-2125 shrink text/icons by 2pt and derive row,
+/// padding, gap, separator, footer, width and radius dimensions from them).
+pub const MODEL_MENU_WIDTH: f32 = 296.0;
+pub const MODEL_MENU_RADIUS: f32 = 10.0;
+pub const MODEL_MENU_ICON_SIZE: f32 = 12.0;
+/// The composer model popover chain's height cap is 20% smaller than the
+/// shared popover cap (first list, nested flyouts and pinned footer included).
+pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.8;
 
 /// One provider a pane can run, as the popover recognises it: the name its
 /// section heading shows and the models that provider runs.
@@ -52,6 +58,13 @@ pub struct ModelTrayHarness {
     pub harness: String,
     pub label: String,
     pub models: Vec<ModelTrayModel>,
+    /// An optional configured provider icon; `None` derives the icon from the
+    /// harness/provider metadata.
+    pub icon: Option<&'static str>,
+    /// Whether this whole group is imported from an external harness. This is
+    /// metadata, not a provider-name check: individual models may also carry
+    /// the flag.
+    pub harness_backed: bool,
 }
 
 impl ModelTrayHarness {
@@ -60,11 +73,25 @@ impl ModelTrayHarness {
             harness: harness.into(),
             label: label.into(),
             models: Vec::new(),
+            icon: None,
+            harness_backed: false,
         }
     }
 
     pub fn with_models(mut self, models: Vec<ModelTrayModel>) -> Self {
         self.models = models;
+        self
+    }
+
+    /// Use a configured provider icon for this group's heading and rows.
+    pub fn with_icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Mark this group as imported from an external harness.
+    pub fn with_harness_backed(mut self, backed: bool) -> Self {
+        self.harness_backed = backed;
         self
     }
 }
@@ -80,6 +107,14 @@ pub struct ModelTrayModel {
     /// marks a runtime entry unusable when it exists in the catalog but cannot
     /// run a turn right now.
     pub usable: bool,
+    /// Whether this model was imported from an external harness/CLI. A
+    /// harness-backed model lists its thinking levels as inline model rows
+    /// instead of a separate Thinking effort submenu.
+    pub harness_backed: bool,
+    /// Whether the model/harness supports Goble's Agent teamwork toggle.
+    pub teamwork: bool,
+    /// An optional configured provider icon for this model row.
+    pub icon: Option<&'static str>,
 }
 
 impl ModelTrayModel {
@@ -89,6 +124,9 @@ impl ModelTrayModel {
             name: name.into(),
             thinking: Vec::new(),
             usable: true,
+            harness_backed: false,
+            teamwork: true,
+            icon: None,
         }
     }
 
@@ -101,6 +139,24 @@ impl ModelTrayModel {
     /// omitted from the click popover and the nesting effort menu.
     pub fn with_usable(mut self, usable: bool) -> Self {
         self.usable = usable;
+        self
+    }
+
+    /// Mark this model as imported from an external harness.
+    pub fn with_harness_backed(mut self, backed: bool) -> Self {
+        self.harness_backed = backed;
+        self
+    }
+
+    /// Declare whether the model/harness supports Agent teamwork.
+    pub fn with_teamwork(mut self, supported: bool) -> Self {
+        self.teamwork = supported;
+        self
+    }
+
+    /// Override the row's provider icon.
+    pub fn with_icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -195,10 +251,7 @@ impl ModelTrayState {
         self.search.clear();
         self.model_offset = 0.0;
         self.effort_offset = 0.0;
-        self.row = flat
-            .iter()
-            .position(|candidate| candidate.id == model)
-            .unwrap_or(0);
+        self.row = selected_flat_index(&flat, model, level).unwrap_or(0);
         self.provider = flat
             .get(self.row)
             .and_then(|candidate| {
@@ -256,10 +309,68 @@ impl ModelTrayState {
     /// The thinking level the selection is on, named by the id the harness
     /// reports. Empty when the model offers none — a row that takes nothing.
     pub fn level_at(&self, harnesses: &[ModelTrayHarness]) -> String {
+        if let Some(flat) = flat_models(harnesses).get(self.row) {
+            if let Some(variant) = flat.variant.as_ref() {
+                return variant.clone();
+            }
+        }
         self.model_at(harnesses)
             .and_then(|model| model.thinking.get(self.level))
             .cloned()
             .unwrap_or_default()
+    }
+}
+
+/// One selectable entry the composer's model tray reports to its host: the
+/// runtime model id plus, for an external harness row, the variant level that
+/// is part of that selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelTraySelection {
+    pub model_id: String,
+    pub variant: Option<String>,
+}
+
+/// Every selectable row of the model catalogue in the popover's flat order. A
+/// harness-backed model with thinking variants expands to one selection per
+/// level (the same order the popover lists them), so a host resolving a row
+/// index can persist both the model id and its variant.
+pub fn model_tray_selections(harnesses: &[ModelTrayHarness]) -> Vec<ModelTraySelection> {
+    flat_models(harnesses)
+        .into_iter()
+        .map(|flat| ModelTraySelection {
+            model_id: flat.id,
+            variant: flat.variant,
+        })
+        .collect()
+}
+
+/// The display name of the current model selection: the catalogue's model
+/// name, with the selected inline variant appended when the model is
+/// harness-backed and has variants.
+pub fn model_tray_display_label(
+    harnesses: &[ModelTrayHarness],
+    model: &str,
+    level: &str,
+) -> Option<String> {
+    let base = model_by_id(harnesses, model)?;
+    let group_backed = harnesses
+        .iter()
+        .find(|group| group.models.iter().any(|candidate| candidate.id == base.id))
+        .is_some_and(|group| group.harness_backed);
+    if (base.harness_backed || group_backed) && !base.thinking.is_empty() {
+        let level = if base.thinking.iter().any(|candidate| candidate == level) {
+            level.to_string()
+        } else {
+            base.default_level()
+        };
+        let label = level_label(&level);
+        if label.is_empty() {
+            Some(base.name.clone())
+        } else {
+            Some(format!("{} · {}", base.name, label))
+        }
+    } else {
+        Some(base.name.clone())
     }
 }
 
@@ -272,6 +383,12 @@ struct FlatModel {
     thinking: Vec<String>,
     harness: String,
     label: String,
+    /// The inline variant for a harness-backed row; `None` for an ordinary
+    /// model row.
+    variant: Option<String>,
+    harness_backed: bool,
+    teamwork: bool,
+    icon: &'static str,
 }
 
 /// Whether a catalogue row is a real model the picker may offer. The host marks
@@ -284,23 +401,87 @@ fn is_usable_model(model: &ModelTrayModel) -> bool {
         && !model.id.starts_with("__configure__:")
 }
 
+fn model_rows_for_group(group: &ModelTrayHarness, model: &ModelTrayModel) -> Vec<FlatModel> {
+    if !is_usable_model(model) {
+        return Vec::new();
+    }
+    let harness_backed = group.harness_backed || model.harness_backed;
+    let icon = model
+        .icon
+        .or(group.icon)
+        .unwrap_or_else(|| provider_icon(&group.harness));
+    let base = |variant: Option<String>| FlatModel {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        thinking: model.thinking.clone(),
+        harness: group.harness.clone(),
+        label: group.label.clone(),
+        variant,
+        harness_backed,
+        teamwork: model.teamwork && !harness_backed,
+        icon,
+    };
+    if harness_backed && !model.thinking.is_empty() {
+        model
+            .thinking
+            .iter()
+            .map(|level| base(Some(level.clone())))
+            .collect()
+    } else {
+        vec![base(None)]
+    }
+}
+
 fn flat_models(harnesses: &[ModelTrayHarness]) -> Vec<FlatModel> {
-    harnesses
-        .iter()
-        .flat_map(|group| {
-            group
-                .models
-                .iter()
-                .filter(|model| is_usable_model(model))
-                .map(move |model| FlatModel {
-                    id: model.id.clone(),
-                    name: model.name.clone(),
-                    thinking: model.thinking.clone(),
-                    harness: group.harness.clone(),
-                    label: group.label.clone(),
-                })
-        })
-        .collect()
+    let mut out = Vec::new();
+    for group in harnesses {
+        for model in &group.models {
+            out.extend(model_rows_for_group(group, model));
+        }
+    }
+    out
+}
+
+fn selected_flat_index(flat: &[FlatModel], model: &str, level: &str) -> Option<usize> {
+    let mut fallback = None;
+    for (index, candidate) in flat.iter().enumerate() {
+        if candidate.id != model {
+            continue;
+        }
+        if candidate.variant.is_none() {
+            return Some(index);
+        }
+        if candidate.variant.as_deref() == Some(level) {
+            return Some(index);
+        }
+        if fallback.is_none() {
+            fallback = Some(index);
+        }
+    }
+    fallback
+}
+
+fn flat_model_selected(flat: &FlatModel, model: &str, level: &str) -> bool {
+    if flat.id != model {
+        return false;
+    }
+    if !flat.harness_backed || flat.thinking.is_empty() {
+        return true;
+    }
+    let effective = if flat.thinking.iter().any(|candidate| candidate == level) {
+        level
+    } else {
+        flat.thinking.first().map(String::as_str).unwrap_or("")
+    };
+    flat.variant.as_deref() == Some(effective)
+}
+
+fn effective_level<'a>(flat: &'a FlatModel, level: &'a str) -> &'a str {
+    if flat.thinking.iter().any(|candidate| candidate == level) {
+        level
+    } else {
+        flat.thinking.first().map(String::as_str).unwrap_or("")
+    }
 }
 
 fn model_by_id<'a>(harnesses: &'a [ModelTrayHarness], id: &str) -> Option<&'a ModelTrayModel> {
@@ -310,16 +491,23 @@ fn model_by_id<'a>(harnesses: &'a [ModelTrayHarness], id: &str) -> Option<&'a Mo
         .find(|model| model.id == id && is_usable_model(model))
 }
 
-/// The provider glyph a group/model row carries, where the app knows one.
-fn provider_icon(harness: &str) -> &'static str {
-    match harness {
+/// The provider glyph a group/model row carries, where the app knows one. The
+/// DeepSeek mark is its own asset, matching the Anthropic/OpenAI/Google rows.
+pub fn provider_icon(harness: &str) -> &'static str {
+    match harness.trim().to_ascii_lowercase().as_str() {
         "antigravity" => "harness-antigravity",
         "anthropic" | "claude" => "harness-claude",
         "openai" | "codex" => "harness-codex",
         "google" | "gemini" => "harness-gemini",
-        "deepseek" => "sparkle",
+        "deepseek" | "octomus" => "harness-deepseek",
+        "xai" | "x-ai" | "grok" => "harness-grok",
+        "kimi" | "moonshot" => "harness-kimi",
+        "mistral" => "harness-mistral-vibe",
+        "qwen" | "alibaba" => "harness-qwen-code",
         "goble" => "harness-goble",
-        _ => "plug",
+        _ => goble_core::harness::harness_for(harness)
+            .map(|spec| spec.icon)
+            .unwrap_or("plug"),
     }
 }
 
@@ -453,9 +641,10 @@ impl TrayActions {
 
 /// Build the first popover's rows and their actions from the catalogue.
 /// The two vectors share an index, so the standard menu's row index maps
-/// straight to the action the app wired. A model with thinking carries a
-/// `Thinking effort` flyout whose rows run their own callbacks; the footer
-/// below a divider carries Agent teamwork and Add model.
+/// straight to the action the app wired. A direct reasoning model carries a
+/// nested `Thinking effort` flyout (plus the Agent teamwork toggle when the
+/// model supports it); a harness model lists its variants inline. The footer
+/// below a divider carries only Add model.
 fn popover_rows(
     harnesses: &[ModelTrayHarness],
     current_model: &str,
@@ -473,10 +662,13 @@ fn popover_rows(
 }
 
 /// The click popover's list: every configured usable model first, grouped
-/// under its provider heading, the model in force checked. A model with
-/// reasoning information owns a nested Thinking effort flyout anchored to its
-/// row. Below the list and a divider sits the Goble footer: Agent teamwork and
-/// Add model.
+/// under its provider heading, the model in force checked. A direct API model
+/// whose provider configuration exposes runtime reasoning levels owns a nested
+/// Thinking effort flyout anchored to its row; a model/harness that supports
+/// Agent teamwork also carries that toggle in the same nested flyout. A model
+/// imported from an external harness lists each thinking variant as its own
+/// row in the same list, with no separate Thinking effort submenu. Below the
+/// list and a divider sits the Goble footer: only Add model.
 fn selector_rows(
     harnesses: &[ModelTrayHarness],
     current_model: &str,
@@ -498,55 +690,78 @@ fn selector_rows(
         );
         actions.push(None);
     }
-    let mut flat = 0usize;
+    let mut flat_index = 0usize;
     for group in groups {
         // A provider heading with its glyph is the list's section label.
+        let group_icon = group.icon.unwrap_or_else(|| provider_icon(&group.harness));
         items.push(
             PopupMenuItem::new(group.label.clone())
-                .with_icon(provider_icon(&group.harness))
+                .with_icon(group_icon)
                 .as_header(),
         );
         actions.push(None);
         for model in group.models.iter().filter(|model| is_usable_model(model)) {
-            let mut item = PopupMenuItem::new(model.name.clone())
-                .with_icon(provider_icon(&group.harness))
-                .selected_if(model.id == current_model);
-            if !model.thinking.is_empty() {
-                let mut children = vec![PopupMenuItem::new("Thinking effort").as_header()];
-                for level in &model.thinking {
-                    let level_id = level.clone();
-                    let level_tray = tray.clone();
-                    children.push(
-                        PopupMenuItem::new(level_label(level))
-                            .selected_if(model.id == current_model && level == current_level)
-                            .with_on_select(move || {
-                                level_tray.take_level_for(flat, &level_id);
-                            }),
-                    );
+            for flat in model_rows_for_group(group, model) {
+                let selected = flat_model_selected(&flat, current_model, current_level);
+                let mut item = PopupMenuItem::new(flat.name.clone())
+                    .with_icon(flat.icon)
+                    .selected_if(selected);
+                if let Some(variant) = flat.variant.as_ref() {
+                    let label = level_label(variant);
+                    if !label.is_empty() {
+                        item = item.with_trailing(label);
+                    }
                 }
-                let parent_tray = tray.clone();
-                item = item.with_children(children).with_on_select(move || {
-                    parent_tray.select_model_keep_open(flat);
-                });
+                let mut children = Vec::new();
+                if !flat.harness_backed && !flat.thinking.is_empty() {
+                    children.push(PopupMenuItem::new("Thinking effort").as_header());
+                    let level_now = effective_level(&flat, current_level).to_string();
+                    for level in &flat.thinking {
+                        let level_id = level.clone();
+                        let level_tray = tray.clone();
+                        children.push(
+                            PopupMenuItem::new(level_label(level))
+                                .selected_if(flat.id == current_model && *level == level_now)
+                                .with_on_select(move || {
+                                    level_tray.take_level_for(flat_index, &level_id);
+                                }),
+                        );
+                    }
+                }
+                if flat.teamwork {
+                    let teamwork_tray = tray.clone();
+                    let mut row = PopupMenuItem::new("Agent teamwork")
+                        .with_trailing(if teamwork { "On" } else { "Off" })
+                        .with_switch(teamwork)
+                        .with_keep_open();
+                    if !children.is_empty() {
+                        row = row.with_separator_before();
+                    }
+                    row = row.with_on_select(move || {
+                        teamwork_tray.take(Some(&RowAction::Teamwork));
+                    });
+                    children.push(row);
+                }
+                if !children.is_empty() {
+                    let parent_tray = tray.clone();
+                    item = item.with_children(children).with_on_select(move || {
+                        parent_tray.select_model_keep_open(flat_index);
+                    });
+                }
+                items.push(item);
+                actions.push(Some(RowAction::Model(flat_index)));
+                flat_index += 1;
             }
-            items.push(item);
-            actions.push(Some(RowAction::Model(flat)));
-            flat += 1;
         }
     }
-    // Footer under the model list, below a divider: the Goble-specific Agent
-    // teamwork toggle (current state visible on the row's switch) and Add model
-    // opening the Add model overlay directly.
+    // Footer under the model list, below a divider: only Add model, which
+    // opens the Add model overlay directly. Agent teamwork lives in the
+    // model-row nested flyout, not the footer.
     items.push(
-        PopupMenuItem::new("Agent teamwork")
-            .with_description("Let agents coordinate on shared tasks")
-            .with_trailing(if teamwork { "On" } else { "Off" })
-            .with_switch(teamwork)
-            .with_separator_before()
-            .with_keep_open(),
+        PopupMenuItem::new("Add model")
+            .with_icon("plus")
+            .with_separator_before(),
     );
-    actions.push(Some(RowAction::Teamwork));
-    items.push(PopupMenuItem::new("Add model").with_icon("plus"));
     actions.push(Some(RowAction::AddModel));
     (items, actions)
 }
@@ -724,8 +939,10 @@ impl ModelKeyRouter {
                             if let Some(action) = child.on_select.as_ref() {
                                 (action.borrow_mut())();
                             }
-                            *self.open.borrow_mut() = false;
-                            self.close_submenu();
+                            if !child.keep_open {
+                                *self.open.borrow_mut() = false;
+                                self.close_submenu();
+                            }
                         }
                     }
                 }
@@ -986,6 +1203,24 @@ impl ComposerModelTray {
         &self.harnesses
     }
 
+    /// The label the composer chip shows for the current selection: the
+    /// catalogue display name, plus the inline variant label when a
+    /// harness-backed model is selected.
+    pub fn current_label(&self) -> Option<String> {
+        model_tray_display_label(&self.harnesses, &self.model, &self.level)
+    }
+
+    /// The current model + variant selection, if the catalogue still holds it.
+    pub fn current_selection(&self) -> Option<ModelTraySelection> {
+        let flat = flat_models(&self.harnesses);
+        let index = selected_flat_index(&flat, &self.model, &self.level)?;
+        let flat = flat.get(index)?;
+        Some(ModelTraySelection {
+            model_id: flat.id.clone(),
+            variant: flat.variant.clone(),
+        })
+    }
+
     /// Kept for hosts that still publish the credential source.
     pub fn with_credential_source(mut self, source: Option<String>) -> Self {
         self.credential_source = source;
@@ -1017,7 +1252,8 @@ impl ComposerModelTray {
         self
     }
 
-    /// Cap the popover at the host window's Overview max height.
+    /// Cap the popover at the host window's Overview max height; the model
+    /// chain then applies its own 20%-smaller cap (`MODEL_MENU_MAX_HEIGHT_FACTOR`).
     pub fn with_max_height(mut self, height: f32) -> Self {
         self.max_height = height.max(popover::MIN_MAX_HEIGHT);
         self
@@ -1085,12 +1321,12 @@ impl ComposerModelTray {
         let tray = self.actions();
         let (items, actions) =
             popover_rows(&self.harnesses, &self.model, &self.level, pane, teamwork, &tray);
-        // The Goble footer (Agent teamwork + Add model) is pinned below the
-        // scrolling model list, under its divider, so a long catalogue never
-        // pushes it out of the first popover.
+        // The Goble footer (Add model only) is pinned below the scrolling
+        // model list, under its divider, so a long catalogue never pushes it
+        // out of the first popover.
         let footer_start = match pane {
-            ModelTrayPane::Root | ModelTrayPane::Model if items.len() >= 2 => {
-                Some(items.len() - 2)
+            ModelTrayPane::Root | ModelTrayPane::Model if !items.is_empty() => {
+                Some(items.len() - 1)
             }
             _ => None,
         };
@@ -1109,19 +1345,17 @@ impl ComposerModelTray {
         });
         let actions_for_menu = Rc::clone(&actions);
         let tray_for_menu = tray.clone();
-        let mut style = PopupMenuStyle::popover();
-        style.submenu_width = Some(THINKING_SUBMENU_WIDTH);
-        let max_width = match pane {
-            ModelTrayPane::Root | ModelTrayPane::Model => popover::WIDTH,
-            ModelTrayPane::Effort => popover::WIDTH,
-        };
+        let style = PopupMenuStyle::compact_model();
+        let max_width = MODEL_MENU_WIDTH;
         let mut menu = PopupMenu::new(trigger, (*items).clone())
             .with_menu_id(MODEL_TRAY_MENU_ID)
             .with_pinned_footer(footer_start)
             .with_style(style)
+            .with_icon_size(MODEL_MENU_ICON_SIZE)
+            .with_corner_radius(MODEL_MENU_RADIUS)
             .with_position(PopupMenuPosition::AboveEnd)
             .with_max_width(max_width)
-            .with_max_height(self.max_height)
+            .with_scaled_max_height(self.max_height * MODEL_MENU_MAX_HEIGHT_FACTOR)
             .with_keyboard_enabled(keys_enabled)
             .with_highlight_index(Rc::clone(&highlight))
             .with_hover_index(self.state.borrow().hover_index.clone())
@@ -1195,14 +1429,18 @@ mod tests {
         vec![
             ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
                 ModelTrayModel::new("deepseek-flash", "DeepSeek Flash")
-                    .with_thinking(vec!["off".to_string(), "on".to_string()]),
-                ModelTrayModel::new("deepseek-pro", "DeepSeek Pro"),
+                    .with_thinking(vec!["low".to_string(), "high".to_string()]),
+                ModelTrayModel::new("deepseek-pro", "DeepSeek Pro").with_teamwork(false),
             ]),
             ModelTrayHarness::new("anthropic", "Anthropic").with_models(vec![ModelTrayModel::new(
                 "claude",
                 "Claude Sonnet",
             )
-            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
+            .with_thinking(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ])]),
         ]
     }
 
@@ -1244,7 +1482,12 @@ mod tests {
         items
             .iter()
             .find(|item| item.label == label)
-            .unwrap_or_else(|| panic!("no row {label:?}: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no row {label:?}: {:?}",
+                    items.iter().map(|i| &i.label).collect::<Vec<_>>()
+                )
+            })
     }
 
     fn texts(commands: &[RenderCommand]) -> Vec<String> {
@@ -1258,18 +1501,73 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_popover_lists_usable_models_first_then_the_gole_footer() {
+    fn deepseek_rows_carry_the_deepseek_logo_at_the_shared_icon_size() {
+        assert_eq!(provider_icon("deepseek"), "harness-deepseek");
+        assert_eq!(provider_icon("DeepSeek"), "harness-deepseek");
+        assert_ne!(provider_icon("deepseek"), "sparkle");
+
+        let catalogue = harnesses();
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let tray = ComposerModelTray::new(catalogue, state, Rc::new(RefCell::new(true)))
+            .with_current("deepseek-flash", "high")
+            .with_teamwork(false);
+        let actions = tray.actions();
+        let (items, _) = selector_rows(&harnesses(), "deepseek-flash", "high", false, &actions);
+        assert_eq!(item(&items, "DeepSeek").icon, Some("harness-deepseek"));
+        assert_eq!(item(&items, "DeepSeek Flash").icon, Some("harness-deepseek"));
+        assert_eq!(item(&items, "Anthropic").icon, Some("harness-claude"));
+        assert_eq!(item(&items, "Claude Sonnet").icon, Some("harness-claude"));
+
+        let (commands, _) = paint_menu(&tray, vec2f(20.0, 700.0), vec2f(900.0, 900.0), None);
+        let deepseek_icons: Vec<(Vector2F, f32)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if *name == "harness-deepseek" => Some((*origin, *size)),
+                _ => None,
+            })
+            .collect();
+        let claude_icons: Vec<(Vector2F, f32)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if *name == "harness-claude" => Some((*origin, *size)),
+                _ => None,
+            })
+            .collect();
+        assert!(deepseek_icons.len() >= 3, "heading + two model rows draw DeepSeek's mark");
+        assert!(!texts(&commands).iter().any(|text| text == "sparkle"));
+        let size = deepseek_icons[0].1;
+        assert!(
+            claude_icons.iter().all(|(_, other)| (*other - size).abs() < 0.01),
+            "DeepSeek rows use the same 12pt codex/claude row icon size"
+        );
+        let row_icon_x = deepseek_icons[2].0.x;
+        assert!(
+            claude_icons.last().is_some_and(|(origin, _)| (origin.x - row_icon_x).abs() < 0.01),
+            "provider row icons share the same leading alignment"
+        );
+        assert_eq!(size, MODEL_MENU_ICON_SIZE);
+    }
+
+    #[test]
+    fn opening_the_popover_lists_real_reasoning_levels_and_only_add_model_in_the_footer() {
         let state = Rc::new(RefCell::new(ModelTrayState {
             seeded: true,
             teamwork: false,
             ..ModelTrayState::default()
         }));
         let tray = ComposerModelTray::new(harnesses(), state, Rc::new(RefCell::new(true)))
-            .with_current("deepseek-flash", "on")
+            .with_current("deepseek-flash", "high")
             .with_teamwork(false);
         let actions = tray.actions();
         let (items, actions_vec) =
-            selector_rows(&harnesses(), "deepseek-flash", "on", false, &actions);
+            selector_rows(&harnesses(), "deepseek-flash", "high", false, &actions);
         let labels: Vec<&str> = items.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -1279,33 +1577,228 @@ mod tests {
                 "DeepSeek Pro",
                 "Anthropic",
                 "Claude Sonnet",
-                "Agent teamwork",
                 "Add model",
             ],
-            "the usable model list is first, the Goble footer after it"
+            "the model list is followed only by the Add model footer"
         );
-        assert!(!labels.contains(&"Back"), "the list is not a drilled stage");
+        assert!(!labels.contains(&"Agent teamwork"), "teamwork is not in the footer");
+        assert!(!labels.contains(&"Back"));
         assert!(!labels.contains(&"Manage models"));
         let flash = item(&items, "DeepSeek Flash");
         assert!(flash.selected, "the model in force carries the check");
         assert_eq!(actions_vec[1], Some(RowAction::Model(0)));
         assert_eq!(actions_vec[2], Some(RowAction::Model(1)));
         assert_eq!(actions_vec[4], Some(RowAction::Model(2)));
-        assert_eq!(actions_vec[5], Some(RowAction::Teamwork));
-        assert_eq!(actions_vec[6], Some(RowAction::AddModel));
-        let teamwork = item(&items, "Agent teamwork");
-        assert!(teamwork.separator_before, "the footer sits below a divider");
-        assert_eq!(teamwork.switch, Some(false));
-        assert_eq!(teamwork.trailing.as_deref(), Some("Off"));
-        assert!(teamwork.keep_open, "the Teamwork switch stays open in place");
+        assert_eq!(actions_vec[5], Some(RowAction::AddModel));
+        let add = item(&items, "Add model");
+        assert!(add.separator_before, "the footer sits below a divider");
+
+        let flash_children: Vec<&str> = flash.children.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            flash_children,
+            vec!["Thinking effort", "Low", "High", "Agent teamwork"],
+            "DeepSeek's declared levels appear, not a generic off/on list"
+        );
+        assert!(flash.children[2].selected, "High is in force");
+        assert!(!flash.children[1].selected);
         assert!(
-            flash.children.iter().any(|child| child.label == "Thinking effort"),
-            "a model with reasoning owns the nested Thinking effort submenu"
+            item(&items, "DeepSeek Pro").children.is_empty(),
+            "a non-reasoning model without teamwork support has no submenu"
+        );
+        assert_eq!(
+            item(&items, "Claude Sonnet")
+                .children
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Thinking effort", "Low", "Medium", "High", "Agent teamwork"]
         );
         assert!(
-            !item(&items, "DeepSeek Pro").children.iter().any(|child| child.label == "Thinking effort"),
-            "a model without reasoning has no Thinking effort submenu"
+            !item(&items, "Claude Sonnet")
+                .children
+                .iter()
+                .any(|child| child.label == "Off" || child.label == "On"),
+            "no hardcoded demo level list is shown"
         );
+    }
+
+    #[test]
+    fn a_model_without_reasoning_has_no_thinking_effort_submenu() {
+        let catalogue = vec![ModelTrayHarness::new("openai", "OpenAI")
+            .with_models(vec![ModelTrayModel::new("gpt-4o", "GPT-4o").with_teamwork(false)])];
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let tray =
+            ComposerModelTray::new(catalogue.clone(), state, Rc::new(RefCell::new(true)))
+                .with_current("gpt-4o", "");
+        let actions = tray.actions();
+        let (items, _) = selector_rows(&catalogue, "gpt-4o", "", false, &actions);
+        let row = item(&items, "GPT-4o");
+        assert!(
+            !row.children.iter().any(|child| child.label == "Thinking effort"),
+            "a non-reasoning model has no Thinking effort submenu: {:?}",
+            row.children.iter().map(|c| &c.label).collect::<Vec<_>>()
+        );
+        assert!(row.children.is_empty());
+    }
+
+    #[test]
+    fn harness_backed_models_list_inline_variants_without_a_thinking_submenu() {
+        let catalogue = vec![ModelTrayHarness::new("antigravity", "Antigravity")
+            .with_harness_backed(true)
+            .with_models(vec![
+                ModelTrayModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                    .with_thinking(vec!["medium".to_string(), "high".to_string()]),
+                ModelTrayModel::new("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+            ])];
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let open = Rc::new(RefCell::new(true));
+        let tray = ComposerModelTray::new(catalogue.clone(), state.clone(), open.clone())
+            .with_current("gemini-4-hydrogen", "high");
+        let actions = tray.actions();
+        let (items, actions_vec) =
+            selector_rows(&catalogue, "gemini-4-hydrogen", "high", false, &actions);
+        let labels: Vec<&str> = items.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Antigravity",
+                "Gemini 4 Hydrogen",
+                "Gemini 4 Hydrogen",
+                "Claude Sonnet 4.5",
+                "Add model",
+            ],
+            "harness variants are separate rows in the same model list"
+        );
+        let variants: Vec<&PopupMenuItem> = items
+            .iter()
+            .filter(|row| row.label == "Gemini 4 Hydrogen")
+            .collect();
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].trailing.as_deref(), Some("Medium"));
+        assert_eq!(variants[1].trailing.as_deref(), Some("High"));
+        assert_eq!(variants[0].icon, Some("harness-antigravity"));
+        assert_eq!(variants[1].icon, Some("harness-antigravity"));
+        assert!(!variants[0].selected);
+        assert!(variants[1].selected, "current variant is checked");
+        for variant in &variants {
+            assert!(
+                variant.children.is_empty(),
+                "a harness variant has no extra Thinking effort/teamwork submenu"
+            );
+        }
+        let claude = item(&items, "Claude Sonnet 4.5");
+        assert!(claude.children.is_empty(), "harness models never open a submenu");
+        assert_eq!(actions_vec[1], Some(RowAction::Model(0)));
+        assert_eq!(actions_vec[2], Some(RowAction::Model(1)));
+        assert_eq!(
+            model_tray_selections(&catalogue),
+            vec![
+                ModelTraySelection {
+                    model_id: "gemini-4-hydrogen".to_string(),
+                    variant: Some("medium".to_string()),
+                },
+                ModelTraySelection {
+                    model_id: "gemini-4-hydrogen".to_string(),
+                    variant: Some("high".to_string()),
+                },
+                ModelTraySelection {
+                    model_id: "claude-sonnet-4-5".to_string(),
+                    variant: None,
+                },
+            ]
+        );
+
+        let mut seeded = ModelTrayState::default();
+        seeded.seed(&catalogue, "gemini-4-hydrogen", "high");
+        assert_eq!(seeded.row, 1, "seed lands on the variant row in force");
+        assert_eq!(seeded.level_at(&catalogue), "high");
+        let tray_at_high = ComposerModelTray::new(
+            catalogue.clone(),
+            Rc::new(RefCell::new(ModelTrayState {
+                seeded: true,
+                row: 1,
+                ..ModelTrayState::default()
+            })),
+            Rc::new(RefCell::new(false)),
+        )
+        .with_current("gemini-4-hydrogen", "high");
+        assert_eq!(
+            tray_at_high.current_label().as_deref(),
+            Some("Gemini 4 Hydrogen · High"),
+            "the composer chip reflects the selected variant"
+        );
+        assert_eq!(
+            tray_at_high.current_selection(),
+            Some(ModelTraySelection {
+                model_id: "gemini-4-hydrogen".to_string(),
+                variant: Some("high".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn teamwork_toggle_lives_in_the_model_row_submenu_and_only_when_supported() {
+        let catalogue = vec![
+            ModelTrayHarness::new("anthropic", "Anthropic").with_models(vec![
+                ModelTrayModel::new("claude-supported", "Claude Supported")
+                    .with_thinking(vec!["low".to_string(), "high".to_string()]),
+                ModelTrayModel::new("claude-no-team", "Claude No Team").with_teamwork(false),
+                ModelTrayModel::new("claude-team-only", "Claude Team Only").with_teamwork(true),
+            ]),
+            ModelTrayHarness::new("antigravity", "Antigravity")
+                .with_harness_backed(true)
+                .with_models(vec![ModelTrayModel::new(
+                    "gemini-4-hydrogen",
+                    "Gemini 4 Hydrogen",
+                )
+                .with_thinking(vec!["medium".to_string(), "high".to_string()])
+                .with_teamwork(true)]),
+        ];
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            teamwork: true,
+            ..ModelTrayState::default()
+        }));
+        let open = Rc::new(RefCell::new(true));
+        let toggled = Rc::new(RefCell::new(None));
+        let toggle_log = toggled.clone();
+        let tray = ComposerModelTray::new(catalogue.clone(), state.clone(), open.clone())
+            .with_current("claude-supported", "high")
+            .with_teamwork(true)
+            .with_on_toggle_teamwork(move |on| *toggle_log.borrow_mut() = Some(on));
+        let actions = tray.actions();
+        let (items, _) = selector_rows(&catalogue, "claude-supported", "high", true, &actions);
+        let supported = item(&items, "Claude Supported");
+        let teamwork = item(&supported.children, "Agent teamwork");
+        assert!(teamwork.separator_before, "teamwork sits under the thinking levels");
+        assert_eq!(teamwork.switch, Some(true));
+        assert_eq!(teamwork.trailing.as_deref(), Some("On"));
+        assert!(teamwork.keep_open, "the toggle stays open in the flyout");
+        (teamwork.on_select.as_ref().unwrap().borrow_mut())();
+        assert_eq!(*toggled.borrow(), Some(false));
+        assert!(!state.borrow().teamwork);
+        assert!(*open.borrow(), "toggling teamwork keeps the popover chain open");
+
+        let no_team = item(&items, "Claude No Team");
+        assert!(no_team.children.is_empty(), "unsupported model has no teamwork submenu");
+        let team_only = item(&items, "Claude Team Only");
+        assert_eq!(
+            team_only
+                .children
+                .iter()
+                .map(|child| child.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Agent teamwork"],
+            "teamwork-only model gets the toggle submenu without thinking levels"
+        );
+        let gemini = item(&items, "Gemini 4 Hydrogen");
+        assert!(gemini.children.is_empty(), "harness rows do not get Goble teamwork");
     }
 
     #[test]
@@ -1352,7 +1845,7 @@ mod tests {
         let picked = Rc::new(RefCell::new(None));
         let log = picked.clone();
         let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
-            .with_current("deepseek-flash", "on")
+            .with_current("deepseek-flash", "high")
             .with_on_select_model(move |row| *log.borrow_mut() = Some(row));
         let actions = tray.actions();
         assert!(!actions.take(Some(&RowAction::Model(1))));
@@ -1375,7 +1868,7 @@ mod tests {
         let add_log = added.clone();
         let toggle_log = toggled.clone();
         let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
-            .with_current("deepseek-flash", "on")
+            .with_current("deepseek-flash", "high")
             .with_teamwork(false)
             .with_on_toggle_teamwork(move |on| *toggle_log.borrow_mut() = Some(on))
             .with_on_add_model(move || *add_log.borrow_mut() += 1);
@@ -1383,7 +1876,7 @@ mod tests {
         assert!(actions.take(Some(&RowAction::Teamwork)));
         assert_eq!(*toggled.borrow(), Some(true));
         assert!(state.borrow().teamwork);
-        assert!(*open.borrow(), "the footer Teamwork toggle stays in the popover");
+        assert!(*open.borrow(), "the nested Teamwork toggle stays in the popover");
         assert!(!actions.take(Some(&RowAction::AddModel)));
         assert_eq!(*added.borrow(), 1);
         assert!(!*open.borrow(), "Add model opens the overlay and puts the list away");
@@ -1397,18 +1890,22 @@ mod tests {
         }));
         let open = Rc::new(RefCell::new(true));
         let tray = ComposerModelTray::new(harnesses(), state, open)
-            .with_current("deepseek-flash", "on");
+            .with_current("deepseek-flash", "high");
         let actions = tray.actions();
-        let (items, _) = selector_rows(&harnesses(), "deepseek-flash", "on", false, &actions);
+        let (items, _) = selector_rows(&harnesses(), "deepseek-flash", "high", false, &actions);
         let flash = item(&items, "DeepSeek Flash");
         let labels: Vec<&str> = flash.children.iter().map(|row| row.label.as_str()).collect();
-        assert_eq!(labels, vec!["Thinking effort", "Off", "On"]);
+        assert_eq!(labels, vec!["Thinking effort", "Low", "High", "Agent teamwork"]);
         assert!(flash.children[2].selected, "the level in force is checked");
         assert!(!flash.children[1].selected);
         let claude = item(&items, "Claude Sonnet");
         assert_eq!(
-            claude.children.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
-            vec!["Thinking effort", "Low", "High"]
+            claude
+                .children
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Thinking effort", "Low", "Medium", "High", "Agent teamwork"]
         );
     }
 
@@ -1424,7 +1921,7 @@ mod tests {
         let model_log = chosen_model.clone();
         let level_log = chosen_level.clone();
         let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
-            .with_current("deepseek-flash", "on")
+            .with_current("deepseek-flash", "high")
             .with_on_select_model(move |row| *model_log.borrow_mut() = Some(row))
             .with_on_select_level(move |level| *level_log.borrow_mut() = Some(level));
         let actions = tray.actions();
@@ -1445,7 +1942,7 @@ mod tests {
         }));
         let open = Rc::new(RefCell::new(true));
         let tray = ComposerModelTray::new(harnesses(), state.clone(), open.clone())
-            .with_current("deepseek-flash", "on");
+            .with_current("deepseek-flash", "high");
         let mut composer = ChatComposer::new()
             .with_model_label("DeepSeek Flash")
             .with_model_tray(tray)
@@ -1468,6 +1965,35 @@ mod tests {
     }
 
     #[test]
+    fn compact_model_scale_shrinks_the_model_chain_only() {
+        let compact = PopupMenuStyle::compact_model();
+        let popover = PopupMenuStyle::popover();
+        let default = PopupMenuStyle::default();
+        assert_eq!(compact.label_size, popover.label_size - 2.0);
+        assert_eq!(compact.description_size, popover.description_size - 2.0);
+        assert_eq!(
+            compact.indicator_size, 14.0 - 2.0,
+            "check/disclosure icons shrink by 2pt too"
+        );
+        assert_eq!(MODEL_MENU_ICON_SIZE, 14.0 - 2.0);
+        assert_eq!(compact.row_height, Some(26.0));
+        assert!(compact.description_row_height < popover.description_row_height);
+        assert!(compact.panel_padding < popover.panel_padding);
+        assert!(compact.item_spacing < popover.item_spacing);
+        assert!(compact.separator_height < popover.separator_height);
+        assert!(compact.row_padding_x < popover.row_padding_x);
+        assert!(compact.row_radius.unwrap() < popover.row_radius.unwrap());
+        assert!(compact.submenu_width.unwrap() < 190.0);
+        assert!(MODEL_MENU_WIDTH < popover::WIDTH);
+        assert!(MODEL_MENU_RADIUS < popover::RADIUS);
+        assert_eq!(popover.label_size, 14.0);
+        assert_eq!(popover.description_size, 12.0);
+        assert_eq!(default.label_size, popover::LABEL_SIZE);
+        assert_eq!(default.panel_padding, popover::PADDING);
+        assert_eq!(default.row_radius, None);
+    }
+
+    #[test]
     fn the_popover_opens_above_the_chip_and_inside_the_window() {
         let app = AppContext::default();
         app.set_window_size(vec2f(500.0, 900.0));
@@ -1480,7 +2006,7 @@ mod tests {
             })),
             Rc::clone(&open),
         )
-        .with_current("deepseek-flash", "on");
+        .with_current("deepseek-flash", "high");
         let mut menu = tray.popup(Empty::new().with_size(vec2f(80.0, 24.0)).finish());
         menu.layout(
             SizeConstraint::loose(vec2f(500.0, 900.0)),
@@ -1502,10 +2028,42 @@ mod tests {
         assert!(panel.min_x() >= popover::EDGE_MARGIN - 0.01);
         assert!(panel.max_x() <= 500.0 - popover::EDGE_MARGIN + 0.01);
         assert!(
-            (panel.width() - popover::WIDTH).abs() < 0.5,
-            "the model list takes the standard popover width: {panel:?}"
+            (panel.width() - MODEL_MENU_WIDTH).abs() < 0.5,
+            "the compact model list takes its derived width: {panel:?}"
         );
         assert_eq!(app.open_menus.id(), Some(MODEL_TRAY_MENU_ID));
+
+        let (commands, _) = paint_menu(&tray, vec2f(420.0, 700.0), vec2f(900.0, 900.0), None);
+        let card = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    rect,
+                } if *color == crate::theme::Theme::dark().color(ColorToken::Surface)
+                    && (*corner_radius - MODEL_MENU_RADIUS).abs() < 0.01 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("the compact model casing paints with its derived radius");
+        assert!(card.width() <= MODEL_MENU_WIDTH + 0.5);
+        let row_text_sizes: Vec<f32> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    text, font_size, ..
+                } if text == "DeepSeek Flash" || text == "Add model" => Some(*font_size),
+                _ => None,
+            })
+            .collect();
+        assert!(row_text_sizes.len() >= 2);
+        assert!(
+            row_text_sizes.iter().all(|size| (*size - 12.0).abs() < 0.01),
+            "model popover labels are 12pt: {row_text_sizes:?}"
+        );
     }
 
     #[test]
@@ -1521,7 +2079,7 @@ mod tests {
         }));
         let open = Rc::new(RefCell::new(true));
         let tray = ComposerModelTray::new(harnesses(), state, open)
-            .with_current("deepseek-flash", "on")
+            .with_current("deepseek-flash", "high")
             .with_last_layer(true);
         let popup = tray.popup(Empty::new().with_size(vec2f(80.0, 24.0)).finish());
         let cover = crate::elements::Container::new(
@@ -1550,13 +2108,92 @@ mod tests {
             .iter()
             .position(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == crate::color::ColorU::new(9, 9, 9, 255)))
             .expect("cover paints");
-        let menu_index = commands
+        let footer_index = commands
             .iter()
-            .position(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Agent teamwork"))
-            .expect("menu paints");
+            .position(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Add model"))
+            .expect("menu footer paints");
         assert!(
-            menu_index > cover_index,
+            footer_index > cover_index,
             "the model popover chain is replayed after the covering sibling"
         );
     }
+    #[test]
+    fn the_model_popover_max_height_is_twenty_percent_smaller() {
+        assert!((MODEL_MENU_MAX_HEIGHT_FACTOR - 0.8).abs() < 0.0001);
+        let many: Vec<ModelTrayModel> = (0..40)
+            .map(|index| ModelTrayModel::new(format!("m{index}"), format!("Model {index:02}")))
+            .collect();
+        let catalogue = vec![ModelTrayHarness::new("openai", "OpenAI").with_models(many)];
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let tray = ComposerModelTray::new(
+            catalogue.clone(),
+            state,
+            Rc::new(RefCell::new(true)),
+        )
+        .with_current("m0", "")
+        .with_max_height(popover::max_height(900.0));
+        let app = AppContext::default();
+        app.set_window_size(vec2f(900.0, 900.0));
+        let mut menu = tray.popup(Empty::new().with_size(vec2f(80.0, 24.0)).finish());
+        menu.layout(
+            SizeConstraint::loose(vec2f(900.0, 900.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        ctx.open_menu_surfaces = app.open_menus.surfaces();
+        app.open_menus.begin_paint();
+        menu.paint(vec2f(500.0, 800.0), &mut ctx, &app);
+        app.open_menus.end_paint();
+        let panel = app.open_menus.surfaces()[0];
+        let shared_cap = popover::max_height(900.0);
+        let model_cap = shared_cap * 0.8;
+        assert!(
+            panel.height() <= model_cap + 0.5,
+            "the model panel respects its 20%-smaller cap: {panel:?} cap {model_cap}"
+        );
+        assert!(
+            panel.height() > model_cap - 12.0,
+            "the many-row model list fills its smaller cap and scrolls: {panel:?}"
+        );
+
+        // A regular popover with the same many rows keeps the shared cap.
+        let app2 = AppContext::default();
+        app2.set_window_size(vec2f(900.0, 900.0));
+        let items = (0..40)
+            .map(|index| PopupMenuItem::new(format!("Row {index:02}")))
+            .collect();
+        let mut plain = PopupMenu::new(
+            Empty::new().with_size(vec2f(80.0, 24.0)).finish(),
+            items,
+        )
+        .with_style(PopupMenuStyle::popover())
+        .with_position(PopupMenuPosition::AboveEnd)
+        .with_max_width(popover::WIDTH)
+        .with_max_height(shared_cap)
+        .with_open(Rc::new(RefCell::new(true)));
+        let _ = plain.layout(
+            SizeConstraint::loose(vec2f(900.0, 900.0)),
+            &mut LayoutContext::default(),
+            &app2,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        ctx.open_menu_surfaces = app2.open_menus.surfaces();
+        app2.open_menus.begin_paint();
+        plain.paint(vec2f(500.0, 800.0), &mut ctx, &app2);
+        app2.open_menus.end_paint();
+        let plain_panel = app2.open_menus.surfaces()[0];
+        assert!(
+            plain_panel.height() > panel.height() + 40.0,
+            "other popovers keep the shared height cap: model {panel:?}, plain {plain_panel:?}"
+        );
+        assert!(
+            plain_panel.height() <= shared_cap + 0.5,
+            "the plain popover still respects the shared cap: {plain_panel:?}"
+        );
+    }
+
 }

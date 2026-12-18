@@ -271,15 +271,28 @@ heading with its new-chat "+" and shared project menu, the Automations panel
 scroll rail hover, the terminal rail with prev/next and per-window close, the
 square+hue colour control, the composer's name-only model chip (same muted
 chrome ink as the approval label beside it) and its one list-first model popover
-(every configured usable model first, a nested `Thinking effort` submenu
-anchored right of a reasoning model row, and the Goble footer below a divider:
-`Agent teamwork` with its live switch and `Add model` opening the Add model
-overlay directly — no `Manage models` / View Usage block; the chain paints on
-the window's highest layer above the sidebar, side panel, composer overlays,
-queued card and other popovers/toasts: `composer-model-chip-*`,
-`composer-model-open-*`, `composer-model-first-*`, `composer-model-nested-*`,
-`composer-model-footer-teamwork-*`, `composer-model-add-overlay-*`,
-`composer-model-zorder-*`, `popover-scale-model-*`) — and the permission tray, Settings
+(every configured usable model first, provider rows with the real DeepSeek
+logo at the same size/alignment as Anthropic/OpenAI/Google, direct API models
+with their declared real `Thinking effort` levels in a nested flyout anchored
+right of the hovered model row, and the Agent teamwork toggle in that same
+nested flyout only when the model/harness supports it; external harness models
+such as Antigravity list each thinking variant inline in the same list with
+their icon and variant label and no extra Thinking effort submenu, selected
+like a model and reflected in the composer; the footer below a divider keeps
+only `Add model`, opening the Add model overlay directly — no `Manage models` /
+View Usage / Agent teamwork footer row; the whole model chain is the compact
+popover scale only: label/description/icon type 2 pt smaller, derived row
+heights, paddings, gaps, separators, width/radius/footer and a 20%-smaller max
+height with internal scrolling; the chain paints on the window's highest layer
+above the sidebar, side panel, composer overlays, queued card and other
+popovers/toasts: `composer-model-chip-*`, `composer-model-open-*`,
+`composer-model-first-*`, `composer-model-nested-*`,
+`composer-model-deepseek-*`, `composer-model-anthropic-*`,
+`composer-model-non-reasoning-*`, `composer-model-teamwork-*`,
+`composer-model-harness-*`, `composer-model-compact-normal-*`,
+`composer-model-compact-narrow-*`, `composer-model-many-*`,
+`composer-model-add-overlay-*`, `composer-model-zorder-*`,
+`popover-scale-model-*`) — and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat

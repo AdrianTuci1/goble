@@ -1451,9 +1451,9 @@ fn model_popover(app: &AppContext) -> Box<dyn Element> {
     let harnesses = vec![
         goble_ui::ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
             ModelTrayModel::new("deepseek-flash", "DeepSeek V4 Flash")
-                .with_thinking(vec!["off".into(), "high".into()]),
+                .with_thinking(vec!["low".into(), "high".into()]),
             ModelTrayModel::new("deepseek-pro", "DeepSeek V4 Pro")
-                .with_thinking(vec!["off".into(), "high".into()]),
+                .with_thinking(vec!["low".into(), "high".into()]),
         ]),
         goble_ui::ModelTrayHarness::new("anthropic", "Anthropic").with_models(vec![
             ModelTrayModel::new("claude-sonnet", "Claude Sonnet 4.5")

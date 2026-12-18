@@ -138,8 +138,8 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             *state.chrome_overview_open.borrow_mut() = true;
         }
         "model-open" => {
-            // The first popover lists the usable models first, with the Goble
-            // footer (Agent teamwork + Add model) under its divider.
+            // The compact model popover lists the usable models first, with
+            // the Add model row pinned under its divider.
             setup_model_tray(state, "claude-sonnet-4", "high", "root");
         }
         "permissions" | "permissions-hover" => {
@@ -195,16 +195,19 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
     }
 }
 
-/// The topmost popover casing: the last 12pt-radius card whose width is inside
-/// the shared range. Every popover uses that casing, so this finds the one the
-/// scenario opened rather than a panel or input behind it.
+/// The topmost popover casing: the last card using the shared 12pt popover
+/// radius or the compact model popover's derived radius, whose width is inside
+/// the shared range. This finds the popover the scenario opened rather than a
+/// panel or input behind it.
 fn popover_card(commands: &[RenderCommand]) -> Option<RectF> {
+    let model_radius = goble_ui::elements::MODEL_MENU_RADIUS;
     commands.iter().rev().find_map(|command| match command {
         RenderCommand::StrokeRect {
             rect,
             corner_radius,
             ..
-        } if (*corner_radius - goble_ui::elements::popover::RADIUS).abs() < 0.01
+        } if ((*corner_radius - goble_ui::elements::popover::RADIUS).abs() < 0.01
+            || (*corner_radius - model_radius).abs() < 0.01)
             && rect.width() >= 120.0
             && rect.width() <= goble_ui::elements::popover::WIDTH + 0.5
             && rect.height() >= 40.0 =>

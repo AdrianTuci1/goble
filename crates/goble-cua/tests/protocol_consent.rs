@@ -10,6 +10,16 @@ use goble_cua::protocol::{
 use goble_cua::server::{parse_incoming, Incoming, ServerConfig};
 use serde_json::json;
 
+fn expected_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
 #[test]
 fn protocol_request_response_and_error_roundtrip() {
     let request = Request {
@@ -181,7 +191,7 @@ fn helper_server_gates_system_input_before_dispatch() {
     let response = server.handle_line(caps_line).unwrap();
     let response: Response = serde_json::from_str(&response).unwrap();
     let caps: CapabilitiesResult = serde_json::from_value(response.result.unwrap()).unwrap();
-    assert_eq!(caps.platform, "linux");
+    assert_eq!(caps.platform, expected_platform());
     assert_eq!(caps.coordinate_space, "screenshot-pixels");
     assert_eq!(caps.disruption_levels.as_ref().unwrap().len(), 4);
     assert_eq!(caps.protocol_version, Some(1));
@@ -302,10 +312,10 @@ fn response_dispatch_roundtrips_through_local_transport() {
     );
     let mut client = CuaClient::from_transport(Box::new(transport));
     let caps = client.get_capabilities().unwrap();
-    assert_eq!(caps["platform"], "linux");
+    assert_eq!(caps["platform"], expected_platform());
     assert!(caps["disruptionLevels"].is_array());
     let status = client.permission_status().unwrap();
-    assert_eq!(status["platform"], "linux");
+    assert_eq!(status["platform"], expected_platform());
     let held = client.request("getHeldInputs", json!({})).unwrap();
     assert_eq!(held["count"], 0);
 }

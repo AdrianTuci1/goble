@@ -13,7 +13,7 @@ helper.
 | --- | --- |
 | Linux X11 | Implemented: EWMH app/window discovery, AT-SPI AX tree, XGetImage screenshots, background window-directed input, opt-in XTEST system input, clipboard/paste, scroll/drag, consent/policy gating, locks, snapshots, held-input release. |
 | Linux Wayland | Partial: AT-SPI observation + xdg-desktop-portal presence reported; ScreenCast/RemoteDesktop capture/input session not implemented and reported unsupported (`UNSUPPORTED_ON_WAYLAND`). |
-| macOS | Declared in the same protocol/trait (`PLATFORM_PENDING`); signed `.app` helper phase (JT2) pending. |
+| macOS | Implemented: Rust provider over the bundled signed MIT-licensed DSH Swift helper app (`goble-cua-helper.app`); native AX/CoreGraphics/ScreenCaptureKit/AppKit helper with TCC identity, permission prompts/status, app icons, window Space flags, screenshots with coordinate metadata, window-directed background input, opt-in system pointer/keyboard input, held-input release, session lock, stale/window-changed checks. Build/verify on macOS with `scripts/verify-macos-cua.sh`. |
 | Windows | Declared in the same protocol/trait (`PLATFORM_PENDING`); UIA/Win32 helper phase (JT3) pending. |
 
 ## Configuration (`~/.goble/config.toml`)
@@ -27,6 +27,14 @@ consent = "ask"            # "ask" (saved grant required), "always" (auto-grant)
 # consent_store = "~/.goble/cua-consent.json"
 # audit_log = "~/.goble/cua-audit.jsonl"
 ```
+
+On macOS the Rust `goble-cua-helper` launches the standalone signed
+`goble-cua-helper.app` bundle (display name `Goble Computer Use`, bundle id
+`com.goble.computer-use`; dev variant `goble-cua-helper-dev.app`). Point
+`GOBLE_CUA_MACOS_HELPER` at the built helper executable or `.app` when
+developing outside the packaged layout; otherwise the provider finds the app
+beside the helper or under `Goble.app/Contents/{Helpers,Resources}/`. The
+helper app is the TCC identity for Accessibility + Screen Recording.
 
 Settings → Plugins (Customizations) → **Computer use** has a save/reset surface
 for `enabled`, `allow_system_input` and consent mode. The Plugins page also
@@ -81,13 +89,52 @@ invalidates old handles (`APP_ACCESS_REVOKED`).
   `getHeldInputs` lists them; `releaseHeldInputs` releases tracked keys/buttons
   and helper EOF cleanup releases any remaining input.
 
+## macOS backend details
+
+- The Swift 6 native helper source is reused from the MIT-licensed DSH macOS
+  computer-use helper with attribution/licenses under
+  `crates/goble-cua/native/macos/` (`ATTRIBUTION.md`, `LICENSE.dsh`,
+  `LICENSE.cua-driver`, `LICENSE.computer-use-icon`) and in
+  `THIRD-PARTY-NOTICES.md`. Native AXUIElement/CoreGraphics/ScreenCaptureKit/
+  AppKit machinery stays in Swift; no Apple frameworks are linked into Rust.
+- `scripts/build-macos-cua-helper.sh` builds and signs the standalone app
+  (hardened runtime, `codesign --verify --strict`, content-addressed
+  generations + `current.json`). `goble-cua-helper.app` / dev variant keep
+  their own bundle identity, standalone copy under
+  `~/Library/Application Support/Goble/Computer Use/`, shared socket under
+  `/tmp/goble-cua-<uid>` and lazy relaunch handling.
+- The Rust provider (`src/backend/macos/`) adapts the shared protocol:
+  screenshot-pixel absolute coordinates (and relative 0–999 coordinates) map
+  to macOS window points, snapshots are tracked per `getState`, `getActionSchema`
+  is synthesized from `listActions`, permissions report helper identity/status,
+  permission prompts use the helper's native drag guide + app icon, and
+  `getHeldInputs`/`releaseHeldInputs` track/release keys and mouse buttons.
+- Background paths use AX actions and window-directed PID input with no cursor
+  movement. Explicit `activate` is level 2, `show` is level 3, and
+  `useSystemPointer`/`useSystemInput` are level 1 and gated by host policy plus
+  `--allow-system-input`. macOS keyboard input targets the selected app's
+  current focus (App-level); `windowId` on keyboard/paste calls is accepted and
+  dropped because DSH macOS follows app focus.
+- Session lock, window-changed/stale-snapshot checks, ScreenCaptureKit window
+  geometry validation, app icons and screen/permission status come from the
+  Swift helper; the provider also serializes desktop operations with
+  `goble-cua-desktop-macos.lock` and relaunches a dead proxy on the next
+  request without replaying uncertain input.
+- Local macOS verification (not runnable on Linux): `scripts/verify-macos-cua.sh`
+  builds/signs the app, runs Swift unit tests, packaged protocol smoke
+  (`native/macos/tests/smoke.py`), Rust tests with the built helper, and the
+  Rust-helper → Swift-helper bridge smoke (`native/macos/tests/bridge_smoke.py`).
+  On Linux the pure-Rust macOS adapter is compiled and tested against a fake
+  JSONL helper (`tests/macos_adapter.rs`).
+
 ## Tests
 
 - `goble-cua`: protocol roundtrip/validation, vocabulary + four levels,
   system-input policy gating (host + helper), consent/revocation persistence,
-  D-Bus marshal roundtrip, helper process JSONL roundtrip, conditional Xvfb
-  smoke test (window discovery, screenshot, background click, relative hover,
-  system-input rejection).
+  D-Bus marshal roundtrip, helper process JSONL roundtrip, macOS adapter tests
+  (coordinate conversion, stale snapshots, held inputs, relaunch, permission
+  payloads, error mapping) and conditional Xvfb smoke test (window discovery,
+  screenshot, background click, relative hover, system-input rejection).
 - `goble-core`: `[cua]` config parse/defaults, tool discovery admission,
   in-process policy/consent gating, audit log, and `computer_use` dispatch
   through `execute_tool_call`.

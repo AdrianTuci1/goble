@@ -48,6 +48,29 @@ The crate is pinned by path in the root `Cargo.toml`. Upgrading means
 re-extracting the new archive into `vendor/alacritty_terminal`, updating the
 version and SHA-256 here, and re-running `cargo test -p goble-terminal`.
 
+### DSH macOS computer-use helper (`cua-macos/native`)
+
+`crates/goble-cua/native/macos/` reuses the MIT-licensed Swift 6 macOS native
+computer-use helper from DSH, with attribution to both DSH and the
+MIT-licensed CUA driver sources it adapts.
+
+- Upstream DSH license: MIT, Copyright (c) 2026 DeepSeek — full text in
+  `crates/goble-cua/native/macos/LICENSE.dsh`
+- Upstream CUA driver adaptation: <https://github.com/trycua/cua> tag
+  `cua-driver-rs-v0.28.0` (commit `1b50c02e2d34734f64d2d22f54eb76cc97b4a663`),
+  MIT, Copyright (c) 2025 Cua AI, Inc. — full text in
+  `crates/goble-cua/native/macos/LICENSE.cua-driver`; the adapted files and
+  changes are recorded in `crates/goble-cua/native/macos/upstream.json`
+- Application icon adapted from Lucide `mouse-pointer-click`: ISC,
+  Copyright (c) 2026 Lucide Icons and Contributors — full text in
+  `crates/goble-cua/native/macos/LICENSE.computer-use-icon`
+- Location: `crates/goble-cua/native/macos/`
+- Used by: `goble-cua-helper` on macOS (`crates/goble-cua/src/backend/macos/`)
+  built as the standalone `goble-cua-helper.app` TCC helper bundle
+- Goble modifications (bundle/executable identity, runtime/cache paths,
+  `useSystemInput` HID opt-in, packaging/resources) are listed in
+  `crates/goble-cua/native/macos/ATTRIBUTION.md`.
+
 ## Harness marks
 
 `crates/goble-ui/assets/icons/harness-claude.svg`, `harness-codex.svg`,

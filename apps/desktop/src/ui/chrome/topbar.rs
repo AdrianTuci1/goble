@@ -4,20 +4,29 @@ use super::*;
 use crate::ui::{AppTab, Pane, SplitDir};
 
 pub(super) fn glyph(app: &AppContext, name: &'static str) -> Box<dyn Element> {
-    // The topbar's own controls read in primary ink: the More dots, Overview
-    // and the other bar glyphs are white, not muted.
+    // The topbar's primary-ink controls (search, Overview, panel toggles).
     Icon::new(name)
         .with_size(CONTROL_ICON_SIZE)
         .with_theme_color(ColorToken::Text, app)
         .finish()
 }
 
-pub(super) fn button(app: &AppContext, name: &'static str, tip: &'static str) -> Box<dyn Element> {
+fn small_button(
+    app: &AppContext,
+    name: &'static str,
+    tip: &'static str,
+    ink: ColorToken,
+) -> Box<dyn Element> {
     Tooltip::new(
-        TopbarButton::new(glyph(app, name))
-            .with_size(CONTROL_BUTTON_SIZE)
-            .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-            .finish(),
+        TopbarButton::new(
+            Icon::new(name)
+                .with_size(SMALL_ICON_SIZE)
+                .with_theme_color(ink, app)
+                .finish(),
+        )
+        .with_size(CONTROL_BUTTON_SIZE)
+        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
+        .finish(),
         tip,
     )
     .with_position(TooltipPosition::Below)
@@ -29,20 +38,17 @@ pub(super) fn button_small(
     name: &'static str,
     tip: &'static str,
 ) -> Box<dyn Element> {
-    Tooltip::new(
-        TopbarButton::new(
-            Icon::new(name)
-                .with_size(SMALL_ICON_SIZE)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_size(CONTROL_BUTTON_SIZE)
-        .with_corner_radius(CONTROL_BUTTON_SIZE / 2.0)
-        .finish(),
-        tip,
-    )
-    .with_position(TooltipPosition::Below)
-    .finish()
+    small_button(app, name, tip, ColorToken::Text)
+}
+
+/// The general topbar's More actions control: the lucide vertical ellipsis in
+/// muted ink, the same 13.2 pt optical size as Overview beside it.
+pub(super) fn muted_button(
+    app: &AppContext,
+    name: &'static str,
+    tip: &'static str,
+) -> Box<dyn Element> {
+    small_button(app, name, tip, ColorToken::Muted)
 }
 
 pub(super) fn button_click<F: FnMut() + 'static>(
@@ -590,7 +596,7 @@ pub fn build_chrome_row(
         PopupMenuItem::new("Close pane").with_separator_before(),
     ];
     let (submenu_index, submenu_highlight, submenu_keyboard) = more_submenu_state();
-    let more = PopupMenu::new(button(app, "ellipsis-vertical", "More"), more_items)
+    let more = PopupMenu::new(muted_button(app, "ellipsis-vertical", "More"), more_items)
         .with_open(state.chrome_more_open.clone())
         .with_position(PopupMenuPosition::BelowEnd)
         .with_max_height(popover::max_height(state.window_size.y))

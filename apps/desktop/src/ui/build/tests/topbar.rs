@@ -1798,3 +1798,202 @@ fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shel
         "the task record itself is untouched by the topbar cleanup"
     );
 }
+
+/// KC (TODOs 2132-2133): the general topbar's More control draws the Lucide
+/// vertical ellipsis in muted ink at the same 13.2 pt optical size as Overview,
+/// centred in its 30 pt hit box at both normal and narrow window widths, in
+/// dark and light themes.
+#[test]
+fn the_general_topbar_more_icon_is_muted_and_centred_in_its_button() {
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let mut app = AppContext::default();
+        app.theme = theme.clone();
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_active_conversation(&state);
+        let muted = app.theme.color(ColorToken::Muted);
+        let hover_color = app.theme.color(ColorToken::Hover);
+        let mut overview_size = None;
+        for width in [1200.0_f32, 760.0] {
+            let size = vec2f(width, 900.0);
+            let commands = render_element(&mut root, size, &app);
+            let icons: Vec<(&str, Vector2F, f32, goble_ui::color::ColorU)> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        color,
+                    } if origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some((name.as_str(), *origin, *size, *color))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let &(_, more_origin, more_size, more_color) = icons
+                .iter()
+                .find(|(name, ..)| *name == "ellipsis-vertical")
+                .unwrap_or_else(|| {
+                    panic!("the general topbar draws More at width {width} ({theme:?})")
+                });
+            let &(_, overview_origin, overview_icon_size, overview_color) = icons
+                .iter()
+                .find(|(name, ..)| *name == "overview")
+                .unwrap_or_else(|| {
+                    panic!("the general topbar draws Overview at width {width} ({theme:?})")
+                });
+            let &(_, panel_origin, panel_size, panel_color) = icons
+                .iter()
+                .find(|(name, ..)| *name == "panel-right-outline")
+                .unwrap_or_else(|| {
+                    panic!("the general topbar keeps the side-panel control at width {width} ({theme:?})")
+                });
+
+            overview_size = Some(overview_icon_size);
+            assert_eq!(
+                more_color, muted,
+                "More is muted ink ({theme:?}, width {width})"
+            );
+            assert!(
+                (more_size - overview_icon_size).abs() < 0.01,
+                "More matches Overview's 13.2 pt size ({theme:?}, width {width}): {more_size} vs {overview_icon_size}"
+            );
+            assert!(
+                (more_size - 13.2).abs() < 0.01,
+                "More keeps the small topbar optical size: {more_size}"
+            );
+            assert_eq!(
+                overview_color,
+                app.theme.color(ColorToken::Text),
+                "Overview stays in primary ink ({theme:?})"
+            );
+            assert_eq!(
+                panel_color,
+                app.theme.color(ColorToken::Text),
+                "the side-panel toggle stays in primary ink ({theme:?})"
+            );
+            assert!(
+                (panel_size - crate::ui::chrome::CONTROL_ICON_SIZE).abs() < 0.01,
+                "the side-panel toggle keeps its 14 pt size: {panel_size}"
+            );
+
+            // More, Overview and the side-panel control share one row centre.
+            let more_center = more_origin + vec2f(more_size / 2.0, more_size / 2.0);
+            let overview_center =
+                overview_origin + vec2f(overview_icon_size / 2.0, overview_icon_size / 2.0);
+            let panel_center = panel_origin + vec2f(panel_size / 2.0, panel_size / 2.0);
+            assert!(
+                (more_center.y - overview_center.y).abs() < 0.01
+                    && (more_center.y - panel_center.y).abs() < 0.01,
+                "More is on the same row centre as Overview and the side-panel toggle ({theme:?}, width {width}): {more_center:?}, {overview_center:?}, {panel_center:?}"
+            );
+            assert!(
+                more_center.x < overview_center.x && overview_center.x < panel_center.x,
+                "More, Overview, side-panel toggle keep their order ({theme:?}, width {width})"
+            );
+
+            // Hover the More glyph: its 30 pt circular hit box paints behind it
+            // and the glyph is dead-centre in that box.
+            let hovered = render_at(&mut root, &app, size, more_center);
+            let hit = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == hover_color
+                        && (rect.width() - crate::ui::chrome::CONTROL_BUTTON_SIZE).abs() < 0.01
+                        && (rect.height() - crate::ui::chrome::CONTROL_BUTTON_SIZE).abs()
+                            < 0.01
+                        && more_center.x >= rect.min_x()
+                        && more_center.x <= rect.max_x()
+                        && more_center.y >= rect.min_y()
+                        && more_center.y <= rect.max_y() =>
+                    {
+                        Some((*rect, *corner_radius))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("the More button's hover box is missing ({theme:?}, width {width})")
+                });
+            let button_center = vec2f(
+                hit.0.min_x() + hit.0.width() / 2.0,
+                hit.0.min_y() + hit.0.height() / 2.0,
+            );
+            assert!(
+                (button_center.x - more_center.x).abs() < 0.01
+                    && (button_center.y - more_center.y).abs() < 0.01,
+                "the More glyph is centred in its button ({theme:?}, width {width}): glyph {more_center:?}, button {button_center:?}"
+            );
+            assert!(
+                (hit.1 - crate::ui::chrome::CONTROL_BUTTON_SIZE / 2.0).abs() < 0.01,
+                "the More button stays the round 30 pt control: radius {}",
+                hit.1
+            );
+        }
+        assert_eq!(overview_size, Some(13.2));
+    }
+}
+
+/// KD (TODOs 2135-2136): the Overview glyph sits between More and the
+/// side-panel control without moving either neighbour or changing any other
+/// topbar icon; it keeps its own 13.2 pt slot while the side-panel icon keeps
+/// 14 pt, both on the same row.
+#[test]
+fn the_general_topbar_overview_keeps_its_neighbours_unchanged() {
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let mut app = AppContext::default();
+        app.theme = theme.clone();
+        let (mut root, state, _dir) = app_root_for(&app);
+        seed_active_conversation(&state);
+        for width in [1200.0_f32, 760.0] {
+            let size = vec2f(width, 900.0);
+            let commands = render_element(&mut root, size, &app);
+            let topbar: Vec<(&str, Vector2F, f32)> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name, origin, size, ..
+                    } if origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some((name.as_str(), *origin, *size))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for expected in ["ellipsis-vertical", "overview", "panel-right-outline"] {
+                assert!(
+                    topbar.iter().any(|(name, ..)| *name == expected),
+                    "the general topbar keeps {expected:?} ({theme:?}, width {width}): {topbar:?}"
+                );
+            }
+            let x = |name: &str| {
+                topbar
+                    .iter()
+                    .find(|(candidate, ..)| *candidate == name)
+                    .map(|(_, origin, _)| origin.x)
+                    .unwrap_or_else(|| panic!("{name} is in the topbar"))
+            };
+            assert!(
+                x("ellipsis-vertical") < x("overview") && x("overview") < x("panel-right-outline"),
+                "Overview stays between More and the side-panel control ({theme:?}, width {width})"
+            );
+            // The leading controls are untouched by the Overview icon swap.
+            if width > 1000.0 {
+                for unchanged in ["panel-left-filled", "search"] {
+                    assert!(
+                        topbar.iter().any(|(name, ..)| *name == unchanged),
+                        "the leading topbar control {unchanged:?} stays ({theme:?}): {topbar:?}"
+                    );
+                }
+            }
+        }
+    }
+}

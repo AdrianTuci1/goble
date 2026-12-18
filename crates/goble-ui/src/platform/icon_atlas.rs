@@ -730,6 +730,192 @@ mod tests {
         );
     }
 
+    /// KC (TODOs 2132-2133): the topbar More control is the exact Lucide
+    /// `ellipsis-vertical` glyph. The atlas has to paint three separate round
+    /// dots in the icon's tint (no hard-coded colour) at the normal cell size,
+    /// centred and neither too tall nor too thick.
+    #[test]
+    fn the_topbar_more_icon_is_the_lucide_ellipsis_vertical() {
+        let (_, bytes) = ICON_FILES
+            .iter()
+            .find(|(name, _)| *name == "ellipsis-vertical")
+            .expect("ellipsis-vertical is registered in the icon atlas");
+        let svg = std::str::from_utf8(bytes).expect("ellipsis-vertical.svg is UTF-8");
+        for expected in [
+            r#"viewBox="0 0 24 24""#,
+            r#"fill="none""#,
+            r#"stroke="currentColor""#,
+            r#"stroke-width="2""#,
+            r#"stroke-linecap="round""#,
+            r#"stroke-linejoin="round""#,
+        ] {
+            assert!(svg.contains(expected), "missing {expected}: {svg}");
+        }
+        for cy in ["5", "12", "19"] {
+            let circle = format!(r#"<circle cx="12" cy="{cy}" r="1"/>"#);
+            assert!(svg.contains(&circle), "missing {circle}: {svg}");
+        }
+        assert_eq!(
+            svg.matches("<circle").count(),
+            3,
+            "exactly three dots: {svg}"
+        );
+        assert!(
+            !svg.to_ascii_lowercase().contains("#ff0000"),
+            "the atlas tints the glyph from currentColor, not a baked colour: {svg}"
+        );
+
+        let (alpha, width, height) = rasterize_icon(bytes).expect("ellipsis-vertical rasterizes");
+        assert_eq!(
+            (width, height),
+            (CELL_SIZE, CELL_SIZE),
+            "the 24x24 asset fills the atlas cell"
+        );
+        let ink = |x: u32, y: u32| alpha[(y * width + x) as usize] > 0;
+        let mut min_x = width;
+        let mut max_x = 0;
+        let mut min_y = height;
+        let mut max_y = 0;
+        let mut bands = 0usize;
+        let mut in_band = false;
+        for y in 0..height {
+            let row_has_ink = (0..width).any(|x| ink(x, y));
+            for x in 0..width {
+                if ink(x, y) {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+            if row_has_ink && !in_band {
+                bands += 1;
+            }
+            in_band = row_has_ink;
+        }
+        let ink_width = max_x - min_x + 1;
+        let ink_height = max_y - min_y + 1;
+        assert_eq!(bands, 3, "the three dots paint as three separate bands");
+        assert!(
+            (44..=52).contains(&ink_height),
+            "the three-dot column is about 18/24 of the box, not full height: {ink_height}"
+        );
+        assert!(
+            (8..=16).contains(&ink_width),
+            "each dot is a small r=1 stroke circle: width {ink_width}"
+        );
+        assert!(
+            ((min_x + max_x) as i32 - width as i32 + 1).abs() <= 2,
+            "the dot column is horizontally centred in the 64 px cell: {min_x}..={max_x}"
+        );
+    }
+
+    /// KD (TODOs 2135-2136): the Overview glyph matches the side-panel icon's
+    /// rounded outer frame and stroke weight. It is authored in the same 16-unit
+    /// box with the same 1.2 stroke as `panel-right-outline`, its outer ink
+    /// bounds agree with that icon, and its corners are genuinely round (no ink
+    /// in the corner pixels of the outer bounds).
+    #[test]
+    fn the_overview_icon_matches_the_panel_side_icon_weight_and_rounded_corners() {
+        let bytes = |name: &str| {
+            ICON_FILES
+                .iter()
+                .find(|(candidate, _)| *candidate == name)
+                .unwrap_or_else(|| panic!("{name} is registered"))
+                .1
+        };
+        let overview_svg = std::str::from_utf8(bytes("overview")).expect("overview.svg is UTF-8");
+        let panel_svg = std::str::from_utf8(bytes("panel-right-outline"))
+            .expect("panel-right-outline.svg is UTF-8");
+        for (label, svg) in [("overview", overview_svg), ("panel", panel_svg)] {
+            assert!(
+                svg.contains(r#"viewBox="0 0 16 16""#),
+                "{label} uses the shared 16-unit box: {svg}"
+            );
+            assert!(
+                svg.contains(r#"stroke-width="1.2""#),
+                "{label} uses the side panel's 1.2 stroke: {svg}"
+            );
+        }
+        assert!(
+            overview_svg.contains(r#"stroke="currentColor""#),
+            "the atlas tints Overview from currentColor: {overview_svg}"
+        );
+        assert!(
+            overview_svg.contains(r#"rx="1""#),
+            "Overview's outer frame has the panel icon's 1-unit rounded corners: {overview_svg}"
+        );
+
+        let raster =
+            |name: &str| rasterize_icon(bytes(name)).unwrap_or_else(|| panic!("{name} rasterizes"));
+        let bounds = |alpha: &[u8], width: u32, height: u32| {
+            let mut left = width;
+            let mut right = 0u32;
+            let mut top = height;
+            let mut bottom = 0u32;
+            for y in 0..height {
+                for x in 0..width {
+                    if alpha[(y * width + x) as usize] > 0 {
+                        left = left.min(x);
+                        right = right.max(x);
+                        top = top.min(y);
+                        bottom = bottom.max(y);
+                    }
+                }
+            }
+            (left, top, right, bottom)
+        };
+        let (overview, overview_w, overview_h) = raster("overview");
+        let (panel, panel_w, panel_h) = raster("panel-right-outline");
+        assert_eq!((overview_w, overview_h), (CELL_SIZE, CELL_SIZE));
+        assert_eq!((panel_w, panel_h), (CELL_SIZE, CELL_SIZE));
+        let overview_bounds = bounds(&overview, overview_w, overview_h);
+        let panel_bounds = bounds(&panel, panel_w, panel_h);
+        for (overview_edge, panel_edge, edge) in [
+            (overview_bounds.0, panel_bounds.0, "left"),
+            (overview_bounds.1, panel_bounds.1, "top"),
+            (overview_bounds.2, panel_bounds.2, "right"),
+            (overview_bounds.3, panel_bounds.3, "bottom"),
+        ] {
+            assert!(
+                (overview_edge as i32 - panel_edge as i32).abs() <= 1,
+                "the {edge} ink edge matches the side-panel icon: overview {overview_bounds:?} vs panel {panel_bounds:?}"
+            );
+        }
+
+        let ink = |alpha: &[u8], width: u32, x: u32, y: u32| alpha[(y * width + x) as usize] > 0;
+        for (label, alpha, width, bounds) in [
+            ("overview", &overview, overview_w, overview_bounds),
+            ("panel", &panel, panel_w, panel_bounds),
+        ] {
+            assert!(
+                !ink(alpha, width, bounds.0, bounds.1),
+                "{label}'s outer top-left corner is rounded, not a sharp square corner"
+            );
+            assert!(
+                ink(alpha, width, width / 2, bounds.1),
+                "{label}'s top edge still has ink at its middle"
+            );
+        }
+
+        // Compare the left outer stroke's thickness on a row between
+        // Overview's text lines and clear of the panel divider.
+        let left_run = |alpha: &[u8], width: u32, height: u32| -> u32 {
+            let y = (height as f32 * 0.40) as u32;
+            (0..width)
+                .skip_while(|&x| alpha[(y * width + x) as usize] == 0)
+                .take_while(|&x| alpha[(y * width + x) as usize] > 0)
+                .count() as u32
+        };
+        let overview_stroke = left_run(&overview, overview_w, overview_h);
+        let panel_stroke = left_run(&panel, panel_w, panel_h);
+        assert!(overview_stroke > 0 && panel_stroke > 0);
+        assert!(
+            (overview_stroke as i32 - panel_stroke as i32).abs() <= 1,
+            "the outer stroke weight matches the side-panel icon: {overview_stroke} vs {panel_stroke} px"
+        );
+    }
+
     #[test]
     fn context_pill_icons_rasterize() {
         let mut found = 0;

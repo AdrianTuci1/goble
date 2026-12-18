@@ -210,9 +210,24 @@ fn auth_label(
 }
 
 /// Parse `agy models` (and ACP model-list fixtures): one model per non-empty
-/// line, tolerating bullet/indent prefixes and an optional `id<TAB>name`.
+/// line, tolerating bullet/indent prefixes, `id<TAB>name`, `id - name`, and
+/// JSON lines/shapes. Reasoning variants arrive either as a trailing
+/// parenthetical in a model name (`Gemini 4 Hydrogen (Medium)`) or as a
+/// reasoning suffix on the id (`gemini-3.8-flash-high`); the parser folds those
+/// into one model with its `efforts` list and keeps the display name clean, so
+/// the picker does not render a stale `(Medium)` label.
 pub fn parse_model_lines(output: &str) -> Vec<IntegrationModel> {
-    let mut models = Vec::new();
+    let trimmed = output.trim();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let mut models = Vec::new();
+            parse_model_json(&value, &mut models);
+            if !models.is_empty() {
+                return models;
+            }
+        }
+    }
+    let mut models: Vec<IntegrationModel> = Vec::new();
     for raw in output.lines() {
         let line = raw.trim().trim_start_matches(['-', '*', '•']).trim();
         if line.is_empty()
@@ -221,27 +236,266 @@ pub fn parse_model_lines(output: &str) -> Vec<IntegrationModel> {
         {
             continue;
         }
-        let (id, name) = if let Some((id, name)) = line.split_once('\t') {
+        if line.starts_with('{') || line.starts_with('[') {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                parse_model_json(&value, &mut models);
+                continue;
+            }
+        }
+        let (raw_id, raw_name) = if let Some((id, name)) = line.split_once('\t') {
             (id.trim(), name.trim())
         } else if let Some((id, name)) = line.split_once(" - ") {
             (id.trim(), name.trim())
         } else {
             (line, line)
         };
-        if id.is_empty() || models.iter().any(|model: &IntegrationModel| model.id == id) {
+        if raw_id.is_empty() {
             continue;
         }
-        models.push(IntegrationModel {
-            id: id.to_string(),
-            name: if name.is_empty() {
-                id.to_string()
-            } else {
-                name.to_string()
-            },
-            efforts: Vec::new(),
-        });
+        let (name, name_variant) = split_trailing_variant(raw_name);
+        let (id, id_variant) = split_id_variant(raw_id);
+        let variant = name_variant.or(id_variant);
+        let display_name = if name.is_empty() {
+            id.clone()
+        } else {
+            name
+        };
+        add_model_entry(&mut models, &id, &display_name, variant);
     }
     models
+}
+
+/// Fold a parsed model entry into the result: an entry with a reasoning variant
+/// merges into the base model that owns the same id (or clean display name),
+/// appending the variant in encounter order.
+fn add_model_entry(
+    models: &mut Vec<IntegrationModel>,
+    id: &str,
+    name: &str,
+    variant: Option<String>,
+) {
+    if id.is_empty() {
+        return;
+    }
+    if let Some(existing) = models
+        .iter_mut()
+        .find(|model| model.id == id || model.name.eq_ignore_ascii_case(name))
+    {
+        // Keep the cleanest display name: a later variantless base line wins
+        // over an earlier parenthetical variant name for the same model.
+        if existing.name.contains('(') && !name.contains('(') {
+            existing.name = name.to_string();
+        }
+        if let Some(variant) = variant {
+            if !existing.efforts.iter().any(|effort| effort == &variant) {
+                existing.efforts.push(variant);
+            }
+        }
+        return;
+    }
+    models.push(IntegrationModel {
+        id: id.to_string(),
+        name: name.to_string(),
+        efforts: variant.into_iter().collect(),
+    });
+}
+
+/// A reasoning label's machine id, when `raw` names one.
+fn reasoning_level_id(raw: &str) -> Option<String> {
+    let normalized = raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_'], "-");
+    let id = match normalized.as_str() {
+        "off" => "off",
+        "minimal" => "minimal",
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "extra-high" | "xhigh" | "x-high" => "xhigh",
+        "max" | "maximum" => "max",
+        "on" => "on",
+        _ => return None,
+    };
+    Some(id.to_string())
+}
+
+/// Split a trailing reasoning parenthetical from a model display name:
+/// `Gemini 3.8 Flash (High)` -> (`Gemini 3.8 Flash`, `Some("high")`). Other
+/// parentheticals (such as `(preview)`) stay in the name.
+fn split_trailing_variant(name: &str) -> (String, Option<String>) {
+    let trimmed = name.trim();
+    if let Some(open) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') && open + 1 < trimmed.len() {
+            let inner = &trimmed[open + 1..trimmed.len() - 1];
+            if let Some(variant) = reasoning_level_id(inner) {
+                let base = trimmed[..open].trim_end();
+                if !base.is_empty() {
+                    return (base.to_string(), Some(variant));
+                }
+            }
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+/// Split a legacy reasoning suffix from a model id:
+/// `gemini-3.8-flash-high` -> (`gemini-3.8-flash`, `Some("high")`). A suffix
+/// only counts when it names a known reasoning level and leaves a base id.
+fn split_id_variant(id: &str) -> (String, Option<String>) {
+    let trimmed = id.trim();
+    if let Some((base, suffix)) = trimmed.rsplit_once('-') {
+        if !base.is_empty() {
+            if let Some(variant) = reasoning_level_id(suffix) {
+                return (base.to_string(), Some(variant));
+            }
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+/// Parse JSON model lists: a plain array, an object with `models`, or an ACP
+/// session/config JSON (`configOptions` / `models.availableModels`).
+fn parse_model_json(value: &serde_json::Value, models: &mut Vec<IntegrationModel>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                parse_model_json(item, models);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(items) = object.get("models").and_then(|v| v.as_array()) {
+                for item in items {
+                    parse_model_json(item, models);
+                }
+                return;
+            }
+            if let Some(items) = object
+                .get("configOptions")
+                .and_then(|v| v.as_array())
+            {
+                let mut found = Vec::new();
+                let mut thought_levels = Vec::new();
+                for option in items {
+                    let id = option
+                        .get("configId")
+                        .or_else(|| option.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let category = option
+                        .get("category")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let is_thought = category.eq_ignore_ascii_case("thought_level")
+                        || category.eq_ignore_ascii_case("thinking")
+                        || id.to_ascii_lowercase().contains("think")
+                        || id.to_ascii_lowercase().contains("reason");
+                    if is_thought {
+                        if let Some(options) = option.get("options").and_then(|v| v.as_array()) {
+                            for entry in options {
+                                let Some(value) = entry
+                                    .get("value")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(reasoning_level_id)
+                                else {
+                                    continue;
+                                };
+                                if !thought_levels.contains(&value) {
+                                    thought_levels.push(value);
+                                }
+                            }
+                        }
+                    } else if id.eq_ignore_ascii_case("model") || category == "model" {
+                        if let Some(options) = option.get("options") {
+                            parse_model_json(options, &mut found);
+                        }
+                    }
+                }
+                if !thought_levels.is_empty() {
+                    for model in &mut found {
+                        if model.efforts.is_empty() {
+                            model.efforts = thought_levels.clone();
+                        }
+                    }
+                }
+                models.extend(found);
+                return;
+            }
+            if let Some(available) = object
+                .get("availableModels")
+                .and_then(|v| v.as_array())
+            {
+                for item in available {
+                    parse_model_json(item, models);
+                }
+                return;
+            }
+            let id = object
+                .get("value")
+                .or_else(|| object.get("id"))
+                .or_else(|| object.get("slug"))
+                .or_else(|| object.get("modelId"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if id.is_empty() {
+                // A grouped select option wraps its entries under `options`.
+                if let Some(options) = object.get("options").and_then(|v| v.as_array()) {
+                    for item in options {
+                        parse_model_json(item, models);
+                    }
+                }
+                return;
+            }
+            let raw_name = object
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            let (name, name_variant) = split_trailing_variant(raw_name);
+            let (base_id, id_variant) = split_id_variant(id);
+            let mut variant = name_variant.or(id_variant);
+            if let Some(efforts) = object
+                .get("efforts")
+                .or_else(|| object.get("thinking"))
+                .or_else(|| object.get("variants"))
+                .and_then(|v| v.as_array())
+            {
+                let levels: Vec<String> = efforts
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .as_str()
+                            .and_then(reasoning_level_id)
+                            .or_else(|| {
+                                entry
+                                    .as_object()
+                                    .and_then(|o| {
+                                        o.get("value")
+                                            .or_else(|| o.get("id"))
+                                            .and_then(|v| v.as_str())
+                                    })
+                                    .and_then(reasoning_level_id)
+                            })
+                    })
+                    .collect();
+                if !levels.is_empty() {
+                    add_model_entry(models, &base_id, &name, variant.take());
+                    if let Some(existing) = models.iter_mut().rev().find(|m| m.id == base_id) {
+                        for level in levels {
+                            if !existing.efforts.contains(&level) {
+                                existing.efforts.push(level);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+            add_model_entry(models, &base_id, &name, variant);
+        }
+        _ => {}
+    }
 }
 
 /// The default adapter set. Custom providers are already carried by the
@@ -493,6 +747,49 @@ mod tests {
         assert_eq!(snapshot.models.len(), 2);
         assert_eq!(snapshot.models[1].name, "claude-sonnet-4");
         assert_eq!(snapshot.health, IntegrationHealth::Connected);
+    }
+
+    #[test]
+    fn model_names_with_reasoning_parentheticals_group_into_variants() {
+        let models = parse_model_lines(
+            "Available models:\n  gemini-4-hydrogen\tGemini 4 Hydrogen (Medium)\n  gemini-4-hydrogen\tGemini 4 Hydrogen (High)\n  claude-sonnet-4-5\tClaude Sonnet 4.5\n",
+        );
+        assert_eq!(models.len(), 2, "variants fold into one model: {models:?}");
+        assert_eq!(models[0].id, "gemini-4-hydrogen");
+        assert_eq!(models[0].name, "Gemini 4 Hydrogen");
+        assert_eq!(models[0].efforts, vec!["medium", "high"]);
+        assert_eq!(models[1].id, "claude-sonnet-4-5");
+        assert_eq!(models[1].name, "Claude Sonnet 4.5");
+        assert!(models[1].efforts.is_empty());
+    }
+
+    #[test]
+    fn legacy_reasoning_suffixed_ids_map_to_a_base_model_and_variant() {
+        let models = parse_model_lines(
+            "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n\
+             gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n\
+             gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\n",
+        );
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(models[0].id, "gemini-3.8-flash");
+        assert_eq!(models[0].name, "Gemini 3.8 Flash");
+        assert_eq!(models[0].efforts, vec!["high", "low", "medium"]);
+        assert!(
+            models.iter().all(|model| !model.name.contains('(')),
+            "the stale parenthetical never survives discovery"
+        );
+    }
+
+    #[test]
+    fn json_model_catalog_with_efforts_parses() {
+        let models = parse_model_lines(
+            r#"{"configOptions":[{"configId":"model","category":"model","type":"select","options":[{"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen (Medium)"},{"value":"claude-sonnet-4-5","name":"Claude Sonnet 4.5"}]},{"configId":"thought_level","category":"thought_level","type":"select","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}"#,
+        );
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gemini-4-hydrogen");
+        assert_eq!(models[0].name, "Gemini 4 Hydrogen");
+        assert_eq!(models[0].efforts, vec!["medium", "high"]);
+        assert_eq!(models[1].name, "Claude Sonnet 4.5");
     }
 
     #[test]

@@ -414,6 +414,19 @@ pub struct HarnessTurn {
     /// older producer that omits it gets the schema's explicit default.
     #[serde(default = "default_permission_mode")]
     pub permission_mode: String,
+    /// The selected model id for a harness turn. The native harness resolves
+    /// its own provider/model, while a harness-backed adapter (for example
+    /// Antigravity) receives the exact model id the picker selected here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The selected reasoning/variant level for a harness-backed model, in the
+    /// id that model's integration reports (`low`, `medium`, `high`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    /// The workspace directory the harness runs the turn in, when the app
+    /// knows one. Adapters that spawn a CLI use it as the session cwd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_dir: Option<String>,
 }
 
 fn default_permission_mode() -> String {
@@ -433,6 +446,9 @@ impl HarnessTurn {
             interaction: InteractionHint::Auto,
             schedule: None,
             permission_mode: default_permission_mode(),
+            model: None,
+            thinking: None,
+            workspace_dir: None,
         }
     }
 }

@@ -66,6 +66,8 @@ pub struct TurnRequest<'a> {
     pub session_id: &'a str,
     pub workspace_dir: Option<&'a str>,
     pub harness_id: Option<&'a str>,
+    /// The selected reasoning/variant level for a harness-backed model.
+    pub thinking: Option<&'a str>,
     /// The approval mode the composer shows for this pane. It rides with the
     /// turn all the way to the harness, which enforces it for every command.
     pub permission_mode: PermissionMode,
@@ -132,6 +134,7 @@ impl DaemonModel {
             harness_id,
             attachments,
             permission_mode,
+            thinking,
         } = request;
         // The attachments ride with the prompt: the provider request is
         // text-only, so the turn's payload names each file (path, kind, size)
@@ -140,7 +143,7 @@ impl DaemonModel {
         // exactly what was submitted.
         let prompt = &crate::runtime::with_attachments(prompt, attachments);
         match Route::resolve(routing) {
-            Route::Local => self.desktop.run_chat_turn_with_permission(
+            Route::Local => self.desktop.run_chat_turn_with_selection(
                 chat_id,
                 prompt,
                 provider,
@@ -152,6 +155,7 @@ impl DaemonModel {
                 harness_id,
                 permission_mode,
                 self.pane_session.clone(),
+                thinking,
             ),
             Route::Remote => {
                 let client = self.remote.as_ref().ok_or_else(|| {
@@ -253,6 +257,7 @@ mod tests {
             harness_id: None,
             attachments: &[],
             permission_mode: PermissionMode::Manual,
+            thinking: None,
         });
         assert!(err.is_err(), "remote with no client must not run locally");
     }
@@ -299,6 +304,7 @@ mod tests {
                 harness_id: None,
                 attachments: &[],
                 permission_mode: PermissionMode::Manual,
+                thinking: None,
             })
             .expect("local run should start");
         handle.await.expect("local turn should finish");

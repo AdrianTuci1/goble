@@ -194,6 +194,52 @@ pub fn level_label(level: &str) -> String {
     }
 }
 
+/// A known reasoning/variant label, normalized to its machine id.
+fn reasoning_variant_id(label: &str) -> Option<String> {
+    let normalized = label
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_'], "-");
+    let id = match normalized.as_str() {
+        "off" => "off",
+        "minimal" => "minimal",
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "extra-high" | "xhigh" | "x-high" => "xhigh",
+        "max" | "maximum" => "max",
+        "on" => "on",
+        _ => return None,
+    };
+    Some(id.to_string())
+}
+
+/// The display name a model row shows: a stale reasoning parenthetical the
+/// integration may have baked into the name (for example `Gemini 4 Hydrogen
+/// (Medium)`) is removed, because the row reports the current variant through
+/// its own trailing label and selection state instead.
+fn clean_model_name(name: &str, thinking: &[String]) -> String {
+    let trimmed = name.trim();
+    if let Some(open) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') && open + 1 < trimmed.len() {
+            let inner = &trimmed[open + 1..trimmed.len() - 1];
+            let is_variant = reasoning_variant_id(inner).is_some_and(|variant| {
+                thinking.is_empty()
+                    || thinking
+                        .iter()
+                        .any(|level| level.eq_ignore_ascii_case(&variant))
+            });
+            if is_variant {
+                let base = trimmed[..open].trim_end();
+                if !base.is_empty() {
+                    return base.to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 /// Which stage of the legacy card is showing. Normal opening always uses
 /// `Root`, which is the one first popover (model list + footer); the old names
 /// stay so existing hosts and previews that set a pane keep compiling.
@@ -368,6 +414,7 @@ pub fn model_tray_display_label(
         .iter()
         .find(|group| group.models.iter().any(|candidate| candidate.id == base.id))
         .is_some_and(|group| group.harness_backed);
+    let base_name = clean_model_name(&base.name, &base.thinking);
     if (base.harness_backed || group_backed) && !base.thinking.is_empty() {
         let level = if base.thinking.iter().any(|candidate| candidate == level) {
             level.to_string()
@@ -376,12 +423,12 @@ pub fn model_tray_display_label(
         };
         let label = level_label(&level);
         if label.is_empty() {
-            Some(base.name.clone())
+            Some(base_name)
         } else {
-            Some(format!("{} · {}", base.name, label))
+            Some(format!("{} · {}", base_name, label))
         }
     } else {
-        Some(base.name.clone())
+        Some(base_name)
     }
 }
 
@@ -420,9 +467,10 @@ fn model_rows_for_group(group: &ModelTrayHarness, model: &ModelTrayModel) -> Vec
         .icon
         .or(group.icon)
         .unwrap_or_else(|| provider_icon(&group.harness));
+    let clean_name = clean_model_name(&model.name, &model.thinking);
     let base = |variant: Option<String>| FlatModel {
         id: model.id.clone(),
-        name: model.name.clone(),
+        name: clean_name.clone(),
         thinking: model.thinking.clone(),
         harness: group.harness.clone(),
         label: group.label.clone(),
@@ -1686,6 +1734,76 @@ mod tests {
             row.children.iter().map(|c| &c.label).collect::<Vec<_>>()
         );
         assert!(row.children.is_empty());
+    }
+
+    #[test]
+    fn harness_variant_label_tracks_default_and_updated_selection_without_stale_parentheses() {
+        let catalogue = vec![ModelTrayHarness::new("antigravity", "Antigravity")
+            .with_harness_backed(true)
+            .with_models(vec![ModelTrayModel::new(
+                "gemini-4-hydrogen",
+                "Gemini 4 Hydrogen (Medium)",
+            )
+            .with_thinking(vec!["medium".to_string(), "high".to_string()])])];
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        let open = Rc::new(RefCell::new(true));
+        let tray_default = ComposerModelTray::new(catalogue.clone(), state.clone(), open.clone())
+            .with_current("gemini-4-hydrogen", "");
+        assert_eq!(
+            tray_default.current_label().as_deref(),
+            Some("Gemini 4 Hydrogen · Medium"),
+            "an unset level resolves to the model's default variant"
+        );
+        let actions = tray_default.actions();
+        let (items, _) = selector_rows(&catalogue, "gemini-4-hydrogen", "", false, &actions);
+        let rows: Vec<&PopupMenuItem> = items
+            .iter()
+            .filter(|row| row.label == "Gemini 4 Hydrogen")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].trailing.as_deref(), Some("Medium"));
+        assert_eq!(rows[1].trailing.as_deref(), Some("High"));
+        assert!(rows[0].selected, "the default variant is the current entry");
+        assert!(!rows[1].selected);
+        assert!(
+            items.iter().all(|row| !row.label.contains('(')),
+            "no stale parenthetical variant label is rendered: {:?}",
+            items.iter().map(|row| &row.label).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            tray_default.current_selection(),
+            Some(ModelTraySelection {
+                model_id: "gemini-4-hydrogen".to_string(),
+                variant: Some("medium".to_string()),
+            })
+        );
+
+        let tray_high = ComposerModelTray::new(
+            catalogue.clone(),
+            Rc::new(RefCell::new(ModelTrayState::default())),
+            Rc::new(RefCell::new(true)),
+        )
+        .with_current("gemini-4-hydrogen", "high");
+        assert_eq!(
+            tray_high.current_label().as_deref(),
+            Some("Gemini 4 Hydrogen · High"),
+            "changing the variant updates the selected label"
+        );
+        let actions = tray_high.actions();
+        let (items, _) = selector_rows(&catalogue, "gemini-4-hydrogen", "high", false, &actions);
+        let rows: Vec<&PopupMenuItem> = items
+            .iter()
+            .filter(|row| row.label == "Gemini 4 Hydrogen")
+            .collect();
+        assert!(!rows[0].selected);
+        assert!(rows[1].selected, "the picker's current entry matches the running variant");
+        assert_eq!(
+            tray_high.current_selection(),
+            Some(ModelTraySelection {
+                model_id: "gemini-4-hydrogen".to_string(),
+                variant: Some("high".to_string()),
+            })
+        );
     }
 
     #[test]

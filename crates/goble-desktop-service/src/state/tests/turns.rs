@@ -632,3 +632,166 @@ fn the_selected_model_and_variant_persist_together() {
     assert_eq!(state.get_chat_thinking_level(&chat_id).as_deref(), Some("high"));
 }
 
+
+/// A selected Antigravity model runs through the real `goble-harness-antigravity`
+/// adapter (here over a mock ACP `agy` script), with the selected model id and
+/// reasoning variant, and its reply lands in the conversation store. It never
+/// falls back to the native API/mock harness.
+#[test]
+fn antigravity_model_routes_through_the_antigravity_harness() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mock-agy");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+log = os.environ.get("MOCK_AGY_LOG")
+def record(entry):
+    if log:
+        with open(log, "a", encoding="utf-8") as h:
+            h.write(json.dumps(entry) + "\n")
+model = "claude-sonnet-4-5"
+thought = "medium"
+def options():
+    return [
+        {"configId": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": model, "options": [{"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"}]},
+        {"configId": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select",
+         "currentValue": thought, "options": [{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+    ]
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {}
+    record({"method": method, "params": params})
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 2, "authMethods": [{"id": "oauth-personal", "name": "Google"}], "agentInfo": {"name": "antigravity-acp", "version": "1.5.12"}}})
+    elif method == "authenticate":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "acp-1", "configOptions": options()}})
+    elif method == "session/set_config_option":
+        if params.get("configId") == "model":
+            model = params.get("value", model)
+        elif params.get("configId") == "thought_level":
+            thought = params.get("value", thought)
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": options()}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "acp-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Antigravity harness ran %s (%s)" % (model, thought)}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+    }
+    let log = dir.path().join("requests.jsonl");
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[harness.antigravity]\ncommand = {:?}\nargs = [\"acp\"]\n\n[harness.antigravity.env]\nMOCK_AGY_LOG = {:?}\n",
+            script.to_string_lossy(),
+            log.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+
+    let (_store_dir, state) = tmp_state();
+    state.set_config_path(config_path.clone());
+    state.reload_config(&config_path).expect("load harness config");
+    let bus = Arc::new(crate::event_bus::CollectingEventBus::new());
+    state.set_event_bus(bus.clone());
+    let chat_id = state.create_chat("Antigravity", None, None).expect("create chat");
+    state
+        .set_chat_selected_model(&chat_id, "gemini-4-hydrogen")
+        .expect("persist model");
+    state
+        .set_chat_thinking_level(&chat_id, "high")
+        .expect("persist variant");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let handle = state
+        .run_chat_turn_with_selection(
+            &chat_id,
+            "Say hi via Antigravity",
+            "openai",
+            "gemini-4-hydrogen",
+            "local",
+            "default",
+            &chat_id,
+            Some(dir.path().to_str().unwrap()),
+            Some("antigravity"),
+            goble_core::harness::PermissionMode::Manual,
+            None,
+            Some("high"),
+        )
+        .expect("start Antigravity turn");
+    rt.block_on(handle).expect("Antigravity turn settles");
+
+    let messages = state.list_chat_messages(&chat_id).expect("list messages");
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.role == "user" && message.content == "Say hi via Antigravity"),
+        "the user prompt is persisted: {messages:?}"
+    );
+    let assistant = messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .expect("the Antigravity reply is persisted");
+    assert_eq!(
+        assistant.content,
+        "Antigravity harness ran gemini-4-hydrogen (high)"
+    );
+    assert!(
+        !assistant
+            .content
+            .contains("No LLM provider configured"),
+        "the turn must not fall back to the API/mock provider"
+    );
+
+    let events = bus.events();
+    assert!(
+        events.iter().any(|(name, payload)| {
+            name == "chat:error"
+                && payload["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Antigravity"))
+        }) == false,
+        "a successful Antigravity turn reports no error: {events:?}"
+    );
+    let text = std::fs::read_to_string(&log).expect("mock agy request log");
+    let frames: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(frames.iter().any(|frame| {
+        frame["method"] == "session/set_config_option"
+            && frame["params"]["configId"] == "model"
+            && frame["params"]["value"] == "gemini-4-hydrogen"
+    }));
+    assert!(frames.iter().any(|frame| {
+        frame["method"] == "session/set_config_option"
+            && frame["params"]["configId"] == "thought_level"
+            && frame["params"]["value"] == "high"
+    }));
+    assert!(frames.iter().any(|frame| {
+        frame["method"] == "session/prompt"
+            && frame["params"]["prompt"][0]["text"] == "Say hi via Antigravity"
+    }));
+}

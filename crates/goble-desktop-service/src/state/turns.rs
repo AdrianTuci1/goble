@@ -39,7 +39,89 @@ pub(super) fn build_chat_turn(
     turn
 }
 
+/// The Antigravity harness adapter configuration from `[harness.antigravity]`
+/// and the ambient environment. Credentials are forwarded by the adapter.
+fn antigravity_harness_config(state: &DesktopState) -> goble_harness_antigravity::AntigravityHarnessConfig {
+    let config = state.config();
+    let mut harness = goble_harness_antigravity::AntigravityHarnessConfig::default();
+    let override_config = config.harness.get("antigravity");
+    if let Some(entry) = override_config {
+        if let Some(command) = entry
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+        {
+            harness.command = command.to_string();
+        }
+        harness.args.extend(entry.args.iter().cloned());
+        for (key, value) in &entry.env {
+            harness.env.insert(key.clone(), value.clone());
+        }
+    }
+    if override_config
+        .and_then(|entry| entry.command.as_deref())
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .is_none()
+    {
+        if let Some(command) = std::env::var("GOBLE_ANTIGRAVITY_BIN")
+            .ok()
+            .filter(|command| !command.trim().is_empty())
+            .or_else(|| {
+                std::env::var("ANTIGRAVITY_BIN")
+                    .ok()
+                    .filter(|command| !command.trim().is_empty())
+            })
+        {
+            harness.command = command;
+        }
+    }
+    harness
+}
+
 impl DesktopState {
+    /// Resolve the harness id a turn runs on, registering the built-in
+    /// Antigravity adapter on first use when it is the selected harness.
+    fn resolve_turn_harness(
+        &self,
+        harness_id: Option<&str>,
+    ) -> anyhow::Result<goble_harness_types::HarnessId> {
+        match harness_id {
+            None | Some("") | Some("internal") | Some("goble") => Ok(
+                goble_harness_types::HarnessId::new(format!("internal-placeholder")),
+            ),
+            Some("antigravity") => {
+                let hid = goble_harness_types::HarnessId::new("antigravity");
+                if self.daemon.list_harnesses().iter().any(|known| known == &hid) {
+                    return Ok(hid);
+                }
+                let config = self.config();
+                if config
+                    .harness
+                    .get("antigravity")
+                    .is_some_and(|entry| !entry.enabled)
+                {
+                    anyhow::bail!(
+                        "Antigravity is disabled in the harness configuration. Enable it in Settings → Agent CLIs before sending a turn."
+                    );
+                }
+                let harness =
+                    goble_harness_antigravity::AntigravityHarness::new(antigravity_harness_config(self))?
+                        .with_store(self.store_clone());
+                self.daemon_state.register(Arc::new(harness));
+                Ok(hid)
+            }
+            Some(id) => {
+                let hid = goble_harness_types::HarnessId::new(id);
+                if !self.daemon.list_harnesses().iter().any(|known| known == &hid) {
+                    anyhow::bail!("harness {id} is not registered");
+                }
+                Ok(hid)
+            }
+        }
+    }
+
     /// Run one conversational turn for a chat through the daemon and return a
     /// handle that completes when the turn has finished.
     ///
@@ -144,6 +226,42 @@ impl DesktopState {
         permission_mode: PermissionMode,
         pane_session: Option<Arc<dyn goble_core::harness::PaneSession>>,
     ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+        let persisted_variant = self.get_chat_thinking_level(chat_id);
+        self.run_chat_turn_with_selection(
+            chat_id,
+            prompt,
+            provider,
+            model,
+            medium_id,
+            project_id,
+            session_id,
+            workspace_dir,
+            harness_id,
+            permission_mode,
+            pane_session,
+            persisted_variant.as_deref(),
+        )
+    }
+
+    /// [`Self::run_chat_turn_with_permission`] carrying the selected reasoning
+    /// variant explicitly, so a harness-backed model receives the exact variant
+    /// the composer picked (even before any conversation setting landed).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_chat_turn_with_selection(
+        self: &Arc<Self>,
+        chat_id: &str,
+        prompt: &str,
+        provider: &str,
+        model: &str,
+        medium_id: &str,
+        project_id: &str,
+        session_id: &str,
+        workspace_dir: Option<&str>,
+        harness_id: Option<&str>,
+        permission_mode: PermissionMode,
+        pane_session: Option<Arc<dyn goble_core::harness::PaneSession>>,
+        reasoning_variant: Option<&str>,
+    ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
         log::info!(
             "harness permission mode received from app: {} (chat {chat_id}, session {session_id})",
             permission_mode.label()
@@ -158,75 +276,86 @@ impl DesktopState {
         let subagent_limits = self.config().subagent_limits();
         // Resolve the harness the turn runs on. `None`/`internal` builds and
         // registers the native goble harness (historical behavior); any other id
-        // names an already-registered BYOH harness the daemon drives unchanged.
-        let resolved_id: goble_harness_types::HarnessId = match harness_id {
-            None | Some("internal") => {
-                let (llm, model_name) = self.resolve_llm_provider(provider, model);
-                let store = self.store.lock().clone();
-                let hid = goble_harness_types::HarnessId::new(format!("internal-{chat_id}"));
-                let sandbox = Arc::new(
-                    goble_core::harness::SandboxedCommandRunner::default_tools()
-                        .with_shell_limits(self.config().shell_limits())
-                        .with_sandbox(goble_core::harness::harness_sandbox_for(permission_mode)),
-                );
-                let runner = Arc::new(
-                    goble_core::harness::RoutedCommandRunner::new(sandbox)
-                        .with_shell_limits(self.config().shell_limits())
-                        .with_pane_session(pane_session),
-                );
-                let mut internal = goble_harness_internal::InternalHarness::new(store)
-                    .with_llm(llm)
-                    .with_provider(provider)
-                    .with_model(&model_name)
-                    // The composer's thinking level, held per conversation: the
-                    // harness plans the turn in explicit steps unless the user
-                    // turned it off in the model tray.
-                    .with_reasoning(self.get_chat_reasoning(chat_id))
-                    // What this harness advertises to a composer: its commands,
-                    // its skills and the models the configuration declares, so
-                    // the picker reads the harness instead of a table in the UI.
-                    .with_catalog(self.composer_catalog(provider))
-                    .with_permission_mode(permission_mode)
-                    .with_web_search(web_search)
-                    .with_subagent_limits(subagent_limits)
-                    .with_parallel_tool_calls(self.config().parallel_tool_calls())
-                    .with_cua_config(self.config().cua.clone(), chat_id.to_string())
-                    .with_context_window(self.model_context_window(&model_name))
-                    .with_runner(runner)
-                    .with_id(hid.clone());
-                // A chat with a pane directory works there. One without — a
-                // conversation opened with no workspace — gets its own directory
-                // under the app home's worktrees, so the turn's files never land
-                // in the directory the app was launched from.
-                let workspace = match workspace_dir {
-                    Some(dir) => Some(std::path::PathBuf::from(dir)),
-                    None => self.agent_workspace("chats", chat_id),
-                };
-                if let Some(dir) = workspace {
-                    internal = internal.with_workspace_dir(dir);
-                }
-                self.daemon_state.register(Arc::new(internal));
-                hid
+        // names an already-registered BYOH harness (or the built-in Antigravity
+        // adapter) the daemon drives unchanged.
+        let requested_harness = harness_id.unwrap_or("internal");
+        let external = !matches!(requested_harness, "" | "internal" | "goble");
+        let resolved_id: goble_harness_types::HarnessId = if external {
+            self.resolve_turn_harness(Some(requested_harness))?
+        } else {
+            let (llm, model_name) = self.resolve_llm_provider(provider, model);
+            let store = self.store.lock().clone();
+            let hid = goble_harness_types::HarnessId::new(format!("internal-{chat_id}"));
+            let sandbox = Arc::new(
+                goble_core::harness::SandboxedCommandRunner::default_tools()
+                    .with_shell_limits(self.config().shell_limits())
+                    .with_sandbox(goble_core::harness::harness_sandbox_for(permission_mode)),
+            );
+            let runner = Arc::new(
+                goble_core::harness::RoutedCommandRunner::new(sandbox)
+                    .with_shell_limits(self.config().shell_limits())
+                    .with_pane_session(pane_session),
+            );
+            let mut internal = goble_harness_internal::InternalHarness::new(store)
+                .with_llm(llm)
+                .with_provider(provider)
+                .with_model(&model_name)
+                // The composer's thinking level, held per conversation: the
+                // harness plans the turn in explicit steps unless the user
+                // turned it off in the model tray.
+                .with_reasoning(self.get_chat_reasoning(chat_id))
+                // What this harness advertises to a composer: its commands,
+                // its skills and the models the configuration declares, so
+                // the picker reads the harness instead of a table in the UI.
+                .with_catalog(self.composer_catalog(provider))
+                .with_permission_mode(permission_mode)
+                .with_web_search(web_search)
+                .with_subagent_limits(subagent_limits)
+                .with_parallel_tool_calls(self.config().parallel_tool_calls())
+                .with_cua_config(self.config().cua.clone(), chat_id.to_string())
+                .with_context_window(self.model_context_window(&model_name))
+                .with_runner(runner)
+                .with_id(hid.clone());
+            // A chat with a pane directory works there. One without — a
+            // conversation opened with no workspace — gets its own directory
+            // under the app home's worktrees, so the turn's files never land
+            // in the directory the app was launched from.
+            let workspace = match workspace_dir {
+                Some(dir) => Some(std::path::PathBuf::from(dir)),
+                None => self.agent_workspace("chats", chat_id),
+            };
+            if let Some(dir) = workspace {
+                internal = internal.with_workspace_dir(dir);
             }
-            Some(id) => {
-                let hid = goble_harness_types::HarnessId::new(id);
-                if !self.daemon.list_harnesses().iter().any(|h| h == &hid) {
-                    anyhow::bail!("harness {id} is not registered");
-                }
-                hid
-            }
+            self.daemon_state.register(Arc::new(internal));
+            hid
         };
         self.ensure_translator();
 
         let sid = goble_harness_types::SessionId::new(session_id);
-        self.daemon.run(build_chat_turn(
+        let mut turn = build_chat_turn(
             resolved_id,
             sid.clone(),
             prompt,
             medium_id,
             project_id,
             permission_mode,
-        ))?;
+        );
+        if external {
+            let workspace = match workspace_dir {
+                Some(dir) => Some(dir.to_string()),
+                None => self
+                    .agent_workspace("chats", chat_id)
+                    .map(|dir| dir.to_string_lossy().to_string()),
+            };
+            turn.model = Some(model.to_string()).filter(|value| !value.trim().is_empty());
+            turn.thinking = reasoning_variant
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && *value != "on" && *value != "off")
+                .map(str::to_string);
+            turn.workspace_dir = workspace;
+        }
+        self.daemon.run(turn)?;
 
         let mut rx = self.daemon.subscribe();
         let handle = tokio::spawn(async move {

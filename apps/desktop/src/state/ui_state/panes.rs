@@ -428,14 +428,109 @@ impl UiState {
             })
     }
 
+    /// The reasoning variants a model advertises, from the integration
+    /// snapshot or the grouped model catalog. Empty for a model with no
+    /// reasoning/variant choices.
+    pub fn model_reasoning_variants(&self, harness: &str, model: &str) -> Vec<String> {
+        if let Some(integration) = self
+            .integrations
+            .iter()
+            .find(|integration| integration.id.eq_ignore_ascii_case(harness))
+        {
+            if let Some(entry) = integration
+                .models
+                .iter()
+                .find(|entry| entry.id == model)
+            {
+                if !entry.efforts.is_empty() {
+                    return entry.efforts.clone();
+                }
+            }
+        }
+        self.model_groups
+            .iter()
+            .find(|group| group.harness.eq_ignore_ascii_case(harness))
+            .and_then(|group| group.models.iter().find(|entry| entry.id == model))
+            .map(|entry| entry.thinking.clone())
+            .unwrap_or_default()
+    }
+
+    /// If `model` belongs to an external harness integration, that harness id
+    /// (currently Antigravity). Direct provider API models return `None`.
+    pub fn model_harness(&self, model: &str) -> Option<String> {
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        if self.integrations.iter().any(|integration| {
+            integration.id == "antigravity"
+                && integration.models.iter().any(|entry| entry.id == model)
+        }) {
+            return Some("antigravity".to_string());
+        }
+        if self.model_groups.iter().any(|group| {
+            group.harness == "antigravity"
+                && group.models.iter().any(|entry| entry.id == model)
+        }) {
+            return Some("antigravity".to_string());
+        }
+        None
+    }
+
+    /// The harness a pane's next turn must route to: an Antigravity model runs
+    /// through the Antigravity harness instead of falling back to the native
+    /// API harness (which would answer with a mock/API model).
+    pub fn pane_harness_id(&self, pane_id: u64) -> String {
+        let model = self.pane_agent_model(pane_id);
+        self.model_harness(&model)
+            .unwrap_or_else(|| self.selected_harness.clone())
+    }
+
+    /// The reasoning variant a harness-backed turn should send for `model`: the
+    /// pane's chosen variant when valid, else the model's advertised default.
+    /// `None` for the native API harness (which reads its own thinking mode).
+    pub fn pane_reasoning_variant(&self, pane_id: u64, model: &str, harness: &str) -> Option<String> {
+        if harness != "antigravity" {
+            return None;
+        }
+        let current = self
+            .pane_controls
+            .get(&pane_id)
+            .map(|controls| controls.thinking.trim().to_string())
+            .unwrap_or_default();
+        let variants = self.model_reasoning_variants(harness, model);
+        if !variants.is_empty() {
+            if let Some(found) = variants
+                .iter()
+                .find(|variant| variant.eq_ignore_ascii_case(&current))
+            {
+                return Some(found.clone());
+            }
+            return variants.into_iter().next();
+        }
+        if current.is_empty() || current == "on" || current == "off" {
+            None
+        } else {
+            Some(current)
+        }
+    }
+
     /// Whether an agent turn on `pane_id` can run at all: an API key, a provider
-    /// and a resolved model. Every submit path asks first, so a machine with no
-    /// model never creates a conversation — and never writes a message into one
-    /// — that nothing could answer. The composer shows the notice band instead.
+    /// and a resolved model, or a model an external harness runs on its own
+    /// subscription (Antigravity). Every submit path asks first, so a machine
+    /// with no model never creates a conversation — and never writes a message
+    /// into one — that nothing could answer. The composer shows the notice band
+    /// instead.
     pub fn can_run_agent_turn(&self, pane_id: u64) -> bool {
+        let model = self.pane_agent_model(pane_id);
+        if model.trim().is_empty() {
+            return false;
+        }
+        if self.pane_harness_id(pane_id) == "antigravity" {
+            return true;
+        }
         !self.settings_llm_api_key.trim().is_empty()
             && !self.settings_llm_provider.trim().is_empty()
-            && !self.pane_agent_model(pane_id).trim().is_empty()
     }
 
     /// What that notice band is headed: the missing API key, or an API key with

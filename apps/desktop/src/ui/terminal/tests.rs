@@ -295,6 +295,7 @@ fn a_command_block_renders_identically_in_the_transcript_and_the_pane() {
         status: ToolCallStatus::Finished,
         result: Some("hi".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     // The command starts folded; expand it so the transcript draws the
     // output under the row.
@@ -306,8 +307,8 @@ fn a_command_block_renders_identically_in_the_transcript_and_the_pane() {
         .with_tool_calls(vec![call])
         .with_tool_fold(fold);
     let bubble_runs = text_runs(&paint(Box::new(bubble), &app));
-    // DSH's tool row is one 13 px prose run naming the call (`Run echo hi`),
-    // and the expanded body is the 11 px code tier under it.
+    // The tool row is one 14 px prose run naming the call (`Ran command echo
+    // hi`), and the expanded body is the 11 px code tier under it.
     assert!(
         bubble_runs
             .iter()
@@ -321,14 +322,14 @@ fn a_command_block_renders_identically_in_the_transcript_and_the_pane() {
     assert!(
         bubble_runs
             .iter()
-            .any(|(text, _, _, _)| text.starts_with("Run")),
+            .any(|(text, _, _, _)| text.starts_with("Ran command")),
         "the row names the command as a tool call, got {bubble_runs:?}"
     );
     let row = bubble_runs
         .iter()
-        .find(|(text, _, _, _)| text.starts_with("Run"))
+        .find(|(text, _, _, _)| text.starts_with("Ran command"))
         .expect("the tool row is drawn");
-    assert_eq!(row.3, 13.0, "the tool row is DSH's 13 px tier");
+    assert_eq!(row.3, 14.0, "the tool row is the body's 14 px tier");
     assert_eq!(
         row.2,
         goble_ui::theme::FontFamily::System,
@@ -738,6 +739,106 @@ fn the_shells_composer_sits_at_the_bottom_of_the_pane() {
     );
 }
 
+/// The shell's `/` list is an overlay above the rich input: opening it leaves
+/// the composer's text and the pty's rows exactly where they were, and the
+/// card is drawn over the shell instead of taking a row of the pane.
+#[test]
+fn the_shells_suggestion_menu_is_an_overlay_above_the_composer() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = shell_root();
+    {
+        let mut s = state.borrow_mut();
+        s.composer_focused = true;
+        let session = s
+            .pane_sessions
+            .get_mut(&1)
+            .expect("the shell pane has a session");
+        session.draft = "@".to_string();
+        session.path = env!("CARGO_MANIFEST_DIR").to_string();
+        *s.pane_controls
+            .get(&1)
+            .expect("the shell pane has controls")
+            .slash_dismissed
+            .borrow_mut() = true;
+    }
+    let origin_of = |commands: &[RenderCommand], text: &str| -> f32 {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text: drawn,
+                    ..
+                } if drawn == text => Some(origin.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} is drawn: {commands:?}"))
+    };
+    let closed = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    let closed_composer = origin_of(&closed, "@");
+    let closed_rows = state
+        .borrow()
+        .terminal
+        .borrow()
+        .sessions
+        .get(&1)
+        .expect("the pty session is there")
+        .size();
+
+    *state
+        .borrow()
+        .pane_controls
+        .get(&1)
+        .expect("the shell pane has controls")
+        .slash_dismissed
+        .borrow_mut() = false;
+    let open = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    assert_eq!(
+        closed_composer,
+        origin_of(&open, "@"),
+        "opening the slash list leaves the composer's line where it was"
+    );
+    assert_eq!(
+        closed_rows,
+        state
+            .borrow()
+            .terminal
+            .borrow()
+            .sessions
+            .get(&1)
+            .expect("the pty session is there")
+            .size(),
+        "the pty keeps every row it had; the overlay reserves no height"
+    );
+    assert!(
+        open.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Paths"
+        )),
+        "the command card is drawn above the shell: {open:?}"
+    );
+    let menu_y = origin_of(&open, "Paths");
+    assert!(
+        menu_y < closed_composer,
+        "the card hangs above the composer: {menu_y} against {closed_composer}"
+    );
+
+    // Closing the list returns the frame to the closed state exactly.
+    *state
+        .borrow()
+        .pane_controls
+        .get(&1)
+        .expect("the shell pane has controls")
+        .slash_dismissed
+        .borrow_mut() = true;
+    let closed_again = render_element(&mut root, vec2f(1024.0, 768.0), &app);
+    assert_eq!(
+        closed_composer,
+        origin_of(&closed_again, "@"),
+        "closing the list leaves no gap and moves nothing"
+    );
+}
+
 /// The shell pane's rich input is the pane's bottom band, not a floating card:
 /// its outer box runs the pane's full width (zero side inset), ends at the pane's
 /// bottom edge, is square on top and carries the pane card's own radius on its
@@ -748,7 +849,8 @@ fn the_shells_composer_sits_at_the_bottom_of_the_pane() {
 fn the_shells_composer_is_the_panes_bottom_band() {
     use goble_ui::elements::chat_composer::{
         COMPOSER_BAR_RESERVED_HEIGHT, COMPOSER_CARD_GUTTER, COMPOSER_CARD_INSET,
-        COMPOSER_CARD_RADIUS, COMPOSER_CARD_RESERVED_HEIGHT, COMPOSER_INPUT_RADIUS,
+        COMPOSER_CARD_RADIUS, COMPOSER_CARD_RESERVED_HEIGHT, COMPOSER_CONTEXT_BAND_HEIGHT,
+        COMPOSER_INPUT_RADIUS,
     };
     use goble_ui::theme::ColorToken;
 
@@ -849,9 +951,17 @@ fn the_shells_composer_is_the_panes_bottom_band() {
             && pane.max_x() - card.max_x() >= COMPOSER_CARD_GUTTER - 0.5,
         "the agent card keeps its surface gutter on both sides: {card:?} in {pane:?}"
     );
+    // The agent card carries the context row inside the card (directory and
+    // branch), so it is the floating card — the reserved height without the
+    // surface gutter it leaves below — plus that row, still without the fixed
+    // instruction row under it.
     assert!(
-        (card.height() - (COMPOSER_CARD_RESERVED_HEIGHT - COMPOSER_CARD_GUTTER)).abs() < 0.5,
-        "the agent card is the card's own height, without the fixed instruction row: {card:?}"
+        (card.height()
+            - (COMPOSER_CARD_RESERVED_HEIGHT - COMPOSER_CARD_GUTTER
+                + COMPOSER_CONTEXT_BAND_HEIGHT))
+            .abs()
+            < 0.5,
+        "the agent card is its own height plus the context row, without the fixed instruction row: {card:?}"
     );
 }
 
@@ -1241,10 +1351,11 @@ fn the_retired_directory_menu_draws_no_rows() {
     );
 }
 
-/// The branch pill belonged to the same retired folder band: no branch label
-/// is drawn and the old tray flag opens nothing.
+/// The shell's branch chip is a real control again: with its tray open it lists
+/// the repository's local branches and the linked-worktree action, so the pane
+/// can be scoped to a branch from the composer.
 #[test]
-fn the_retired_branch_menu_draws_no_rows() {
+fn the_branch_control_lists_the_repositories_branches() {
     let app = AppContext::default();
     let (mut root, state, _dir) = shell_root();
     let Some(repo) = repository_on_two_branches() else {
@@ -1258,10 +1369,12 @@ fn the_retired_branch_menu_draws_no_rows() {
         *flag.borrow_mut() = true;
     }
     let runs = pane_runs(&mut root, &app);
-    assert!(
-        !pane_has(&runs, "feature/x") && !pane_has(&runs, "main"),
-        "the retired branch control and tray draw no labels: {runs:?}"
-    );
+    for label in ["feature/x", "main", "Work in a New Worktree"] {
+        assert!(
+            pane_has(&runs, label),
+            "the branch tray lists {label:?}: {runs:?}"
+        );
+    }
 }
 
 /// A scratch repository with a commit on `main` and `feature/x` checked out.
@@ -1405,6 +1518,7 @@ fn precise_wheel_deltas_add_up_before_a_row_scrolls() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, dy),
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,

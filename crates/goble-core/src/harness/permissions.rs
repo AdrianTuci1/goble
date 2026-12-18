@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::llm::{CompletionRequest, LlmProvider, LlmToolCall};
 
+use super::commands::command_is_read_only;
+
 /// The composer's approval mode as the harness sees it. The machine names are
 /// the labels persisted in `[app] approval_mode` and sent with a turn, so an
 /// existing setting keeps its meaning.
@@ -118,6 +120,11 @@ pub enum CommandPolicy {
 pub fn command_is_sensitive_or_external(command: &str) -> bool {
     let command = command.trim();
     if command.is_empty() {
+        return false;
+    }
+    // A read-only inspection pipeline (e.g. `git diff | head`) changes nothing,
+    // so it never needs an approval card even though it composes commands.
+    if command_is_read_only(command) {
         return false;
     }
     // Composition can hide a second command, so it always asks.

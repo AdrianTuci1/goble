@@ -442,6 +442,47 @@ pub(super) fn side_tab_topbar(
         .with_spacing(2.0);
     let mut title: Option<Box<dyn Element>> = None;
     let (label, trailing): (String, Option<Box<dyn Element>>) = match kind {
+        SideTabKind::SubAgent => {
+            let label = state
+                .side_sub_agent_view
+                .as_ref()
+                .map(|view| {
+                    view.row
+                        .as_ref()
+                        .map(|row| {
+                            if row.description.trim().is_empty() {
+                                row.subagent_type.clone()
+                            } else {
+                                row.description.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| view.child_id.clone())
+                })
+                .unwrap_or_else(|| "Subagent".to_string());
+            // The same robot mark the strip chip wears, so the tab and its
+            // content topbar name one surface.
+            title = Some(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(6.0)
+                    .with_child(
+                        Icon::new("robot")
+                            .with_size(14.0)
+                            .with_theme_color(ColorToken::Muted, app)
+                            .finish(),
+                    )
+                    .with_child(
+                        Text::new(label.clone())
+                            .with_font_size(12.5)
+                            .with_weight(FontWeight::Medium)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_max_lines(1)
+                            .finish(),
+                    )
+                    .finish(),
+            );
+            (label, None)
+        }
         SideTabKind::Terminal => {
             let toggle = {
                 let on_side_tab = on_side_tab.clone();

@@ -77,24 +77,27 @@ impl UiState {
                     .or_insert_with(std::time::Instant::now);
                 rt.work_started_at
                     .get_or_insert_with(std::time::Instant::now);
-                rt.in_flight_tools
-                    .insert(call.id.clone(), tool_call_from_event(call));
-                // A call id that starts again (a retry, a rerun of the same
-                // row) is live now, so its previous finished row is replaced
-                // by the running one instead of both being listed.
-                rt.task_history.retain(|task| task.id != call.id);
+                let renderable = tool_call_from_event(call);
+                if is_background_task_call(&renderable) {
+                    // A retry of a background call id replaces its old row so
+                    // the rail never lists the same background task twice.
+                    rt.task_history.retain(|task| task.id != call.id);
+                }
+                rt.in_flight_tools.insert(call.id.clone(), renderable);
+                overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
             } else {
                 rt.in_flight_tools.remove(&call.id);
                 let elapsed = rt
                     .in_flight_since
                     .remove(&call.id)
                     .map(|started| started.elapsed());
-                // Keep the finished run so the terminal rail's Background
-                // Tasks section and the output tab can list what has already
-                // run, not only what is in flight. The harness's hidden
-                // lookups are not user-facing tasks.
-                if !is_hidden_tool(&call.name) {
-                    let renderable = tool_call_from_event(call);
+                // Keep only the runs the DSH harness classifies as background
+                // tasks (a detached shell/terminal/workflow started with
+                // `run_in_background: true`, or a foreground shell promoted to
+                // a background job on timeout). Foreground commands, timers,
+                // lookups and plan calls are not background tasks.
+                let renderable = tool_call_from_event(call);
+                if is_background_task_call(&renderable) {
                     let description = work_call_description(&renderable);
                     rt.task_history.retain(|task| task.id != call.id);
                     rt.task_history.insert(
@@ -102,6 +105,7 @@ impl UiState {
                         BackgroundTaskRecord {
                             id: call.id.clone(),
                             description,
+                            command: work_call_command(&renderable),
                             status: call.status,
                             output: call.result.clone().unwrap_or_default(),
                             elapsed,
@@ -109,15 +113,13 @@ impl UiState {
                     );
                     rt.task_history.truncate(50);
                 }
+                overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
+                // The finished call is no longer in the in-flight map, so
+                // apply its terminal state to the row it belongs to directly:
+                // a fast plan/tool update must not wait for the next store
+                // re-read to show its final steps/status.
+                overlay_terminal_call(&mut rt.messages, &renderable);
             }
-            overlay_in_flight(&mut rt.messages, &rt.in_flight_tools);
-        }
-        // A plan is an artifact as well as a card: a live plan call updates the
-        // Artifacts list in the same frame, without waiting for the store's
-        // next re-read. A newer plan call replaces the standing list.
-        if goble_ui::elements::chat_content::ChatPlan::is_plan_tool(&call.name) {
-            let arguments = serde_json::to_string(&call.arguments).unwrap_or_default();
-            self.record_plan_update(&call.chat_id, pane_id, &call.id, &arguments);
         }
         // A finished write is the moment a document appears or changes, so
         // the artifact list is refreshed from that tool call immediately: the
@@ -128,7 +130,22 @@ impl UiState {
                 .get(&pane_id)
                 .map(|session| session.path.clone())
                 .unwrap_or_default();
-            self.record_artifact_write(&call.chat_id, &call.arguments, &workspace);
+            // The live event names the tool call; the transcript row that owns
+            // it names the turn. The record keeps that row so the end-of-turn
+            // card attaches to the turn that wrote the document.
+            let message_id = self.pane_runtime.get(&pane_id).and_then(|runtime| {
+                runtime
+                    .messages
+                    .iter()
+                    .find(|message| message.tool_calls.iter().any(|tool| tool.id == call.id))
+                    .and_then(|message| message.id.clone())
+            });
+            self.record_artifact_write(
+                &call.chat_id,
+                &call.arguments,
+                &workspace,
+                message_id.as_deref(),
+            );
         }
         if pane_id == self.active_pane_id {
             self.sync_active_view();
@@ -669,15 +686,95 @@ impl UiState {
     /// is left running. The row reaches the strip through the per-frame
     /// snapshot, so no store re-read is needed.
     pub fn cancel_sub_agent(&mut self, pane_id: u64, child_id: &str) {
+        // A side-tab card names the reserved side pane, which owns no runtime;
+        // resolve the pane that actually spawned the child, so Stop works from
+        // the tab exactly as it does from the parent transcript.
+        let owner = if self
+            .pane_runtime
+            .get(&pane_id)
+            .is_some_and(|rt| rt.sub_agents.contains_key(child_id))
+        {
+            pane_id
+        } else {
+            match self.pane_id_owning_sub_agent(child_id) {
+                Some(owner) => owner,
+                None => return,
+            }
+        };
         let Some(record) = self
             .pane_runtime
-            .get_mut(&pane_id)
+            .get_mut(&owner)
             .and_then(|rt| rt.sub_agents.get_mut(child_id))
         else {
             return;
         };
         record.row.status = SubAgentRowStatus::Cancelled;
         record.row.activity.clear();
+    }
+
+    /// Open a spawned child's own conversation in the SIDE PANEL's Subagent
+    /// tab: the panel is brought forward, the child's card is read from the
+    /// store under its own id, and the tab is selected. The pane the child was
+    /// spawned from is resolved from the live records, so a child opened from
+    /// the Overview, the parent transcript or the running summary all land on
+    /// the same tab.
+    pub fn open_side_sub_agent(&mut self, child_id: &str, desktop: Option<&DesktopState>) {
+        let owner = self
+            .pane_id_owning_sub_agent(child_id)
+            .unwrap_or(self.active_pane_id);
+        let row = self.live_sub_agent_row(owner, child_id);
+        let mut view = SubAgentChildView {
+            child_id: child_id.to_string(),
+            row,
+            messages: Vec::new(),
+            returned_to: self.pane_view(owner),
+            parse_cache: MessageParseCache::default(),
+            draft: Rc::new(RefCell::new(String::new())),
+            caret: Rc::new(RefCell::new(0)),
+            selection_anchor: Rc::new(RefCell::new(None)),
+        };
+        if let Some(desktop) = desktop {
+            let row = view.row.clone();
+            view.refresh(row, desktop);
+        }
+        self.side_sub_agent_view = Some(view);
+        self.add_side_tab(SideTabKind::SubAgent);
+        self.right_sidebar_open = true;
+        self.start_side_panel_animation();
+    }
+
+    /// Leave the side panel's Subagent tab: clear the mounted child view and
+    /// close the tab, selecting its neighbour. The parent transcript is left
+    /// exactly where it was.
+    pub fn close_side_sub_agent(&mut self) {
+        self.side_sub_agent_view = None;
+        if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|tab| *tab == SideTabKind::SubAgent)
+        {
+            self.close_side_tab(index);
+        }
+    }
+
+    /// Re-read the side panel's mounted child from the store and refresh its
+    /// live row, so a child that keeps writing or changes status is current
+    /// while its tab is open.
+    pub fn refresh_side_sub_agent_view(&mut self, desktop: &DesktopState) {
+        let Some(child_id) = self
+            .side_sub_agent_view
+            .as_ref()
+            .map(|view| view.child_id.clone())
+        else {
+            return;
+        };
+        let owner = self
+            .pane_id_owning_sub_agent(&child_id)
+            .unwrap_or(self.active_pane_id);
+        let row = self.live_sub_agent_row(owner, &child_id);
+        if let Some(view) = self.side_sub_agent_view.as_mut() {
+            view.refresh(row, desktop);
+        }
     }
 
     /// Stop the in-flight task `call_id` in `pane_id`, from the running-work
@@ -1326,7 +1423,7 @@ impl UiState {
         let mut calls: Vec<&ToolCall> = rt
             .in_flight_tools
             .values()
-            .filter(|call| !is_hidden_tool(&call.name))
+            .filter(|call| is_background_task_call(call))
             .filter(|call| !spawn_calls.contains(call.id.as_str()))
             .collect();
         calls.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1335,6 +1432,7 @@ impl UiState {
             .map(|call| BackgroundTaskRecord {
                 id: call.id.clone(),
                 description: work_call_description(call),
+                command: work_call_command(call),
                 status: ToolCallStatus::Running,
                 output: call.result.clone().unwrap_or_default(),
                 elapsed: rt
@@ -1630,6 +1728,47 @@ fn fragment_plain_text(fragments: &[ChatFragment]) -> String {
     out.trim().to_string()
 }
 
+/// Whether the DSH harness would classify this call as a background task.
+///
+/// DSH only detaches work that carries explicit background semantics: a shell
+/// tool (`bash`/`pwsh` and the shell names this app maps to the same family)
+/// started with `run_in_background: true`, a `terminal_send` started in the
+/// background, or a grouped workflow started in the background. A foreground
+/// shell that times out and is promoted to a job is recognized from its
+/// promoted-result marker. A foreground shell call, a timer/schedule/lookup,
+/// a plan call or a spawned child (the sub-agent rows own those) is never a
+/// background task merely because it is a tool call or takes a while.
+fn is_background_task_call(call: &ToolCall) -> bool {
+    if is_hidden_tool(&call.name) {
+        return false;
+    }
+    let name = call.name.trim().to_ascii_lowercase();
+    if name == "spawn_subagent" || name.ends_with("__spawn_subagent") {
+        return false;
+    }
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    let run_in_background = arguments
+        .get("run_in_background")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    match name.as_str() {
+        "terminal_send" => run_in_background,
+        "workflow" | "run_workflow" => run_in_background,
+        _ if tool_kind_for(&call.name) == ToolKind::Execute => {
+            if run_in_background {
+                return true;
+            }
+            // DSH promotes a foreground shell that outlives its timeout to a
+            // background job and returns the promoted marker in the result.
+            call.result
+                .as_deref()
+                .is_some_and(|result| result.contains("moved to background job"))
+        }
+        _ => false,
+    }
+}
+
 /// The chip's line for one in-flight tool call: the row its family gives it,
 /// the same phrasing the footer draws (`Run cargo test`, `Search "fn main"`),
 /// rather than the tool's own name. A call no family claims keeps its name.
@@ -1640,6 +1779,19 @@ pub(super) fn work_call_description(call: &ToolCall) -> String {
     format!("{}{}", row.verb, row.subject)
         .trim_end()
         .to_string()
+}
+
+/// The exact command line a tool call executed: the call's own `command`
+/// argument, untouched (line breaks and all), so the task detail can show what
+/// ran rather than a paraphrased row title. Empty for a call with no command
+/// line (a timer, a lookup, a subagent), which the detail falls back to naming
+/// with [`work_call_description`].
+pub(super) fn work_call_command(call: &ToolCall) -> String {
+    let arguments: serde_json::Value =
+        serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    // The same line the approval card showed and the harness ran, arguments
+    // included and quoted exactly as the shell receives them.
+    goble_core::harness::command_line(&arguments)
 }
 
 /// The one line a finished background child's inbox item carries: what it was

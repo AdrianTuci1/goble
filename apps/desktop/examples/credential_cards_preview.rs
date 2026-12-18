@@ -34,6 +34,7 @@ fn request(id: &str, name: &str, arguments: &str, result: Option<&str>) -> ToolC
         status: ToolCallStatus::Finished,
         result: result.map(str::to_string),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

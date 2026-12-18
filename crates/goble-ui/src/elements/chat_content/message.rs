@@ -86,6 +86,11 @@ pub struct ChatMessage {
     /// still going, which is what the parent's live "Working for …" label
     /// reads.
     pub work_finished_at: Option<String>,
+    /// Whether this is the first user message a sub-agent received from its
+    /// parent. The child transcript draws it as the `Message from Parent Agent`
+    /// disclosure card instead of a plain user bubble. `false` on every other
+    /// row, including the child's own replies.
+    pub parent_message: bool,
 }
 
 impl ChatMessage {
@@ -103,6 +108,7 @@ impl ChatMessage {
             work_summary: None,
             work_started_at: None,
             work_finished_at: None,
+            parent_message: false,
         }
     }
 
@@ -170,6 +176,13 @@ impl ChatMessage {
 
     pub fn with_timestamp(mut self, timestamp: impl Into<String>) -> Self {
         self.timestamp = Some(timestamp.into());
+        self
+    }
+
+    /// Mark this row as the first message a sub-agent received from its parent.
+    /// The child transcript draws it as the `Message from Parent Agent` card.
+    pub fn with_parent_message(mut self, parent_message: bool) -> Self {
+        self.parent_message = parent_message;
         self
     }
 

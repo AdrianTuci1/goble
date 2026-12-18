@@ -2,8 +2,7 @@ use crate::agent::{AgentId, AgentSpec, Trigger};
 use crate::llm::LlmToolCall;
 use crate::store::Store;
 use crate::subagent::{
-    can_spawn_subagent, SubAgentId, SubAgentRecord, SubAgentSpec, SubAgentStatus,
-    MAX_SUBAGENT_DEPTH,
+    can_spawn_subagent_at, SubAgentId, SubAgentRecord, SubAgentSpec, SubAgentStatus,
 };
 use anyhow::{Context as _, Result};
 use chrono::Utc;
@@ -226,11 +225,18 @@ pub(super) async fn spawn_subagent(
     let max_steps = args["max_steps"]
         .as_u64()
         .map(|steps| steps.min(u64::from(u32::MAX)) as u32);
-    if !can_spawn_subagent(turn.depth) {
+    if !can_spawn_subagent_at(turn.depth, turn.host.max_depth) {
         anyhow::bail!(
             "sub-agent spawn refused at depth {} (limit {})",
             turn.depth,
-            MAX_SUBAGENT_DEPTH
+            turn.host.max_depth
+        );
+    }
+    if !turn.host.has_parallel_capacity() {
+        anyhow::bail!(
+            "sub-agent spawn refused: {} sub-agents already running (parallelism limit {})",
+            turn.host.registry.running_count(),
+            turn.host.max_parallel
         );
     }
     let id = SubAgentId::generate();
@@ -270,7 +276,8 @@ pub(super) async fn spawn_subagent(
     // a background caller already has a live child for the surfaces to read.
     let done = turn
         .host
-        .spawn_child(record, turn.provider, turn.model, web_search_config);
+        .spawn_child(record, turn.provider, turn.model, web_search_config)
+        .map_err(|error| anyhow::anyhow!("sub-agent spawn refused: {error}"))?;
     let label = || {
         turn.host
             .registry

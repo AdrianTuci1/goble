@@ -69,6 +69,7 @@ fn call(id: &str, name: &str, arguments: &str, status: ToolCallStatus, result: &
         status,
         result: Some(result.to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

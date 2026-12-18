@@ -125,6 +125,7 @@ pub(crate) fn icon_atlas_name(name: IconName) -> IconName {
         "dots" | "dots-horizontal" => "dots-horizontal",
         "ellipsis" => "ellipsis",
         "trash" | "delete" => "trash-02",
+        "pencil" | "edit" => "pencil",
         "paperclip" | "attach" => "paperclip",
         "send" => "send",
         "mic" | "voice" | "microphone" => "mic",

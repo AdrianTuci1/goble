@@ -30,8 +30,8 @@ use super::prompt::{
 use crate::media::MediaState;
 use crate::state::{
     default_pane_path, home_workspace_path, routing_to_str, DiffGitResult, InboxKind,
-    MediaPreviewAction, SideTabAction, SideTabKind, SpaceMenu, SpacePressRun, UiState,
-    MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
+    MediaPreviewAction, SideTabAction, SideTabKind, SpaceMenu, SpacePressRun,
+    UiState, MULTI_CLICK_INTERVAL_MS, NEW_CONVERSATION_TITLE,
 };
 use crate::terminal::{classify_input, InputClass};
 use crate::ui::pickers::{change_directory_command, checkout_branch_command};
@@ -129,6 +129,7 @@ pub fn make_actions(
         on_open_sub_agent: chat.on_open_sub_agent,
         on_stop_sub_agent: chat.on_stop_sub_agent,
         on_stop_running_work: chat.on_stop_running_work,
+        on_open_running_work: chat.on_open_running_work,
         on_close_sub_agent: chat.on_close_sub_agent,
         on_send_sub_agent_message: chat.on_send_sub_agent_message,
         on_toggle_work_section: chat.on_toggle_work_section,
@@ -152,7 +153,9 @@ pub fn make_actions(
         on_terminal_dock_height: chat.on_terminal_dock_height,
         on_open_agent_view: chat.on_open_agent_view,
         on_send_queued: chat.on_send_queued,
-        on_dismiss_queued: chat.on_dismiss_queued,
+        on_edit_queued: chat.on_edit_queued,
+        on_delete_queued: chat.on_delete_queued,
+        on_toggle_queued_collapsed: chat.on_toggle_queued_collapsed,
         on_dismiss_side_insert: chat.on_dismiss_side_insert,
         on_menu: panels.on_menu,
         on_inbox: panels.on_inbox,
@@ -167,6 +170,7 @@ pub fn make_actions(
         on_agent_dashboard: panels.on_agent_dashboard,
         on_settings: shell.on_settings,
         on_open_models_settings: shell.on_open_models_settings,
+        on_add_model: shell.on_add_model,
         on_close_settings_overlay: shell.on_close_settings_overlay,
         on_toggle_side_panel_maximized: shell.on_toggle_side_panel_maximized,
         on_side_tab: shell.on_side_tab,
@@ -223,6 +227,7 @@ pub fn make_actions(
         on_open_file_from_chat: panels.on_open_file_from_chat,
         on_reveal_side_folder: panels.on_reveal_side_folder,
         on_open_artifact: panels.on_open_artifact,
+        on_open_skill: panels.on_open_skill,
         on_open_files_tab: panels.on_open_files_tab,
         on_file_spotlight: panels.on_file_spotlight,
         on_toggle_side_file_tree: panels.on_toggle_side_file_tree,

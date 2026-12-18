@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 
-use super::WebSearchConfig;
+use super::{WebSearchConfig, WebSearchMode};
 
 pub(super) async fn web_search(
     args: &serde_json::Value,
@@ -19,19 +19,79 @@ pub(super) async fn web_search(
     } else {
         default.clamp(1, 30)
     };
-    // Hosted backend (e.g. xAI) when configured; otherwise DuckDuckGo. The
-    // `advanced` flag drives a deeper, paged DDG search when no backend is set.
-    if !config.api_key.is_empty() && !config.base_url.is_empty() {
-        return hosted_web_search(
-            &config.base_url,
-            &config.api_key,
-            query,
-            max_results,
-            advanced,
-        )
-        .await;
+    // The Plugins → Search mode decides the route:
+    // - Automatic uses the hosted API when one is configured, otherwise the
+    //   direct DuckDuckGo fetch;
+    // - API requires the hosted endpoint;
+    // - Model runs the search server-side with the configured search model.
+    match resolve_backend(config)? {
+        WebSearchBackend::Direct => ddg_web_search(query, max_results, advanced).await,
+        WebSearchBackend::Hosted => {
+            hosted_web_search(
+                &config.base_url,
+                &config.api_key,
+                query,
+                max_results,
+                advanced,
+                None,
+            )
+            .await
+        }
+        WebSearchBackend::ModelServerSide => {
+            let model = config.model.trim();
+            if model.is_empty() {
+                anyhow::bail!(
+                    "Model server-side search is selected, but no search model is configured"
+                );
+            }
+            hosted_web_search(
+                &config.base_url,
+                &config.api_key,
+                query,
+                max_results,
+                advanced,
+                Some(model),
+            )
+            .await
+        }
     }
-    ddg_web_search(query, max_results, advanced).await
+}
+
+/// The route a search actually takes. Resolved from the mode and the configured
+/// credentials so the caller can fail before a missing endpoint becomes a
+/// confusing network error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WebSearchBackend {
+    Direct,
+    Hosted,
+    ModelServerSide,
+}
+
+pub(super) fn resolve_backend(config: &WebSearchConfig) -> Result<WebSearchBackend> {
+    let configured = !config.api_key.is_empty() && !config.base_url.is_empty();
+    match config.mode {
+        WebSearchMode::Automatic => Ok(if configured {
+            WebSearchBackend::Hosted
+        } else {
+            WebSearchBackend::Direct
+        }),
+        WebSearchMode::Api => {
+            if !configured {
+                anyhow::bail!(
+                    "API search is selected, but no web-search API key and base URL are configured"
+                );
+            }
+            Ok(WebSearchBackend::Hosted)
+        }
+        WebSearchMode::Model => {
+            if !configured {
+                anyhow::bail!(
+                    "Model server-side search is selected, but no web-search API key and base URL are configured"
+                );
+            }
+            Ok(WebSearchBackend::ModelServerSide)
+        }
+    }
 }
 
 async fn hosted_web_search(
@@ -40,15 +100,24 @@ async fn hosted_web_search(
     query: &str,
     max_results: usize,
     advanced: bool,
+    model: Option<&str>,
 ) -> Result<String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()?;
+    let mut body = serde_json::json!({
+        "query": query,
+        "max_results": max_results,
+        "advanced": advanced,
+    });
+    if let Some(model) = model {
+        body["model"] = serde_json::Value::String(model.to_string());
+    }
     let resp = client
         .post(endpoint)
         .header("Authorization", format!("Bearer {}", api_key))
         .header("Content-Type", "application/json")
-        .json(&serde_json::json!({ "query": query, "max_results": max_results, "advanced": advanced }))
+        .json(&body)
         .send()
         .await
         .context("hosted web_search request failed")?

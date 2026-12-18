@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use super::commands::display_command_line;
 use super::SPAWN_SUBAGENT_TOOL;
 
 /// The family a tool call belongs to.
@@ -76,6 +77,11 @@ pub fn tool_kind_for(name: &str) -> ToolKind {
         "run_terminal_command"
         | "run_terminal_cmd"
         | "bash"
+        | "sh"
+        | "zsh"
+        | "pwsh"
+        | "powershell"
+        | "cmd"
         | "shell"
         | "execute"
         | "run_command" => ToolKind::Execute,
@@ -355,8 +361,12 @@ fn tool_words(name: &str) -> Vec<&str> {
 
 /// The argument a family's row is named by.
 fn operand(kind: ToolKind, arguments: &Value) -> Option<String> {
+    if kind == ToolKind::Execute {
+        let line = display_command_line(arguments);
+        return (!line.trim().is_empty()).then_some(line);
+    }
     let key = match kind {
-        ToolKind::Execute => "command",
+        ToolKind::Execute => unreachable!("handled above"),
         ToolKind::Read | ToolKind::Create | ToolKind::Delete | ToolKind::List => "path",
         ToolKind::Edit => "path",
         ToolKind::Search => "pattern",

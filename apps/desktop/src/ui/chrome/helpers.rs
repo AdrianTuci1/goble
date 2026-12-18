@@ -5,9 +5,9 @@ use super::controls::{
 use super::*;
 
 /// The text the Background Task Output tab copies: the selected run's own
-/// output, or every run's output when nothing is selected. A task that has not
-/// produced output yet falls back to its name, so the copy is never empty for
-/// a task that exists.
+/// captured output, or every run's output when nothing is selected. A task
+/// that produced no output copies nothing: the detail states `Empty log`
+/// instead of inventing text from the row title.
 pub(super) fn task_output_text(state: &UiSnapshot) -> String {
     let tasks = state
         .pane_background_tasks
@@ -22,27 +22,18 @@ pub(super) fn task_output_text(state: &UiSnapshot) -> String {
         .as_deref()
         .and_then(|id| tasks.iter().find(|task| task.id == id));
     match selected {
-        Some(task) => output_text(task),
+        Some(task) => task.output.clone(),
         None => tasks
             .iter()
-            .map(output_text)
+            .map(|task| task.output.clone())
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n"),
     }
 }
 
-/// One task's output, or its name when the run produced no text.
-fn output_text(task: &crate::state::BackgroundTaskRecord) -> String {
-    if task.output.trim().is_empty() {
-        task.description.clone()
-    } else {
-        task.output.clone()
-    }
-}
-
-/// The one task the output tab draws: the rail's selected run, or the newest
-/// run when nothing is selected.
+/// The one task the detail draws: the rail's selected run, or the newest run
+/// when nothing is selected.
 fn selected_task(state: &UiSnapshot) -> Option<&crate::state::BackgroundTaskRecord> {
     let tasks = state.pane_background_tasks.get(&state.active_pane_id)?;
     state
@@ -52,100 +43,274 @@ fn selected_task(state: &UiSnapshot) -> Option<&crate::state::BackgroundTaskReco
         .or_else(|| tasks.first())
 }
 
-/// AF/IC: the Background Task Output body. The top line names the run and
-/// states its status and measured time; the body is the run's own output as a
-/// monospace, line-numbered code view. A finished task keeps its output after
-/// the run leaves the live in-flight set.
-pub(super) fn task_output_view(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
-    let task = selected_task(state);
+thread_local! {
+    /// The task detail's scroll offset. The element tree is rebuilt every
+    /// frame, so the offset lives beyond the element: a long captured log keeps
+    /// the position the user scrolled it to, under the pinned header.
+    static TASK_DETAIL_SCROLL: Rc<RefCell<ScrollState>> =
+        Rc::new(RefCell::new(ScrollState::default()));
+    /// The task the offset belongs to. Selecting another run starts its log at
+    /// the top instead of inheriting the previous task's position.
+    static TASK_DETAIL_TASK: RefCell<Option<String>> = RefCell::new(None);
+}
+
+/// The task detail's scroll state, reset when the selected run changes.
+fn task_detail_scroll(task_id: Option<&str>) -> Rc<RefCell<ScrollState>> {
+    TASK_DETAIL_TASK.with(|open| {
+        let mut open = open.borrow_mut();
+        let changed = open.as_deref() != task_id;
+        if changed {
+            TASK_DETAIL_SCROLL.with(|scroll| scroll.borrow_mut().reset());
+            *open = task_id.map(str::to_string);
+        }
+    });
+    TASK_DETAIL_SCROLL.with(Rc::clone)
+}
+
+/// Reset the task detail's session-only scroll offset. Preview and test
+/// scenes share the process-wide state, so a scene that starts scrolled must
+/// be able to put it back before its own measuring frame.
+#[doc(hidden)]
+pub fn preview_reset_task_detail_scroll() {
+    TASK_DETAIL_SCROLL.with(|scroll| scroll.borrow_mut().reset());
+    TASK_DETAIL_TASK.with(|open| *open.borrow_mut() = None);
+}
+
+/// Move the real task-detail scroll offset to `fraction` of its measured
+/// range. Previews use it after the measuring frame to render a long log
+/// scrolled under its pinned header, exactly as a wheel would move it.
+#[doc(hidden)]
+pub fn preview_scroll_task_detail_to(fraction: f32) {
+    let scroll = TASK_DETAIL_SCROLL.with(Rc::clone);
+    let mut state = scroll.borrow_mut();
+    let max = state.max_offset();
+    state.scroll_by(max * fraction.clamp(0.0, 1.0));
+}
+
+/// The command/title the detail header draws. The call's exact command wins;
+/// a task with no command line (a timer, a lookup) is named by its row title.
+fn task_detail_command(task: &crate::state::BackgroundTaskRecord) -> String {
+    let command = task.command.trim();
+    if command.is_empty() {
+        if task.description.trim().is_empty() {
+            "Background task".to_string()
+        } else {
+            task.description.clone()
+        }
+    } else {
+        task.command.clone()
+    }
+}
+
+/// The muted status/elapsed line under the command: `Running · 12s`,
+/// `Completed · 3.2s`, or the bare status when the app never saw the start.
+fn task_detail_status(task: &crate::state::BackgroundTaskRecord) -> String {
+    match task.elapsed {
+        Some(elapsed) => format!(
+            "{} · {}",
+            task.status_label(),
+            goble_ui::elements::chat_content::format_elapsed(elapsed)
+        ),
+        None => task.status_label().to_string(),
+    }
+}
+
+/// The pinned task-detail header: the exact command (or the task's title when
+/// the call had none), its status and measured time, closed by a full-width
+/// one-pixel rule. The caller puts this above the scrolling log, so the rule
+/// cuts across the header and the log travels beneath it.
+fn task_detail_header(
+    app: &AppContext,
+    task: Option<&crate::state::BackgroundTaskRecord>,
+) -> Box<dyn Element> {
     let mut column = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(8.0);
-    let Some(task) = task else {
-        column = column.with_child(
-            Text::new("No task output")
-                .with_font_family(FontFamily::Mono)
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        );
-        return Scrollable::new(
-            Container::new(column.finish())
-                .with_padding(EdgeInsets::uniform(10.0))
-                .finish(),
-            Axis::Vertical,
-        )
-        .finish();
-    };
-    // The run's own name, then its status and measured time. The name is the
-    // same line the rail's row draws, so the output can never be mistaken for
-    // a different task's.
-    column = column.with_child(
-        Text::new(format!(
-            "{} · {}{}",
-            task.description,
-            task.status_label(),
-            task.elapsed
-                .map(|elapsed| format!(
-                    " · {}",
-                    goble_ui::elements::chat_content::format_elapsed(elapsed)
-                ))
-                .unwrap_or_default()
-        ))
-        .with_font_size(11.0)
-        .with_theme_color(ColorToken::Muted, app)
-        .with_max_lines(1)
-        .finish(),
-    );
-    let lines: Vec<&str> = if task.output.trim().is_empty() {
-        if task.is_running() {
-            vec!["No output yet"]
-        } else {
-            vec!["No output captured"]
+        .with_spacing(4.0);
+    match task {
+        Some(task) => {
+            column = column
+                .with_child(
+                    Text::new(task_detail_command(task))
+                        .with_font_family(FontFamily::Mono)
+                        .with_font_size(12.5)
+                        .with_line_height(1.35)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                )
+                .with_child(
+                    Text::new(task_detail_status(task))
+                        .with_font_family(FontFamily::Mono)
+                        .with_font_size(11.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .with_max_lines(1)
+                        .finish(),
+                );
         }
-    } else {
-        task.output.lines().collect()
-    };
-    for (index, line) in lines.iter().enumerate() {
-        column = column.with_child(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(10.0)
-                .with_child(
-                    ConstrainedBox::new(
-                        Text::new(format!("{}", index + 1))
-                            .with_font_family(FontFamily::Mono)
-                            .with_font_size(11.0)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_width(28.0)
+        None => {
+            column = column.with_child(
+                Text::new("Background Task Output")
+                    .with_font_family(FontFamily::Mono)
+                    .with_font_size(12.5)
+                    .with_theme_color(ColorToken::Text, app)
                     .finish(),
-                )
-                .with_child(
-                    Expanded::new(
-                        // A long output line wraps inside its row rather than
-                        // painting its wrapped remainder over the next line.
-                        Text::new((*line).to_string())
-                            .with_font_family(FontFamily::Mono)
-                            .with_font_size(11.5)
-                            .with_theme_color(ColorToken::Text, app)
-                            .finish(),
-                    )
-                    .finish(),
-                )
-                .finish(),
-        );
+            );
+        }
     }
-    Scrollable::new(
-        Container::new(column.finish())
-            .with_padding(EdgeInsets::uniform(10.0))
+    column = column.with_child(Divider::horizontal().finish());
+    Container::new(column.finish())
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_padding(EdgeInsets::new(12.0, 9.0, 12.0, 0.0))
+        .finish()
+}
+
+/// One parsed output line: either plain captured text, or the terminal's own
+/// styled runs for a line that carried SGR escapes.
+enum TaskDetailLine {
+    Plain(String),
+    Ansi(Vec<goble_ui::elements::chat_content::ansi::AnsiRun>),
+}
+
+/// Parse the captured log once. Plain output keeps its exact lines as single
+/// text runs; an ANSI stream is parsed by the terminal's own line sink, so the
+/// colours survive and the escape bytes are never painted literally.
+fn task_detail_lines(output: &str) -> Vec<TaskDetailLine> {
+    if goble_ui::elements::chat_content::ansi::has_escape(output) {
+        goble_ui::elements::chat_content::ansi::parse(output)
+            .into_iter()
+            .map(TaskDetailLine::Ansi)
+            .collect()
+    } else {
+        output
+            .lines()
+            .map(|line| TaskDetailLine::Plain(line.to_string()))
+            .collect()
+    }
+}
+
+/// One output line. Plain text stays a single `Text` run; a line carrying SGR
+/// escapes is drawn from the terminal's styled runs. Every run is monospace
+/// and wraps inside the log column.
+fn task_detail_output_line(app: &AppContext, line: &TaskDetailLine) -> Box<dyn Element> {
+    match line {
+        TaskDetailLine::Plain(line) if line.is_empty() => Text::new(" ")
+            .with_font_family(FontFamily::Mono)
+            .with_font_size(11.5)
+            .with_theme_color(ColorToken::Text, app)
             .finish(),
-        Axis::Vertical,
-    )
-    .finish()
+        TaskDetailLine::Plain(line) => Text::new(line.clone())
+            .with_font_family(FontFamily::Mono)
+            .with_font_size(11.5)
+            .with_line_height(1.42)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
+        TaskDetailLine::Ansi(runs) if runs.is_empty() => Text::new(" ")
+            .with_font_family(FontFamily::Mono)
+            .with_font_size(11.5)
+            .with_theme_color(ColorToken::Text, app)
+            .finish(),
+        TaskDetailLine::Ansi(runs) => {
+            let spans: Vec<goble_ui::elements::TextSpan> = runs
+                .iter()
+                .map(|run| {
+                    goble_ui::elements::TextSpan::plain(run.text.clone())
+                        .with_family(FontFamily::Mono)
+                        .with_color(
+                            run.color
+                                .unwrap_or_else(|| app.theme.color(ColorToken::Text)),
+                        )
+                        .with_weight(if run.bold {
+                            FontWeight::Bold
+                        } else {
+                            FontWeight::Regular
+                        })
+                        .with_italic(run.italic)
+                        .with_underline(run.underline)
+                        .with_strikeout(run.strikeout)
+                })
+                .collect();
+            goble_ui::elements::InlineText::new(spans)
+                .with_font_size(11.5)
+                .with_line_height(1.42)
+                .finish()
+        }
+    }
+}
+
+/// The task detail's scrolling log: the captured output line by line with a
+/// muted number gutter, or the muted `Empty log` state when the run produced
+/// nothing. It never falls back to a shell, a prompt or a black terminal.
+fn task_detail_body(
+    app: &AppContext,
+    task: Option<&crate::state::BackgroundTaskRecord>,
+) -> Box<dyn Element> {
+    let output = task.map(|task| task.output.as_str()).unwrap_or_default();
+    let lines = if output.trim().is_empty() {
+        Vec::new()
+    } else {
+        task_detail_lines(output)
+    };
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(1.0);
+    if lines.is_empty() {
+        column = column.with_child(
+            Container::new(
+                Text::new("Empty log")
+                    .with_font_family(FontFamily::Mono)
+                    .with_font_size(11.5)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 0.0))
+            .finish(),
+        );
+    } else {
+        // A longer log needs a wider gutter, so the number never clips into the
+        // text when the run has four or five-digit line numbers.
+        let digits = lines.len().to_string().len();
+        let gutter = (digits as f32 * 6.8 + 10.0).max(28.0);
+        for (index, line) in lines.iter().enumerate() {
+            column = column.with_child(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_spacing(10.0)
+                    .with_child(
+                        ConstrainedBox::new(
+                            Text::new(format!("{}", index + 1))
+                                .with_font_family(FontFamily::Mono)
+                                .with_font_size(11.0)
+                                .with_theme_color(ColorToken::Muted, app)
+                                .finish(),
+                        )
+                        .with_width(gutter)
+                        .finish(),
+                    )
+                    .with_child(Expanded::new(task_detail_output_line(app, line)).finish())
+                    .finish(),
+            );
+        }
+    }
+    Container::new(column.finish())
+        .with_padding(EdgeInsets::new(10.0, 8.0, 10.0, 12.0))
+        .finish()
+}
+
+/// IZ2: the Background Task Output body is a TASK DETAIL, not a terminal. A
+/// pinned header names the exact command and its status/time over a one-pixel
+/// rule; only the captured log scrolls beneath it. There is no PTY, prompt,
+/// cursor or input here.
+pub(super) fn task_output_view(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
+    let task = selected_task(state);
+    let scroll = task_detail_scroll(task.map(|task| task.id.as_str()));
+    let header = task_detail_header(app, task);
+    let body = Scrollable::new(task_detail_body(app, task), Axis::Vertical)
+        .with_state(scroll)
+        .with_scrollbar(true)
+        .finish();
+    goble_ui::elements::PinnedScrollBody::new(header, body).finish()
 }
 
 /// AF: Terminal / Task Output body with the shared Terminals + Background Tasks
@@ -241,18 +406,20 @@ pub(super) fn side_tasks_rail(
         }
     })
     .finish();
-    let header = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(muted_line(app, "Terminals"))
-        .with_child(Spacer::new().finish())
-        .with_child(prev_button)
-        .with_child(next_button)
-        .finish();
-    let mut column = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
+    let header = rail_section_heading(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(section_header(app, "Terminals", terminal_ids.len()))
+            .with_child(Spacer::new().finish())
+            .with_child(prev_button)
+            .with_child(next_button)
+            .finish(),
+    );
+    let mut terminals = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(1.0)
+        .with_spacing(SIDEBAR_ROW_GAP)
         .with_child(header);
     let leaf_ids = active_terminal_leaf_ids(state);
     for id in &terminal_ids {
@@ -269,14 +436,23 @@ pub(super) fn side_tasks_rail(
         };
         let on_select = actions.on_side_tab.clone();
         let select_id = *id;
-        let mut row = Flex::row()
+        // The terminal card is the background-task card's anatomy: its icon,
+        // then the one-line title, with no `running`/elapsed line under it.
+        let mut content = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(SIDEBAR_LABEL_GAP)
+            .with_child(
+                Icon::new("terminal-square")
+                    .with_size(16.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
             .with_child(
                 Expanded::new(
                     Text::new(title)
-                        .with_font_family(FontFamily::Mono)
-                        .with_font_size(12.0)
+                        .with_font_size(SIDEBAR_TITLE_SIZE)
+                        .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                         .with_theme_color(ColorToken::Text, app)
                         .with_max_lines(1)
                         .finish(),
@@ -290,7 +466,7 @@ pub(super) fn side_tasks_rail(
             let on_close = actions.on_close_pane.clone();
             let on_select_close = actions.on_pane_activate.clone();
             let close_id = *id;
-            row = row.with_child(
+            content = content.with_child(
                 Tooltip::new(
                     TopbarButton::new(
                         Icon::new("x")
@@ -310,18 +486,11 @@ pub(super) fn side_tasks_rail(
                 .finish(),
             );
         }
-        column = column.with_child(
-            HoverRow::new(
-                Container::new(row.finish())
-                    .with_padding(EdgeInsets::new(4.0, 8.0, 4.0, 4.0))
-                    .finish(),
-            )
-            .with_selected(*id == state.side_terminal_pane)
-            .with_on_click(move || {
-                (on_select.borrow_mut())(SideTabAction::SelectTerminal(select_id))
-            })
-            .finish(),
-        );
+        terminals = terminals.with_child(overview_card_row(
+            content.finish(),
+            *id == state.side_terminal_pane,
+            move || (on_select.borrow_mut())(SideTabAction::SelectTerminal(select_id)),
+        ));
     }
     // IC: the rail lists only the terminals and the background tasks that have
     // run. It deliberately has no Artifacts (or any other Overview) section.
@@ -334,11 +503,11 @@ pub(super) fn side_tasks_rail(
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(SIDEBAR_ROW_GAP)
-        .with_child(
-            Container::new(section_header(app, "Background Tasks", tasks.len()))
-                .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
-                .finish(),
-        );
+        .with_child(rail_section_heading(section_header(
+            app,
+            "Background Tasks",
+            tasks.len(),
+        )));
     if tasks.is_empty() {
         // IC: an honest empty state when nothing has run, instead of an empty
         // section that looks like a rendering failure.
@@ -350,60 +519,38 @@ pub(super) fn side_tasks_rail(
     } else {
         let on_side = actions.on_side_tab.clone();
         for task in &tasks {
-            let icon = match task.status {
-                goble_core::harness::ToolCallStatus::Error => "circle-x",
-                goble_core::harness::ToolCallStatus::Finished => "check",
-                _ => "terminal-2",
-            };
-            let meta = match task.elapsed {
-                Some(elapsed) => format!(
-                    "{} · {}",
-                    task.status_label(),
-                    goble_ui::elements::chat_content::format_elapsed(elapsed)
+            // The shared marks: a running terminal or the finished terminal
+            // (its own distinct glyph); a non-zero exit is still finished.
+            let mark = goble_ui::elements::StatusMark::new(
+                goble_ui::elements::StatusMarkKind::for_terminal(
+                    task.is_running(),
+                    task.status == goble_core::harness::ToolCallStatus::Error,
                 ),
-                None => task.status_label().to_string(),
-            };
+            );
+            // Cards keep the task's descriptive row name; only the general
+            // topbar tab uses the exact command line.
             let label = if task.description.trim().is_empty() {
-                "Background task".to_string()
+                task.title().to_string()
             } else {
                 task.description.clone()
             };
             let on_side = on_side.clone();
             let id = task.id.clone();
             let selected = state.side_task_output.as_deref() == Some(task.id.as_str());
-            // The name gets its own line so the 188 pt rail never truncates it
-            // merely to make room for the status/time; the second line states
-            // status and time. The reference's muted row anatomy is kept.
+            // The card is status icon + title only: no `running`, no
+            // `finished`, no elapsed seconds and no second line.
             let content = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_spacing(SIDEBAR_LABEL_GAP)
-                .with_child(
-                    Icon::new(icon)
-                        .with_size(SIDEBAR_LEADING_SLOT_W)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
+                .with_child(mark.with_size(SIDEBAR_LEADING_SLOT_W).finish())
                 .with_child(
                     Expanded::new(
-                        Flex::column()
-                            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .with_spacing(1.0)
-                            .with_child(
-                                Text::new(label)
-                                    .with_font_size(12.0)
-                                    .with_theme_color(ColorToken::Text, app)
-                                    .with_max_lines(1)
-                                    .finish(),
-                            )
-                            .with_child(
-                                Text::new(meta)
-                                    .with_font_size(SIDEBAR_MUTED_SIZE)
-                                    .with_line_height(SIDEBAR_MUTED_LINE / SIDEBAR_MUTED_SIZE)
-                                    .with_theme_color(ColorToken::Muted, app)
-                                    .with_max_lines(1)
-                                    .finish(),
-                            )
+                        Text::new(label)
+                            .with_font_size(SIDEBAR_TITLE_SIZE)
+                            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+                            .with_theme_color(ColorToken::Text, app)
+                            .with_max_lines(1)
                             .finish(),
                     )
                     .finish(),
@@ -414,7 +561,12 @@ pub(super) fn side_tasks_rail(
             }));
         }
     }
-    column = column.with_child(body.finish());
+    let column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(1.0)
+        .with_child(terminals.finish())
+        .with_child(body.finish());
     let scroll = Scrollable::new(column.finish(), Axis::Vertical).finish();
     let rail = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
@@ -597,14 +749,38 @@ pub(super) fn overview_icon_card(
     selected: bool,
     on_click: impl FnMut() + 'static,
 ) -> Box<dyn Element> {
+    overview_icon_card_with_leading(
+        app,
+        Icon::new(icon)
+            .with_size(SIDEBAR_LEADING_SLOT_W)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        title,
+        meta,
+        selected,
+        on_click,
+    )
+}
+
+/// One Overview card whose leading slot is a caller-built mark instead of a
+/// static icon. The subagent roster uses it for the small status robot, while
+/// every other card keeps its icon.
+pub(super) fn overview_icon_card_with_leading(
+    app: &AppContext,
+    leading: Box<dyn Element>,
+    title: String,
+    meta: Option<String>,
+    selected: bool,
+    on_click: impl FnMut() + 'static,
+) -> Box<dyn Element> {
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(SIDEBAR_LABEL_GAP)
         .with_child(
-            Icon::new(icon)
-                .with_size(SIDEBAR_LEADING_SLOT_W)
-                .with_theme_color(ColorToken::Muted, app)
+            ConstrainedBox::new(leading)
+                .with_width(SIDEBAR_LEADING_SLOT_W)
+                .with_height(SIDEBAR_LEADING_SLOT_W)
                 .finish(),
         )
         .with_child(overview_card_title(app, title));
@@ -677,6 +853,15 @@ pub(super) fn overview_section_see_all(
         ),
     )
     .finish()
+}
+
+/// JH: one padded wrapper for every heading in the terminal rail, so the
+/// Terminals and Background Tasks titles share the same left edge, header
+/// height and count-chip treatment instead of growing separate styles.
+fn rail_section_heading(content: Box<dyn Element>) -> Box<dyn Element> {
+    Container::new(content)
+        .with_padding(EdgeInsets::new(12.0, 8.0, 4.0, 2.0))
+        .finish()
 }
 
 /// HK: a section heading is muted at rest and normal ink only while its own

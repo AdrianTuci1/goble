@@ -10,6 +10,7 @@ fn live_tool_event_fills_and_clears_the_pane_in_flight_map() {
         arguments: serde_json::json!({"path": "src/lib.rs"}),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     };
     state.apply_tool_event(&running);
     assert_eq!(
@@ -33,14 +34,14 @@ fn live_tool_event_fills_and_clears_the_pane_in_flight_map() {
         id: "t2".into(),
         name: "run_command".into(),
         ..running.clone()
-    });
+        });
     assert_eq!(state.live_work().tool_calls.len(), 2);
 
     let finished = goble_desktop_service::ToolCallEvent {
         status: ToolCallStatus::Finished,
         result: Some("ok".into()),
         ..running.clone()
-    };
+        };
     state.apply_tool_event(&finished);
     assert_eq!(
         state.live_work().tool_calls.len(),
@@ -74,21 +75,23 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         chat_id: "c1".into(),
         id: "task-1".into(),
         name: "Shell".into(),
-        arguments: serde_json::json!({"command": "cargo test --lib"}),
+        arguments: serde_json::json!({"command": "cargo test --lib", "run_in_background": true}),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     };
     state.apply_tool_event(&running);
     let live = state.pane_background_tasks(1);
     assert_eq!(live.len(), 1);
     assert!(live[0].is_running());
+    assert_eq!(live[0].command, "cargo test --lib");
     assert!(live[0].elapsed.is_some(), "a running task states its clock");
 
     state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
         status: ToolCallStatus::Finished,
         result: Some("test result: ok. 24 passed".into()),
         ..running.clone()
-    });
+        });
     let tasks = state.pane_background_tasks(1);
     assert_eq!(tasks.len(), 1, "the finished task stays one row");
     assert_eq!(
@@ -97,6 +100,10 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         "the row reports the finished state"
     );
     assert_eq!(tasks[0].description, "Run cargo test --lib");
+    assert_eq!(
+        tasks[0].command, "cargo test --lib",
+        "the record keeps the exact command the row title paraphrases"
+    );
     assert_eq!(tasks[0].output, "test result: ok. 24 passed");
     assert!(
         tasks[0].elapsed.is_some(),
@@ -117,10 +124,229 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         status: ToolCallStatus::Running,
         result: None,
         ..running
-    });
+        });
     let tasks = state.pane_background_tasks(1);
     assert_eq!(tasks.len(), 1);
     assert!(tasks[0].is_running());
+}
+
+/// IZ2: the task detail states the exact line the harness runs, arguments and
+/// their quoting included, not only the bare command word.
+#[test]
+fn background_task_keeps_the_commands_arguments_as_one_exact_line() {
+    let mut state = UiState::mock();
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "task-args".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({
+            "command": "cargo",
+            "args": ["test", "--lib", "--", "side panel"],
+            "run_in_background": true,
+        }),
+        status: ToolCallStatus::Running,
+        result: None,
+        auto_approved_sensitive: false,
+    });
+    let tasks = state.pane_background_tasks(1);
+    assert_eq!(
+        tasks[0].command, "cargo test --lib -- 'side panel'",
+        "the stored command is the same quoted line the approval card showed"
+    );
+}
+
+/// JM: only a call DSH classifies as background is a background task. A
+/// foreground shell command (even a long-running one), a timer/schedule call,
+/// a lookup and a plan call never appear in the rail or task history.
+#[test]
+fn foreground_shell_timer_and_plan_calls_are_not_background_tasks() {
+    let mut state = UiState::mock();
+    let events = [
+        (
+            "fg-shell",
+            "Shell",
+            serde_json::json!({"command": "cargo test --lib"}),
+        ),
+        (
+            "fg-run-command",
+            "run_command",
+            serde_json::json!({"command": "cargo", "args": ["build"]}),
+        ),
+        (
+            "fg-bash-false",
+            "bash",
+            serde_json::json!({"command": "sleep 300", "description": "Long command", "run_in_background": false}),
+        ),
+        (
+            "timer",
+            "timer",
+            serde_json::json!({"seconds": 30}),
+        ),
+        (
+            "schedule",
+            "schedule_create",
+            serde_json::json!({"title": "Later", "rrule": "FREQ=DAILY"}),
+        ),
+        (
+            "plan",
+            "update_plan",
+            serde_json::json!({"plan": [{"step": "Read", "status": "in_progress"}]}),
+        ),
+    ];
+    for (id, name, arguments) in &events {
+        state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: (*id).into(),
+            name: (*name).into(),
+            arguments: arguments.clone(),
+            status: ToolCallStatus::Running,
+            result: None,
+            auto_approved_sensitive: false,
+        });
+    }
+    // A foreground command may run for a long time; duration alone never
+    // makes it a background task.
+    state
+        .pane_runtime
+        .get_mut(&1)
+        .unwrap()
+        .in_flight_since
+        .insert("fg-shell".into(), std::time::Instant::now() - std::time::Duration::from_secs(90));
+    assert!(
+        state.pane_background_tasks(1).is_empty(),
+        "no foreground command/timer/plan is a background task: {:?}",
+        state.pane_background_tasks(1)
+    );
+    assert!(
+        state.selected_background_task(1).is_none(),
+        "nothing opens a Background Task Output detail"
+    );
+
+    // Their finish events leave no task history either.
+    for (id, name, arguments) in &events {
+        state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: (*id).into(),
+            name: (*name).into(),
+            arguments: arguments.clone(),
+            status: ToolCallStatus::Finished,
+            result: Some("ok".into()),
+            auto_approved_sensitive: false,
+        });
+    }
+    assert!(
+        state.pane_background_tasks(1).is_empty(),
+        "finished foreground calls stay out of Background Tasks: {:?}",
+        state.pane_background_tasks(1)
+    );
+    assert!(
+        state.pane_runtime[&1].task_history.is_empty(),
+        "foreground work is not stored as background history"
+    );
+}
+
+/// JM: a true DSH background task is recognized: a shell/terminal/workflow
+/// started with `run_in_background: true`, or a foreground shell promoted to a
+/// background job on timeout. Invalid/string flags do not qualify.
+#[test]
+fn true_background_tasks_are_recognized_with_dsh_criteria() {
+    let mut state = UiState::mock();
+    let background = [
+        (
+            "bg-shell",
+            "bash",
+            serde_json::json!({"command": "sleep 60", "description": "Wait", "run_in_background": true}),
+        ),
+        (
+            "bg-terminal",
+            "terminal_send",
+            serde_json::json!({"sessionId": "pty-1", "text": "make", "run_in_background": true}),
+        ),
+        (
+            "bg-workflow",
+            "workflow",
+            serde_json::json!({"script": "return 1", "run_in_background": true}),
+        ),
+    ];
+    for (id, name, arguments) in &background {
+        state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: (*id).into(),
+            name: (*name).into(),
+            arguments: arguments.clone(),
+            status: ToolCallStatus::Running,
+            result: None,
+            auto_approved_sensitive: false,
+        });
+    }
+    let tasks = state.pane_background_tasks(1);
+    let ids: Vec<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["bg-shell", "bg-terminal", "bg-workflow"],
+        "explicit background calls are the background tasks"
+    );
+    assert_eq!(tasks[0].command, "sleep 60");
+
+    // Non-boolean or false flags are not background; DSH validates the flag.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "bad-flag".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "echo x", "description": "Bad", "run_in_background": "yes"}),
+        status: ToolCallStatus::Running,
+        result: None,
+            auto_approved_sensitive: false,
+        });
+    assert!(
+        state
+            .pane_background_tasks(1)
+            .iter()
+            .all(|task| task.id != "bad-flag"),
+        "a non-boolean run_in_background is not background"
+    );
+
+    // Finishing keeps the true background task in history with its output.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "bg-shell".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 60", "description": "Wait", "run_in_background": true}),
+        status: ToolCallStatus::Finished,
+        result: Some("started background job bash-1".into()),
+            auto_approved_sensitive: false,
+        });
+    let tasks = state.pane_background_tasks(1);
+    assert!(tasks.iter().any(|task| task.id == "bg-shell"
+        && task.status == ToolCallStatus::Finished
+        && task.output == "started background job bash-1"));
+
+    // A foreground shell promoted after its timeout is a background job too.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "promoted".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 120", "description": "Long foreground"}),
+        status: ToolCallStatus::Running,
+        result: None,
+            auto_approved_sensitive: false,
+        });
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "promoted".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 120", "description": "Long foreground"}),
+        status: ToolCallStatus::Finished,
+        result: Some("output\n[still running after 60000ms; moved to background job bash-2]".into()),
+            auto_approved_sensitive: false,
+        });
+    assert!(
+        state
+            .pane_background_tasks(1)
+            .iter()
+            .any(|task| task.id == "promoted"),
+        "a timeout-promoted foreground command becomes a background task"
+    );
 }
 
 /// S5's row data: the live `chat:subagent_*` events open the child's record
@@ -330,6 +556,7 @@ fn the_footer_reads_the_panes_live_turn_status() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.begin_turn(1);
 
@@ -409,6 +636,7 @@ fn the_footer_names_the_kinds_still_running() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     assert_eq!(
         state.pane_chat_snapshot().get(&1).unwrap().turn_status,
@@ -576,6 +804,16 @@ fn a_childs_reasoning_stays_out_of_the_parents_rows() {
     };
 
     let mut state = UiState::mock();
+    // The child is registered as this pane's spawn, which is how a child's
+    // chat event reaches the pane that owns it.
+    state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        subagent_type: "reviewer".into(),
+        description: "audit the migration".into(),
+        parent_call_id: "call_spawn".into(),
+        run_in_background: true,
+    });
     state.apply_reasoning_event(&event(
         "c1",
         ReasoningPhase::Delta,
@@ -635,6 +873,14 @@ fn a_new_turn_drops_the_previous_turns_reasoning() {
     };
 
     let mut state = UiState::mock();
+    state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+        chat_id: "c1".into(),
+        subagent_id: "conv-child-1".into(),
+        subagent_type: "reviewer".into(),
+        description: "audit the migration".into(),
+        parent_call_id: "call_spawn".into(),
+        run_in_background: true,
+    });
     state.apply_reasoning_event(&event("c1", ReasoningPhase::Delta, "weighing options"));
     state.apply_reasoning_event(&event(
         "conv-child-1",
@@ -689,6 +935,7 @@ fn the_footer_waits_on_the_child_the_spawn_call_is_awaiting() {
         arguments: serde_json::json!({ "description": "audit the migration" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.begin_turn(1);
 
@@ -763,6 +1010,7 @@ fn the_footer_names_a_running_sub_agent_and_ignores_an_ended_one() {
             arguments: serde_json::json!({ "command": "cargo test" }),
             status: ToolCallStatus::Running,
             result: None,
+            auto_approved_sensitive: false,
         });
     }
     state.apply_agent_started("worker-a", "trace-1", "agent-1", "2026-09-11T10:00:00Z");
@@ -903,6 +1151,7 @@ fn the_topbar_chip_and_footer_count_the_same_live_work() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     };
     let spawned = |background: bool| goble_desktop_service::SubAgentSpawnedEvent {
         chat_id: "c1".into(),
@@ -944,6 +1193,7 @@ fn hidden_tool_calls_are_counted_by_no_surface() {
         arguments: serde_json::json!({ "query": "deploy" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     assert_eq!(
         state.live_work().work_count(),
@@ -977,6 +1227,7 @@ fn the_running_work_summary_names_the_panes_tasks_and_children() {
         arguments: serde_json::json!({ "command": "cargo test -p goble-ui" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
         chat_id: "c1".into(),
@@ -1074,6 +1325,7 @@ fn the_summaries_subagent_stop_leaves_the_parents_task_alone() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     state.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
         chat_id: "c1".into(),
@@ -1149,11 +1401,11 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
     );
     let before = texts(snapshot.messages, snapshot.turn_status);
     assert!(
-        before.iter().any(|text| text == "Working…"),
-        "the prompt is acknowledged with a live Working row: {before:?}"
+        before.iter().any(|text| text.starts_with("Thinking ")),
+        "the prompt is acknowledged with the live thinking phase: {before:?}"
     );
     assert!(
-        before.iter().any(|text| text.contains(':')),
+        before.iter().any(|text| text.ends_with('s')),
         "the row carries the observed elapsed time: {before:?}"
     );
 
@@ -1165,15 +1417,194 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
         arguments: serde_json::json!({ "command": "cargo test" }),
         status: ToolCallStatus::Running,
         result: None,
+        auto_approved_sensitive: false,
     });
     let snapshot = state.pane_chat_snapshot().get(&1).unwrap().clone();
     let after = texts(snapshot.messages, snapshot.turn_status);
     assert!(
-        !after.iter().any(|text| text == "Working…"),
-        "the first tool replaces the placeholder: {after:?}"
+        !after.iter().any(|text| text.starts_with("Thinking ")),
+        "the first tool replaces the thinking placeholder: {after:?}"
     );
     assert!(
-        after.iter().any(|text| text.contains("Running 1 command")),
+        after.iter().any(|text| text.starts_with("Running tests ")),
         "the tool chain replaces the placeholder: {after:?}"
+    );
+}
+
+
+/// JM/1400: a multi-step planner's live updates rewrite the card in place:
+/// same plan, no duplicate, no stale steps after a finish, and NO artifact.
+#[test]
+fn planner_updates_progress_live_without_creating_an_artifact() {
+    let plan_args = |statuses: [&str; 3]| {
+        serde_json::json!({
+            "explanation": "Ship the work",
+            "plan": [
+                { "step": "Parse the call", "status": statuses[0] },
+                { "step": "Render the card", "status": statuses[1] },
+                { "step": "Add tests", "status": statuses[2] }
+            ]
+        })
+    };
+    let mut state = UiState::mock();
+    let initial = ToolCall {
+        id: "plan-1".into(),
+        name: "update_plan".into(),
+        arguments: plan_args(["pending", "pending", "pending"]).to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    let message = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![initial]);
+    state.pane_runtime.entry(1).or_default().messages = vec![message];
+    let event = |id: &str, status: ToolCallStatus, statuses: [&str; 3], result: Option<&str>| {
+        goble_desktop_service::ToolCallEvent {
+            chat_id: "c1".into(),
+            id: id.into(),
+            name: "update_plan".into(),
+            arguments: plan_args(statuses),
+            status,
+            result: result.map(str::to_string),
+            auto_approved_sensitive: false,
+        }
+    };
+
+    state.apply_tool_event(&event(
+        "plan-1",
+        ToolCallStatus::Running,
+        ["completed", "in_progress", "pending"],
+        None,
+    ));
+    let plan = state.pane_runtime[&1].messages[0]
+        .plan
+        .as_ref()
+        .expect("the live plan");
+    assert_eq!(plan.done_count(), 1);
+    assert_eq!(plan.active_count(), 1);
+    assert!(
+        state.artifacts().is_empty()
+            && state
+                .conversation_artifacts
+                .get("c1")
+                .is_none_or(|records| records.is_empty()),
+        "a plan tool call creates no artifact"
+    );
+
+    // The same call rewrites the checklist while running: the chat card
+    // updates in place and still creates no artifact.
+    state.apply_tool_event(&event(
+        "plan-1",
+        ToolCallStatus::Running,
+        ["completed", "completed", "in_progress"],
+        None,
+    ));
+    let plan = state.pane_runtime[&1].messages[0]
+        .plan
+        .as_ref()
+        .expect("the live plan");
+    assert_eq!(plan.done_count(), 2);
+    assert!(
+        state
+            .conversation_artifacts
+            .get("c1")
+            .is_none_or(|records| records.is_empty()),
+        "the live rewrite creates no synthetic plan artifact"
+    );
+
+    // The finish arrives after the call left the in-flight map: the card still
+    // shows the final 3/3 immediately, and the artifact list stays empty.
+    state.apply_tool_event(&event(
+        "plan-1",
+        ToolCallStatus::Finished,
+        ["completed", "completed", "completed"],
+        Some("Plan updated: 3/3 steps complete. Plan done."),
+    ));
+    let message = &state.pane_runtime[&1].messages[0];
+    let plan = message.plan.as_ref().expect("the settled plan");
+    assert_eq!(plan.done_count(), 3);
+    assert_eq!(plan.progress(), "3/3 · Done");
+    assert_eq!(message.tool_calls[0].status, ToolCallStatus::Finished);
+    assert!(
+        state
+            .conversation_artifacts
+            .get("c1")
+            .is_none_or(|records| records.is_empty()),
+        "finishing the plan creates no artifact"
+    );
+
+    // A newer plan tool call (new call id, as DSH's todo_write uses) rewrites
+    // the card; still no artifact and no synthetic plan:<id> path.
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "plan-2".into(),
+        name: "todo_write".into(),
+        arguments: serde_json::json!({
+            "todos": [
+                { "content": "Rewrite the list", "status": "completed" },
+                { "content": "Verify live", "status": "in_progress" }
+            ]
+        }),
+        status: ToolCallStatus::Running,
+        result: None,
+        auto_approved_sensitive: false,
+    });
+    let plan = state.pane_runtime[&1].messages[0]
+        .plan
+        .as_ref()
+        .expect("the newest plan");
+    assert_eq!(plan.total(), 2);
+    assert_eq!(plan.done_count(), 1);
+    assert!(
+        state
+            .conversation_artifacts
+            .get("c1")
+            .is_none_or(|records| records.is_empty()),
+        "no synthetic plan:<id> artifact is ever recorded"
+    );
+}
+
+/// JL: the live tool event carries the sensitive auto-run flag through to the
+/// overlaid ToolCall row, and a finished event that keeps the same event
+/// preserves it on the settled row.
+#[test]
+fn live_tool_event_carries_the_sensitive_auto_run_flag() {
+    let mut state = UiState::mock();
+    let running = goble_desktop_service::ToolCallEvent {
+        chat_id: "c1".into(),
+        id: "shield-live".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({"command": "git push origin main"}),
+        status: ToolCallStatus::Running,
+        result: None,
+        auto_approved_sensitive: true,
+    };
+    state.apply_tool_event(&running);
+    let overlaid = state.pane_runtime[&1]
+        .messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.id == "shield-live")
+        .expect("the running sensitive call is overlaid");
+    assert!(
+        overlaid.auto_approved_sensitive,
+        "the shield flag reaches the live tool row"
+    );
+
+    state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
+        status: ToolCallStatus::Finished,
+        result: Some("up-to-date".into()),
+        ..running
+        });
+    let settled = state.pane_runtime[&1]
+        .messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.id == "shield-live")
+        .expect("the settled sensitive call stays in the transcript");
+    assert_eq!(settled.status, ToolCallStatus::Finished);
+    assert!(
+        settled.auto_approved_sensitive,
+        "the settled row keeps its shield after the call finishes"
     );
 }

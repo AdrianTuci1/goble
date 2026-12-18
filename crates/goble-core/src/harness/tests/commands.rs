@@ -1,8 +1,6 @@
 use super::*;
 use crate::harness::*;
-use crate::llm::{
-    CompletionRequest, CompletionStreamEvent, LlmProvider, MockProvider,
-};
+use crate::llm::{CompletionRequest, CompletionStreamEvent, LlmProvider, MockProvider};
 
 use futures::StreamExt;
 use std::pin::Pin;
@@ -140,10 +138,7 @@ async fn default_runs_ordinary_commands_without_an_approval_card() {
     let events = run_command_in_mode(
         "cargo test",
         PermissionMode::Manual,
-        Arc::new(MockProvider::new(
-            "mock",
-            tool_response("cargo test"),
-        )),
+        Arc::new(MockProvider::new("mock", tool_response("cargo test"))),
     )
     .await;
     assert!(
@@ -198,14 +193,98 @@ async fn full_access_runs_sensitive_commands_without_suspension() {
 }
 
 #[tokio::test]
+async fn sensitive_commands_carry_the_auto_approved_flag_only_when_auto_run() {
+    // Full access is auto approval: a sensitive command runs and is flagged.
+    let events = run_command_in_mode(
+        "git push origin main",
+        PermissionMode::AlwaysApprove,
+        Arc::new(MockProvider::new(
+            "mock",
+            tool_response("git push origin main"),
+        )),
+    )
+    .await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            HarnessEvent::ToolCallStarted {
+                auto_approved_sensitive: true,
+                ..
+            }
+        )),
+        "a sensitive command auto-run under full access is flagged: {events:?}"
+    );
+
+    // An ordinary command under the same auto approval is not sensitive.
+    let events = run_command_in_mode(
+        "cargo test",
+        PermissionMode::AlwaysApprove,
+        Arc::new(MockProvider::new("mock", tool_response("cargo test"))),
+    )
+    .await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            HarnessEvent::ToolCallStarted {
+                auto_approved_sensitive: false,
+                ..
+            }
+        )),
+        "an ordinary command never carries the shield flag: {events:?}"
+    );
+
+    // Default mode asks before a sensitive command, so it is not auto-run.
+    let events = run_command_in_mode(
+        "git push origin main",
+        PermissionMode::Manual,
+        Arc::new(MockProvider::new(
+            "mock",
+            tool_response("git push origin main"),
+        )),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::CommandProposed { .. })),
+        "the sensitive command waits for the user: {events:?}"
+    );
+    assert!(
+        events.iter().all(|event| !matches!(
+            event,
+            HarnessEvent::ToolCallStarted {
+                auto_approved_sensitive: true,
+                ..
+            }
+        )),
+        "a command waiting on the user is not auto-approved: {events:?}"
+    );
+
+    // Auto (Plan) mode's reviewer allowed a sensitive command: it auto-ran.
+    let provider = ScriptedProvider::new(vec![
+        tool_response("git push origin main"),
+        review_response("allow"),
+        CompletionResponse::new("pushed", Vec::new()),
+    ]);
+    let events = run_command_in_mode("git push origin main", PermissionMode::Plan, provider).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            HarnessEvent::ToolCallStarted {
+                auto_approved_sensitive: true,
+                ..
+            }
+        )),
+        "a sensitive command the Auto reviewer allowed is flagged: {events:?}"
+    );
+}
+
+#[tokio::test]
 async fn requires_review_asks_before_every_command_even_an_ordinary_one() {
     let events = run_command_in_mode(
         "cargo test",
         PermissionMode::AutoReview,
-        Arc::new(MockProvider::new(
-            "mock",
-            tool_response("cargo test"),
-        )),
+        Arc::new(MockProvider::new("mock", tool_response("cargo test"))),
     )
     .await;
     assert!(
@@ -225,8 +304,12 @@ async fn auto_lets_the_same_model_reviewer_allow_or_surface_a_command() {
         review_response("allow"),
         CompletionResponse::new("pushed", Vec::new()),
     ]);
-    let events = run_command_in_mode("git push origin main", PermissionMode::Plan, provider.clone())
-        .await;
+    let events = run_command_in_mode(
+        "git push origin main",
+        PermissionMode::Plan,
+        provider.clone(),
+    )
+    .await;
     assert!(
         !events
             .iter()
@@ -251,8 +334,7 @@ async fn auto_lets_the_same_model_reviewer_allow_or_surface_a_command() {
         tool_response("git push origin main"),
         review_response("deny"),
     ]);
-    let events =
-        run_command_in_mode("git push origin main", PermissionMode::Plan, provider).await;
+    let events = run_command_in_mode("git push origin main", PermissionMode::Plan, provider).await;
     assert!(
         events
             .iter()
@@ -265,4 +347,50 @@ async fn auto_lets_the_same_model_reviewer_allow_or_surface_a_command() {
             .any(|event| matches!(event, HarnessEvent::ToolCallFinished { .. })),
         "the refused command did not run: {events:?}"
     );
+}
+
+/// Read-only inspection commands are classified as such: pipelines and shell
+/// wrappers of inspection commands stay safe, output redirection or a mutation
+/// does not, and their exit 1 ("no match"/"differences") is an answer rather
+/// than a failed tool call.
+#[test]
+fn read_only_commands_are_classified_and_exit_one_is_an_answer() {
+    for command in [
+        "grep -rn missing src",
+        "rg needle .",
+        "git status",
+        "git diff --stat",
+        "git diff --stat | head -20",
+        "ls -la && cat NOTES.md",
+        "sh -c 'rg needle src'",
+        "sed -n '1,20p' NOTES.md",
+        "find src -type f -name '*.rs'",
+    ] {
+        assert!(
+            command_is_read_only(command),
+            "{command:?} only reads or inspects"
+        );
+        assert!(
+            !command_is_sensitive_or_external(command),
+            "a read-only pipeline needs no approval: {command:?}"
+        );
+    }
+    for command in [
+        "rm -rf /tmp/x",
+        "git push origin main",
+        "grep needle src > out.txt",
+        "echo hi && rm x",
+        "sh -c 'rm -rf /tmp/x'",
+        "find src -delete",
+        "sed -i 's/a/b/' file.txt",
+    ] {
+        assert!(
+            !command_is_read_only(command),
+            "{command:?} mutates or is not an inspection command"
+        );
+    }
+    assert!(read_only_exit_is_success("rg needle src", Some(1)));
+    assert!(read_only_exit_is_success("git diff --exit-code", Some(1)));
+    assert!(!read_only_exit_is_success("rg needle src", Some(2)));
+    assert!(!read_only_exit_is_success("rm -rf /tmp/x", Some(1)));
 }

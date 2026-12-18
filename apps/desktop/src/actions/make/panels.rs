@@ -70,6 +70,7 @@ pub(super) struct PanelsBindings {
     pub on_open_file_from_chat: Rc<RefCell<dyn FnMut(String)>>,
     pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,
     pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
+    pub on_open_skill: Rc<RefCell<dyn FnMut(String)>>,
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
     pub on_file_spotlight: Rc<RefCell<dyn FnMut(crate::ui::file_spotlight::FileSpotlightAction)>>,
     pub on_toggle_side_file_tree: Rc<RefCell<dyn FnMut()>>,
@@ -159,6 +160,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
     let on_open_file_from_chat = Rc::clone(&state);
     let on_reveal_side_folder = Rc::clone(&state);
     let on_open_artifact = Rc::clone(&state);
+    let on_open_skill = Rc::clone(&state);
     let on_open_files_tab = Rc::clone(&state);
     let on_file_spotlight = Rc::clone(&state);
     let on_toggle_side_file_tree = Rc::clone(&state);
@@ -364,9 +366,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     if busy {
                         // A turn is in flight: the same queue the composer
                         // uses, so the reply lands instead of interrupting.
-                        state.pane_runtime.entry(pane).or_default().queued_prompt =
-                            Some(text.clone());
-                        state.queued_prompt = Some(text);
+                        state.queue_prompt(pane, text);
                     } else {
                         send_agent_prompt(
                             &mut state,
@@ -1274,6 +1274,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
         })),
         on_open_artifact: Rc::new(RefCell::new(move |path: String| {
             on_open_artifact.borrow_mut().open_artifact(path);
+        })),
+        on_open_skill: Rc::new(RefCell::new(move |name: String| {
+            on_open_skill.borrow_mut().open_skill_document(name);
         })),
         on_open_files_tab: Rc::new(RefCell::new(move || {
             on_open_files_tab.borrow_mut().open_files_tab();

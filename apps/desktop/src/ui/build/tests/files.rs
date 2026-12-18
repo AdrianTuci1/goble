@@ -1,5 +1,6 @@
 use super::helpers::*;
 use super::*;
+use goble_ui::theme::Theme;
 
 /// 322: the workspace Explorer reads its tree and a file row opens that
 /// file in the side panel.
@@ -731,6 +732,7 @@ fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
         &DispatchedEvent::Scroll {
             delta: Vector2F::new(0.0, -240.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -743,6 +745,7 @@ fn a_side_file_tab_scrolls_to_the_end_and_resets_for_a_new_file() {
         &DispatchedEvent::Scroll {
             delta: Vector2F::new(0.0, -1_000_000.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -845,6 +848,7 @@ fn a_side_file_tab_scrolls_the_tree_independently() {
         &DispatchedEvent::Scroll {
             delta: Vector2F::new(0.0, -200.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -912,6 +916,309 @@ fn a_side_file_surface_paints_a_single_topbar() {
         })
         .count();
     assert_eq!(kebab, 1, "one topbar menu control, got {kebab}");
+}
+
+/// JI 2018-2021: opening a real bundled `SKILL.md` parses its YAML front matter
+/// into two definition rows (`name`, `description`) above the Markdown body,
+/// hides the skill UI metadata, and never draws a raw YAML block.
+#[test]
+fn a_skill_document_parses_front_matter_into_two_definition_rows() {
+    let app = AppContext::default();
+    let (mut root, state, dir) = app_root();
+    let skill_dir = dir.path().join("skills/mcp-app-development");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let path = skill_dir.join("SKILL.md");
+    let body = goble_core::bundled_skills::get("mcp-app-development")
+        .expect("the bundled skill")
+        .body;
+    std::fs::write(&path, body).unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        s.open_file_side(path_string.clone());
+        s.side_file_tree_open = false;
+    }
+    assert!(
+        state.borrow().side_file_formatted,
+        "a SKILL.md opens in the formatted document view so its front matter is parsed"
+    );
+    let commands = render_element(&mut root, vec2f(1200.0, 1000.0), &app);
+    let text_at = |needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                max_width,
+                ..
+            } if text == needle => Some((*origin, *color, *max_width)),
+            _ => None,
+        })
+    };
+    let (name_label, name_label_color, _) = text_at("name").expect("the name definition label");
+    let (desc_label, desc_label_color, _) =
+        text_at("description").expect("the description definition label");
+    assert_eq!(
+        name_label_color,
+        app.theme.color(ColorToken::Muted),
+        "the name label is muted"
+    );
+    assert_eq!(
+        desc_label_color,
+        app.theme.color(ColorToken::Muted),
+        "the description label is muted"
+    );
+    assert!(
+        (name_label.x - desc_label.x).abs() < 0.01,
+        "the two labels share one aligned column: {name_label:?} {desc_label:?}"
+    );
+    // The definition rows sit directly on the document surface: no rounded
+    // card fill, casing or inner padding box surrounds them.
+    assert!(
+        !commands.iter().any(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - 8.0).abs() < 0.01
+                && name_label.x >= rect.min_x()
+                && name_label.x <= rect.max_x()
+                && name_label.y >= rect.min_y()
+                && name_label.y <= rect.max_y() =>
+            {
+                true
+            }
+            _ => false,
+        }),
+        "the metadata definition rows are not wrapped in a filled card"
+    );
+    let (name_value, name_value_color, _) = text_at("mcp-app-development")
+        .or_else(|| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    color,
+                    max_width,
+                    ..
+                } if text.starts_with("mcp-app-development") => Some((*origin, *color, *max_width)),
+                _ => None,
+            })
+        })
+        .expect("the name value");
+    assert_ne!(
+        name_value_color,
+        app.theme.color(ColorToken::Muted),
+        "the value is primary ink beside the muted label"
+    );
+    assert!(
+        name_value.x > name_label.x,
+        "the value starts in its own column: label {name_label:?}, value {name_value:?}"
+    );
+    let expected_description = "Build, package and debug MCP Apps for Octomus: MCP server tools whose results render as interactive UI in the conversation, the side panel or a full page. Use when adding a UI to an MCP tool, packaging it as a plugin, or debugging an app that does not render.";
+    let (desc_value, desc_value_color, desc_max_width) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                max_width,
+                ..
+            } if text == expected_description => Some((*origin, *color, *max_width)),
+            _ => None,
+        })
+        .expect("the parsed quoted description value");
+    assert_eq!(
+        desc_value_color,
+        app.theme.color(ColorToken::Text),
+        "the description value uses primary ink"
+    );
+    assert!(
+        (desc_value.x - name_value.x).abs() < 0.01,
+        "both values share one aligned column: name {name_value:?}, description {desc_value:?}"
+    );
+    let single_line_width =
+        goble_ui::elements::text::measure_text(expected_description, 12.0, 1.4, f32::INFINITY).x;
+    assert!(
+        desc_max_width.is_finite() && desc_max_width < single_line_width,
+        "the long description wraps on the value column: max {desc_max_width}, single line {single_line_width}"
+    );
+
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Developing MCP Apps"),
+        "the Markdown body renders below the metadata: {texts:?}"
+    );
+    for raw in [
+        "---",
+        "metadata:",
+        "icon: plug",
+        "summary: \"Build MCP servers that render interactive UI in Octomus.\"",
+        "disable-slash-command: true",
+    ] {
+        assert!(
+            !texts.iter().any(|text| text == raw || text.trim() == raw),
+            "no raw YAML line {raw:?} is drawn: {texts:?}"
+        );
+    }
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("name:") || text.starts_with("description:")),
+        "the front matter is not drawn as raw key: value lines: {texts:?}"
+    );
+}
+
+/// JI 2019/2021: single/double quoted and folded descriptions parse into the
+/// value column, and the metadata block stays out of the body; dark and light
+/// both use the theme tokens.
+#[test]
+fn quoted_and_folded_skill_front_matter_render_in_dark_and_light() {
+    let cases = [
+        (
+            "quoted",
+            "---\nname: 'quoted-skill'\ndescription: \"A single quoted description that is deliberately long enough to wrap across the value column of the document metadata block while its label stays aligned on the left.\"\nmetadata:\n  icon: sparkle\n  summary: Not in the document\n---\n\n# Quoted Body\n\nNormal **markdown**.\n",
+            "quoted-skill",
+            "A single quoted description that is deliberately long enough to wrap across the value column of the document metadata block while its label stays aligned on the left.",
+            "Quoted Body",
+        ),
+        (
+            "folded",
+            "---\nname: folded-skill\ndescription: >-\n  A folded description split over\n  several indented lines that joins\n  into one wrapped paragraph.\ndisable-slash-command: true\n---\n\n# Folded Body\n\n- one\n- two\n",
+            "folded-skill",
+            "A folded description split over several indented lines that joins into one wrapped paragraph.",
+            "Folded Body",
+        ),
+    ];
+    for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        for (case, source, expected_name, expected_description, expected_heading) in cases {
+            let (mut root, state, dir) = app_root_for(&app);
+            let skill_dir = dir.path().join("skills").join(case);
+            std::fs::create_dir_all(&skill_dir).unwrap();
+            let path = skill_dir.join("SKILL.md");
+            std::fs::write(&path, source).unwrap();
+            {
+                let mut s = state.borrow_mut();
+                s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+                s.open_file_side(path.to_string_lossy().to_string());
+                s.side_file_tree_open = false;
+            }
+            let commands = render_element(&mut root, vec2f(1200.0, 1000.0), &app);
+            let texts = drawn_texts(&commands);
+            assert!(
+                texts.iter().any(|text| text == expected_name),
+                "{label}/{case}: the parsed name value is drawn: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text == expected_description),
+                "{label}/{case}: the parsed description value is drawn: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text == expected_heading),
+                "{label}/{case}: the Markdown body renders: {texts:?}"
+            );
+            for hidden in [
+                "metadata:",
+                "icon: sparkle",
+                "summary: Not in the document",
+                "disable-slash-command: true",
+                "---",
+            ] {
+                assert!(
+                    !texts.iter().any(|text| text.trim() == hidden),
+                    "{label}/{case}: raw YAML {hidden:?} never appears: {texts:?}"
+                );
+            }
+            let label_cmd = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        color,
+                        ..
+                    } if text == "description" => Some((*origin, *color)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}/{case}: description label"));
+            assert_eq!(
+                label_cmd.1,
+                app.theme.color(ColorToken::Muted),
+                "{label}/{case}: the label uses the theme's muted token"
+            );
+            let value_cmd = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == expected_description =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                value_cmd.x > label_cmd.0.x,
+                "{label}/{case}: the value sits in its column"
+            );
+        }
+    }
+}
+
+/// JI 2018/2021: a SKILL.md without front matter renders only its Markdown body
+/// — no metadata block and no raw delimiters — in both themes.
+#[test]
+fn a_skill_without_front_matter_renders_only_the_body_in_dark_and_light() {
+    for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, dir) = app_root_for(&app);
+        let skill_dir = dir.path().join("skills").join("plain-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let path = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &path,
+            "# Plain Skill\n\nThis skill has **no** front matter block.\n\n- one\n- two\n",
+        )
+        .unwrap();
+        {
+            let mut s = state.borrow_mut();
+            s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+            s.open_file_side(path.to_string_lossy().to_string());
+            s.side_file_tree_open = false;
+        }
+        let commands = render_element(&mut root, vec2f(1000.0, 800.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "Plain Skill"),
+            "{label}: the body heading renders: {texts:?}"
+        );
+        assert!(
+            texts
+                .concat()
+                .contains("This skill has no front matter block."),
+            "{label}: the body paragraph renders: {texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == "name" || text == "description"),
+            "{label}: a missing front matter draws no definition labels: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.trim() == "---"),
+            "{label}: no raw delimiter appears: {texts:?}"
+        );
+    }
 }
 
 /// 1360: a Markdown document's topbar toggle flips formatted preview and

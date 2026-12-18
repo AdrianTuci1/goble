@@ -13,7 +13,7 @@ use crate::elements::TerminalFilter;
 use crate::elements::{terminal_block, AppContext, EventContext, TerminalData, TerminalStatus};
 use crate::geometry::vec2f;
 use crate::platform::text_atlas::FontWeight;
-use crate::render::RenderCommand;
+use crate::render::{RenderCommand, Renderer};
 use crate::test_util::render_element;
 use crate::theme::ColorToken;
 use goble_core::harness::ToolCallStatus;
@@ -55,6 +55,7 @@ fn clicking_the_plan_header_toggles_its_step_list() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let read = call(
         "read-click",
@@ -111,6 +112,59 @@ fn clicking_the_plan_header_toggles_its_step_list() {
     assert!(
         texts.iter().any(|text| text == "1/3 steps"),
         "the collapsed header keeps the progress: {texts:?}"
+    );
+}
+
+/// The plan card is the chain header's sibling, not a nested tool body: its
+/// casing starts on the header's own left edge with no extra indent.
+#[test]
+fn the_plan_step_list_shares_the_chain_headers_left_edge() {
+    let app = AppContext::default();
+    let plan = ToolCall {
+        id: "plan-align".to_string(),
+        name: "update_plan".to_string(),
+        arguments: r#"{"plan":[{"step":"Align the rows","status":"in_progress"}]}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    let fold = Rc::new(RefCell::new(HashMap::from([(
+        "work-run:plan-align".to_string(),
+        ToolDisplayMode::Expanded,
+    )])));
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![plan])
+        .with_tool_fold(fold)
+        .with_work_span(Some("2026-01-01T00:00:00Z".to_string()), None);
+    let commands = paint_bubble_at(&mut bubble, &app, 760.0);
+    let header = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if text.starts_with("Working for") || text.starts_with("Worked for") =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the chain header draws its label: {commands:?}"));
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 10.0).abs() < 0.1 => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the plan card draws its casing: {commands:?}"));
+    assert!(
+        (card.min_x() - header.x).abs() < 0.6,
+        "the step list starts on the chain header's left edge: header {}, card {}",
+        header.x,
+        card.min_x()
     );
 }
 
@@ -351,7 +405,7 @@ fn command_call_shows_the_command_and_its_output() {
             color,
             font_weight,
             ..
-        } if text == "Ran command cargo test" => Some((*color, *font_weight)),
+        } if text == "Ran command cargo test -p goble-ui" => Some((*color, *font_weight)),
         _ => None,
     });
     assert_eq!(
@@ -460,7 +514,7 @@ fn a_users_command_is_still_the_terminal_block() {
     assert!(
         transcript_rows
             .iter()
-            .any(|row| row == "Ran command cargo test"),
+            .any(|row| row == "Ran command cargo test -p goble-ui"),
         "an agent's call draws its own tool row, got {transcript_rows:?}"
     );
     assert_eq!(
@@ -1964,9 +2018,10 @@ fn consecutive_groupable_calls_stack_into_one_run_header() {
 }
 
 /// The run's header states the work in the present tense while any member is
-/// live, and appends grok-build's failed count in the error colour.
+/// live. A member with ToolCallStatus::Error is still an ordinary row: no
+/// failed suffix and no error colour on the count.
 #[test]
-fn a_running_run_uses_the_present_tense_and_counts_failures() {
+fn a_running_run_uses_the_present_tense_without_a_failed_suffix() {
     let app = AppContext::default();
     let calls = vec![
         call(
@@ -1988,21 +2043,18 @@ fn a_running_run_uses_the_present_tense_and_counts_failures() {
             Some("fn c() {}"),
         ),
     ];
-    let (commands, _) = paint_tool_calls(calls);
+    let (commands, _) = paint_tool_calls_still(calls);
     let rows = drawn_row_texts(&commands);
     assert_eq!(
         rows,
-        vec!["Reading 3 files · 1 failed".to_string()],
-        "one header states the run's tense and failures"
+        vec!["Reading 3 files".to_string()],
+        "one header states the run's tense, with no failed suffix"
     );
-    let failed = text_runs(&commands)
-        .into_iter()
-        .find(|(text, _, _, _)| text.starts_with(" · "))
-        .expect("the failure suffix is drawn");
-    assert_eq!(
-        failed.1,
-        app.theme.color(ColorToken::Error),
-        "a run with a failure carries the error accent on its count"
+    assert!(
+        !text_runs(&commands).iter().any(|(text, color, _, _)| {
+            text.contains("failed") || *color == app.theme.color(ColorToken::Error)
+        }),
+        "a run with an error-status member carries no failed text or error ink"
     );
 }
 
@@ -2893,18 +2945,26 @@ fn the_chevron_direction_and_ink_follow_the_segment_state() {
     );
     assert_eq!(icon_named(&expanded, "chevron-down").1, "chevron-down");
 
-    // A failed call points right in the error ink.
+    // A call with ToolCallStatus::Error draws as an ordinary row: its arrow
+    // stays neutral, and there is no failed text, mark or error ink anywhere.
     let (failed, _) = paint_tool_calls(vec![call(
         "run_command",
         r#"{"command":"cargo test"}"#,
         ToolCallStatus::Error,
         Some("boom"),
     )]);
-    let error = icon_named(&failed, "chevron-right");
+    let failure = icon_named(&failed, "chevron-right");
     assert_eq!(
-        error.2,
-        app.theme.color(ColorToken::Error),
-        "an error segment's arrow uses the error ink"
+        failure.2,
+        app.theme.color(ColorToken::Muted),
+        "an error-status segment's arrow stays neutral/muted"
+    );
+    assert!(
+        !text_runs(&failed)
+            .iter()
+            .any(|(text, color, _, _)| text.contains("failed")
+                || *color == app.theme.color(ColorToken::Error)),
+        "the row carries no failed text and no error ink"
     );
 }
 
@@ -3516,6 +3576,7 @@ fn the_compact_header_follows_the_current_action() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let header = |commands: &[RenderCommand], prefix: &str| {
         commands.iter().any(|command| {
@@ -3553,6 +3614,7 @@ fn the_compact_header_follows_the_current_action() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }],
         true,
     );
@@ -3681,8 +3743,8 @@ fn every_tool_family_maps_to_its_short_action_line() {
         (
             "run_command",
             serde_json::json!({ "command": "cargo test -p goble-ui --lib" }),
-            "Running command cargo test",
-            "Ran command cargo test",
+            "Running command cargo test -p goble-ui --lib",
+            "Ran command cargo test -p goble-ui --lib",
         ),
         (
             "grep",
@@ -3765,6 +3827,7 @@ fn every_tool_family_maps_to_its_short_action_line() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         };
         assert_eq!(
             action_line_for(&call, true),
@@ -4126,6 +4189,408 @@ fn a_three_level_chain_stays_one_line_in_dark_and_light() {
         assert!(
             action_clips >= 4,
             "each compact chain line is clipped to one row in {theme_name}, got {action_clips}"
+        );
+    }
+}
+
+/// Shimmer is scoped to the first chain element (the run header) and the last
+/// element only while it is still in progress. Middle running rows, phase
+/// headers and finished rows do not ripple or re-draw every frame.
+#[test]
+fn shimmer_runs_only_on_the_first_and_last_in_progress_chain_elements() {
+    use crate::elements::LayoutContext;
+
+    let app = AppContext::default();
+    let started = "2026-01-01T00:00:00Z";
+    let calls = || {
+        let mut first = call(
+            "read_file",
+            r#"{"path":"src/a.rs"}"#,
+            ToolCallStatus::Finished,
+            Some("fn a() {}"),
+        );
+        first.id = "c1".into();
+        let mut second = call(
+            "run_command",
+            r#"{"command":"echo alpha"}"#,
+            ToolCallStatus::Running,
+            None,
+        );
+        second.id = "c2".into();
+        let mut third = call(
+            "run_command",
+            r#"{"command":"echo omega"}"#,
+            ToolCallStatus::Running,
+            None,
+        );
+        third.id = "c3".into();
+        vec![first, second, third]
+    };
+    let render = |calls: Vec<ToolCall>, running: bool| -> Vec<RenderCommand> {
+        let work_key = format!("work-run:{}", tool_fold_key(&calls[0], 0));
+        let read_key = format!("phase-group:{}", tool_fold_key(&calls[0], 0));
+        let command_key = format!("phase-group:{}", tool_fold_key(&calls[1], 1));
+        let fold = Rc::new(RefCell::new(HashMap::from([
+            (work_key, ToolDisplayMode::Expanded),
+            (read_key, ToolDisplayMode::Expanded),
+            (command_key, ToolDisplayMode::Expanded),
+        ])));
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(calls)
+            .with_tool_fold(fold)
+            .with_work_span(Some(started.to_string()), None)
+            .with_work_summary(Some("Read 1 file and ran 2 commands.".to_string()))
+            .with_turn_running(running)
+            .with_spinner_phase(0.35)
+            .with_animations(true);
+        let mut ctx = crate::elements::PaintContext::new(Renderer::new());
+        let _ = bubble.layout(
+            SizeConstraint::loose(vec2f(760.0, 800.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        bubble.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        ctx.renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    };
+    let count = |commands: &[RenderCommand], prefix: &str| -> usize {
+        commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.starts_with(prefix)
+                )
+            })
+            .count()
+    };
+
+    let live = render(calls(), true);
+    assert_eq!(
+        count(&live, "Running commands"),
+        3,
+        "the first element (the run header) shimmers: {live:?}"
+    );
+    assert_eq!(
+        count(&live, "Running command echo alpha"),
+        1,
+        "a middle running row stays still"
+    );
+    assert_eq!(
+        count(&live, "Running command echo omega"),
+        3,
+        "the last element shimmers while it is still in progress"
+    );
+    assert_eq!(count(&live, "a.rs"), 1, "a finished row never shimmers");
+    assert_eq!(
+        count(&live, "Running 2 commands"),
+        1,
+        "a phase disclosure row does not shimmer when it is not the last element"
+    );
+
+    // A settled chain paints every row once, with no live animation at all.
+    let mut settled_calls = calls();
+    for call in &mut settled_calls {
+        call.status = ToolCallStatus::Finished;
+        if call.result.is_none() {
+            call.result = Some("ok".to_string());
+        }
+    }
+    let settled = render(settled_calls, false);
+    assert_eq!(count(&settled, "Running command echo alpha"), 0);
+    assert_eq!(count(&settled, "Ran command echo alpha"), 1);
+    assert_eq!(count(&settled, "Ran command echo omega"), 1);
+    assert_eq!(count(&settled, "a.rs"), 1);
+}
+
+/// Command labels name the real command with its arguments and working
+/// directory; shell wrappers are unwrapped and no placeholder `sh` row is
+/// emitted.
+#[test]
+fn command_labels_keep_complete_targets_and_never_repeat_sh() {
+    use super::super::tool_call::action_line_for;
+
+    let command_call = |name: &str, arguments: serde_json::Value| ToolCall {
+        id: format!("cmd-{}", name),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+        status: ToolCallStatus::Finished,
+        result: Some("ok".to_string()),
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    assert_eq!(
+        action_line_for(
+            &command_call(
+                "run_command",
+                serde_json::json!({"command":"ls","args":["-la","/tmp/gl/repo"]})
+            ),
+            false
+        ),
+        "Ran command ls -la /tmp/gl/repo",
+        "the command's arguments and target survive the label"
+    );
+    assert_eq!(
+        action_line_for(
+            &command_call(
+                "run_command",
+                serde_json::json!({"command":"sh","args":["-c","grep -rn needle src"]})
+            ),
+            false
+        ),
+        "Ran command grep -rn needle src",
+        "a shell wrapper shows the real command, never a literal `sh -c`"
+    );
+    let wrapped = action_line_for(
+        &command_call(
+            "bash",
+            serde_json::json!({
+                "command":"cargo test -p goble-ui",
+                "workdir":"/repo/crates/goble-ui",
+                "description":"Run tests"
+            }),
+        ),
+        false,
+    );
+    assert!(
+        wrapped.contains("cargo test -p goble-ui") && wrapped.contains("/repo/crates/goble-ui"),
+        "the label keeps the command and its working directory: {wrapped}"
+    );
+    let sh_tool = action_line_for(
+        &command_call("sh", serde_json::json!({"command":"rg needle src"})),
+        false,
+    );
+    assert_eq!(sh_tool, "Ran command rg needle src");
+
+    // Ten shell-wrapped calls each name their real distinct command, never ten
+    // identical literal `sh` rows.
+    let labels: Vec<String> = (0..10)
+        .map(|index| {
+            action_line_for(
+                &command_call(
+                    "run_command",
+                    serde_json::json!({
+                        "command":"sh",
+                        "args":["-c", format!("rg needle src/file_{index}.rs")]
+                    }),
+                ),
+                false,
+            )
+        })
+        .collect();
+    assert_eq!(labels.len(), 10);
+    for (index, label) in labels.iter().enumerate() {
+        assert_eq!(label, &format!("Ran command rg needle src/file_{index}.rs"));
+        assert_ne!(label, "Ran command sh");
+    }
+    assert!(
+        labels
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == 10,
+        "each row names its own target: {labels:?}"
+    );
+
+    // The expanded command detail states the complete line and workdir too.
+    let (commands, _) = paint_tool_calls_with_fold(
+        vec![call(
+            "run_command",
+            r#"{"command":"ls","args":["-la","/tmp/gl/repo"],"workdir":"/tmp/gl/repo"}"#,
+            ToolCallStatus::Finished,
+            Some("total 0"),
+        )],
+        Some(ToolDisplayMode::Expanded),
+    );
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "ls -la /tmp/gl/repo (in /tmp/gl/repo)"),
+        "the detail header keeps the arguments and target: {texts:?}"
+    );
+}
+
+/// JL: a non-zero exit / error-status call draws as an ordinary tool row in
+/// both themes: no error-coloured glyph, chevron, text or status word, and no
+/// failed mark or error sentence. The output log may still show the command's
+/// own output, and the footer's nonzero exit code stays neutral.
+#[test]
+fn a_failed_command_draws_as_an_ordinary_tool_row_in_dark_and_light() {
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let theme_name = theme.name;
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let command = call(
+            "run_command",
+            r#"{"command":"cargo test -p goble-ui --lib"}"#,
+            ToolCallStatus::Error,
+            Some(r#"{"stdout":"test result: FAILED. one assertion","exit_code":1}"#),
+        );
+        let key = tool_fold_key(&command, 0);
+        let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+            .with_tool_calls(vec![command])
+            .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                key,
+                ToolDisplayMode::Expanded,
+            )]))))
+            .with_animations(false);
+        let commands = paint_bubble_at(&mut bubble, &app, 760.0);
+        let error = app.theme.color(ColorToken::Error);
+        assert!(
+            !commands.iter().any(|rendered| match rendered {
+                RenderCommand::DrawText { text, color, .. } => {
+                    *color == error || text.contains("failed") || text.contains("Failed")
+                }
+                RenderCommand::DrawIcon { color, .. } => *color == error,
+                _ => false,
+            }),
+            "a failed command draws no red ink, failed mark or failed word in {theme_name}: {commands:?}"
+        );
+        let rows = drawn_row_texts(&commands);
+        assert!(
+            rows.iter().any(|row| row.contains("status: done")),
+            "the footer stays a normal done status in {theme_name}: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("exit code: 1")),
+            "the nonzero exit code is still shown neutrally in {theme_name}: {rows:?}"
+        );
+        assert!(
+            !commands.iter().any(|rendered| matches!(
+                rendered,
+                RenderCommand::DrawIcon { name, .. } if name == "circle-x"
+            )),
+            "no failed mark is drawn in {theme_name}"
+        );
+    }
+}
+
+/// JL: a sensitive command the model auto-ran carries only a muted shield
+/// immediately after the action text, on the same baseline and before the
+/// chevron; its tooltip explains why. Ordinary auto-run commands carry no
+/// shield in either theme.
+#[test]
+fn a_sensitive_auto_run_shows_a_shield_after_the_action_text() {
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let theme_name = theme.name;
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let mut sensitive = call(
+            "run_command",
+            r#"{"command":"git push origin main"}"#,
+            ToolCallStatus::Finished,
+            Some("pushed"),
+        );
+        sensitive.auto_approved_sensitive = true;
+        let paint_open = |calls: Vec<ToolCall>, app: &AppContext| {
+            let key = run_key(&calls, 0);
+            let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+                .with_tool_calls(calls)
+                .with_tool_fold(Rc::new(RefCell::new(HashMap::from([(
+                    key,
+                    ToolDisplayMode::Expanded,
+                )]))))
+                .with_animations(false);
+            paint_bubble_at(&mut bubble, app, 400.0)
+        };
+        let commands = paint_open(vec![sensitive], &app);
+        let shield = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    origin,
+                    name,
+                    size,
+                    color,
+                } if *name == "shield-alert" => Some((*origin, *size, *color)),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("the sensitive auto-run row draws a shield in {theme_name}: {commands:?}")
+            });
+        assert_eq!(
+            shield.2,
+            app.theme.color(ColorToken::Muted),
+            "the shield is muted, not an error colour in {theme_name}"
+        );
+        let text = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    font_size,
+                    font_weight,
+                    font_family,
+                    ..
+                } if text.starts_with("Ran command git push origin main") => Some((
+                    *origin,
+                    text.clone(),
+                    *font_size,
+                    *font_weight,
+                    *font_family,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the action text is drawn in {theme_name}: {commands:?}"));
+        let text_width =
+            crate::platform::text_atlas::advance_width(&text.1, text.2, text.3, text.4, false);
+        let chevron_x = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { origin, name, .. } if name == "chevron-right" => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the chevron is drawn in {theme_name}"));
+        assert!(
+            shield.0.x + 1.0 >= text.0.x + text_width,
+            "the shield sits after the action text in {theme_name}: shield {:?}, text {:?}",
+            shield.0,
+            text.0
+        );
+        assert!(
+            shield.0.x < chevron_x,
+            "the shield sits before the chevron, not at the row end in {theme_name}"
+        );
+        let optical_centre = crate::elements::chat_typography::text_optical_centre(text.2);
+        assert!(
+            (shield.0.y + shield.1 / 2.0 - text.0.y - optical_centre).abs() < 0.5,
+            "the shield sits on the action text's baseline band in {theme_name}: shield {:?}, text {:?}",
+            shield.0,
+            text.0
+        );
+        assert!(
+            super::super::tool_call::SENSITIVE_AUTO_RUN_SHIELD_TOOLTIP.contains("sensitive")
+                && super::super::tool_call::SENSITIVE_AUTO_RUN_SHIELD_TOOLTIP.contains("Auto-ran"),
+            "the shield tooltip/accessible label explains the sensitive auto-run"
+        );
+
+        let ordinary = call(
+            "run_command",
+            r#"{"command":"cargo test -p goble-ui --lib"}"#,
+            ToolCallStatus::Finished,
+            Some("ok"),
+        );
+        let normal = paint_open(vec![ordinary], &app);
+        assert!(
+            !normal.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if *name == "shield-alert"
+            )),
+            "a normal auto-run command has no shield in {theme_name}"
         );
     }
 }

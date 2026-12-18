@@ -26,7 +26,7 @@ fn pane_chat_snapshot_has_distinct_per_pane_data() {
         PaneRuntime {
             messages: vec![ChatMessage::from_markdown(ChatRole::Assistant, "x")],
             pending_ask: None,
-            queued_prompt: None,
+            queued_prompts: Vec::new(),
             busy: false,
             ..PaneRuntime::default()
         },
@@ -36,7 +36,7 @@ fn pane_chat_snapshot_has_distinct_per_pane_data() {
         PaneRuntime {
             messages: Vec::new(),
             pending_ask: None,
-            queued_prompt: None,
+            queued_prompts: Vec::new(),
             busy: false,
             ..PaneRuntime::default()
         },

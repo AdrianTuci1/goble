@@ -46,6 +46,10 @@ pub struct HoverRow {
     /// under the pointer (a tool row that shows its arrow, say) turns the band
     /// off and carries the hover in its content instead.
     hover_highlight: bool,
+    /// A one-pixel border drawn while the pointer is over the row, instead of
+    /// (or in addition to) the fill band. The running-work popover uses it so
+    /// its hover is a bordered card around the row, not a fill band.
+    hover_border: Option<ColorToken>,
     /// Whether the selected row paints its `Selected` band. A sidebar/list row
     /// can drop the grey hover band while keeping the selected fill, so the
     /// pointer only shifts the row's ink and selection still reads.
@@ -78,6 +82,7 @@ impl HoverRow {
             hover_color: None,
             hover_inset: EdgeInsets::uniform(0.0),
             hover_highlight: true,
+            hover_border: None,
             selected_highlight: true,
             fill_width: false,
             top_rounded_only: false,
@@ -161,6 +166,15 @@ impl HoverRow {
         self
     }
 
+    /// Draw a one-pixel border in `token` while the pointer is over the row.
+    /// The border follows the row's padding, radius and hover inset, so it
+    /// reads as the row's own outline rather than a second card. It is usually
+    /// paired with [`Self::with_quiet_hover`], which keeps the fill band off.
+    pub fn with_hover_border(mut self, token: ColorToken) -> Self {
+        self.hover_border = Some(token);
+        self
+    }
+
     pub fn with_on_click<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_click = Some(Rc::new(RefCell::new(callback)));
         self
@@ -238,7 +252,9 @@ impl Element for HoverRow {
 
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let bounds = self.bounds().map(|bounds| hover_bounds(bounds, self.hover_inset));
+        let bounds = self
+            .bounds()
+            .map(|bounds| hover_bounds(bounds, self.hover_inset));
         let hovered = bounds.is_some_and(|bounds| ctx.hovered(bounds));
         if let Some((cell, key)) = &self.hover_key {
             let mut cell = cell.borrow_mut();
@@ -258,9 +274,7 @@ impl Element for HoverRow {
             };
             if let Some(token) = background {
                 if let Some(renderer) = ctx.renderer.as_mut() {
-                    let color = self
-                        .hover_color
-                        .unwrap_or_else(|| app.theme.color(token));
+                    let color = self.hover_color.unwrap_or_else(|| app.theme.color(token));
                     if self.corner_radius > 0.0 {
                         renderer.fill_rounded_rect(bounds, color, self.corner_radius);
                         if self.top_rounded_only {
@@ -279,6 +293,11 @@ impl Element for HoverRow {
                         renderer.fill_rect(bounds, color);
                     }
                 }
+            }
+        }
+        if let (true, Some(token), Some(bounds)) = (hovered, self.hover_border, bounds) {
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.stroke_rect(bounds, app.theme.color(token), 1.0, self.corner_radius);
             }
         }
         self.content.paint(

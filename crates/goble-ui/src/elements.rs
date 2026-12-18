@@ -17,8 +17,9 @@ pub use chat_composer::{
 pub use chat_content::{
     tool_fold_key, ChatAction, ChatArtifact, ChatFragment, ChatFragmentKind, ChatMessage, ChatPlan,
     ChatRole, PlanStep, PlanStepStatus, RunningWorkItem, RunningWorkKind, RunningWorkPanelState,
-    RunningWorkSummary, SubAgentPanel, SubAgentRow, SubAgentRowStatus, ToolCall, ToolDisplayMode,
-    WorkDock, WorkGroup, WorkRow, WorkSection,
+    RunningWorkStatus, RunningWorkSummary, StatusMark, StatusMarkKind, SubAgentPanel, SubAgentRow,
+    SubAgentRowStatus, SubAgentStatusCircle, ToolCall, ToolDisplayMode, WorkDock, WorkGroup,
+    WorkRow, WorkSection,
 };
 pub use chat_header::ChatHeader;
 pub use chat_layout::{ChatLayout, CHAT_RIGHT_SIDEBAR_WIDTH};
@@ -55,6 +56,7 @@ pub use command_approval::{
     APPROVAL_BODY_MAX_HEIGHT, APPROVAL_EDITOR_MAX_HEIGHT, APPROVAL_FOLLOW_UP_MAX_HEIGHT,
 };
 pub use composer_button::{ComposerButton, COMPOSER_CONTROL_RADIUS};
+pub use composer_overlay::{ComposerOverlay, OverlayPanelState};
 pub use connector_card::ConnectorCard;
 pub use constrained_box::ConstrainedBox;
 pub use container::Container;
@@ -74,6 +76,7 @@ pub use credential_card::{
 pub use divider::Divider;
 pub use drawer::{Drawer, DrawerAnchor};
 pub use dropdown_menu::{DropdownItem, DropdownMenu};
+pub use edge_fade::{EdgeFade, EdgeFadeEdge, CHAT_EDGE_FADE_HEIGHT};
 pub use empty::Empty;
 pub use expanded::Expanded;
 pub use file_icon::{file_icon, file_icon_name, FileTypeIcon};
@@ -111,6 +114,9 @@ pub use popup_menu::{
     MENU_MAX_VISIBLE_ROWS,
 };
 pub use progress_bar::ProgressBar;
+pub use queued_messages::{
+    queued_action_widths, QueuedMessagesCard, QUEUED_ACTIONS_WIDTH, QUEUED_ROW_HEIGHT,
+};
 pub use quick_action_button::QuickActionButton;
 pub use rect::Rect;
 pub use right_panel::RightPanel;
@@ -134,7 +140,8 @@ pub use shortcut_hints::{key_has_icon, ShortcutHint, ShortcutHints};
 pub use sidebar::Sidebar;
 pub use sidebar_item::SidebarItem;
 pub use slash_menu::{
-    slash_menu_open, DraftTrigger, ModelMenu, SlashMenu, SlashMenuItem, SLASH_MENU_ROWS,
+    slash_menu_open, DraftTrigger, ModelMenu, SlashMenu, SlashMenuItem, SlashMenuScroll,
+    SLASH_MENU_ROWS,
 };
 pub use spacer::Spacer;
 pub use split::SplitNode;
@@ -344,6 +351,11 @@ pub struct AppContext {
     /// swallowed even after the dialog's frame was rebuilt and the dialog is
     /// closed, so it cannot click the control or row the scrim uncovered.
     pub modal_dismiss_press: Rc<Cell<bool>>,
+    /// Where the pointer was when the last pointer event ran, when the host
+    /// reports one. A wheel event carries its own position in the real window;
+    /// this is the fallback a momentum glide (which has no pointer of its own)
+    /// and a host that only publishes moves can read.
+    pub pointer_position: Rc<Cell<Option<Vector2F>>>,
     /// The window's one open-menu state: which menu is up, how to close it and
     /// the surface it owns. Shared (`Rc`) so every menu element, the root view
     /// and the app state that mirrors it see the same state. See
@@ -376,6 +388,7 @@ impl Default for AppContext {
             scroll_moves: Rc::new(Cell::new(0)),
             pointer_down: Rc::new(Cell::new(false)),
             modal_dismiss_press: Rc::new(Cell::new(false)),
+            pointer_position: Rc::new(Cell::new(None)),
             open_menus: OpenMenus::default(),
             window_size: Rc::new(Cell::new(Vector2F::zero())),
             render_scale: Rc::new(Cell::new(1.0)),
@@ -424,6 +437,23 @@ impl AppContext {
         if scale.is_finite() && scale > 0.0 {
             self.render_scale.set(scale);
         }
+    }
+
+    /// Where the pointer last was, if the host reports pointer events.
+    pub fn pointer_position(&self) -> Option<Vector2F> {
+        self.pointer_position.get()
+    }
+
+    /// Publish the pointer's latest position for wheel and momentum routing.
+    pub fn set_pointer_position(&self, position: Vector2F) {
+        if position.x.is_finite() && position.y.is_finite() {
+            self.pointer_position.set(Some(position));
+        }
+    }
+
+    /// The pointer left the window: no surface under it owns the next wheel.
+    pub fn clear_pointer_position(&self) {
+        self.pointer_position.set(None);
     }
 }
 
@@ -824,6 +854,7 @@ pub mod clipped;
 pub mod code;
 pub mod command_approval;
 pub mod composer_button;
+pub mod composer_overlay;
 pub mod connector_card;
 pub mod constrained_box;
 pub mod container;
@@ -848,6 +879,7 @@ mod history;
 mod memo;
 pub use group_chat_message::GroupChatMessage;
 pub use group_chat_message_group::GroupChatMessageGroup;
+pub mod edge_fade;
 pub mod header;
 pub mod hover_button;
 pub mod hover_chip;
@@ -868,6 +900,7 @@ pub mod pointer_menu;
 pub mod popover;
 pub mod popup_menu;
 pub mod progress_bar;
+pub mod queued_messages;
 pub mod quick_action_button;
 pub mod rect;
 pub mod right_panel;

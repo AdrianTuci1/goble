@@ -113,6 +113,25 @@ impl GobleHome {
         self.root.join("principals")
     }
 
+    /// The user's own skill catalog: every `<name>/SKILL.md` here is a skill
+    /// the harness can load. It wins over a bundled skill of the same name.
+    pub fn skills_dir(&self) -> PathBuf {
+        self.root.join("skills")
+    }
+
+    /// The bundled skill catalog materialized from the binary's embedded
+    /// assets. Rewritten when the bundled contents change; user overrides live
+    /// in [`Self::skills_dir`], never here.
+    pub fn bundled_skills_dir(&self) -> PathBuf {
+        self.root.join("bundled/skills")
+    }
+
+    /// The roots the harness reads skills from, nearest first: the user's
+    /// catalog, then the bundled catalog.
+    pub fn skill_roots(&self) -> Vec<PathBuf> {
+        vec![self.skills_dir(), self.bundled_skills_dir()]
+    }
+
     /// The user-guide docs directory. Seeded on first launch from `docs::USER_GUIDE`.
     pub fn docs_user_guide_dir(&self) -> PathBuf {
         self.root.join("docs/user-guide")
@@ -149,6 +168,10 @@ impl GobleHome {
             fs::create_dir_all(self.root.join(d))
                 .with_context(|| format!("create workspace dir {d}"))?;
         }
+        // The skills Octomus ships with are app assets, not UI fixtures: put
+        // them on disk so the harness can discover and load them exactly like
+        // a user skill. A user skill of the same name still wins in discovery.
+        crate::bundled_skills::materialize(&self.bundled_skills_dir())?;
         Ok(())
     }
 
@@ -221,6 +244,16 @@ mod tests {
         assert!(home.threads_dir().is_dir());
         assert!(home.principals_dir().is_dir());
         assert!(home.root().join("bundled/skills").is_dir());
+        assert_eq!(
+            crate::bundled_skills::BUNDLED_SKILLS.len(),
+            16,
+            "the workspace ships the sixteen bundled skills"
+        );
+        assert!(home
+            .bundled_skills_dir()
+            .join("octomus-guide")
+            .join("SKILL.md")
+            .is_file());
         assert!(home.root().join("docs/user-guide").is_dir());
         assert!(home.root().join("README.md").exists());
         assert!(home.root().join("version.json").exists());
@@ -275,6 +308,52 @@ mod tests {
         home.ensure().unwrap();
         let toml = fs::read_to_string(home.config_path()).unwrap();
         assert!(toml.contains("version = 99"));
+    }
+
+    #[test]
+    fn ensure_workspace_materializes_sixteen_bundled_skills_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home = GobleHome::at(tmp.path().to_path_buf());
+        home.ensure_workspace().unwrap();
+        home.ensure_workspace().unwrap();
+
+        let dir = home.bundled_skills_dir();
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        let mut expected: Vec<String> = crate::bundled_skills::BUNDLED_SKILLS
+            .iter()
+            .map(|skill| skill.name.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(names, expected, "sixteen skills, no duplicates");
+        for name in &names {
+            assert!(dir.join(name).join("SKILL.md").is_file());
+        }
+        assert!(
+            !home.skills_dir().join("octomus-guide").exists(),
+            "bundled assets never shadow the user's own catalog"
+        );
+    }
+
+    #[test]
+    fn ensure_workspace_leaves_a_user_override_untouched() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home = GobleHome::at(tmp.path().to_path_buf());
+        fs::create_dir_all(home.skills_dir().join("octomus-guide")).unwrap();
+        fs::write(
+            home.skills_dir().join("octomus-guide").join("SKILL.md"),
+            "---\nname: octomus-guide\ndescription: mine\n---\nuser body\n",
+        )
+        .unwrap();
+        home.ensure_workspace().unwrap();
+        let user =
+            fs::read_to_string(home.skills_dir().join("octomus-guide").join("SKILL.md")).unwrap();
+        assert!(user.contains("user body"));
     }
 
     #[test]

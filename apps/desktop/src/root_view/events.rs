@@ -75,11 +75,20 @@ impl RootView {
                     );
                     // A prompt queued while the agent was running is submitted
                     // automatically now that the turn finished (warp-new model).
-                    let queued = state
-                        .pane_runtime
-                        .get_mut(&pane_id)
-                        .and_then(|rt| rt.queued_prompt.take());
-                    if let (Some(prompt), Some(conv)) = (queued, conv) {
+                    // The queue's head goes first; the rows behind it stay in
+                    // order for the turns that follow.
+                    let Some(prompt) = state.take_next_queued_prompt(pane_id) else {
+                        state.sync_active_view();
+                        continue;
+                    };
+                    let Some(conv) = conv else {
+                        // No conversation to run on: put the head back instead
+                        // of dropping the user's words.
+                        state.restore_queued_prompt(pane_id, 0, prompt);
+                        state.sync_active_view();
+                        continue;
+                    };
+                    {
                         let model = if state.selected_model.trim().is_empty() {
                             state.settings_llm_model.clone()
                         } else {
@@ -120,6 +129,7 @@ impl RootView {
                             state.pane_controls(pane_id).approval_mode.harness_mode(),
                         ) {
                             log::warn!("auto-submit queued prompt failed: {e}");
+                            state.restore_queued_prompt(pane_id, 0, prompt);
                         } else {
                             // A new turn was just issued, so the app observes
                             // its start (used for the chrome's elapsed time).

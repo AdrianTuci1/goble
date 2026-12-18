@@ -5,9 +5,8 @@ use std::sync::Arc;
 use goble_core::harness::Harness;
 use goble_desktop_service::DesktopState;
 
-static HARNESS_CANCEL: once_cell::sync::Lazy<
-    std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
-> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+static HARNESS_CANCEL: once_cell::sync::Lazy<std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
 pub fn list_harness_tools() -> anyhow::Result<Vec<goble_core::harness::ToolSchema>> {
     let harness = Harness::new(goble_core::store::Store::open_in_memory()?);
@@ -41,8 +40,13 @@ pub fn run_harness(state: &Arc<DesktopState>, req: RunHarnessRequest) -> anyhow:
     let harness = Harness::new(state.store_clone())
         .with_llm(llm)
         .with_runner(Arc::new(
-            SandboxedCommandRunner::default_tools().with_sandbox(harness_sandbox()),
+            SandboxedCommandRunner::default_tools()
+                .with_shell_limits(state.config().shell_limits())
+                .with_sandbox(harness_sandbox()),
         ))
+        .with_web_search(state.get_web_search_setting())
+        .with_subagent_limits(state.config().subagent_limits())
+        .with_parallel_tool_calls(state.config().parallel_tool_calls())
         .with_deploy_sender(move |worker_id, msg| deploy_state.send_to_worker(worker_id, msg))
         .with_cancel(cancel.clone());
     let chat_id_for_cleanup = req.chat_id.clone();

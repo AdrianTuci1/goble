@@ -1,4 +1,4 @@
-use super::helpers::{overview_icon_card, overview_section_see_all};
+use super::helpers::{overview_icon_card_with_leading, overview_section_see_all};
 use super::*;
 
 /// One row of the Overview popover that the keyboard can land on.
@@ -809,14 +809,51 @@ pub(super) fn overview_action_card(
     closes: bool,
     on_close: Rc<RefCell<dyn FnMut()>>,
 ) -> (Box<dyn Element>, OverviewAction) {
+    overview_action_card_with(
+        app,
+        |app| {
+            Icon::new(icon)
+                .with_size(SIDEBAR_LEADING_SLOT_W)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish()
+        },
+        label,
+        meta,
+        selected,
+        run,
+        closes,
+        on_close,
+    )
+}
+
+/// The same action card with a caller-built leading mark, used by the subagent
+/// roster for its status circle. The title, meta, hit target and keyboard row
+/// are the shared card's, so only the 16 pt leading slot differs.
+pub(super) fn overview_action_card_with(
+    app: &AppContext,
+    leading: impl FnOnce(&AppContext) -> Box<dyn Element>,
+    label: &str,
+    meta: Option<String>,
+    selected: bool,
+    run: Rc<RefCell<dyn FnMut()>>,
+    closes: bool,
+    on_close: Rc<RefCell<dyn FnMut()>>,
+) -> (Box<dyn Element>, OverviewAction) {
     let click_run = Rc::clone(&run);
     let click_close = Rc::clone(&on_close);
-    let row = overview_icon_card(app, icon, label.to_string(), meta, selected, move || {
-        (click_run.borrow_mut())();
-        if closes {
-            (click_close.borrow_mut())();
-        }
-    });
+    let row = overview_icon_card_with_leading(
+        app,
+        leading(app),
+        label.to_string(),
+        meta,
+        selected,
+        move || {
+            (click_run.borrow_mut())();
+            if closes {
+                (click_close.borrow_mut())();
+            }
+        },
+    );
     let action = OverviewAction::new(run, closes);
     let row = track_bounds(row, action.bounds());
     (row, action)
@@ -1118,9 +1155,14 @@ pub(super) fn build_overview_popover_content(
                     (on_open.borrow_mut())(active, child.clone())
                 }));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
-                let (row, action) = overview_action_card(
+                let status = subagent.status;
+                let (row, action) = overview_action_card_with(
                     app,
-                    "message-plus-square",
+                    move |app| {
+                        goble_ui::elements::SubAgentStatusCircle::new(status)
+                            .with_phase(state.work_dock_phase)
+                            .finish()
+                    },
                     &label,
                     None,
                     selected,
@@ -1157,22 +1199,14 @@ pub(super) fn build_overview_popover_content(
             for artifact in artifacts.iter().take(4.min(total)) {
                 let on_open = actions.on_open_artifact.clone();
                 let path = artifact.path.clone();
-                let meta = artifact
-                    .plan
-                    .as_ref()
-                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
                 let run: Rc<RefCell<dyn FnMut()>> =
                     Rc::new(RefCell::new(move || (on_open.borrow_mut())(path.clone())));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
                 let (row, action) = overview_action_card(
                     app,
-                    if artifact.plan.is_some() {
-                        "flat-list"
-                    } else {
-                        "file"
-                    },
+                    "file",
                     &artifact.title,
-                    meta,
+                    None,
                     selected,
                     run,
                     true,
@@ -1257,14 +1291,9 @@ pub(super) fn build_overview_popover_content(
     }
 
     let tasks: Vec<_> = state
-        .pane_live_work
+        .pane_background_tasks
         .get(&active)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
     if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
         let collapsed = section_collapsed(state, OVERVIEW_TASKS_KEY);
@@ -1274,27 +1303,24 @@ pub(super) fn build_overview_popover_content(
         let mut row_actions = Vec::new();
         if !collapsed {
             for task in &tasks[first..] {
-                let text = task.description.to_ascii_lowercase();
-                let icon = if text.contains("fail") || text.contains("error") {
-                    "circle-x"
-                } else if text.contains("elapsed") || text.contains("timed") {
-                    "timer"
-                } else {
-                    "terminal-2"
-                };
                 let label = if task.description.trim().is_empty() {
                     "Background task"
                 } else {
                     task.description.as_str()
                 };
+                let running = task.is_running();
+                let failed = task.status == goble_core::harness::ToolCallStatus::Error;
                 let on_side_tab = actions.on_side_tab.clone();
+                let task_id = task.id.clone();
                 let run: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
-                    (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput))
+                    (on_side_tab.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone()))
                 }));
                 let selected = Some(flat.len() + row_actions.len() + 1) == highlight;
-                let (row, action) = overview_action_card(
+                let (row, action) = overview_action_card_with(
                     app,
-                    icon,
+                    move |_app| {
+                        StatusMark::new(StatusMarkKind::for_terminal(running, failed)).finish()
+                    },
                     label,
                     None,
                     selected,

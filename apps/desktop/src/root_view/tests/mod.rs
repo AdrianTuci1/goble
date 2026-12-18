@@ -28,7 +28,24 @@ fn root_with_bus() -> (RootView, CollectingEventBus, tempfile::TempDir) {
     ));
     let bus = CollectingEventBus::new();
     let view = RootView::new(&AppContext::default(), &desktop, Some(bus.clone()));
+    settle_startup_integration();
     (view, bus, dir)
+}
+
+/// The app starts one background integration detection pass when the first
+/// window mounts, and the frame clock deliberately stays at the active rate
+/// until it lands (see `RootView::wants_animation`). A case about an otherwise
+/// idle window has to let that startup pass finish first, or it would be
+/// measuring the pass rather than the state it names.
+fn settle_startup_integration() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while goble_core::integration::snapshot_all_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the startup integration detection pass settles"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 mod announcement;

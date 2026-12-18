@@ -91,6 +91,7 @@ impl DesktopState {
         let (llm, model_name) = self.resolve_llm_provider("openai", &model);
         let runner = Arc::new(
             goble_core::harness::SandboxedCommandRunner::default_tools()
+                .with_shell_limits(self.config().shell_limits())
                 .with_sandbox(goble_core::harness::harness_sandbox()),
         );
         // Clone the store into its own binding: the guard held by
@@ -103,6 +104,8 @@ impl DesktopState {
             .with_model(&model_name)
             .with_auto_approve(self.get_auto_approve())
             .with_web_search(self.get_web_search_setting())
+            .with_subagent_limits(self.config().subagent_limits())
+            .with_parallel_tool_calls(self.config().parallel_tool_calls())
             .with_runner(runner)
             .with_id(harness_id.clone());
         // A workflow's turns belong to the workflow, not to the project the app

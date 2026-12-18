@@ -49,6 +49,9 @@ pub struct SubAgentViewSnapshot {
     /// Where the child input's shift-selection began, `None` when nothing is
     /// selected.
     pub selection_anchor: std::rc::Rc<std::cell::RefCell<Option<usize>>>,
+    /// The scroll this child view owns. A tab and a pane view of the same child
+    /// keep independent scrolls, so reading one never moves the other.
+    pub scroll: Rc<RefCell<ScrollState>>,
 }
 
 /// What a pane's workflow-runs view shows: which run's detail is open, or
@@ -160,7 +163,12 @@ pub struct PaneChatSnapshot {
     pub command_follow_up_caret: Rc<RefCell<usize>>,
     pub command_follow_up_scroll: Rc<RefCell<goble_ui::ScrollState>>,
     pub command_follow_up_focused: Rc<RefCell<bool>>,
-    pub queued_prompt: Option<String>,
+    /// The pane's queued prompts, oldest first: the card above the composer
+    /// lists one row per prompt and the finished turn sends the head.
+    pub queued_prompts: Vec<String>,
+    /// Whether this conversation's queued-messages card is collapsed. The app
+    /// owns it per conversation, so switching away and back keeps the fold.
+    pub queued_messages_collapsed: bool,
     pub agent_busy: bool,
     /// The live turn-status footer's state (C2): the activity/elapsed while the
     /// pane's turn is busy, or the still-running kinds once it stops, or
@@ -173,6 +181,9 @@ pub struct PaneChatSnapshot {
     /// The live tasks and subagents the transcript's closing summary counts and
     /// its hover popover lists. Empty when nothing runs.
     pub running_work: Vec<goble_ui::RunningWorkItem>,
+    /// Whether this pane's running-work popover is open. App-owned so a hover
+    /// survives the per-frame rebuild.
+    pub running_work_open: Rc<RefCell<bool>>,
     /// The groups the pane's work dock lists: its in-flight workflows,
     /// sub-agents, tasks and watchers, each with its fold state. Empty when
     /// nothing is in flight, which draws no dock at all.
@@ -294,8 +305,9 @@ pub struct UiSnapshot {
     pub chat_row_cache: std::rc::Rc<std::cell::RefCell<goble_ui::elements::ChatRowCache>>,
     /// A suspended agent question shown inline at the end of the transcript.
     pub pending_ask: Option<goble_ui::AskUserUi>,
-    /// A prompt the user sent while the agent was busy, shown as a pending block.
-    pub queued_prompt: Option<String>,
+    /// The active pane's queued prompts, used only by the fallback snapshot for
+    /// a pane the per-pane map has not seen yet.
+    pub queued_prompts: Vec<String>,
     pub composer_draft: String,
     pub composer_focused: bool,
     /// Whether the side panel's floating quick-ask composer owns the keyboard.
@@ -669,6 +681,9 @@ pub struct UiSnapshot {
     /// is open. The panel draws one of these surfaces in its content area.
     pub side_tabs: Vec<SideTabKind>,
     pub active_side_tab: usize,
+    /// The child conversation the side panel's Subagent tab shows. `None` while
+    /// the tab has no mounted child.
+    pub side_sub_agent_view: Option<SubAgentViewSnapshot>,
     /// AF: inner Terminals/Background Tasks rail visibility.
     pub side_rail_open: bool,
     /// Y: the file the side panel's Files tab shows, independent of the active

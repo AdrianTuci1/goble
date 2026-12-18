@@ -18,6 +18,11 @@ fn every_side_tab_chip_centre_switches_the_active_tab() {
         s.right_sidebar_open = true;
         s.side_tabs = kinds.to_vec();
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let wide = vec2f(1600.0, 1000.0);
     for (index, kind) in kinds.iter().enumerate().skip(1) {
@@ -72,6 +77,11 @@ fn a_scrolled_strip_chip_click_selects_through_the_scroll_offset() {
             SideTabKind::Browser,
         ];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let size = window();
     let commands = render_element(&mut root, size, &app);
@@ -89,6 +99,7 @@ fn a_scrolled_strip_chip_click_selects_through_the_scroll_offset() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(-340.0, 0.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -140,6 +151,11 @@ fn a_chip_close_click_closes_the_tab_without_selecting_it() {
             SideTabKind::Files,
         ];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let size = vec2f(1200.0, 1400.0);
     let commands = render_element(&mut root, size, &app);
@@ -198,6 +214,11 @@ fn a_closeable_chip_centre_selects_and_does_not_close() {
             SideTabKind::Files,
         ];
         s.active_side_tab = 0;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let size = vec2f(1200.0, 1400.0);
     let commands = render_element(&mut root, size, &app);
@@ -294,8 +315,8 @@ fn the_side_panel_content_follows_the_selected_tab() {
         s.right_sidebar_open = true;
         s.side_tabs = vec![SideTabKind::Overview, SideTabKind::TaskOutput];
         s.active_side_tab = 1;
-        // A live tool call is the pane's real work: the Task output tab
-        // reads it through `pane_live_work`, not from a fixture list.
+        // A live background shell is the pane's real work: the Task output
+        // tab reads it through the background-task classifier, not a fixture list.
         let pane_id = s.active_pane_id;
         let runtime = s
             .pane_runtime
@@ -305,11 +326,12 @@ fn the_side_panel_content_follows_the_selected_tab() {
             "call-read".to_string(),
             goble_ui::ToolCall {
                 id: "call-read".to_string(),
-                name: "read_file".to_string(),
-                arguments: r#"{"path":"README.md"}"#.to_string(),
+                name: "Shell".to_string(),
+                arguments: r#"{"command":"cargo test --lib","description":"Run the suite","run_in_background":true}"#.to_string(),
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             },
         );
     }
@@ -322,7 +344,7 @@ fn the_side_panel_content_follows_the_selected_tab() {
         })
         .collect();
     assert!(
-        texts.iter().any(|text| *text == "Read README.md"),
+        texts.iter().any(|text| *text == "Run cargo test --lib"),
         "Task output lists the pane's real work: {texts:?}"
     );
     assert!(
@@ -488,6 +510,11 @@ fn the_add_button_is_pinned_beside_the_scrolling_chips() {
         s.right_sidebar_open = true;
         s.add_side_tab(SideTabKind::Terminal);
         s.add_side_tab(SideTabKind::Agent);
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let icon_x = |name: &str| -> Option<f32> {
@@ -746,6 +773,11 @@ fn side_tab_chips_switch_the_panel_with_real_clicks() {
             crate::state::SideTabKind::TaskOutput,
         ];
         s.active_side_tab = 4;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     for (label, kind) in [
         ("Side Question", crate::state::SideTabKind::Agent),
@@ -789,6 +821,11 @@ fn plus_opens_the_in_panel_add_tab_surface() {
         ];
         s.active_side_tab = 1;
         *s.side_tab_add_menu_open.borrow_mut() = false;
+        let pane = s.active_pane_id;
+        s.terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
     }
     let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
     let plus = commands
@@ -999,6 +1036,7 @@ fn the_side_tab_strip_clips_and_scrolls_horizontally() {
         &DispatchedEvent::Scroll {
             delta: vec2f(-80.0, 0.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -1395,6 +1433,7 @@ fn many_long_overview_search_results_scroll_in_the_narrow_side_panel() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -240.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1652,6 +1691,7 @@ fn the_empty_side_panel_wheel_does_not_scroll() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, -480.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -1724,6 +1764,7 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, delta),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1803,7 +1844,6 @@ fn an_overflowing_side_panel_clamps_the_wheel_to_its_content() {
     );
 }
 
-
 /// IC: opening/focusing the Terminal tab repeatedly attaches the one existing
 /// terminal. It never spawns a second shell, never adds a second Terminal tab,
 /// and never lists a stray session the active space does not hold.
@@ -1863,7 +1903,25 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
     assert_eq!(
         texts.iter().filter(|text| *text == "Terminals").count(),
         1,
-        "exactly one Terminals heading: {texts:?}"
+        "only the side panel's rail draws a Terminals heading; the general \
+         topbar never gets a Terminals tab: {texts:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Terminals" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "the Terminals heading stays below the general topbar: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Terminal" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+        )),
+        "the live shell owns a Terminal chip in the side-panel topbar, not a \
+         Terminals chip beside the main title: {texts:?}"
     );
     assert!(
         !texts.iter().any(|text| text == "$ orphan"),
@@ -1871,11 +1929,227 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
     );
 }
 
+/// JN: the side-panel Terminal tab carries the same hover close X as every
+/// other chip. Clicking it with one terminal terminates that session, removes
+/// the last-terminal tab and selects the neighbouring side tab instead of
+/// selecting the chip.
+#[test]
+fn closing_the_terminal_tab_with_one_terminal_kills_it_and_selects_the_neighbour() {
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Terminal];
+            s.active_side_tab = 1;
+            s.side_terminal_pane = None;
+            let pane = s.active_pane_id;
+            s.pane_sessions.entry(pane).or_default();
+            s.terminal
+                .borrow_mut()
+                .sessions
+                .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+            s.ensure_side_terminal();
+        }
+        let size = vec2f(1200.0, 1400.0);
+        let commands = render_element(&mut root, size, &app);
+        let origin = topbar_text_origin(&commands, "Terminal").expect("the Terminal chip");
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+            )),
+            "{theme_name}: no close X is painted at rest"
+        );
+        let chip_centre = origin + vec2f(chip_label_width("Terminal") / 2.0, 7.0);
+        let hovered = render_at(&mut root, &app, size, chip_centre);
+        let chip = side_chip_bounds(&hovered, origin);
+        let close = hovered
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("{theme_name}: hovering the Terminal chip paints its close X")
+            });
+        assert!(
+            chip.min_x() <= close.x && close.x <= chip.max_x(),
+            "{theme_name}: the close X sits on the Terminal chip: {close:?} in {chip:?}"
+        );
+        click(&mut root, &app, close);
+        let s = state.borrow();
+        assert!(
+            s.terminal.borrow().sessions.is_empty(),
+            "{theme_name}: closing the Terminal tab terminates its terminal session"
+        );
+        assert!(!s.has_open_terminal(), "{theme_name}: no terminal remains open");
+        assert_eq!(
+            s.side_tabs,
+            vec![SideTabKind::Agent],
+            "{theme_name}: closing the last terminal removes the Terminal tab"
+        );
+        assert_eq!(
+            s.active_side_tab_kind(),
+            SideTabKind::Agent,
+            "{theme_name}: closing the active Terminal tab selects its neighbour"
+        );
+    }
+}
 
-/// IC: the terminal rail lists the tasks that have run, not only the ones in
-/// flight: one completed task keeps its name, status, time and output, and one
-/// running task keeps its live row. The rail carries no Artifacts section even
-/// when the conversation has a real artifact.
+/// JN: with two live terminals, closing the Terminal tab terminates the
+/// terminal it shows; the tab stays while another terminal remains and
+/// reattaches to it. Closing the remaining (last) terminal removes the tab and
+/// selects the neighbouring side tab.
+#[test]
+fn closing_the_terminal_tab_with_two_terminals_kills_one_then_the_last() {
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        let (first, second) = {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.terminal.borrow_mut().sessions.clear();
+            s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Terminal];
+            s.active_side_tab = 1;
+            let chat = s.active_pane_id;
+            let mut next = s.next_pane_id;
+            let first = s.spaces[0]
+                .split_with_kind(chat, SplitDir::Vertical, &mut next, PaneKind::Terminal)
+                .expect("first terminal leaf");
+            let second = s.spaces[0]
+                .split_with_kind(chat, SplitDir::Vertical, &mut next, PaneKind::Terminal)
+                .expect("second terminal leaf");
+            s.next_pane_id = next;
+            for id in [first, second] {
+                s.pane_sessions.entry(id).or_default();
+            }
+            s.terminal.borrow_mut().sessions.insert(
+                first,
+                crate::terminal::TerminalSession::preview_screen("first"),
+            );
+            s.terminal.borrow_mut().sessions.insert(
+                second,
+                crate::terminal::TerminalSession::preview_screen("second"),
+            );
+            s.active_pane_id = second;
+            s.side_terminal_pane = Some(second);
+            (first, second)
+        };
+        let size = vec2f(1200.0, 1400.0);
+        let close_terminal_chip = |root: &mut Box<dyn Element>, state: &Rc<RefCell<UiState>>| {
+            let commands = render_element(root, size, &app);
+            let origin =
+                topbar_text_origin(&commands, "Terminal").expect("the Terminal chip");
+            let chip_centre = origin + vec2f(chip_label_width("Terminal") / 2.0, 7.0);
+            let hovered = render_at(root, &app, size, chip_centre);
+            let chip = side_chip_bounds(&hovered, origin);
+            let close = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name, origin, size, ..
+                    } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                        Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("{theme_name}: hovering the Terminal chip paints its close X")
+                });
+            assert!(
+                chip.min_x() <= close.x && close.x <= chip.max_x(),
+                "{theme_name}: the close X sits on the Terminal chip: {close:?} in {chip:?}"
+            );
+            click(root, &app, close);
+            let _ = state;
+        };
+
+        close_terminal_chip(&mut root, &state);
+        {
+            let s = state.borrow();
+            let sessions = s.terminal.borrow();
+            assert!(
+                sessions.sessions.contains_key(&first),
+                "{theme_name}: the other terminal keeps running"
+            );
+            assert!(
+                !sessions.sessions.contains_key(&second),
+                "{theme_name}: the terminal the tab showed was terminated"
+            );
+            assert!(
+                s.spaces[0].leaf_kind(second).is_none(),
+                "{theme_name}: the closed terminal pane leaves the tree"
+            );
+            assert!(
+                s.spaces[0].leaf_kind(first).is_some(),
+                "{theme_name}: the other terminal pane stays"
+            );
+            assert!(
+                s.has_open_terminal(),
+                "{theme_name}: one terminal is still open"
+            );
+            assert!(
+                s.side_tabs.contains(&SideTabKind::Terminal),
+                "{theme_name}: the Terminal tab remains while a terminal lives"
+            );
+            assert_eq!(
+                s.active_side_tab_kind(),
+                SideTabKind::Terminal,
+                "{theme_name}: the tab stays selected and reattaches"
+            );
+            assert_eq!(
+                s.side_terminal_pane,
+                Some(first),
+                "{theme_name}: the tab reattaches to the surviving terminal"
+            );
+        }
+
+        close_terminal_chip(&mut root, &state);
+        let s = state.borrow();
+        assert!(
+            s.terminal.borrow().sessions.is_empty(),
+            "{theme_name}: closing the last terminal terminates its session"
+        );
+        assert!(
+            !s.has_open_terminal(),
+            "{theme_name}: no terminal remains after the last close"
+        );
+        assert_eq!(
+            s.side_tabs,
+            vec![SideTabKind::Agent],
+            "{theme_name}: closing the last terminal removes the Terminal tab"
+        );
+        assert_eq!(
+            s.active_side_tab_kind(),
+            SideTabKind::Agent,
+            "{theme_name}: the neighbouring side tab takes over"
+        );
+    }
+}
+
+/// IC + JA2: the terminal rail lists the tasks that have run, not only the ones
+/// in flight: one completed task and one running task keep their icon + name
+/// rows, with no `running`/`finished`/elapsed line. The rail carries no
+/// Artifacts section even when the conversation has a real artifact.
 #[test]
 fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
     use crate::state::{Artifact, ArtifactSource, BackgroundTaskRecord};
@@ -1911,10 +2185,12 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                     goble_ui::ToolCall {
                         id: "task-running".to_string(),
                         name: "Shell".to_string(),
-                        arguments: r#"{"command":"cargo test --lib"}"#.to_string(),
+                        arguments: r#"{"command":"cargo test --lib","run_in_background":true}"#
+                            .to_string(),
                         status: ToolCallStatus::Running,
                         result: None,
                         diff: None,
+                        auto_approved_sensitive: false,
                     },
                 );
                 runtime.in_flight_since.insert(
@@ -1924,6 +2200,7 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                 runtime.task_history.push(BackgroundTaskRecord {
                     id: "task-done".to_string(),
                     description: "Run cargo build".to_string(),
+                    command: "cargo build".to_string(),
                     status: ToolCallStatus::Finished,
                     output: completed_output.to_string(),
                     elapsed: Some(Duration::from_millis(3200)),
@@ -1939,13 +2216,13 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                 vec![Artifact {
                     path: "/tmp/terminal-rail-design.md".to_string(),
                     display_path: "docs/terminal-rail-design.md".to_string(),
+                    workspace: String::new(),
                     conversation_id: conversation,
                     title: "Terminal rail design".to_string(),
                     preview: String::new(),
                     created_at: "2026-01-01T00:00:00Z".to_string(),
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
                     source: ArtifactSource::Workspace,
-                    plan: None,
                     message_id: None,
                 }],
             );
@@ -1957,16 +2234,24 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
             "Terminals",
             "Background Tasks",
             "Run cargo build",
-            "Completed · 3.2s",
             "Run cargo test --lib",
-            "Running · 1.0s",
         ] {
             assert!(
                 texts.iter().any(|text| text == expected),
                 "{theme_name}: the task rail draws {expected:?}: {texts:?}"
             );
         }
-        for absent in ["Artifacts", "Terminal rail design", "No background tasks"] {
+        // JA2: the cards are status icon + title only. No lifecycle word and
+        // no clock survives into the rail, in either theme.
+        for absent in [
+            "Artifacts",
+            "Terminal rail design",
+            "No background tasks",
+            "Completed · 3.2s",
+            "Running · 1.0s",
+            "Completed",
+            "Running",
+        ] {
             assert!(
                 !texts.iter().any(|text| text == absent),
                 "{theme_name}: the task rail does not draw {absent:?}: {texts:?}"
@@ -1984,6 +2269,7 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{theme_name}: the completed row is drawn: {texts:?}"));
+        let terminal_sessions_before = state.borrow().terminal.borrow().sessions.len();
         click(&mut root, &app, completed + vec2f(14.0, 6.0));
         assert_eq!(
             state.borrow().active_side_tab_kind(),
@@ -2001,14 +2287,513 @@ fn terminal_rail_shows_completed_and_running_tasks_without_artifacts() {
             "{theme_name}: the output view shows the completed run's output: {texts:?}"
         );
         assert!(
-            texts
-                .iter()
-                .any(|text| text == "Run cargo build · Completed · 3.2s"),
-            "{theme_name}: the output view names the run, status and time: {texts:?}"
+            texts.iter().any(|text| text == "cargo build"),
+            "{theme_name}: the task detail states the exact executed command: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Completed · 3.2s"),
+            "{theme_name}: the task detail names the status and time: {texts:?}"
+        );
+        assert_eq!(
+            state.borrow().terminal.borrow().sessions.len(),
+            terminal_sessions_before,
+            "{theme_name}: opening a task detail never spawns a PTY/shell"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("$ ")),
+            "{theme_name}: the task detail draws no shell prompt: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "1" || text == "2"),
+            "{theme_name}: the log keeps its line gutter: {texts:?}"
         );
     }
 }
 
+/// JH (2013-2015): the terminal rail's Terminals heading is the same
+/// `section_header` component as Background Tasks — same muted 14pt title,
+/// same count chip, same left edge and header height — and its card list
+/// starts at the same gap below the heading; dark and light.
+#[test]
+fn terminal_rail_headings_share_the_same_header_and_grid() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use goble_ui::elements::conversation_list_item::{SIDEBAR_MUTED_SIZE, SIDEBAR_TITLE_SIZE};
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = true;
+            s.side_tabs = vec![SideTabKind::Terminal];
+            s.active_side_tab = 0;
+            s.side_task_output = None;
+            let pane = s.active_pane_id;
+            s.terminal
+                .borrow_mut()
+                .sessions
+                .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+            s.ensure_side_terminal();
+            let runtime = s.pane_runtime.entry(pane).or_default();
+            for (id, description, command) in [
+                ("jh-task-build", "Run cargo build", "cargo build"),
+                ("jh-task-test", "Run cargo test", "cargo test"),
+            ] {
+                runtime.task_history.push(BackgroundTaskRecord {
+                    id: id.to_string(),
+                    description: description.to_string(),
+                    command: command.to_string(),
+                    status: ToolCallStatus::Finished,
+                    output: String::new(),
+                    elapsed: None,
+                });
+            }
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let heading = |label: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        font_size,
+                        color,
+                        line_height,
+                        font_weight,
+                        font_family,
+                        font_italic,
+                        ..
+                    } if text == label => Some((
+                        *origin,
+                        *font_size,
+                        *color,
+                        *line_height,
+                        *font_weight,
+                        *font_family,
+                        *font_italic,
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{theme_name}: {label:?} heading is drawn: {:?}",
+                        drawn_texts(&commands)
+                    )
+                })
+        };
+        let terminals = heading("Terminals");
+        let tasks = heading("Background Tasks");
+        assert_eq!(
+            terminals.1, SIDEBAR_TITLE_SIZE,
+            "{theme_name}: Terminals uses the section-header title size"
+        );
+        assert_eq!(
+            tasks.1, terminals.1,
+            "{theme_name}: both headings share the section-header title size"
+        );
+        assert_eq!(
+            terminals.3, tasks.3,
+            "{theme_name}: both headings share the section-header line height"
+        );
+        assert_eq!(
+            terminals.4, tasks.4,
+            "{theme_name}: both headings share the section-header weight"
+        );
+        assert_eq!(
+            terminals.5, tasks.5,
+            "{theme_name}: both headings share the section-header family"
+        );
+        assert_eq!(
+            terminals.6, tasks.6,
+            "{theme_name}: both headings share the section-header posture"
+        );
+        assert_eq!(
+            terminals.2,
+            app.theme.color(ColorToken::Muted),
+            "{theme_name}: Terminals keeps the section header's muted rest ink"
+        );
+        assert_eq!(
+            terminals.2, tasks.2,
+            "{theme_name}: both headings share the section-header muted ink"
+        );
+        assert!(
+            (terminals.0.x - tasks.0.x).abs() < 0.01,
+            "{theme_name}: both headings share one left edge: {} vs {}",
+            terminals.0.x,
+            tasks.0.x
+        );
+        // Both sections keep a count chip on the same muted-type treatment.
+        let count_near = |origin: Vector2F, expected: &str| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin: at,
+                        font_size,
+                        color,
+                        ..
+                    } if text == expected
+                        && at.x > origin.x
+                        && at.x < origin.x + 140.0
+                        && (at.y - origin.y).abs() < 8.0 =>
+                    {
+                        Some((*font_size, *color))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{theme_name}: heading at {origin:?} draws its count {expected:?}: {:?}",
+                        drawn_texts(&commands)
+                    )
+                })
+        };
+        let terminals_count = count_near(terminals.0, "1");
+        let tasks_count = count_near(tasks.0, "2");
+        assert!(
+            (terminals_count.0 - SIDEBAR_MUTED_SIZE).abs() < 0.01,
+            "{theme_name}: Terminals renders the section count at the muted size: {}",
+            terminals_count.0
+        );
+        assert_eq!(
+            terminals_count, tasks_count,
+            "{theme_name}: the Terminals and Background Tasks counts share one treatment"
+        );
+        // The first card below each heading sits at the same title-to-card gap.
+        let card_title = |label: &str, min_y: f32| {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == label && origin.y > min_y =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{theme_name}: card title {label:?} is drawn below {min_y}: {:?}",
+                        drawn_texts(&commands)
+                    )
+                })
+        };
+        let terminal_card = card_title("zsh", terminals.0.y);
+        let task_card = card_title("Run cargo build", tasks.0.y);
+        let terminal_gap = terminal_card.y - terminals.0.y;
+        let task_gap = task_card.y - tasks.0.y;
+        assert!(
+            (terminal_gap - task_gap).abs() < 0.01,
+            "{theme_name}: the terminal card list starts at the same gap below its \
+             heading as the task cards ({terminal_gap} vs {task_gap})"
+        );
+    }
+}
+
+/// IZ2: a background task opens a TASK DETAIL, not an interactive terminal.
+/// The pinned header carries the exact command and its status/time; the body is
+/// the captured log line-numbered, with no shell prompt, cursor or input.
+#[test]
+fn task_detail_shows_the_exact_command_and_captured_output_without_a_shell() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = false;
+            s.side_tabs = vec![SideTabKind::TaskOutput];
+            s.active_side_tab = 0;
+            s.side_task_output = Some("task-detail".to_string());
+            let pane = s.active_pane_id;
+            s.pane_runtime
+                .entry(pane)
+                .or_default()
+                .task_history
+                .push(BackgroundTaskRecord {
+                    id: "task-detail".to_string(),
+                    description: "Run cargo test --lib".to_string(),
+                    command: "cargo test --lib -- side_panel".to_string(),
+                    status: ToolCallStatus::Finished,
+                    output: "running 27 tests\n\
+                             test result: ok. 27 passed"
+                        .to_string(),
+                    elapsed: Some(Duration::from_millis(4200)),
+                });
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in [
+            "cargo test --lib -- side_panel",
+            "Completed · 4.2s",
+            "running 27 tests",
+            "test result: ok. 27 passed",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the task detail draws {expected:?}: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|text| text == "zsh" || text == "$ "),
+            "{theme_name}: the detail does not mount a terminal: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains('\u{1b}')),
+            "{theme_name}: raw escape bytes are never painted: {texts:?}"
+        );
+    }
+}
+
+/// IZ2: a timer that produced no output states the muted `Empty log`; it never
+/// leaves an empty black terminal or reuses the row title as fake output. A
+/// panel with no task at all says the same honest thing.
+#[test]
+fn task_detail_shows_a_muted_empty_log_for_a_timer_with_no_output() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_rail_open = false;
+            s.side_tabs = vec![SideTabKind::TaskOutput];
+            s.active_side_tab = 0;
+            s.side_task_output = Some("task-timer".to_string());
+            let pane = s.active_pane_id;
+            s.pane_runtime
+                .entry(pane)
+                .or_default()
+                .task_history
+                .push(BackgroundTaskRecord {
+                    id: "task-timer".to_string(),
+                    description: "Wait 30 seconds".to_string(),
+                    command: String::new(),
+                    status: ToolCallStatus::Running,
+                    output: String::new(),
+                    elapsed: Some(Duration::from_secs(30)),
+                });
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Wait 30 seconds", "Running · 30s", "Empty log"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the empty timer draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in [
+            "No output yet",
+            "No output captured",
+            "Wait 30 seconds\n",
+            "$ ",
+        ] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "{theme_name}: the empty timer does not fake {absent:?}: {texts:?}"
+            );
+        }
+
+        // No task selected/recorded: the detail still shows the muted state,
+        // never a blank terminal surface.
+        {
+            let mut s = state.borrow_mut();
+            s.side_task_output = None;
+            let pane = s.active_pane_id;
+            if let Some(runtime) = s.pane_runtime.get_mut(&pane) {
+                runtime.task_history.clear();
+            }
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+        let texts = drawn_texts(&commands);
+        assert!(
+            texts.iter().any(|text| text == "Empty log"),
+            "{theme_name}: an empty panel still states Empty log: {texts:?}"
+        );
+    }
+}
+
+/// IZ2: the command/status header and its one-pixel rule stay pinned while the
+/// long captured log scrolls beneath them. The offset is app-owned, so it
+/// survives the per-frame element rebuild.
+#[test]
+fn task_detail_sticky_header_and_rule_hold_while_a_long_log_scrolls() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let long = (0..60)
+        .map(|index| format!("scroll-line-{index:03} captured stdout"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_rail_open = false;
+        s.side_tabs = vec![SideTabKind::TaskOutput];
+        s.active_side_tab = 0;
+        s.side_task_output = Some("task-long".to_string());
+        let pane = s.active_pane_id;
+        s.pane_runtime
+            .entry(pane)
+            .or_default()
+            .task_history
+            .push(BackgroundTaskRecord {
+                id: "task-long".to_string(),
+                description: "Run cargo test --lib".to_string(),
+                command: "cargo test --lib".to_string(),
+                status: ToolCallStatus::Finished,
+                output: long,
+                elapsed: Some(Duration::from_millis(12300)),
+            });
+    }
+    crate::ui::chrome::preview_reset_task_detail_scroll();
+    let before = render_element(&mut root, vec2f(1200.0, 620.0), &app);
+    let command_y = text_origin(&before, "cargo test --lib")
+        .expect("the detail header states the command")
+        .y;
+    let first_line_y = text_origin(&before, "scroll-line-000")
+        .expect("the detail body draws the first captured line")
+        .y;
+    let divider_y = before
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect { rect, .. }
+                if (rect.height() - 1.0).abs() < 0.01
+                    && rect.origin.y > command_y
+                    && rect.origin.y < first_line_y =>
+            {
+                Some(rect.origin.y)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the pinned header is closed by a one-pixel rule: {before:?}"));
+    assert!(
+        divider_y > command_y && divider_y < first_line_y,
+        "the rule cuts across the header, between the command and the log: \
+         command {command_y}, rule {divider_y}, first line {first_line_y}"
+    );
+
+    crate::ui::chrome::preview_scroll_task_detail_to(0.15);
+    let after = render_element(&mut root, vec2f(1200.0, 620.0), &app);
+    let command_after = text_origin(&after, "cargo test --lib")
+        .expect("the pinned header still states the command")
+        .y;
+    let divider_after = after
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect { rect, .. }
+                if (rect.height() - 1.0).abs() < 0.01
+                    && (rect.origin.y - divider_y).abs() < 0.01 =>
+            {
+                Some(rect.origin.y)
+            }
+            _ => None,
+        })
+        .expect("the pinned rule is still painted");
+    assert!(
+        (command_after - command_y).abs() < 0.01,
+        "the command header stays pinned: {command_y} -> {command_after}"
+    );
+    assert!(
+        (divider_after - divider_y).abs() < 0.01,
+        "the rule stays pinned: {divider_y} -> {divider_after}"
+    );
+    let line_before = text_origin(&before, "scroll-line-010")
+        .expect("line 10 is laid out in the first viewport")
+        .y;
+    let line_after = text_origin(&after, "scroll-line-010")
+        .expect("line 10 is still painted after a short scroll")
+        .y;
+    assert!(
+        line_before - line_after > 20.0,
+        "the captured log scrolls under the pinned header: {line_before} -> {line_after}"
+    );
+    crate::ui::chrome::preview_reset_task_detail_scroll();
+}
+
+/// IZ2: captured ANSI output is drawn by the terminal's own styled runs, so
+/// the colours survive and the escape bytes never appear as literal text.
+#[test]
+fn task_detail_preserves_ansi_output_as_styled_runs() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_rail_open = false;
+        s.side_tabs = vec![SideTabKind::TaskOutput];
+        s.active_side_tab = 0;
+        s.side_task_output = Some("task-ansi".to_string());
+        let pane = s.active_pane_id;
+        s.pane_runtime
+            .entry(pane)
+            .or_default()
+            .task_history
+            .push(BackgroundTaskRecord {
+                id: "task-ansi".to_string(),
+                description: "Run coloured command".to_string(),
+                command: "printf '\\033[31mred\\033[0m plain'".to_string(),
+                status: ToolCallStatus::Finished,
+                output: "\u{1b}[31mred\u{1b}[0m plain\nsecond line".to_string(),
+                elapsed: Some(Duration::from_millis(120)),
+            });
+    }
+    let commands = render_element(&mut root, vec2f(1200.0, 760.0), &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text.contains("red")),
+        "the captured red run is drawn: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("plain")),
+        "the captured plain run is drawn: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("second line")),
+        "the next captured line is drawn: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains('\u{1b}')),
+        "no raw escape byte is painted: {texts:?}"
+    );
+}
 
 /// IC: an honest empty state when nothing has run, and no overview search or
 /// artifact content in its place.
@@ -2040,4 +2825,175 @@ fn terminal_rail_states_that_no_background_task_has_run() {
         !texts.iter().any(|text| text == "Search or enter a URL"),
         "the Overview search stays out of the terminal rail: {texts:?}"
     );
+}
+
+/// 1835/1836: a subagent opens in its OWN side-panel tab, not a pane takeover.
+/// The tab wears the robot mark in the topbar; before it is opened, the
+/// Overview roster draws the same child's shared status mark (the robot while
+/// it runs, never the thinking spinner) instead of a generic card icon.
+#[test]
+fn a_subagent_opens_its_robot_tab_and_the_overview_shows_its_status_circle() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let before = state.borrow().pane_view(1);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_tabs = vec![SideTabKind::Overview];
+        s.active_side_tab = 0;
+        s.apply_subagent_spawned(&goble_desktop_service::SubAgentSpawnedEvent {
+            chat_id: String::new(),
+            subagent_id: "conv-child-1".into(),
+            subagent_type: "reviewer".into(),
+            description: "audit the migration".into(),
+            parent_call_id: "call_spawn".into(),
+            run_in_background: true,
+        });
+        s.apply_subagent_progress(&goble_desktop_service::SubAgentProgressEvent {
+            chat_id: String::new(),
+            subagent_id: "conv-child-1".into(),
+            status: "running".into(),
+            activity: "reading the schema".into(),
+            turns: 2,
+            tool_calls: 4,
+            tokens: 1234,
+            duration_ms: 4500,
+        });
+    }
+
+    // The Overview's same entry carries the shared robot mark, not the old
+    // static card glyph and not the thinking spinner.
+    let overview = render_element(&mut root, window(), &app);
+    let overview_texts: Vec<String> = overview
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        overview_texts
+            .iter()
+            .any(|text| text.contains("audit the migration")),
+        "the Overview lists the child: {overview_texts:?}"
+    );
+    assert!(
+        overview.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "robot"
+        )),
+        "a running child's Overview entry draws the robot mark: {overview_texts:?}"
+    );
+    assert!(
+        !overview_texts
+            .iter()
+            .any(|text| goble_ui::elements::SPINNER_FRAMES.contains(&text.as_str())),
+        "a running child is not actively thinking: no spinner: {overview_texts:?}"
+    );
+
+    state.borrow_mut().open_side_sub_agent("conv-child-1", None);
+    {
+        let mut s = state.borrow_mut();
+        // A committed open (the fixture never runs the animation clock).
+        s.side_panel_anim = None;
+    }
+    let commands = render_element(&mut root, window(), &app);
+    let active_kind = state.borrow().active_side_tab_kind();
+    assert_eq!(
+        active_kind,
+        SideTabKind::SubAgent,
+        "the child opens its own side-panel tab"
+    );
+    assert_eq!(
+        state.borrow().pane_view(1),
+        before,
+        "opening a child leaves the main pane exactly as it was — no takeover"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "robot"
+        )),
+        "the subagent tab and its topbar wear the robot mark"
+    );
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("audit the migration")),
+        "the robot tab is labelled with the child's title: {texts:?}"
+    );
+}
+
+/// JA2: the side-panel Overview's task cards are icon + title only too — no
+/// `running`/`finished` word and no elapsed clock — in both themes.
+#[test]
+fn overview_task_cards_are_icon_plus_title_only_in_both_themes() {
+    use crate::state::BackgroundTaskRecord;
+    use goble_core::harness::ToolCallStatus;
+    use std::time::Duration;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Overview];
+            s.active_side_tab = 0;
+            let pane = s.active_pane_id;
+            let runtime = s.pane_runtime.entry(pane).or_default();
+            runtime.in_flight_tools.insert(
+                "task-running".to_string(),
+                goble_ui::elements::ToolCall {
+                    id: "task-running".to_string(),
+                    name: "Shell".to_string(),
+                    arguments: r#"{"command":"cargo test --lib","run_in_background":true}"#
+                        .to_string(),
+                    status: ToolCallStatus::Running,
+                    result: None,
+                    diff: None,
+                    auto_approved_sensitive: false,
+                },
+            );
+            runtime.in_flight_since.insert(
+                "task-running".to_string(),
+                std::time::Instant::now() - Duration::from_secs(1),
+            );
+            runtime.task_history.push(BackgroundTaskRecord {
+                id: "task-done".to_string(),
+                description: "Run cargo build".to_string(),
+                command: "cargo build".to_string(),
+                status: ToolCallStatus::Finished,
+                output: "Finished dev profile".to_string(),
+                elapsed: Some(Duration::from_millis(3200)),
+            });
+        }
+        let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
+        let texts = drawn_texts(&commands);
+        for expected in ["Run cargo build", "Run cargo test --lib"] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{theme_name}: the Overview task card draws {expected:?}: {texts:?}"
+            );
+        }
+        for absent in ["Completed", "Running", "Completed · 3.2s", "Running · 1.0s"] {
+            assert!(
+                !texts.iter().any(|text| text == absent),
+                "{theme_name}: the task card draws no {absent:?}: {texts:?}"
+            );
+        }
+    }
 }

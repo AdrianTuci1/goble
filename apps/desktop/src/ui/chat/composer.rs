@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use goble_ui::elements::{
-    slash_menu_open, AppContext, CrossAxisAlignment, Element, Flex, ShortcutHint, SlashMenu,
+    popover, slash_menu_open, AppContext, ComposerOverlay, Element, OverlayPanelState,
+    ShortcutHint, SlashMenu,
 };
 use goble_ui::ChatComposer;
 
@@ -46,7 +47,7 @@ pub(crate) fn build_terminal_composer(
     focused: bool,
     agent: Option<&'static goble_core::harness::HarnessSpec>,
     placeholder: String,
-) -> Box<dyn Element> {
+) -> (Box<dyn Element>, Rc<RefCell<OverlayPanelState>>) {
     let session = pane_session_snapshot(state, pane_id);
     let controls = state
         .pane_controls
@@ -333,10 +334,11 @@ pub(crate) fn build_terminal_composer(
     // it — over the instruction strip the composer carries at its bottom — the
     // way grok-build puts it over the prompt.
     let composer = composer.finish();
+    let overlay = Rc::new(RefCell::new(OverlayPanelState::default()));
     if session.pending_command.is_some()
         || !slash_menu_open(&session.composer_draft, *controls.slash_dismissed.borrow())
     {
-        return composer;
+        return (composer, overlay);
     }
     // The card is one of the window's menus: opening it dismisses any other
     // menu, a press outside it closes it, and the pointer over its rows belongs
@@ -345,6 +347,7 @@ pub(crate) fn build_terminal_composer(
     let slash_close: goble_ui::elements::MenuClose =
         Rc::new(RefCell::new(move || *dismiss.borrow_mut() = true));
     let menu = SlashMenu::new(slash_items, controls.slash_index.clone())
+        .with_scroll(controls.slash_scroll.clone())
         .with_menu("composer.slash", slash_close)
         .with_on_move(move |index| (on_slash_move_menu.borrow_mut())(index))
         .with_on_accept(slash_accept(
@@ -352,11 +355,15 @@ pub(crate) fn build_terminal_composer(
             on_slash_close_menu,
             on_composer_insert,
         ));
-    Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(menu.finish())
-        .with_child(composer)
-        .finish()
+    // The card is an overlay anchored above the input, exactly like the chat
+    // view's composer panels: the bar keeps the composer's own height and the
+    // shell's pty keeps every row it had, whether the list is up or down.
+    let overlay = Rc::new(RefCell::new(OverlayPanelState::default()));
+    let composer = ComposerOverlay::new(composer, Some(menu.finish()))
+        .with_gap(popover::GAP)
+        .with_shared_state(Rc::clone(&overlay))
+        .finish();
+    (composer, overlay)
 }
 /// The approval card for the command this pane's harness is suspended on, with
 /// the height the pane reserves for it so its pty keeps the rows it can see.

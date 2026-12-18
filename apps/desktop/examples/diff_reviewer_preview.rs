@@ -928,6 +928,7 @@ fn card_calls() -> Vec<ToolCall> {
             status: ToolCallStatus::Finished,
             result: Some("ok".to_string()),
             diff: Some(card_diff(path, *added, *removed, *status)),
+            auto_approved_sensitive: false,
         })
         .collect()
 }

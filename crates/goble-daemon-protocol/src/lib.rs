@@ -110,6 +110,9 @@ pub enum DaemonEvent {
         id: String,
         name: String,
         arguments: serde_json::Value,
+        /// The command was sensitive and auto approval ran it without asking.
+        #[serde(default)]
+        auto_approved_sensitive: bool,
     },
     ToolCallFinished {
         session_id: SessionId,
@@ -471,6 +474,7 @@ mod tests {
                 id: "t1".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "src/lib.rs"}),
+                auto_approved_sensitive: false,
             },
             DaemonEvent::ToolCallFinished {
                 session_id: SessionId::new("s1"),

@@ -21,10 +21,10 @@ use goble_ui::elements::settings::{
     SETTINGS_RAIL_WIDTH, SETTINGS_SECTION_GAP, SETTINGS_SHEET_PADDING, SETTINGS_SHEET_WIDTH,
 };
 use goble_ui::elements::{
-    AppContext, Axis, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider, Element,
-    EventContext, Expanded, Fill, Flex, Icon, IconButton, LayoutContext, MainAxisAlignment,
-    MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint, Text, TextSpan,
-    Tooltip, TooltipPosition,
+    AppContext, AppMark, Axis, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider,
+    Element, EventContext, Empty, Expanded, Fill, Flex, Icon, IconButton, LayoutContext,
+    MainAxisAlignment, MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint,
+    Text, TextSpan, Tooltip, TooltipPosition,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
@@ -275,6 +275,9 @@ pub fn render_page_content_with(
     description: Option<&str>,
     lead: Option<Box<dyn Element>>,
 ) -> Box<dyn Element> {
+    if model.body == PageBody::About {
+        return render_about_body(app);
+    }
     let mut children: Vec<Box<dyn Element>> = Vec::new();
     if let Some(title) = title {
         children.push(
@@ -370,6 +373,48 @@ pub fn render_page_content_with(
         .finish();
     let padded = Container::new(column)
         .with_padding(goble_ui::elements::EdgeInsets::uniform(
+            SETTINGS_PAGE_PADDING,
+        ))
+        .finish();
+    ConstrainedBox::new(padded)
+        .with_max_width(SETTINGS_PAGE_MAX_WIDTH)
+        .finish()
+}
+
+/// The About page's entire body: the Goble mark, the app name and the version.
+/// Nothing else — no rows, links, paths or controls.
+fn render_about_body(app: &AppContext) -> Box<dyn Element> {
+    let content = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(Box::new(AppMark::new(72.0)))
+        .with_child(Empty::new().with_size(vec2f(0.0, 18.0)).finish())
+        .with_child(
+            Text::new("Goble")
+                .with_font_size(24.0)
+                .with_weight(FontWeight::SemiBold)
+                .with_color(app.theme.color(ColorToken::Text))
+                .finish(),
+        )
+        .with_child(Empty::new().with_size(vec2f(0.0, 6.0)).finish())
+        .with_child(
+            Text::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                .with_font_size(13.0)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+        )
+        .finish();
+    let centered = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(content)
+        .finish();
+    let padded = Container::new(centered)
+        .with_padding(goble_ui::elements::EdgeInsets::new(
+            SETTINGS_PAGE_PADDING,
+            96.0,
+            SETTINGS_PAGE_PADDING,
             SETTINGS_PAGE_PADDING,
         ))
         .finish();

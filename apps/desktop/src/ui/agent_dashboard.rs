@@ -14,7 +14,8 @@
 use goble_ui::elements::{
     AppContext, Axis, Container, ConversationEntry, ConversationStatus, CrossAxisAlignment,
     Divider, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler,
-    MainAxisSize, Padding, Scrollable, Spacer, Text, TextInput, TopbarButton,
+    MainAxisSize, Padding, Scrollable, Spacer, StatusMark, StatusMarkKind, Text, TextInput,
+    TopbarButton,
 };
 use goble_ui::theme::{ColorToken, SpacingToken};
 use goble_ui::{ChatMessage, ChatMessageBubble, ChatRole};
@@ -790,9 +791,9 @@ fn schedule_row(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(sm * 0.75)
         .with_child(
-            Text::new("↻")
-                .with_font_size(13.0)
-                .with_theme_color(status_color, app)
+            StatusMark::new(StatusMarkKind::Timer)
+                .with_size(14.0)
+                .with_color_token(status_color)
                 .finish(),
         )
         .with_child(
@@ -1467,7 +1468,8 @@ mod ui_tests {
                 .unwrap_or_else(|| panic!("the roster draws {text:?}"))
         }
 
-        let mark = run_centre(&commands, "◆", sidebar_width);
+        // A finished turn is the shared done dot, not the old diamond.
+        let mark = run_centre(&commands, "●", sidebar_width);
         let name = run_centre(&commands, "Fix the login flow", sidebar_width);
         let activity = run_centre(&commands, "The fix is in.", sidebar_width);
         assert!(
@@ -1645,10 +1647,10 @@ mod ui_tests {
             "the paragraph is drawn as prose: {texts:?}"
         );
         // The fence's body keeps its language colouring, which splits it into
-        // highlighted runs; the runs still carry the command.
+        // highlighted runs; the concatenated runs still spell the command.
+        let body: String = texts.concat();
         assert!(
-            texts.iter().any(|text| text == "cargo test")
-                && texts.iter().any(|text| text == " goble-app"),
+            body.contains("cargo test -p goble-app"),
             "a code fence keeps its body: {texts:?}"
         );
         assert!(
@@ -1672,18 +1674,19 @@ mod ui_tests {
                 "The fix is in.",
                 ConversationStatus::Waiting,
             )];
-            s.raise_inbox(
-                1,
-                "a",
-                InboxKind::Question,
-                "Which branch?",
-                "main or release",
-            );
+            // The question is a real live ask on the pane that owns the row;
+            // the frame derives the card's Waiting status from that, not from a
+            // hand-set status that the refresh would overwrite.
+            s.pane_sessions
+                .get_mut(&1)
+                .expect("pane 1")
+                .conversation_id = "a".to_string();
+            s.apply_ask_user("a", "Which branch?", Vec::new());
             s.agent_dashboard.open = true;
         }
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
-            texts.iter().any(|text| text == "Which branch?"),
+            texts.iter().any(|text| text == "Agent asked a question"),
             "the row shows the question it waits on: {texts:?}"
         );
         assert!(
@@ -1768,7 +1771,7 @@ mod ui_tests {
             texts.contains(&"New schedule"),
             "it can be created from here"
         );
-        for icon in ["refresh", "trash"] {
+        for icon in ["refresh", "trash-02"] {
             assert!(
                 commands.iter().any(|command| matches!(
                     command,
@@ -2121,7 +2124,9 @@ mod ui_tests {
         );
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
-            texts.iter().any(|text| text == "⌘⌫ again"),
+            texts
+                .iter()
+                .any(|text| text == &format!("{}⌫ again", super::CHORD)),
             "the row asks for the second press: {texts:?}"
         );
     }

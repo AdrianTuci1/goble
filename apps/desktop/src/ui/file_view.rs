@@ -32,10 +32,10 @@ use std::time::SystemTime;
 use goble_ui::elements::diff::{DiffHighlightJob, PreparedDiff};
 use goble_ui::elements::interactive::{contains, handle_mouse_event, InteractiveState};
 use goble_ui::elements::{
-    file_icon_name, AppContext, Axis, Button, ButtonVariant, ChatMessageBubble, Code,
+    file_icon_name, AppContext, Axis, Border, Button, ButtonVariant, ChatMessageBubble, Code,
     ConstrainedBox, Container, CrossAxisAlignment, Dialog, EdgeInsets, Element, Empty,
     EventContext, Expanded, Fill, Flex, Icon, KeyHandler, LayoutContext, LineRuns, MainAxisSize,
-    PaintContext, Point, Scrollable, SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip,
+    Padding, PaintContext, Point, Scrollable, SizeConstraint, Spacer, Stack, Text, TextArea, Tooltip,
     TooltipPosition, TopbarButton,
 };
 use goble_ui::event::DispatchedEvent;
@@ -1265,7 +1265,14 @@ pub(crate) fn build_artifact_view(
         .filter(|text| !text.trim().is_empty());
     let body: Box<dyn Element> = match text {
         Some(text) => {
-            let message = ChatMessage::from_markdown(ChatRole::Assistant, text);
+            // A leading YAML front matter block is metadata, not Markdown: the
+            // viewer draws only its name/description definition rows above the
+            // body, and the rest of the block (skill UI metadata, nested
+            // mappings) never reaches the Markdown renderer.
+            let document = goble_core::front_matter::parse_document(&text);
+            let metadata = document.metadata;
+            let markdown = document.body.to_string();
+            let message = ChatMessage::from_markdown(ChatRole::Assistant, markdown);
             let on_url = actions.on_open_url.clone();
             let on_copy = actions.on_copy_terminal.clone();
             let on_file = actions.on_explorer_file_click.clone();
@@ -1279,13 +1286,23 @@ pub(crate) fn build_artifact_view(
                     // fenced blocks stay copyable but not mentionable.
                     ChatAction::InsertCodeBlock { .. } => {}
                     _ => {}
-                },
+                });
+            let mut column = Flex::column()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+            if !metadata.is_empty() {
+                column = column.with_child(document_metadata_block(app, &metadata));
+                column =
+                    column.with_child(Empty::new().with_size(Vector2F::new(0.0, 16.0)).finish());
+            }
+            column = column.with_child(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_child(Expanded::new(Box::new(bubble)).finish())
+                    .finish(),
             );
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                .with_child(Expanded::new(Box::new(bubble)).finish())
-                .finish()
+            column.finish()
         }
         None => Text::new(format!(
             "This Markdown document cannot be read as text: {}",
@@ -1305,6 +1322,67 @@ pub(crate) fn build_artifact_view(
     Scrollable::new(body, Axis::Vertical)
         .with_state(scroll)
         .with_scrollbar(true)
+        .finish()
+}
+
+/// The document metadata block a Markdown file with YAML front matter leads
+/// with: `name` and `description` as two definition rows whose muted labels
+/// share one column and whose values share the next. Only those two fields are
+/// shown; the rest of the front matter (`metadata.icon`, `metadata.summary`,
+/// `disable-slash-command`, …) is not document metadata.
+fn document_metadata_block(
+    app: &AppContext,
+    metadata: &goble_core::front_matter::DocumentMetadata,
+) -> Box<dyn Element> {
+    let mut rows = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(4.0);
+    if let Some(name) = &metadata.name {
+        rows = rows.with_child(definition_row(app, "name", name));
+    }
+    if let Some(description) = &metadata.description {
+        rows = rows.with_child(definition_row(app, "description", description));
+    }
+    // The metadata sits directly on the document surface: definition rows
+    // only, no card, fill, border or rounding. The outer spacing keeps it
+    // distinct from the Markdown body below.
+    Padding::new(rows.finish(), EdgeInsets::new(0.0, 8.0, 0.0, 4.0)).finish()
+}
+
+/// One definition row: a fixed-width muted label column so `name` and
+/// `description` align, and a wrapping value column beside it.
+fn definition_row(app: &AppContext, label: &str, value: &str) -> Box<dyn Element> {
+    const LABEL_WIDTH: f32 = 84.0;
+    const LABEL_GAP: f32 = 16.0;
+    const FONT_SIZE: f32 = 12.0;
+    const LINE_HEIGHT: f32 = 1.4;
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_spacing(LABEL_GAP)
+        .with_child(
+            ConstrainedBox::new(
+                Text::new(label)
+                    .with_font_size(FONT_SIZE)
+                    .with_line_height(LINE_HEIGHT)
+                    .with_font_family(FontFamily::Mono)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_width(LABEL_WIDTH)
+            .finish(),
+        )
+        .with_child(
+            Expanded::new(
+                Text::new(value)
+                    .with_font_size(FONT_SIZE)
+                    .with_line_height(LINE_HEIGHT)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+            )
+            .finish(),
+        )
         .finish()
 }
 
@@ -3067,9 +3145,9 @@ mod tests {
                 "{name}: a drawn row advances by one line box"
             );
             assert!(
-                last_bottom >= body_bottom,
+                last_bottom + 1.0 >= body_bottom,
                 "{name}: the rows the pane draws reach the bottom of its viewport: \
-                 {last_bottom} against {body_bottom}"
+                 {last_bottom} against {body_bottom} (sub-point rounding)"
             );
             assert!(
                 max_offset >= MAX_LINES as f32 * LINE_BOX - viewport,
@@ -3868,6 +3946,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: Vector2F::new(-20.0, 0.0),
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,

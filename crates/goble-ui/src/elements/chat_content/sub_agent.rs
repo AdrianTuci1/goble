@@ -26,21 +26,13 @@ impl SubAgentRowStatus {
         }
     }
 
-    /// The status bullet and its colour: S5's row affordance, owned by the
-    /// status so the transcript row, the child view's title and the work
-    /// overlay (S7) all draw the same mark for the same status rather than
-    /// each inventing one.
-    ///
-    /// The bullet is the same diamond whatever the status — a live child is not
-    /// a spinner and an ended one is not a different shape. The status is the
-    /// colour, which is also what the parent's tool row draws its own mark in.
+    /// The atlas glyph and ink the shared status mark uses for this status.
+    /// The set is the real icon vocabulary — the neutral robot for every child
+    /// state — owned by [`super::StatusMarkKind::for_subagent`]. There is no
+    /// failed mark, no eye for "seen" and no pause glyph: outcomes are read
+    /// from the record's own copy, not a second status icon.
     pub fn affordance(self) -> (&'static str, crate::theme::ColorToken) {
-        match self {
-            Self::Running => ("◆", crate::theme::ColorToken::Warning),
-            Self::Completed => ("◆", crate::theme::ColorToken::Success),
-            Self::Failed => ("◆", crate::theme::ColorToken::Error),
-            Self::Cancelled => ("◆", crate::theme::ColorToken::Muted),
-        }
+        ("robot", crate::theme::ColorToken::Muted)
     }
 }
 
@@ -192,4 +184,140 @@ pub fn format_elapsed(elapsed: Duration) -> String {
         return format!("{minutes}m{seconds:02}s");
     }
     format!("{}h{:02}m", minutes / 60, minutes % 60)
+}
+
+/// The small status circle the Overview's subagent roster draws at the leading
+/// edge of each row. It is the shared [`StatusMark`] in the roster's own
+/// sixteen-point slot: every child state keeps the neutral robot, with no
+/// failed mark. There is no eye for "seen" and no pause glyph. The spinner
+/// belongs only to an actively-thinking turn, never to a child that is merely
+/// running.
+///
+/// The circle lives here, beside [`SubAgentRow`], so the transcript's status
+/// vocabulary and the menu's mark cannot drift apart.
+pub struct SubAgentStatusCircle {
+    mark: super::StatusMark,
+    size: Option<crate::geometry::Vector2F>,
+    origin: Option<crate::elements::Point>,
+}
+
+impl SubAgentStatusCircle {
+    /// The circle's box. It matches the Overview row's leading slot, so the
+    /// title's left edge is the same whatever the mark.
+    pub const SIZE: f32 = 16.0;
+
+    pub fn new(status: SubAgentRowStatus) -> Self {
+        Self {
+            mark: super::StatusMark::for_subagent(status),
+            size: None,
+            origin: None,
+        }
+    }
+
+    /// The shared phase. The subagent marks are static; keeping the builder
+    /// lets every existing host pass its clock without changing.
+    pub fn with_phase(mut self, phase: f32) -> Self {
+        self.mark = self.mark.with_phase(phase);
+        self
+    }
+
+    pub fn finish(self) -> Box<dyn crate::elements::Element> {
+        Box::new(self)
+    }
+}
+
+impl crate::elements::Element for SubAgentStatusCircle {
+    fn layout(
+        &mut self,
+        constraint: crate::elements::SizeConstraint,
+        ctx: &mut crate::elements::LayoutContext,
+        app: &crate::elements::AppContext,
+    ) -> crate::geometry::Vector2F {
+        let size = self.mark.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(
+        &mut self,
+        origin: crate::geometry::Vector2F,
+        ctx: &mut crate::elements::PaintContext,
+        app: &crate::elements::AppContext,
+    ) {
+        self.origin = Some(crate::elements::Point::from_vec2f(
+            origin,
+            Default::default(),
+        ));
+        self.mark.paint(origin, ctx, app);
+    }
+
+    fn size(&self) -> Option<crate::geometry::Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<crate::elements::Point> {
+        self.origin
+    }
+}
+
+#[cfg(test)]
+mod status_circle_tests {
+    use super::*;
+    use crate::elements::Element;
+    use crate::geometry::vec2f;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    fn paint(status: SubAgentRowStatus) -> Vec<RenderCommand> {
+        let app = crate::elements::AppContext::default();
+        let mut mark = SubAgentStatusCircle::new(status).with_phase(0.0).finish();
+        render_element(&mut mark, vec2f(32.0, 32.0), &app)
+    }
+
+    fn icon(commands: &[RenderCommand]) -> Option<&str> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_completed_child_keeps_the_robot_and_has_no_eye() {
+        let commands = paint(SubAgentRowStatus::Completed);
+        assert_eq!(icon(&commands), Some("robot"));
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "status-eye"
+            )),
+            "the removed seen eye is never drawn"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_child_has_no_pause_and_a_failed_one_keeps_the_grey_ring() {
+        assert_eq!(icon(&paint(SubAgentRowStatus::Cancelled)), Some("robot"));
+        assert!(
+            !paint(SubAgentRowStatus::Cancelled)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if name == "pause"
+                )),
+            "pause is not a child status mark"
+        );
+        assert_eq!(icon(&paint(SubAgentRowStatus::Failed)), Some("robot"));
+    }
+
+    #[test]
+    fn a_running_child_is_the_robot_not_the_thinking_spinner() {
+        let commands = paint(SubAgentRowStatus::Running);
+        assert_eq!(icon(&commands), Some("robot"));
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, RenderCommand::DrawText { .. })),
+            "a running child draws no spinner frame: {commands:?}"
+        );
+    }
 }

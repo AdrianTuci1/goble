@@ -1,4 +1,5 @@
-//! Headless dark+light previews of the Customizations -> Plugins surface.
+//! Headless dark+light previews of the Customizations -> Plugins surface,
+//! including the sixteen bundled Skills & Rules rows.
 //!
 //! The shots come from the real `RootView` tree, exactly like the other design
 //! previews: the sidebar is the product sidebar, the page is
@@ -9,6 +10,7 @@
 //! Output:
 //!   docs/design/previews/plugins-title-{dark,light}.png
 //!   docs/design/previews/plugins-page-{dark,light}.png
+//!   docs/design/previews/plugins-skills-builtins-{dark,light}.png
 //!   docs/design/previews/plugins-hover-plugin-{dark,light}.png
 //!   docs/design/previews/plugins-hover-skill-{dark,light}.png
 //!   docs/design/previews/plugins-hover-agent-{dark,light}.png
@@ -21,6 +23,9 @@
 //!   docs/design/previews/plugins-mcp-chips-narrow-{dark,light}.png
 //!   docs/design/previews/plugins-collapsed-{dark,light}.png
 //!   docs/design/previews/plugins-narrow-{dark,light}.png
+//!   docs/design/previews/plugins-search-{entry,surface,api,model,back}-{dark,light}.png
+//!   docs/design/previews/plugins-agent-loop-{entry,surface,changed,validation,back}-{dark,light}.png
+//!   docs/design/previews/plugins-shell-limits-{entry,surface,changed,validation,back}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -40,10 +45,49 @@ use goble_ui::theme::{ColorToken, Theme};
 use goble_ui::ConversationEntry;
 
 const PAGE_W: f32 = 1400.0;
-const PAGE_H: f32 = 1240.0;
+const PAGE_H: f32 = 1900.0;
 const NARROW_W: f32 = 840.0;
-const NARROW_H: f32 = 1200.0;
+const NARROW_H: f32 = 1900.0;
 const TITLE_H: f32 = 130.0;
+
+/// The `[app]` view the preview's saved config projects through. The live
+/// builder takes a `UiSnapshot`; the example owns a `UiState`, so it reads the
+/// same projection directly.
+fn app_view(state: &UiState) -> goble_core::config::AppView {
+    state
+        .settings
+        .config
+        .as_ref()
+        .map(|view| view.sections.app.clone())
+        .unwrap_or_default()
+}
+
+fn stored_search_mode(state: &UiState) -> goble_core::harness::WebSearchMode {
+    app_view(state)
+        .web_search_mode
+        .as_deref()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default()
+}
+
+fn stored_parallel_tool_calls(state: &UiState) -> u32 {
+    app_view(state)
+        .parallel_tool_calls
+        .map(|value| value.max(1) as u32)
+        .unwrap_or(goble_core::harness::DEFAULT_PARALLEL_TOOL_CALLS)
+}
+
+fn stored_shell_limits(state: &UiState) -> (u32, u32) {
+    let app = app_view(state);
+    (
+        app.shell_command_timeout_ms
+            .map(|value| value.max(1) as u32)
+            .unwrap_or(goble_core::harness::DEFAULT_SHELL_TIMEOUT_MS as u32),
+        app.shell_output_cap_bytes
+            .map(|value| value.max(1) as u32)
+            .unwrap_or(goble_core::harness::DEFAULT_SHELL_OUTPUT_CAP_BYTES as u32),
+    )
+}
 
 fn seed(state: &mut UiState, workspace: &Path) {
     state.show_workspace_choice = false;
@@ -82,7 +126,7 @@ fn seed(state: &mut UiState, workspace: &Path) {
         .with_folder("Goble")
         .with_directory("/workspace"),
     ];
-    // Keep the shipped page state, so the shots render the real five built-ins
+    // Keep the shipped page state, so the shots render the real plugin inventory
     // and the real grouped rows; no fixture data or preview-only row builder.
 }
 
@@ -210,6 +254,10 @@ fn main() -> anyhow::Result<()> {
             Store::open_in_memory()?,
             ThreadStore::new(store_dir.path())?,
         ));
+        // A real config.toml so the limits surface can read back what it saves.
+        let config_path = store_dir.path().join("config.toml");
+        std::fs::write(&config_path, "")?;
+        desktop.set_config_path(config_path.clone());
         let view = RootView::new(&app, &desktop, None);
         let state = view.state_rc();
         seed(&mut state.borrow_mut(), workspace.path());
@@ -229,12 +277,342 @@ fn main() -> anyhow::Result<()> {
             &out,
         )?;
 
+        // The Skills & Rules section holds all sixteen bundled skills; the
+        // tall page shot above keeps them all in one frame, and this shot
+        // scrolls the list so the section reads as its own evidence sheet.
+        plugins.borrow().scroll.borrow_mut().scroll_by(240.0);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "skills-builtins",
+            &out,
+        )?;
+        plugins.borrow().scroll.borrow_mut().scroll_by(-240.0);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+
+        // Plugins → Subagent limits: the entry in the Plugins inventory.
+        let entry_point = text_at(&commands, "Subagent limits").expect("the Subagent limits entry")
+            + vec2f(12.0, 8.0);
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(entry_point),
+            "subagent-limits-entry",
+            &out,
+        )?;
+
+        // The surface over the Plugins page, on its 1/8 defaults with Back.
+        plugins.borrow().open_limits(1, 8);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "subagent-limits-surface",
+            &out,
+        )?;
+
+        // Inline validation: empty depth and an out-of-range parallelism.
+        {
+            let page = plugins.borrow();
+            page.set_limits_depth_draft(String::new());
+            page.set_limits_parallel_draft("0".into());
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "subagent-limits-validation",
+            &out,
+        )?;
+
+        // Persisted values: write the pair through config.toml, refresh the
+        // page's projection, then show the surface on that stored pair. The
+        // entry behind it reports 2 depth · 12 parallel.
+        std::fs::write(
+            &config_path,
+            "[app]\nmax_subagent_depth = 2\nsubagent_parallelism = 12\n",
+        )?;
+        state.borrow_mut().refresh_settings_all(&desktop);
+        {
+            let page = plugins.borrow();
+            page.set_limits_depth_draft("2".into());
+            page.set_limits_parallel_draft("12".into());
+            page.mark_limits_saved(
+                2,
+                12,
+                "Saved to config.toml: depth 2, parallelism 12.".into(),
+            );
+        }
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "subagent-limits-saved",
+            &out,
+        )?;
+
+        // The same surface at the narrow window: the body scrolls rather than
+        // clipping, and Back stays at the top.
+        let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
+        let _ = frame(&mut root, &app, vec2f(NARROW_W, NARROW_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(NARROW_W, NARROW_H),
+            None,
+            "subagent-limits-narrow",
+            &out,
+        )?;
+
+        // Back to the Plugins page for the remaining inventory shots.
+        plugins.borrow().close_limits();
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+
+        // Plugins → Search, Agent loop and Shell: each entry, the surface on
+        // its defaults and changed values, numeric validation, and the page
+        // after Back. The config is written for real and re-read, so the
+        // surfaces and the entries behind them show persisted values.
+        let commands = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let mut config_text =
+            String::from("[app]\nmax_subagent_depth = 2\nsubagent_parallelism = 12\n");
+        std::fs::write(&config_path, &config_text)?;
+
+        // Search: entry, Automatic, API, Model, then Back.
+        let at = text_at(&commands, "Search mode").expect("the Search mode entry");
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(at + vec2f(12.0, 8.0)),
+            "search-entry",
+            &out,
+        )?;
+        plugins
+            .borrow()
+            .open_search(goble_core::harness::WebSearchMode::Automatic);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "search-surface",
+            &out,
+        )?;
+        config_text.push_str("web_search_mode = \"api\"\n");
+        std::fs::write(&config_path, &config_text)?;
+        state.borrow_mut().refresh_settings_all(&desktop);
+        plugins
+            .borrow()
+            .open_search(stored_search_mode(&*state.borrow()));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "search-api",
+            &out,
+        )?;
+        config_text =
+            config_text.replace("web_search_mode = \"api\"", "web_search_mode = \"model\"");
+        std::fs::write(&config_path, &config_text)?;
+        state.borrow_mut().refresh_settings_all(&desktop);
+        plugins
+            .borrow()
+            .open_search(stored_search_mode(&*state.borrow()));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "search-model",
+            &out,
+        )?;
+        plugins.borrow().close_search();
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let commands = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "search-back",
+            &out,
+        )?;
+
+        // Agent loop: entry, 10, 4, invalid 0, then Back.
+        let at = text_at(&commands, "Agent loop").expect("the Agent loop entry");
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(at + vec2f(12.0, 8.0)),
+            "agent-loop-entry",
+            &out,
+        )?;
+        plugins
+            .borrow()
+            .open_agent_loop(stored_parallel_tool_calls(&*state.borrow()));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "agent-loop-surface",
+            &out,
+        )?;
+        config_text.push_str("parallel_tool_calls = 4\n");
+        std::fs::write(&config_path, &config_text)?;
+        state.borrow_mut().refresh_settings_all(&desktop);
+        plugins
+            .borrow()
+            .open_agent_loop(stored_parallel_tool_calls(&*state.borrow()));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "agent-loop-changed",
+            &out,
+        )?;
+        plugins.borrow().agent_loop.set_draft(0, "0".into());
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "agent-loop-validation",
+            &out,
+        )?;
+        plugins.borrow().close_agent_loop();
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let commands = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "agent-loop-back",
+            &out,
+        )?;
+
+        // Shell: entry, 60000/64000, 9000/32000, invalid, then Back.
+        let at = text_at(&commands, "Shell limits").expect("the Shell limits entry");
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            Some(at + vec2f(12.0, 8.0)),
+            "shell-limits-entry",
+            &out,
+        )?;
+        plugins.borrow().open_shell(
+            stored_shell_limits(&*state.borrow()).0,
+            stored_shell_limits(&*state.borrow()).1,
+        );
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "shell-limits-surface",
+            &out,
+        )?;
+        config_text.push_str("shell_command_timeout_ms = 9000\nshell_output_cap_bytes = 32000\n");
+        std::fs::write(&config_path, &config_text)?;
+        state.borrow_mut().refresh_settings_all(&desktop);
+        let (timeout, cap) = stored_shell_limits(&*state.borrow());
+        plugins.borrow().open_shell(timeout, cap);
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "shell-limits-changed",
+            &out,
+        )?;
+        plugins.borrow().shell.set_draft(0, "0".into());
+        plugins.borrow().shell.set_draft(1, String::new());
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "shell-limits-validation",
+            &out,
+        )?;
+        plugins.borrow().close_shell();
+        let _ = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        let commands = frame(&mut root, &app, vec2f(PAGE_W, PAGE_H));
+        page_shot(
+            &assets,
+            &app,
+            &mut root,
+            vec2f(PAGE_W, PAGE_H),
+            None,
+            "shell-limits-back",
+            &out,
+        )?;
+
         // One hover shot per row type. The pointer sits on that row only, so
         // the frame proves the independent 12pt card and that no other row
         // gains a band at the same time.
         for (label, offset, name) in [
             ("Subagent", vec2f(48.0, 8.0), "hover-plugin"),
-            ("/commit", vec2f(30.0, 8.0), "hover-skill"),
+            ("/octomus-guide", vec2f(48.0, 8.0), "hover-skill"),
             ("Explore", vec2f(30.0, 8.0), "hover-agent"),
             ("Browser", vec2f(30.0, 8.0), "hover-mcp"),
         ] {

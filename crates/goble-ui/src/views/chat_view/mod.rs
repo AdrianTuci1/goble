@@ -10,11 +10,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, RunningWorkPanelState, SubAgentRow,
+    ToolDisplayMode,
+};
 use crate::elements::{
     ApprovalMode, AskUserUi, CommandProposalUi, CredentialActionCallback, CredentialEnvironment,
     DiffSummary, Element, LaneEdge, PanelScroll, Point, PopupMenuItem, ScrollState, SelectableText,
-    ShortcutHint, SlashMenuItem, TerminalFilter, TranscriptSelection, TurnStatus,
+    ShortcutHint, SlashMenuItem, SlashMenuScroll, TerminalFilter, TranscriptSelection, TurnStatus,
 };
 use crate::geometry::{RectF, Vector2F};
 use crate::vim::{Clipboard, VimState};
@@ -203,6 +206,18 @@ pub struct ChatView {
     /// Fork the conversation into a new one. `None` on a surface that cannot
     /// (a mock/dev transcript with no store behind it).
     on_fork: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The live tasks and subagents the closing footer counts and lists, and
+    /// the app-owned flag that keeps the hover popover open across the rebuild.
+    running_work: Vec<RunningWorkItem>,
+    running_work_open: Rc<RefCell<bool>>,
+    /// Stops the work item the popover's card names, carrying its kind and id.
+    on_stop_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
+    /// Opens the work item the popover's card names, carrying its kind and id.
+    on_open_running_work: Option<Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>>,
+    /// The panel the summary queued for the frame's last layer and its painted
+    /// rect, shared with this view so a press on a card reaches the card before
+    /// the transcript behind it.
+    running_work_overlay: Rc<RefCell<RunningWorkPanelState>>,
     composer_focused: bool,
     /// Whether this pane belongs to the floating mini composer state: the host
     /// sets it while the side panel is at full width and this pane is the
@@ -307,6 +322,9 @@ pub struct ChatView {
     composer_slash_items: Vec<SlashMenuItem>,
     composer_slash_index: Rc<RefCell<usize>>,
     composer_slash_dismissed: Rc<RefCell<bool>>,
+    /// The command list's scroll position: the host owns it so a wheel notch
+    /// survives the per-frame rebuild.
+    composer_slash_scroll: SlashMenuScroll,
     /// The floating command list the last rebuild mounted. The view holds it so
     /// its own dispatch can give the out-of-tree panel the first chance at a
     /// pointer event, before the transcript's rows behind it.
@@ -342,11 +360,21 @@ pub struct ChatView {
     composer_proposal_follow_up_scroll: Rc<RefCell<ScrollState>>,
     composer_proposal_follow_up_focused: Rc<RefCell<bool>>,
     on_command_decision: Option<Rc<RefCell<dyn FnMut(crate::elements::DecisionOutcome) + 'static>>>,
-    /// A prompt the user sent while the agent was running, queued (not
-    /// interrupted) and shown inline as a pending block (warp-new model).
-    queued_prompt: Option<String>,
-    on_send_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
-    on_dismiss_queued: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// The prompts the user sent while the agent was running, in send order.
+    /// The card above the composer draws one row per prompt; the host owns the
+    /// list and what each action does.
+    queued_messages: Vec<String>,
+    /// Whether this conversation's queued-messages card is collapsed. The host
+    /// persists it per conversation.
+    queued_messages_collapsed: bool,
+    /// The queued row under the pointer and the row the keyboard focused.
+    /// App-owned so both survive the per-frame rebuild.
+    queued_messages_hover: Rc<RefCell<Option<usize>>>,
+    queued_messages_focus: Rc<RefCell<Option<usize>>>,
+    on_send_queued: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_edit_queued: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_delete_queued: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_toggle_queued_collapsed: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     /// The Side Question origin's main-conversation text, drawn as the muted
     /// header on each of that side conversation's user bubbles. `None` on a
     /// normal conversation.
@@ -477,6 +505,11 @@ impl ChatView {
             usage_context_window: None,
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
+            running_work: Vec::new(),
+            running_work_open: Rc::new(RefCell::new(false)),
+            on_stop_running_work: None,
+            on_open_running_work: None,
+            running_work_overlay: Rc::new(RefCell::new(RunningWorkPanelState::default())),
             composer_focused: false,
             mini_composer: false,
             composer_compact_rest: false,
@@ -532,6 +565,7 @@ impl ChatView {
             composer_slash_items: Vec::new(),
             composer_slash_index: Rc::new(RefCell::new(0)),
             composer_slash_dismissed: Rc::new(RefCell::new(false)),
+            composer_slash_scroll: SlashMenuScroll::new(),
             composer_slash_overlay: Rc::new(RefCell::new(Default::default())),
             on_composer_slash_move: None,
             on_composer_slash_accept: None,
@@ -551,9 +585,14 @@ impl ChatView {
             composer_proposal_follow_up_scroll: Rc::default(),
             composer_proposal_follow_up_focused: Rc::default(),
             on_command_decision: None,
-            queued_prompt: None,
+            queued_messages: Vec::new(),
+            queued_messages_collapsed: false,
+            queued_messages_hover: Rc::new(RefCell::new(None)),
+            queued_messages_focus: Rc::new(RefCell::new(None)),
             on_send_queued: None,
-            on_dismiss_queued: None,
+            on_edit_queued: None,
+            on_delete_queued: None,
+            on_toggle_queued_collapsed: None,
             side_origin: None,
             on_show_origin: None,
             on_insert_into_main: None,

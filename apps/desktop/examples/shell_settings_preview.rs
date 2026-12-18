@@ -87,6 +87,171 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
     );
 }
 
+/// IZ3: seed real project workspaces and conversations for the artifact-scope
+/// previews. Two projects each own one `.goble` document; the "home" fallback
+/// carries unrelated documents that must never appear. The scene selects one
+/// project, so the pairs prove the list switches with the active project.
+fn seed_artifact_scope(
+    state: &mut UiState,
+    desktop: &DesktopState,
+    root: &Path,
+    scene: &str,
+) -> anyhow::Result<()> {
+    let home = root.join("artifact-scope-home");
+    std::fs::create_dir_all(home.join(".goble"))?;
+    for index in 1..=22 {
+        std::fs::write(
+            home.join(".goble").join(format!("private-{index:02}.md")),
+            format!("# Private home document {index:02}\n"),
+        )?;
+    }
+    let make_project = |name: &str, title: &str, body: &str| -> anyhow::Result<(String, PathBuf)> {
+        let workspace = root.join(name);
+        std::fs::create_dir_all(workspace.join(".goble"))?;
+        let document = workspace.join(".goble").join("report.md");
+        std::fs::write(&document, format!("# {title}\n\n{body}\n"))?;
+        let chat = desktop.create_chat(title, None, None)?;
+        desktop.set_chat_working_dir(&chat, workspace.to_str().expect("workspace"))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let store = desktop.store_clone();
+        store.insert_chat_message(
+            &format!("{name}-user"),
+            &chat,
+            "user",
+            "write the project document",
+            None,
+            &now,
+        )?;
+        let calls = serde_json::json!([{
+            "id": format!("{name}-write"),
+            "name": "write_file",
+            "arguments": { "path": document.to_string_lossy() },
+            "status": "finished"
+        }])
+        .to_string();
+        store.insert_chat_message(
+            &format!("{name}-assistant"),
+            &chat,
+            "assistant",
+            "Wrote the project document.",
+            Some(&calls),
+            &now,
+        )?;
+        Ok((chat, workspace))
+    };
+    let (alpha, alpha_workspace) =
+        make_project("artifact-scope-alpha", "Alpha project report", "Only Alpha owns this document.")?;
+    let (beta, beta_workspace) =
+        make_project("artifact-scope-beta", "Beta project notes", "Only Beta owns this document.")?;
+    let plan_workspace = root.join("artifact-scope-plan");
+    std::fs::create_dir_all(plan_workspace.join(".goble"))?;
+    let plan_document = plan_workspace.join(".goble").join("plan-delivery.md");
+    std::fs::write(
+        &plan_document,
+        "# Release delivery plan\n\nDetailed delivery steps for the desktop release, written as a real Markdown plan document.\n\n## Steps\n\n1. Verify the build\n2. Ship the previews\n",
+    )?;
+    let plan_chat = desktop.create_chat("Plan workspace", None, None)?;
+    desktop.set_chat_working_dir(&plan_chat, plan_workspace.to_str().expect("workspace"))?;
+    {
+        let store = desktop.store_clone();
+        let now = chrono::Utc::now().to_rfc3339();
+        store.insert_chat_message(
+            "artifact-scope-planning-user",
+            &plan_chat,
+            "user",
+            "write the detailed plan document",
+            None,
+            &now,
+        )?;
+        let calls = serde_json::json!([
+            {
+                "id": "artifact-scope-plan-1",
+                "name": "update_plan",
+                "arguments": {
+                    "explanation": "Ship the scoped artifacts",
+                    "plan": [
+                        { "step": "Record ownership", "status": "completed" },
+                        { "step": "Write the plan document", "status": "completed" },
+                        { "step": "Verify the switch", "status": "in_progress" }
+                    ]
+                },
+                "status": "finished"
+            },
+            {
+                "id": "artifact-scope-plan-write",
+                "name": "write_file",
+                "arguments": { "path": plan_document.to_string_lossy() },
+                "status": "finished"
+            }
+        ])
+        .to_string();
+        store.insert_chat_message(
+            "artifact-scope-planning-assistant",
+            &plan_chat,
+            "assistant",
+            "The detailed plan document is written.",
+            Some(&calls),
+            &now,
+        )?;
+    }
+
+    state.composer_path = home.to_string_lossy().into_owned();
+    state.conversations.push(
+        ConversationEntry::new(
+            alpha.clone(),
+            "Alpha project report",
+            "Scoped to the Alpha workspace.",
+            "now",
+        )
+        .with_folder("Project Alpha"),
+    );
+    state.conversations.push(
+        ConversationEntry::new(
+            beta.clone(),
+            "Beta project notes",
+            "Scoped to the Beta workspace.",
+            "now",
+        )
+        .with_folder("Project Beta"),
+    );
+    state.conversations.push(
+        ConversationEntry::new(
+            plan_chat.clone(),
+            "Plan workspace",
+            "A written plan document; the checklist call stays in chat.",
+            "now",
+        )
+        .with_folder("Project Alpha"),
+    );
+    let bind = |state: &mut UiState, chat: &str, workspace: &Path| {
+        state.selected_id = Some(chat.to_string());
+        let pane = state.active_pane_id;
+        let session = state.pane_sessions.entry(pane).or_default();
+        session.conversation_id = chat.to_string();
+        session.path = workspace.to_string_lossy().into_owned();
+        state.refresh_messages(desktop);
+    };
+    // Both conversations are refreshed, so the shot proves the active one's
+    // list excludes the sibling project's record (and the home's documents).
+    bind(state, &alpha, &alpha_workspace);
+    bind(state, &beta, &beta_workspace);
+    match scene {
+        "artifacts-scope-beta" => bind(state, &beta, &beta_workspace),
+        "artifacts-scope-plan" => bind(state, &plan_chat, &plan_workspace),
+        _ => bind(state, &alpha, &alpha_workspace),
+    }
+    // The end-of-turn card is the evidence in the "one artifact" shot, so that
+    // scene keeps the side panel closed and the transcript at full width.
+    if scene == "artifacts-scope-turn" {
+        state.right_sidebar_open = false;
+        return Ok(());
+    }
+    state.right_sidebar_open = true;
+    state.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+    state.active_side_tab = 0;
+    Ok(())
+}
+
 /// HK/HL: the live Overview fixture. Every conditional section gets real
 /// content, with names long enough to prove the one-line ellipsis; the empty
 /// variant leaves Workflows and Background Tasks out entirely.
@@ -148,10 +313,11 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
                     goble_ui::ToolCall {
                         id,
                         name: "Shell".to_string(),
-                        arguments: format!("{{\"command\":\"{command}\"}}"),
+                        arguments: format!("{{\"command\":\"{command}\",\"run_in_background\":true}}"),
                         status: goble_core::harness::ToolCallStatus::Running,
                         result: None,
                         diff: None,
+                        auto_approved_sensitive: false,
                     },
                 );
             }
@@ -189,25 +355,25 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
             goble_app::state::Artifact {
                 path: "/tmp/overview/q4-reliability.md".to_string(),
                 display_path: ".goble/q4-reliability.md".to_string(),
+                workspace: String::new(),
                 conversation_id: "overview-showcase-artifacts".to_string(),
                 title: "Q4 reliability review: incident timelines, mitigation notes and the deployment gate checklist for the desktop redesign".to_string(),
                 preview: "The long document name must stay on one line.".to_string(),
                 created_at: "2026-12-01T10:00:00Z".to_string(),
                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                 source: goble_app::state::ArtifactSource::Workspace,
-                plan: None,
                 message_id: None,
             },
             goble_app::state::Artifact {
                 path: "/tmp/overview/failover.md".to_string(),
                 display_path: ".goble/failover.md".to_string(),
+                workspace: String::new(),
                 conversation_id: "overview-showcase-artifacts".to_string(),
                 title: "Cross-region failover rehearsal — validation matrix for primary and secondary promotion, rollback boundaries and operator notes".to_string(),
                 preview: "A second long document name.".to_string(),
                 created_at: "2026-12-01T10:00:00Z".to_string(),
                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                 source: goble_app::state::ArtifactSource::Workspace,
-                plan: None,
                 message_id: None,
             },
         ],
@@ -677,6 +843,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "composer-model-chip",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-teamwork",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "composer-permissions-open",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -958,6 +1142,30 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "artifacts-overview",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-alpha",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-beta",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-turn",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "artifacts-scope-plan",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1588,6 +1796,9 @@ fn main() -> anyhow::Result<()> {
                 }
                 if name == "composer-model-open"
                     || name == "composer-model-first"
+                    || name == "composer-model-chip"
+                    || name == "composer-model-hover"
+                    || name == "composer-model-teamwork"
                     || name == "composer-effort-open"
                 {
                     use goble_desktop_service::ModelGroup;
@@ -1669,24 +1880,22 @@ fn main() -> anyhow::Result<()> {
                     s.llm_credential_source = Some("environment".to_string());
                     let pane = s.active_pane_id;
                     s.selected_model = "claude-sonnet-4".to_string();
+                    let teammate_on = name == "composer-model-teamwork";
+                    s.agent_teamwork = teammate_on;
                     let controls = s.pane_controls_mut(pane);
                     controls.model = "claude-sonnet-4".to_string();
                     controls.thinking = "high".to_string();
                     {
                         let mut tray = controls.model_tray_state.borrow_mut();
                         tray.seeded = true;
-                        tray.pane = goble_ui::elements::ModelTrayPane::Model;
+                        tray.pane = goble_ui::elements::ModelTrayPane::Root;
                         tray.row = 1;
+                        tray.teamwork = teammate_on;
                     }
-                    if name == "composer-model-first" {
-                        controls.model_tray_state.borrow_mut().pane =
-                            goble_ui::elements::ModelTrayPane::Root;
-                    } else if name == "composer-effort-open" {
-                        controls.model_tray_state.borrow_mut().pane =
-                            goble_ui::elements::ModelTrayPane::Effort;
-                    }
-                    *controls.model_menu_open.borrow_mut() = true;
-                    *controls.model_tray_open.borrow_mut() = true;
+                    let click_open =
+                        name == "composer-model-open" || name == "composer-model-first";
+                    *controls.model_menu_open.borrow_mut() = click_open;
+                    *controls.model_tray_open.borrow_mut() = click_open;
                 }
                 if name == "composer-permissions-open" {
                     let pane = s.active_pane_id;
@@ -1800,13 +2009,13 @@ fn main() -> anyhow::Result<()> {
                             vec![goble_app::state::Artifact {
                                 path: file.clone(),
                                 display_path: ".goble/report.md".to_string(),
+                                workspace: String::new(),
                                 conversation_id: conversation,
                                 title: "PPO training report".to_string(),
                                 preview: "Reward rose 32% and KL stayed under target.".to_string(),
                                 created_at: "2026-12-01T10:00:00Z".to_string(),
                                 updated_at: "2026-12-01T10:30:00Z".to_string(),
                                 source: goble_app::state::ArtifactSource::Workspace,
-                                plan: None,
                                 message_id: None,
                             }],
                         );
@@ -1822,6 +2031,9 @@ fn main() -> anyhow::Result<()> {
                     s.active_side_tab = 0;
                     s.overview_hidden_sections.insert("Artifacts".to_string());
                     s.overview_hidden_sections.insert("Links".to_string());
+                }
+                if name.starts_with("artifacts-scope-") {
+                    seed_artifact_scope(&mut s, &desktop, repo.path(), name)?;
                 }
                 if name == "artifacts-overview"
                     || name == "artifacts-rail"
@@ -1855,13 +2067,13 @@ fn main() -> anyhow::Result<()> {
                                 goble_app::state::Artifact {
                                     path: path.to_string_lossy().to_string(),
                                     display_path: format!(".goble/{index}.md"),
+                                    workspace: String::new(),
                                     conversation_id: conversation.clone(),
                                     title: (*title).to_string(),
                                     preview: format!("Preview for {title}."),
                                     created_at: "2026-12-01T10:00:00Z".to_string(),
                                     updated_at: format!("2026-12-01T10:3{index}:00Z"),
                                     source: goble_app::state::ArtifactSource::Workspace,
-                                    plan: None,
                                     message_id: None,
                                 }
                             })
@@ -2096,10 +2308,11 @@ fn main() -> anyhow::Result<()> {
                             goble_ui::ToolCall {
                                 id,
                                 name: "Shell".to_string(),
-                                arguments: format!("{{\"command\":\"{command} {index:02}\"}}"),
+                                arguments: format!("{{\"command\":\"{command} {index:02}\",\"run_in_background\":true}}"),
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
+                                auto_approved_sensitive: false,
                             },
                         );
                     }
@@ -2132,10 +2345,11 @@ fn main() -> anyhow::Result<()> {
                             goble_ui::ToolCall {
                                 id,
                                 name: "Shell".to_string(),
-                                arguments: format!("{{\"command\":\"{command}\"}}"),
+                                arguments: format!("{{\"command\":\"{command}\",\"run_in_background\":true}}"),
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
+                                auto_approved_sensitive: false,
                             },
                         );
                     }
@@ -2152,6 +2366,7 @@ fn main() -> anyhow::Result<()> {
                         status: goble_core::harness::ToolCallStatus::Finished,
                         result: Some("pub fn build() {}".into()),
                         diff: None,
+                        auto_approved_sensitive: false,
                     });
                     let active = s.active_pane_id;
                     s.pane_runtime
@@ -2504,10 +2719,11 @@ fn main() -> anyhow::Result<()> {
                             goble_ui::ToolCall {
                                 id,
                                 name: "Shell".to_string(),
-                                arguments: format!("{{\"command\":\"{command}\"}}"),
+                                arguments: format!("{{\"command\":\"{command}\",\"run_in_background\":true}}"),
                                 status: goble_core::harness::ToolCallStatus::Running,
                                 result: None,
                                 diff: None,
+                                auto_approved_sensitive: false,
                             },
                         );
                     }
@@ -2601,6 +2817,34 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
                     _ => {}
+                }
+            }
+            if name == "composer-model-hover"
+                || name == "composer-model-teamwork"
+                || name == "composer-effort-open"
+            {
+                // Hovering the model chip reveals the separate reasoning and
+                // Agent teamwork flyouts; park the pointer on the chip label.
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == "Claude Sonnet 4" =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    let _ = raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(18.0, 6.0),
+                        None,
+                        &path,
+                    );
                 }
             }
             if name == "chat-scroll-rail-hover" {
@@ -2790,6 +3034,7 @@ fn main() -> anyhow::Result<()> {
                     &DispatchedEvent::Scroll {
                         delta: vec2f(0.0, -160.0),
                         precise: false,
+                        position: None,
                     },
                     &mut ctx,
                     &app,
@@ -2972,6 +3217,9 @@ fn main() -> anyhow::Result<()> {
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"
                 && name != "overview-menu-hover"
+                && name != "composer-model-hover"
+                && name != "composer-model-teamwork"
+                && name != "composer-effort-open"
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

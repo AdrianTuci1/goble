@@ -385,6 +385,7 @@ fn the_settings_wheel_reaches_the_page_scroll() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, -120.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -567,7 +568,10 @@ fn a_press_inside_the_model_sheet_is_consumed_and_keeps_the_sheet_open() {
     // The card's left padding overlaps the Settings rail horizontally; a press
     // here is inside the model sheet but on no model control.
     let target = vec2f(card.min_x() + 5.0, appearance.y + 6.0);
-    assert!(target.x < card.min_x() + 24.0, "the press is in the padding");
+    assert!(
+        target.x < card.min_x() + 24.0,
+        "the press is in the padding"
+    );
 
     mouse_down(&mut root, &app, target);
     mouse_up(&mut root, &app, target);
@@ -612,11 +616,11 @@ fn a_dirty_model_overlay_asks_before_discarding_on_an_outside_press() {
         panic!("the dirty form stays open behind the confirmation");
     };
     assert!(form.dirty);
-    assert!(form.confirm_discard, "the outside press asks before discarding");
-    assert_eq!(
-        state.settings.page,
-        crate::ui::SettingsCategory::Providers
+    assert!(
+        form.confirm_discard,
+        "the outside press asks before discarding"
     );
+    assert_eq!(state.settings.page, crate::ui::SettingsCategory::Providers);
     assert!(state.settings_overlay_open);
 }
 
@@ -634,7 +638,10 @@ fn escape_closes_the_model_overlay_and_dirty_escape_confirms() {
     press_key(&mut root, &app, "Escape", false);
     {
         let state = state.borrow();
-        assert!(state.settings.form.is_none(), "Escape closes the model overlay");
+        assert!(
+            state.settings.form.is_none(),
+            "Escape closes the model overlay"
+        );
         assert!(state.settings_overlay_open, "Settings stays behind it");
     }
 
@@ -708,7 +715,10 @@ fn the_model_overlay_traps_focus_and_focuses_its_first_field() {
     );
 
     let state = state.borrow();
-    assert_eq!(state.settings.sheet_row, sheet_row, "the sheet's row focus is untouched");
+    assert_eq!(
+        state.settings.sheet_row, sheet_row,
+        "the sheet's row focus is untouched"
+    );
     assert_eq!(state.settings.page, crate::ui::SettingsCategory::Providers);
     assert!(state.settings_overlay_open);
     assert!(matches!(state.settings.form, Some(SettingsForm::Model(_))));
@@ -760,4 +770,278 @@ fn settings_sheet(commands: &[RenderCommand]) -> RectF {
             _ => None,
         })
         .expect("the Settings sheet casing")
+}
+
+// ---------------------------------------------------------------------------
+// JP / JQ: host modal over the settings sheet; Projects at the end of the
+// settings rail opening an individual project page.
+// ---------------------------------------------------------------------------
+
+fn host_card(commands: &[RenderCommand]) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && rect.width() > 480.0
+                && rect.width() < 640.0
+                && rect.height() > 240.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the centred Add host card casing")
+}
+
+/// Add host opens a centred modal over the Settings sheet (scrim, sheet,
+/// focus trap, Escape/outside close), validates inline, adds the host in place
+/// and leaves the sidebar exactly as it was.
+#[test]
+fn the_add_host_overlay_is_a_centered_modal_and_leaves_the_sidebar_exactly() {
+    use crate::ui::settings::state::{HostFormField, SettingsAction, SettingsForm, SettingsRegion};
+    let app = AppContext::default();
+    let (mut root, state, _dir, desktop) = app_root_for_with_desktop(&app);
+    let size = vec2f(1600.0, 1000.0);
+    let sidebar_before = {
+        let mut s = state.borrow_mut();
+        s.open_settings_tab(None);
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings_set_page(crate::ui::SettingsCategory::Hosts);
+        s.sidebar_visible = true;
+        s.sidebar_width = 260.0;
+        (
+            s.sidebar_visible,
+            s.sidebar_width,
+            s.sidebar_view,
+            s.sidebar_workspaces.clone(),
+        )
+    };
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        Rc::clone(&state),
+        Some(Arc::clone(&desktop)),
+        Rc::new(RefCell::new(crate::media::MediaState::mock())),
+    );
+    (actions.dispatch.borrow_mut())(SettingsAction::NewHost);
+    {
+        let s = state.borrow();
+        assert!(matches!(s.settings.form, Some(SettingsForm::Host(_))));
+        assert_eq!(s.settings.region, SettingsRegion::Sheet);
+        assert_eq!(s.settings.focused_field.as_deref(), Some("host-form.name"));
+    }
+    // First frame measures the window and the sheet; the second is under test.
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let card = host_card(&commands);
+    let sheet = settings_sheet(&commands);
+    assert!(
+        card.width() < sheet.width() && card.height() < sheet.height(),
+        "the host card floats inside the sheet: host {card:?}, sheet {sheet:?}"
+    );
+    assert!(
+        card.min_x() > sheet.min_x()
+            && card.max_x() < sheet.max_x()
+            && card.min_y() > sheet.min_y()
+            && card.max_y() < sheet.max_y(),
+        "the sheet shows around the host modal: host {card:?}, sheet {sheet:?}"
+    );
+    assert!(
+        ((card.center().x - sheet.center().x).abs()) < 2.0,
+        "both are centered on the same axis: host {card:?}, sheet {sheet:?}"
+    );
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for needle in [
+        "Add host",
+        "Name",
+        "Host",
+        "User",
+        "Port",
+        "Identity file",
+        "Cancel",
+        "Add",
+    ] {
+        assert!(texts.iter().any(|text| text == needle), "host modal draws {needle:?}: {texts:?}");
+    }
+
+    // Validation error stays open and paints inline errors.
+    (actions.dispatch.borrow_mut())(SettingsAction::SaveHostForm);
+    {
+        let s = state.borrow();
+        let Some(SettingsForm::Host(form)) = s.settings.form.as_ref() else {
+            panic!("validation keeps the host modal open");
+        };
+        assert!(form.errors.contains_key("host-form.name"));
+        assert!(form.errors.contains_key("host-form.host"));
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let error_texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        error_texts.iter().any(|text| text.contains("needs a name")),
+        "the name error is drawn: {error_texts:?}"
+    );
+
+    // Escape closes the host modal without closing Settings, and discards.
+    let _ = render_element(&mut root, size, &app);
+    press_key(&mut root, &app, "Escape", false);
+    {
+        let s = state.borrow();
+        assert!(s.settings.form.is_none(), "Escape closes the host modal");
+        assert!(s.settings_overlay_open, "Settings stays open underneath");
+    }
+
+    // Add a valid host: the list updates in place, the modal closes, and the
+    // sidebar did not move or change.
+    (actions.dispatch.borrow_mut())(SettingsAction::NewHost);
+    for (field, value) in [
+        (HostFormField::Name, "rail-check"),
+        (HostFormField::Host, "rail.example.com"),
+        (HostFormField::User, "deploy"),
+        (HostFormField::Port, "2222"),
+    ] {
+        (actions.dispatch.borrow_mut())(SettingsAction::HostFormText {
+            field,
+            value: value.to_string(),
+        });
+    }
+    (actions.dispatch.borrow_mut())(SettingsAction::SaveHostForm);
+    {
+        let s = state.borrow();
+        assert!(s.settings.form.is_none(), "a successful add closes the modal");
+        assert!(s.settings_overlay_open, "Settings remains open");
+        assert!(
+            s.settings.saved_hosts().iter().any(|host| host.name == "rail-check"),
+            "the hosts list updates in place: {:?}",
+            s.settings.saved_hosts()
+        );
+        let sidebar_after = (
+            s.sidebar_visible,
+            s.sidebar_width,
+            s.sidebar_view,
+            s.sidebar_workspaces.clone(),
+        );
+        assert_eq!(sidebar_before, sidebar_after, "the sidebar stays exactly as it was");
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "rail-check"
+        )),
+        "the added host is drawn on the page behind the closed modal"
+    );
+}
+
+/// Settings rail lists every added project under a Projects heading (styled
+/// like the Settings heading) and a click opens the individual project page
+/// with Back; the old standalone Projects page is not a rail row.
+#[test]
+fn settings_rail_projects_list_opens_the_project_page_and_no_longer_has_a_projects_page() {
+    use crate::ui::settings::state::SettingsAction;
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    let size = vec2f(1600.0, 1000.0);
+    {
+        let mut s = state.borrow_mut();
+        s.open_settings_tab(None);
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings_set_page(crate::ui::SettingsCategory::General);
+        s.add_workspace("/tmp/preview-alpha", None);
+        s.add_workspace("/tmp/preview-beta", None);
+        s.sync_settings_projects();
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts: Vec<(String, Option<Vector2F>, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                font_size,
+                ..
+            } => Some((text.clone(), Some(*origin), *font_size)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !texts.iter().any(|(text, _, _)| text == "Environment variable groups for conversations"),
+        "the old Projects/Environments page is not in the rail"
+    );
+    let heading = texts
+        .iter()
+        .find(|(text, origin, _)| {
+            text == "Projects" && origin.is_some_and(|o| o.x > 250.0 && o.x < 520.0)
+        })
+        .map(|(_, origin, size)| ((*origin).unwrap(), *size))
+        .expect("the rail Projects heading");
+    assert!(
+        (heading.1 - 12.0).abs() < 0.01,
+        "Projects heading uses the Settings heading typography: {}",
+        heading.1
+    );
+    let alpha = texts
+        .iter()
+        .find(|(text, origin, _)| {
+            text == "preview-alpha" && origin.is_some_and(|o| o.x > 250.0 && o.x < 520.0)
+        })
+        .map(|(_, origin, _)| origin.unwrap())
+        .expect("the project row in the rail");
+    assert!(alpha.y > heading.0.y, "the list sits under its heading");
+    // Click the project row: its individual page opens in the settings content.
+    click(&mut root, &app, alpha + vec2f(30.0, 7.0));
+    assert_eq!(
+        state.borrow().settings.open_project.as_deref(),
+        Some("/tmp/preview-alpha"),
+        "clicking a project opens its individual page"
+    );
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let page_texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for needle in [
+        "Back",
+        "Manage project folders and settings.",
+        "Folders",
+        "+ Add Folder",
+        "Customizations",
+        "Plugins",
+        "Danger Zone",
+        "Delete Project",
+    ] {
+        assert!(
+            page_texts.iter().any(|text| text == needle),
+            "the project page draws {needle:?}: {page_texts:?}"
+        );
+    }
+    // Back / Escape returns to the settings page, not closes Settings.
+    let actions = lane_actions(&state);
+    (actions.settings.dispatch.borrow_mut())(SettingsAction::CloseProject);
+    assert!(state.borrow().settings.open_project.is_none());
+    assert!(state.borrow().settings_overlay_open);
 }

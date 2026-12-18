@@ -53,7 +53,7 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 01 / 22 | **Tool run — preparing** | Pending call; the parent reads `Running N commands`. | [dark](chat-components/tool-run-preparing-dark.png) · [light](chat-components/tool-run-preparing-light.png) | 1000 × 652 |
 | 02 / 23 | **Tool run — running** | Live parent; the member row shimmers in the animated frame. | [dark](chat-components/tool-run-running-dark.png) · [light](chat-components/tool-run-running-light.png) | 1000 × 652 |
 | 03 / 24 | **Tool run — done (anatomy)** | Completed run; the full guide set is on this page. | [dark](chat-components/tool-run-done-dark.png) · [light](chat-components/tool-run-done-light.png) | 1000 × 652 |
-| 04 / 25 | **Tool run — error** | Failed run; the `· N failed` suffix uses the Error token. | [dark](chat-components/tool-run-error-dark.png) · [light](chat-components/tool-run-error-light.png) | 1000 × 652 |
+| 04 / 25 | **Tool run — non-zero exit** | Ordinary neutral row; no failed suffix or error token. | [dark](chat-components/tool-run-error-dark.png) · [light](chat-components/tool-run-error-light.png) | 1000 × 652 |
 | 05 / 26 | **Tool run — stopped** | User stop recorded as Error; no separate stopped token. | [dark](chat-components/tool-run-stopped-dark.png) · [light](chat-components/tool-run-stopped-light.png) | 1000 × 652 |
 | 06 / 27 | **Tool run — expanded** | Parent opened to the real member row at the 22 pt indent. | [dark](chat-components/tool-run-expanded-dark.png) · [light](chat-components/tool-run-expanded-light.png) | 1000 × 704 |
 | 07 / 28 | **Tool call — standalone** | Spawn row that ends a run: verb, name, chevron. | [dark](chat-components/tool-call-generic-dark.png) · [light](chat-components/tool-call-generic-light.png) | 1000 × 652 |
@@ -66,8 +66,8 @@ work-thread casing **10**, hover band **6**, Review pill **7**.
 | 14 / 35 | **Bash output — multi-line** | One-line command header, stdout below it, done/exit footer. | [dark](chat-components/bash-output-multiline-dark.png) · [light](chat-components/bash-output-multiline-light.png) | 1000 × 1090 |
 | 15 / 36 | **Bash output — wrapping** | One over-wide stdout line wraps in the output block. | [dark](chat-components/bash-output-wrapping-dark.png) · [light](chat-components/bash-output-wrapping-light.png) | 1000 × 1038 |
 | 16 / 37 | **Bash output — stderr** | stdout + stderr in one block, failed/exit footer. | [dark](chat-components/bash-output-stderr-dark.png) · [light](chat-components/bash-output-stderr-light.png) | 1000 × 1018 |
-| 17 / 38 | **Plan — chain header** | Elapsed, disclosure chevron, status mark and `done / total steps` on the tool-chain header. | [dark](previews/plan-3of4-collapsed-dark.png) · [light](previews/plan-3of4-collapsed-light.png) | 920 × 680 |
-| 18 / 39 | **Plan — steps expanded** | Headerless step rows (done / active / pending), no title, description or rules. | [dark](previews/plan-3of4-expanded-dark.png) · [light](previews/plan-3of4-expanded-light.png) | 920 × 680 |
+| 17 / 38 | **Plan — chain header** | Elapsed, disclosure chevron, two-bar progress mark and `done / total steps` on the tool-chain header. | [dark](previews/plan-3of4-collapsed-dark.png) · [light](previews/plan-3of4-collapsed-light.png) | 920 × 680 |
+| 18 / 39 | **Plan — steps expanded** | Headerless step rows (muted grey done checks, two-bar active progress mark, empty pending ring), no title, description or rules. | [dark](previews/plan-3of4-expanded-dark.png) · [light](previews/plan-3of4-expanded-light.png) | 920 × 680 |
 | 19 / 40 | **Plan — narrow chat** | The same card shrinks to the pane instead of spanning it. | [dark](previews/plan-4of4-expanded-narrow-dark.png) · [light](previews/plan-4of4-expanded-narrow-light.png) | 460 × 760 |
 | 20 / 41 | **Changes — collapsed** | `N files changed`, +/− counts, Review action. | [dark](chat-components/changes-card-collapsed-dark.png) · [light](chat-components/changes-card-collapsed-light.png) | 1000 × 672 |
 | 21 / 42 | **Changes — expanded** | One real file row per changed file, both counts. | [dark](chat-components/changes-card-expanded-dark.png) · [light](chat-components/changes-card-expanded-light.png) | 1000 × 890 |
@@ -79,8 +79,14 @@ Source: `crates/goble-ui/src/elements/chat_message_bubble/tool_call.rs`,
 `crates/goble-core/src/harness/presentation.rs`.
 
 A run of execute calls collapses to one real parent row. The parent's verb is
-the status: `Running N commands` for Pending/Running, `Ran N commands` after
-success, and the `· N failed` suffix in the Error token after a failure. A
+the status: `Running N commands` for Pending/Running and `Ran N commands` once
+settled. Tool rows have no error/failed visual state: a non-zero exit or an
+`Error` status still draws an ordinary row, with no red icon, chevron, text,
+failed mark or `· N failed` suffix. The only adornment a call row may carry is
+a muted shield icon immediately after the action text — same baseline, before
+the chevron, not at the row end and never replacing the row icon — shown when a
+sensitive command was auto-approved and ran without asking the user; its
+tooltip/accessible label explains that. Ordinary commands carry no shield. A
 user stop is stored as `ToolCallStatus::Error` with the stop result; Goble has
 no fifth status value, so there is no separate stopped glyph or colour.
 
@@ -193,8 +199,9 @@ their own caption and capped scroll region (`DETAIL_BLOCK_HEIGHT = 128 pt`):
    `Matches`/`Result`/`Answer` for the others. A structured result's `stdout`
    is used when present.
 3. **Stderr** — only when the result carries a separate stderr field.
-4. **Status** — `status: running|done|failed`, the exit code when the result
-   states one, the timing when present, and the `+A/−D` diffstat for a mutation.
+4. **Status** — `status: running|done` (a non-zero exit is still `done`), the
+   exit code when the result states one (neutral when non-zero), the timing
+   when present, and the `+A/−D` diffstat for a mutation.
 
 **Run-command is the exception and draws no captions.** Its card is the command
 line as a **one-line mono header** (GB clipping: fixed height, right-clipped,
@@ -302,7 +309,7 @@ description, status word or separator of its own.
 | Chain mark / chevron | **16 pt** / **12 pt** | `plan_card.rs`, `tool_call.rs` |
 | Step row | padding **3 pt** vertical, **22 pt** line | `build_step_row` |
 | Step text | **14 pt / 400** (active **500**) | `STEP_SIZE` / `STEP_LINE` |
-| Step mark / gap | **16 pt** / **10 pt** | `MARK_SIZE` / `MARK_GAP` |
+| Step mark / gap | **16 pt** / **10 pt**; done = muted grey ring + muted check, active = accent ring + two 2 × 6 pt bars, pending = muted empty ring | `MARK_SIZE` / `MARK_GAP` / `PlanMark` |
 | Step rules | **none** — the rows are contiguous | `build_plan_rows` |
 
 States: [chain header](previews/plan-3of4-collapsed-dark.png),
@@ -345,9 +352,9 @@ These are observations from the real builders, not catalog omissions:
   (`Pending`, `Running`, `Finished`, `Error`); "preparing" is Pending and
   "stopped" is Error with a stop result.
 - Tool rows carry no tool icon. A file row is verb-only, its path and content
-  live in the expanded detail; the disclosure chevron is the only glyph. Status
-  is worded in the parent verb and coloured in the failed suffix; there is no
-  separate status pill on a tool row.
+  live in the expanded detail; the disclosure chevron is the only glyph, and
+  the sensitive auto-run shield is the one permitted inline adornment. Status
+  is worded in the parent verb; there is no failed suffix or error colour.
 - The terminal prompt renders the product's `❯` prefix (shown as `>` by the
   bundled mono face); the docs keep the source glyph.
 - Bash output has no dedicated exit-code footer; the exit code is part of the

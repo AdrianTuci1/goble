@@ -413,6 +413,7 @@ fn the_rule_takes_no_room_and_no_event() {
     events.push(DispatchedEvent::Scroll {
         delta: vec2f(0.0, -12.0),
         precise: false,
+        position: None,
     });
     events.push(DispatchedEvent::KeyDown {
         key: "Escape".to_string(),

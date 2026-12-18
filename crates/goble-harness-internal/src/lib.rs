@@ -24,6 +24,7 @@ use goble_core::harness::{
 };
 use goble_core::llm::LlmProvider;
 use goble_core::store::Store;
+use goble_core::subagent::SubagentLimits;
 use goble_harness_protocol::HarnessServerEvent;
 use goble_harness_runtime::{HarnessRun, HarnessRuntime};
 use goble_harness_types::{
@@ -116,6 +117,18 @@ impl InternalHarness {
 
     pub fn with_reasoning(mut self, enabled: bool) -> Self {
         self.harness = self.harness.with_reasoning(enabled);
+        self
+    }
+
+    /// Apply the configured sub-agent recursion-depth and parallelism limits.
+    pub fn with_subagent_limits(mut self, limits: SubagentLimits) -> Self {
+        self.harness = self.harness.with_subagent_limits(limits);
+        self
+    }
+
+    /// Apply the Plugins → Agent Loop parallel tool-call cap.
+    pub fn with_parallel_tool_calls(mut self, max_parallel: u32) -> Self {
+        self.harness = self.harness.with_parallel_tool_calls(max_parallel);
         self
     }
 
@@ -300,11 +313,13 @@ fn map_event(session_id: &SessionId, event: HarnessEvent) -> Vec<HarnessServerEv
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         } => vec![HarnessServerEvent::ToolCallStarted {
             session_id: session_id.clone(),
             id,
             name,
             arguments,
+            auto_approved_sensitive,
         }],
         HarnessEvent::ToolCallFinished { id, result } => {
             vec![HarnessServerEvent::ToolCallFinished {

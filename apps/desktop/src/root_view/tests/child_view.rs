@@ -177,13 +177,26 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
             &app,
         )
     };
-    let child_cards = |state: &std::cell::RefCell<UiState>| -> Vec<String> {
+    let side_child = |state: &std::cell::RefCell<UiState>| -> Option<String> {
         state
             .borrow()
-            .pane_terminal_view(1)
-            .into_iter()
-            .filter_map(|block| block.card.map(|card| card.conversation_id))
-            .collect()
+            .side_sub_agent_view
+            .as_ref()
+            .map(|view| view.child_id.clone())
+    };
+    let sub_tabs = |state: &std::cell::RefCell<UiState>| -> usize {
+        state
+            .borrow()
+            .side_tabs
+            .iter()
+            .filter(|tab| **tab == crate::state::SideTabKind::SubAgent)
+            .count()
+    };
+    let open_child = |root: &mut Box<dyn Element>| {
+        let card_open = icon_position(root, "arrow-up", true);
+        click_at(root, card_open);
+        // A committed open: the fixture never advances the animation clock.
+        state.borrow_mut().side_panel_anim = None;
     };
 
     // The parent's transcript leads, and the child's rows are not in it.
@@ -198,23 +211,21 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
             .any(|t| t.contains("CHILD CONVERSATION MARKER")),
         "the child's conversation is not on screen yet: {texts:?}"
     );
-    // 265: the chat surface has no work strip; entering comes from the side
-    // panel's rail/Overview action, which calls this state method.
-    state
-        .borrow_mut()
-        .open_sub_agent(1, "conv-child-1", Some(&desktop));
+
+    // Trip one: the transcript card's open control enters the child in its own
+    // side-panel tab. The main pane is left exactly as it was — no takeover.
+    open_child(&mut root);
+    assert_eq!(
+        side_child(&state),
+        Some("conv-child-1".to_string()),
+        "the card enters the child it names"
+    );
     assert_eq!(
         state.borrow().pane_view(1),
-        BlockView::Agent {
-            conversation_id: "conv-child-1".to_string()
-        },
-        "entering the child switches the pane's filter to the child"
+        BlockView::Terminal,
+        "the child opens beside the pane, not in it"
     );
-    assert_eq!(
-        child_cards(&state),
-        vec!["conv-child-1".to_string()],
-        "the child's card is pushed into the pane's block list"
-    );
+    assert_eq!(sub_tabs(&state), 1, "the child gets its own side tab");
     let texts = pane_texts(&mut root);
     assert!(
         texts
@@ -223,47 +234,46 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
         "the child's persisted messages are drawn: {texts:?}"
     );
     assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("PARENT TRANSCRIPT MARKER")),
+        "the parent stays on screen beside the child's tab: {texts:?}"
+    );
+    assert!(
         texts.iter().any(|t| t.contains("migration is safe")),
         "the child's tool output is drawn through the terminal block: {texts:?}"
     );
-    assert!(
-        !texts.iter().any(|t| t.contains("PARENT TRANSCRIPT MARKER")),
-        "the parent's transcript is off screen while the child is open: {texts:?}"
-    );
-    // The framed title: type, description, activity and elapsed time.
+    // The framed title: the mark plus type and description, with no status word
+    // or clock after it.
     assert!(
         texts.iter().any(|t| t == "reviewer · audit the migration"),
         "the title names the child's type and description: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "reading the schema"),
-        "the title carries the record's activity: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "4.5s"),
-        "the title carries the child's elapsed time: {texts:?}"
+        !texts
+            .iter()
+            .any(|t| t == "reading the schema" || t == "4.5s"),
+        "the title carries no activity suffix or clock: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "Esc to return"),
         "the title says how to get back: {texts:?}"
     );
-    assert!(
-        !texts.iter().any(|t| t.contains("Ask anything")),
-        "a running child's view stays read-only: {texts:?}"
+    assert_eq!(
+        texts.iter().filter(|t| t.contains("Ask anything")).count(),
+        1,
+        "only the parent's composer is on screen; the child's view adds none: {texts:?}"
     );
 
-    // Esc returns to the parent's transcript, leaving the child's card.
+    // Esc closes the side tab and leaves the parent transcript in the pane.
     assert!(press_escape(&mut root), "the child view takes Escape");
+    assert_eq!(side_child(&state), None, "Escape closes the child's tab");
     assert_eq!(
         state.borrow().pane_view(1),
         BlockView::Terminal,
-        "Esc returns the pane to the shell it came from"
+        "the pane never left its shell"
     );
-    assert_eq!(
-        child_cards(&state),
-        vec!["conv-child-1".to_string()],
-        "the child's card stays in the block list"
-    );
+    assert_eq!(sub_tabs(&state), 0, "the child's tab is gone");
     let texts = pane_texts(&mut root);
     assert!(
         texts.iter().any(|t| t.contains("PARENT TRANSCRIPT MARKER")),
@@ -273,7 +283,7 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
         !texts
             .iter()
             .any(|t| t.contains("CHILD CONVERSATION MARKER")),
-        "the child's transcript leaves with the child view: {texts:?}"
+        "the child's transcript leaves with its tab: {texts:?}"
     );
 
     // The child ends while the parent's turn is still in flight: its row
@@ -300,10 +310,14 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
         .expect("the pane runtime exists")
         .busy = true;
 
-    // Trip two: the same round trip again. The strip no longer lists the
-    // ended child, so the card it left in the transcript is the way in.
-    let card_open = icon_position(&mut root, "arrow-up", true);
-    click_at(&mut root, card_open);
+    // Trip two: the same round trip again, from the finished child's card.
+    open_child(&mut root);
+    assert_eq!(
+        side_child(&state),
+        Some("conv-child-1".to_string()),
+        "the finished shell's card still enters the child"
+    );
+    assert_eq!(sub_tabs(&state), 1, "re-entry reuses the child's tab");
     let texts = pane_texts(&mut root);
     assert!(
         texts
@@ -312,42 +326,44 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
         "the second trip shows the child's conversation again: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "completed in 12s"),
-        "the title follows the record's new status: {texts:?}"
+        !texts.iter().any(|t| t.contains("completed in")),
+        "the title carries no status word after a dot: {texts:?}"
     );
-    // The child has ended, so its conversation can be woken with a
-    // follow-up: the view offers its own composer (see
-    // `send_sub_agent_prompt`), the way grok-build's takeover accepts a
-    // prompt in the child's input.
     assert!(
-        texts.iter().any(|t| t.contains("Ask anything")),
-        "a finished child's view offers a composer: {texts:?}"
+        texts
+            .iter()
+            .any(|t| t.contains("reviewer · audit the migration")),
+        "the title still names the finished child: {texts:?}"
     );
+    // The side-panel child view is read-only: grilling a finished child and
+    // sending to it belongs to the pane takeover, which is no longer the
+    // entry point.
     assert_eq!(
-        child_cards(&state),
-        vec!["conv-child-1".to_string()],
-        "a second entry reuses the child's card rather than stacking another"
+        texts.iter().filter(|t| t.contains("Ask anything")).count(),
+        1,
+        "the read-only child tab adds no composer beside the parent's: {texts:?}"
     );
     assert!(press_escape(&mut root), "the second trip takes Escape too");
+    assert_eq!(side_child(&state), None);
     let texts = pane_texts(&mut root);
     assert!(
         texts.iter().any(|t| t.contains("PARENT TRANSCRIPT MARKER")),
         "and the parent's transcript is back again: {texts:?}"
     );
 
-    // The parent's own reply carries the card too, under the dock: the
-    // card's open control (the deepest one in the pane) enters the child
-    // from the transcript, and the takeover frame's x is the way back —
-    // the same handoff the dock makes, through the surface the user is
-    // reading.
-    let card_open = icon_position(&mut root, "arrow-up", true);
-    click_at(&mut root, card_open);
+    // The parent's own reply carries the card too, under the dock: the card's
+    // open control enters the child from the transcript, not only from the
+    // strip. Esc closes the tab and leaves the reader where they were.
+    open_child(&mut root);
+    assert_eq!(
+        side_child(&state),
+        Some("conv-child-1".to_string()),
+        "the transcript card enters the child it names"
+    );
     assert_eq!(
         state.borrow().pane_view(1),
-        BlockView::Agent {
-            conversation_id: "conv-child-1".to_string()
-        },
-        "the transcript card enters the child it names"
+        BlockView::Terminal,
+        "the card's handoff leaves the pane alone"
     );
     let texts = pane_texts(&mut root);
     assert!(
@@ -356,15 +372,16 @@ fn entering_a_sub_agent_row_shows_the_childs_conversation_and_esc_returns() {
             .any(|t| t.contains("CHILD CONVERSATION MARKER")),
         "the card's handoff shows the child's conversation: {texts:?}"
     );
-    assert!(press_escape(&mut root), "Escape returns to the parent");
+    assert!(press_escape(&mut root), "Escape closes the child's tab");
+    assert_eq!(side_child(&state), None);
     assert_eq!(
         state.borrow().pane_view(1),
         BlockView::Terminal,
-        "Escape returns to the parent it came from"
+        "Escape leaves the pane it never left"
     );
     let texts = pane_texts(&mut root);
     assert!(
         texts.iter().any(|t| t.contains("PARENT TRANSCRIPT MARKER")),
-        "the parent's transcript is back after the frame's x: {texts:?}"
+        "the parent's transcript is back after the tab closes: {texts:?}"
     );
 }

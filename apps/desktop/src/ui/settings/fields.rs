@@ -96,6 +96,9 @@ pub fn app_text(state: &SettingsUiState, key: &str) -> String {
         "friendly_name" => app.friendly_name.unwrap_or_default(),
         "usage" => app.usage.unwrap_or_default(),
         "approval_mode" => app.approval_mode.unwrap_or_else(|| "manual".to_string()),
+        "web_search_mode" => app
+            .web_search_mode
+            .unwrap_or_else(|| "automatic".to_string()),
         "interface_layout" => app
             .interface_layout
             .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
@@ -117,6 +120,11 @@ pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
     let app = app(state);
     match key {
         "scroll_speed" => app.scroll_speed.unwrap_or(default),
+        "max_subagent_depth" => app.max_subagent_depth.unwrap_or(default),
+        "subagent_parallelism" => app.subagent_parallelism.unwrap_or(default),
+        "parallel_tool_calls" => app.parallel_tool_calls.unwrap_or(default),
+        "shell_command_timeout_ms" => app.shell_command_timeout_ms.unwrap_or(default),
+        "shell_output_cap_bytes" => app.shell_output_cap_bytes.unwrap_or(default),
         _ => default,
     }
 }
@@ -184,8 +192,13 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
     match section {
         "app" => match key {
             "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family"
-            | "conversation_width" => Some(app_text(state, key)),
+            | "conversation_width" | "web_search_mode" => Some(app_text(state, key)),
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
+            "max_subagent_depth" => Some(app_i64(state, key, 1).to_string()),
+            "subagent_parallelism" => Some(app_i64(state, key, 8).to_string()),
+            "parallel_tool_calls" => Some(app_i64(state, key, 10).to_string()),
+            "shell_command_timeout_ms" => Some(app_i64(state, key, 60_000).to_string()),
+            "shell_output_cap_bytes" => Some(app_i64(state, key, 64_000).to_string()),
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"
             | "in_app_notifications"

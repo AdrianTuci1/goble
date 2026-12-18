@@ -51,6 +51,9 @@ pub(crate) struct ToolTurnContext<'a> {
     pub model: &'a str,
     pub depth: u32,
     pub host: &'a SubAgentHost,
+    /// Nearest-first skill roots. The bundled assets put the sixteen built-in
+    /// skills here; a user skill of the same name is earlier and wins.
+    pub skills_dirs: &'a [std::path::PathBuf],
 }
 
 pub(crate) async fn execute_tool_call(
@@ -131,6 +134,7 @@ pub(crate) async fn execute_tool_call(
         "read_url" => text(read_url(&call.arguments).await),
         "memory_write" => text(memory_write(store, &call.arguments)),
         "memory_read" => text(memory_read(store, &call.arguments)),
+        "load_skill" => text(load_skill(&call.arguments, turn.skills_dirs)),
         "mcp_call" => text(mcp_call(&mcp_manager, &call.arguments)),
         _ => {
             if mcp_manager.is_mcp_tool(&call.name) {
@@ -146,6 +150,16 @@ pub(crate) async fn execute_tool_call(
     // a request replays is this one: a command that printed a whole tree or a
     // read of a generated file is cut before it becomes a row.
     Ok(outcome.capped())
+}
+
+/// Load one skill's `SKILL.md` for the model. The roots are nearest first, so
+/// the user's copy is read before the bundled copy of the same name.
+fn load_skill(arguments: &serde_json::Value, roots: &[std::path::PathBuf]) -> Result<String> {
+    let name = arguments
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("load_skill requires a skill name"))?;
+    crate::bundled_skills::read_skill(name, roots)
 }
 
 /// A handler's text as an outcome: every tool but a file mutation has nothing

@@ -253,3 +253,37 @@ fn a_claim_on_a_shell_that_never_bootstrapped_fails_immediately() {
         "the command is not written to a shell that cannot answer"
     );
 }
+
+
+/// The pane's own shell route classifies read-only inspection commands the
+/// same way the sandbox runner does: exit 1 ("no match"/"differences") is an
+/// answer, not a failed tool call, while a mutation that exits 1 still fails.
+#[test]
+fn a_read_only_pane_command_exit_one_is_an_answer() {
+    use goble_terminal::blocks::{ToolOutcome, ToolResult};
+    use crate::terminal::claim::tool_result_text;
+
+    let result = |command: &str, exit_code: i32| ToolResult {
+        block: goble_terminal::blocks::BlockId(1),
+        conversation_id: "c1".into(),
+        call_id: "call-1".into(),
+        command: command.into(),
+        output: "partial".into(),
+        outcome: ToolOutcome::Finished { exit_code },
+    };
+    let answer = tool_result_text(&result("rg needle src", 1))
+        .expect("a read-only exit 1 is an answer, not a failure");
+    assert!(answer.contains("partial"));
+    assert!(
+        tool_result_text(&result("git diff --exit-code", 1)).is_ok(),
+        "differences found is an inspection answer"
+    );
+    assert!(
+        tool_result_text(&result("grep needle src", 2)).is_err(),
+        "grep exit 2 is a real failure"
+    );
+    assert!(
+        tool_result_text(&result("rm -rf /tmp/x", 1)).is_err(),
+        "a mutation exiting 1 stays failed"
+    );
+}

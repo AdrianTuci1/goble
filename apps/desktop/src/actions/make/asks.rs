@@ -58,19 +58,22 @@ pub(super) fn answer_pending_ask(
     true
 }
 
-/// Submit the prompt a running turn has queued, right now.
+/// Submit one prompt a running turn has queued, right now.
 ///
-/// This is the second Enter on a composer whose first Enter queued a message.
-/// A turn that is only busy is cancelled and the prompt starts fresh; a turn
-/// suspended on a command approval is settled with a rejection first, and the
-/// queued prompt goes out when that turn's `finished` event lands — starting a
-/// second turn over the suspended one would race the harness session.
-pub(super) fn flush_queued_prompt(
+/// `index` names the row the card acted on (0 is the second-Enter flush, which
+/// sends the head). A turn that is only busy is cancelled and the prompt starts
+/// fresh; a turn suspended on a command approval is settled with a rejection
+/// first, and the queued prompt goes out when that turn's `finished` event lands
+/// — starting a second turn over the suspended one would race the harness
+/// session. The rows behind the chosen one keep their order and are sent by the
+/// turn-finish path.
+pub(super) fn flush_queued_prompt_at(
     state: &mut UiState,
     desktop: Option<&Arc<DesktopState>>,
     media: &Rc<RefCell<MediaState>>,
+    pane_id: u64,
+    index: usize,
 ) {
-    let pane_id = state.active_pane_id;
     let model = if state.selected_model.trim().is_empty() {
         state.settings_llm_model.clone()
     } else {
@@ -84,14 +87,9 @@ pub(super) fn flush_queued_prompt(
     let Some(chat_id) = state.pane_conversation_id(pane_id) else {
         return;
     };
-    let Some(prompt) = state
-        .pane_runtime
-        .get_mut(&pane_id)
-        .and_then(|rt| rt.queued_prompt.take())
-    else {
+    let Some(prompt) = state.take_queued_prompt(pane_id, index) else {
         return;
     };
-    state.queued_prompt = None;
 
     // A question the turn is suspended on is answered by the queued prompt: the
     // user is responding to the panel, not starting a second turn over it.
@@ -114,13 +112,11 @@ pub(super) fn flush_queued_prompt(
             Ok(_) => {
                 state.resume_command_decision(pane_id, &proposal.id);
                 state.agent_busy = true;
-                if let Some(rt) = state.pane_runtime.get_mut(&pane_id) {
-                    rt.queued_prompt = Some(prompt.clone());
-                }
-                state.queued_prompt = Some(prompt);
+                state.restore_queued_prompt(pane_id, index, prompt);
             }
             Err(e) => {
                 log::warn!("resume_command_chat_turn (send now) failed: {e}");
+                state.restore_queued_prompt(pane_id, index, prompt);
             }
         }
         state.refresh_messages(desktop);
@@ -158,6 +154,7 @@ pub(super) fn flush_queued_prompt(
         state.pane_controls(pane_id).approval_mode.harness_mode(),
     ) {
         log::warn!("run_chat_turn (queued) failed: {e}");
+        state.restore_queued_prompt(pane_id, index, prompt);
     } else {
         // A prompt submitted from the queue names the conversation the same way
         // a typed one does: only a conversation still under the placeholder is

@@ -312,6 +312,12 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("shield-lock", "shield-lock.svg"),
     icon_bytes!("shield-alert", "shield-alert.svg"),
     icon_bytes!("eye", "eye.svg"),
+    // The shared running-work set: the two terminal frames keep a running
+    // command distinct from a finished one. The status marks in
+    // `chat_content/status_mark.rs` draw these. The retired seen eye is not
+    // part of the shared set.
+    icon_bytes!("status-terminal-running", "status-terminal-running.svg"),
+    icon_bytes!("status-terminal-finished", "status-terminal-finished.svg"),
     icon_bytes!("pencil", "pencil.svg"),
     icon_bytes!("pin", "pin.svg"),
     icon_bytes!("archive-arrow-down", "archive-arrow-down.svg"),

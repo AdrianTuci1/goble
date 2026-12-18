@@ -55,6 +55,30 @@ impl Element for TerminalView {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
+        // The bar's open menus are painted by the frame's last layer, outside
+        // this tree and over the shell's output. Give a pointer or wheel that
+        // lands on one of their rects to the panel before the block view
+        // behind it: a press on a slash row belongs to the row, not to the
+        // block the card covers, and a wheel over the transcript keeps the
+        // transcript's scroll.
+        if let Some(overlay) = self.composer_overlay.clone() {
+            let panel = match event {
+                DispatchedEvent::MouseDown { position, .. }
+                | DispatchedEvent::MouseUp { position, .. }
+                | DispatchedEvent::MouseMove { position } => overlay.borrow().panel_at(*position),
+                DispatchedEvent::Scroll { position, .. } => match position {
+                    Some(position) => overlay.borrow().panel_at(*position),
+                    None => overlay.borrow().panel(),
+                },
+                _ => None,
+            };
+            if let Some(panel) = panel {
+                let consumed = panel.borrow_mut().dispatch_event(event, ctx, app);
+                if !matches!(event, DispatchedEvent::Scroll { .. }) || consumed {
+                    return true;
+                }
+            }
+        }
         match event {
             DispatchedEvent::MouseDown { position, button } => {
                 if let Some(bounds) = self.bounds() {
@@ -202,7 +226,7 @@ impl Element for TerminalView {
                 // Motion is never consumed: the pane does not own the pointer.
                 false
             }
-            DispatchedEvent::Scroll { delta, precise } => {
+            DispatchedEvent::Scroll { delta, precise, .. } => {
                 if !self.pointer_inside() {
                     return false;
                 }

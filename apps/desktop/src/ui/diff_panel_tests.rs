@@ -88,6 +88,18 @@ fn review_root_with_app(
         ThreadStore::new(dir.path()).expect("thread store"),
     );
     let view = RootView::new(&app, &desktop, None);
+    // Mounting the first window starts the app's background integration
+    // detection pass, and the frame clock deliberately stays at the active
+    // rate until it lands. A review case times the review's own glide, not
+    // that startup pass, so let the pass finish before the frames begin.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while goble_core::integration::snapshot_all_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the startup integration detection pass settles"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let state = view.state_rc();
     {
         let mut s = state.borrow_mut();
@@ -2818,8 +2830,8 @@ fn release_at(root: &mut RootView, app: &AppContext, position: Vector2F) {
     let _ = frame(root, app);
 }
 
-/// HJ: dragging the rail's left rule changes its width live and clamps at the
-/// 220/520 bounds, while the diff keeps its minimum column.
+/// HJ/IN: dragging the rail's left rule changes its width live and clamps at
+/// the 160/520 bounds, while the diff keeps its minimum column.
 #[test]
 fn the_review_rail_edge_drags_live_and_clamps() {
     if !git_available() {
@@ -2860,7 +2872,7 @@ fn the_review_rail_edge_drags_live_and_clamps() {
         grown_rule
     );
 
-    // A long drag to the right stops at the 220 pt floor.
+    // A long drag to the right stops at the 160 pt floor.
     press_at(&mut root, &app, vec2f(grown_rule.min_x() + 0.5, mid_y));
     move_to(&mut root, &app, vec2f(grown_rule.min_x() + 400.0, mid_y));
     release_at(&mut root, &app, vec2f(grown_rule.min_x() + 400.0, mid_y));
@@ -2868,7 +2880,7 @@ fn the_review_rail_edge_drags_live_and_clamps() {
         (*state.borrow().review_rail_width.borrow() - crate::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH)
             .abs()
             < 0.01,
-        "the rail stops at its 220 pt minimum: {:?}",
+        "the rail stops at its 160 pt minimum: {:?}",
         state.borrow().review_rail_width.borrow()
     );
 
@@ -2888,6 +2900,106 @@ fn the_review_rail_edge_drags_live_and_clamps() {
         "the wide rail moves its rule left, not through the diff: {:?}",
         wide_rule
     );
+}
+
+/// IN: at the new 160 pt floor the rail becomes a compact list. The file
+/// icon and status letter keep their fixed slots, the basename is cut with an
+/// ellipsis to the width that is left, and no row run crosses the rail's edge
+/// into the diff.
+#[test]
+fn the_review_rail_at_its_new_minimum_elides_names_without_overflow() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let long = "a_very_long_module_name_that_must_be_elided_in_the_compact_rail.rs";
+    std::fs::write(repo.path().join(long), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    open_side_review(&state);
+    *state.borrow().review_rail_width.borrow_mut() = crate::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH;
+    let commands = frame(&mut root, &app);
+    let rule = rail_rule(&commands, &app);
+    assert!(
+        (rule.width() - 1.0).abs() < 0.01,
+        "the compact rail still has its one-point rule: {rule:?}"
+    );
+    let left = rule.min_x() + 1.0;
+    let right = window().x;
+    let drawn: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. }
+                if origin.x >= left - 0.5
+                    && origin.y >= rule.min_y()
+                    && origin.y <= rule.max_y() =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        drawn
+            .iter()
+            .any(|text| text.starts_with("a_very_long") && text.ends_with('…')),
+        "the long basename is cut with an ellipsis in the compact rail: {drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|text| *text == long),
+        "the untruncated name is never drawn: {drawn:?}"
+    );
+    assert!(
+        drawn.iter().any(|text| matches!(*text, "M" | "A" | "D")),
+        "the status letter survives the compact row: {drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|text| text.starts_with("…/")),
+        "the compact row drops the directory instead of squeezing two runs: {drawn:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { rect, .. }
+                if rect.min_x() >= left - 0.5 && rect.width() <= 20.0
+        )),
+        "the file-type icon keeps its slot at the minimum"
+    );
+    for command in &commands {
+        let RenderCommand::DrawText {
+            origin,
+            text,
+            font_size,
+            line_height,
+            font_weight,
+            font_family,
+            font_italic,
+            ..
+        } = command
+        else {
+            continue;
+        };
+        if origin.x < left - 0.5 || origin.y < rule.min_y() || origin.y > rule.max_y() {
+            continue;
+        }
+        let width = goble_ui::platform::text_atlas::measure_text_family(
+            text,
+            *font_size,
+            *line_height,
+            f32::INFINITY,
+            *font_weight,
+            *font_family,
+            *font_italic,
+        )
+        .x;
+        assert!(
+            origin.x + width <= right + 1.0,
+            "rail text {text:?} stays inside the panel: {} + {} > {}",
+            origin.x,
+            width,
+            right
+        );
+    }
 }
 
 /// HJ: the handle is the rule, not a gutter; hovering it shows the resize
@@ -3036,20 +3148,27 @@ fn double_clicking_the_review_rail_edge_resets_the_default_width_dark_and_light(
     }
 }
 
-/// HJ: the rail's reset/default is the 40% share, clamped to 220–520 pt.
+/// HJ/IN: the rail's reset/default is the 40% share, clamped to the new
+/// 160–520 pt bounds. The old 220 pt floor is gone, so a 500 pt panel gets a
+/// real 40% rail instead of the minimum.
 #[test]
 fn the_review_rail_default_is_forty_percent_clamped() {
     use crate::ui::diff_panel::{
         default_review_rail_width, REVIEW_RAIL_MAX_WIDTH, REVIEW_RAIL_MIN_WIDTH,
     };
-    assert!((default_review_rail_width(500.0) - REVIEW_RAIL_MIN_WIDTH).abs() < 0.01);
+    assert!(
+        REVIEW_RAIL_MIN_WIDTH <= 160.0,
+        "the rail's floor is smaller than the old 220 pt one: {REVIEW_RAIL_MIN_WIDTH}"
+    );
+    assert!((default_review_rail_width(400.0) - REVIEW_RAIL_MIN_WIDTH).abs() < 0.01);
+    assert!((default_review_rail_width(500.0) - 200.0).abs() < 0.01);
     assert!((default_review_rail_width(700.0) - 280.0).abs() < 0.01);
     assert!((default_review_rail_width(1000.0) - 400.0).abs() < 0.01);
     assert!((default_review_rail_width(2000.0) - REVIEW_RAIL_MAX_WIDTH).abs() < 0.01);
 }
 
-/// HJ: a stored width is clamped to the rail bounds and yields to the diff's
-/// own 280 pt floor in a panel too narrow to give both.
+/// HJ/IN: a stored width is clamped to the rail bounds and yields to the
+/// diff's own 280 pt floor in a panel too narrow to give both.
 #[test]
 fn the_review_rail_never_squeezes_the_diff_below_its_minimum() {
     use crate::ui::diff_panel::{
@@ -3058,11 +3177,20 @@ fn the_review_rail_never_squeezes_the_diff_below_its_minimum() {
     };
     let clamped = resolved_review_rail_width(100.0, 1000.0);
     assert!((clamped - REVIEW_RAIL_MIN_WIDTH).abs() < 0.01);
+    assert!(
+        (REVIEW_RAIL_MIN_WIDTH - 160.0).abs() < 0.01,
+        "the new compact floor is 160 pt"
+    );
     let capped = resolved_review_rail_width(9999.0, 2000.0);
     assert!((capped - REVIEW_RAIL_MAX_WIDTH).abs() < 0.01);
     let narrow_panel = resolved_review_rail_width(520.0, 700.0);
     assert!(
         700.0 - narrow_panel - 1.0 >= REVIEW_DIFF_MIN_WIDTH - 0.01,
         "the diff keeps its floor: {narrow_panel}"
+    );
+    let compact = resolved_review_rail_width(REVIEW_RAIL_MIN_WIDTH, 700.0);
+    assert!(
+        700.0 - compact - 1.0 >= REVIEW_DIFF_MIN_WIDTH - 0.01,
+        "even the compact floor leaves the diff usable: {compact}"
     );
 }

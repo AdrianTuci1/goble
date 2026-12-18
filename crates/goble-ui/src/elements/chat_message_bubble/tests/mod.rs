@@ -25,6 +25,7 @@ mod cards;
 mod image;
 mod interaction;
 mod markdown;
+mod parent_message;
 mod pill;
 mod sub_agent;
 mod table_scroll;
@@ -583,6 +584,28 @@ fn paint_tool_calls(calls: Vec<ToolCall>) -> (Vec<RenderCommand>, f32) {
     paint_tool_calls_with_fold(calls, None)
 }
 
+/// Paint the calls with ambient motion off, so structural row assertions see
+/// each line once instead of the shimmer's highlight re-draws.
+fn paint_tool_calls_still(calls: Vec<ToolCall>) -> (Vec<RenderCommand>, f32) {
+    let app = AppContext::default();
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(calls)
+        .with_animations(false);
+    let size = bubble.layout(
+        SizeConstraint::loose(vec2f(400.0, 400.0)),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut paint_ctx = PaintContext::new(Renderer::new());
+    bubble.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
+    let commands = paint_ctx
+        .renderer
+        .take()
+        .map(|r| r.commands().to_vec())
+        .unwrap_or_default();
+    (commands, size.y)
+}
+
 /// Paint the same bubble with every call forced to `mode` (or its per-shape
 /// default when `mode` is `None`).
 fn paint_tool_calls_with_fold(
@@ -868,6 +891,7 @@ fn call(name: &str, arguments: &str, status: ToolCallStatus, result: Option<&str
         status,
         result: result.map(str::to_string),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

@@ -39,6 +39,7 @@ pub(crate) fn resume_mission_turn(
     permission_mode: crate::harness::PermissionMode,
     web_search: WebSearchConfig,
     context_window: Option<u64>,
+    max_parallel_tool_calls: u32,
     subagents: SubAgentHost,
 ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
     Box::pin(async_stream::stream! {
@@ -93,6 +94,7 @@ pub(crate) fn resume_mission_turn(
             status: crate::harness::ToolCallStatus::Finished,
             result: Some(answer.clone()),
             diff: None,
+            auto_approved_sensitive: false,
         };
         let calls_json = match serde_json::to_string(&[call]) {
             Ok(json) => json,
@@ -144,6 +146,7 @@ pub(crate) fn resume_mission_turn(
             permission_mode,
             web_search,
             context_window,
+            max_parallel_tool_calls,
             subagents,
         );
         while let Some(event) = inner.next().await {
@@ -182,6 +185,7 @@ pub(crate) fn resume_command_turn(
     permission_mode: crate::harness::PermissionMode,
     web_search: WebSearchConfig,
     context_window: Option<u64>,
+    max_parallel_tool_calls: u32,
     subagents: SubAgentHost,
 ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
     Box::pin(async_stream::stream! {
@@ -260,6 +264,7 @@ pub(crate) fn resume_command_turn(
             permission_mode,
             web_search,
             context_window,
+            max_parallel_tool_calls,
             subagents,
         );
         while let Some(event) = continued.next().await {

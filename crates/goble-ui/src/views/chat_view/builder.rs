@@ -2,10 +2,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::elements::chat_content::{ChatAction, ChatMessage, SubAgentRow, ToolDisplayMode};
+use crate::elements::chat_content::{
+    ChatAction, ChatMessage, RunningWorkItem, RunningWorkKind, SubAgentRow, ToolDisplayMode,
+};
 use crate::elements::{
     AskUserUi, CommandProposalUi, Element, PanelScroll, PopupMenuItem, ScrollState, ShortcutHint,
-    SlashMenuItem, TerminalFilter, TurnStatus,
+    SlashMenuItem, SlashMenuScroll, TerminalFilter, TurnStatus,
 };
 use crate::vim::{Clipboard, VimState};
 use goble_core::harness::CommandDecision;
@@ -471,6 +473,41 @@ impl ChatView {
         self
     }
 
+    /// Set the live tasks and subagents the closing summary counts and its
+    /// popover lists. An empty list draws no summary row at all, which is how a
+    /// finished run makes the row disappear.
+    pub fn with_running_work(mut self, items: Vec<RunningWorkItem>) -> Self {
+        self.running_work = items;
+        self
+    }
+
+    /// Share the summary popover's open flag with the host, so a hover survives
+    /// the per-frame rebuild.
+    pub fn with_running_work_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.running_work_open = open;
+        self
+    }
+
+    /// Wire the popover's Stop control: it names the item's kind and id, and
+    /// the host stops that work and lets the next frame count what is left.
+    pub fn with_on_stop_running_work(
+        mut self,
+        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
+    ) -> Self {
+        self.on_stop_running_work = Some(callback);
+        self
+    }
+
+    /// Wire a press on a popover card: it names the item's kind and id, and
+    /// the host opens that subagent's tab or that task's output.
+    pub fn with_on_open_running_work(
+        mut self,
+        callback: Rc<RefCell<dyn FnMut(RunningWorkKind, String) + 'static>>,
+    ) -> Self {
+        self.on_open_running_work = Some(callback);
+        self
+    }
+
     /// Lead every user bubble with the Side Question's origin: the main
     /// conversation's text (already truncated) and the Show action that
     /// reveals it. Wired only on the side panel's Agent transcript.
@@ -814,6 +851,14 @@ impl ChatView {
         self
     }
 
+    /// Share the app-owned first visible row of the slash menu. The view is
+    /// rebuilt every frame, so the host keeps the scroll position the wheel
+    /// left the list at.
+    pub fn with_composer_slash_scroll(mut self, scroll: SlashMenuScroll) -> Self {
+        self.composer_slash_scroll = scroll;
+        self
+    }
+
     /// Fired when the slash menu's selection moves.
     pub fn with_composer_on_slash_move<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
         self.on_composer_slash_move = Some(Rc::new(RefCell::new(callback)));
@@ -972,22 +1017,53 @@ impl ChatView {
         self
     }
 
-    /// A prompt queued while the agent was busy, shown inline as a pending block.
-    pub fn with_queued_prompt(mut self, prompt: Option<String>) -> Self {
-        self.queued_prompt = prompt;
+    /// The prompts queued while the agent was busy, in send order. The card
+    /// above the composer draws one row per prompt.
+    pub fn with_queued_messages(mut self, messages: Vec<String>) -> Self {
+        self.queued_messages = messages;
         self
     }
 
-    /// Fired when the user clicks "Send now" on a queued prompt (sends it
-    /// immediately and interrupts the in-flight turn).
-    pub fn with_on_send_queued<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+    /// Whether this conversation's queued-messages card is folded.
+    pub fn with_queued_messages_collapsed(mut self, collapsed: bool) -> Self {
+        self.queued_messages_collapsed = collapsed;
+        self
+    }
+
+    /// The app-owned row under the pointer and the row the keyboard focused.
+    pub fn with_queued_messages_interaction(
+        mut self,
+        hover: Rc<RefCell<Option<usize>>>,
+        focus: Rc<RefCell<Option<usize>>>,
+    ) -> Self {
+        self.queued_messages_hover = hover;
+        self.queued_messages_focus = focus;
+        self
+    }
+
+    /// Fired with the row the user asked to send now; sends it immediately and
+    /// interrupts the in-flight turn.
+    pub fn with_on_send_queued<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
         self.on_send_queued = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
-    /// Fired when the user dismisses a queued prompt.
-    pub fn with_on_dismiss_queued<F: FnMut() + 'static>(mut self, callback: F) -> Self {
-        self.on_dismiss_queued = Some(Rc::new(RefCell::new(callback)));
+    /// Fired with the row the user asked to edit; the host puts its words back
+    /// into the composer and drops the row.
+    pub fn with_on_edit_queued<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
+        self.on_edit_queued = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Fired with the row the user asked to delete.
+    pub fn with_on_delete_queued<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
+        self.on_delete_queued = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Fired when the header's disclosure chevron folds or opens the card.
+    pub fn with_on_toggle_queued_collapsed<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_toggle_queued_collapsed = Some(Rc::new(RefCell::new(callback)));
         self
     }
 }

@@ -274,6 +274,7 @@ fn main() -> anyhow::Result<()> {
             user: "deploy".to_string(),
             port: "2222".to_string(),
             identity: "~/.ssh/id_ed25519".to_string(),
+            ..HostForm::default()
         })));
         s.settings.region = SettingsRegion::Sheet;
     })?;

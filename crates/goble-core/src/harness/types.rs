@@ -38,6 +38,11 @@ pub struct ChatToolCall {
     /// write shows what it added and a restart still has the line numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// The command was classified sensitive and auto approval let it run
+    /// without asking. Persisted so a re-read keeps the shield after the live
+    /// event has passed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_approved_sensitive: bool,
 }
 
 impl ChatToolCall {
@@ -50,6 +55,7 @@ impl ChatToolCall {
             status: ToolCallStatus::Pending,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 }
@@ -140,6 +146,11 @@ pub enum HarnessEvent {
         id: String,
         name: String,
         arguments: serde_json::Value,
+        /// The command was classified sensitive and auto approval let the
+        /// model run it without asking the user. The row carries the one
+        /// allowed adornment for that case; every other call is plain.
+        #[serde(default)]
+        auto_approved_sensitive: bool,
     },
     ToolCallFinished {
         id: String,
@@ -319,6 +330,67 @@ impl std::str::FromStr for ThinkingMode {
     }
 }
 
+/// Which web-search route the harness uses. Persisted as
+/// `[app] web_search_mode` by the Plugins → Search surface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchMode {
+    /// Use the Search API when one is configured, otherwise fall back to the
+    /// direct DuckDuckGo fetch.
+    #[default]
+    Automatic,
+    /// Always use the configured Search API.
+    Api,
+    /// Run the search server-side with the configured search model.
+    Model,
+}
+
+impl WebSearchMode {
+    /// The stable value written to `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Api => "api",
+            Self::Model => "model",
+        }
+    }
+
+    /// The label the Plugins → Search select shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Api => "API",
+            Self::Model => "Model server-side search",
+        }
+    }
+
+    /// The sentence under the select that explains what the active mode does.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Automatic => {
+                "Uses the configured Search API when one is set; otherwise fetches results directly."
+            }
+            Self::Api => "Sends every web search to the configured Search API endpoint.",
+            Self::Model => {
+                "Lets the configured search model run the search server-side on the API."
+            }
+        }
+    }
+}
+
+impl std::str::FromStr for WebSearchMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "automatic" | "auto" => Ok(Self::Automatic),
+            "api" => Ok(Self::Api),
+            "model" | "server-side" | "model-server-side" => Ok(Self::Model),
+            other => Err(format!("unknown web search mode: {other}")),
+        }
+    }
+}
+
 /// Web-search backend configuration, resolved by the caller (e.g. from the
 /// model/LLM settings) and passed into the harness. When `api_key` and
 /// `base_url` are both set, `web_search` uses the hosted backend; otherwise it
@@ -328,4 +400,55 @@ pub struct WebSearchConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+    /// The route the Plugins → Search surface selected.
+    #[serde(default)]
+    pub mode: WebSearchMode,
 }
+
+/// The shell executor bounds the Plugins → Shell surface writes. The runner
+/// applies both to every command it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellLimits {
+    /// How long one command may run before it is terminated.
+    pub command_timeout_ms: u64,
+    /// How many bytes of each output stream stay in the tool result.
+    pub output_cap_bytes: usize,
+}
+
+/// The product default for one command's timeout, in milliseconds.
+pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 60_000;
+/// The product default for each output stream's retained byte count.
+pub const DEFAULT_SHELL_OUTPUT_CAP_BYTES: usize = 64_000;
+/// The configurable timeout range: one millisecond through one hour.
+pub const MIN_SHELL_TIMEOUT_MS: u64 = 1;
+pub const MAX_SHELL_TIMEOUT_MS: u64 = 3_600_000;
+/// The configurable output-cap range: one byte through 16 MiB.
+pub const MIN_SHELL_OUTPUT_CAP_BYTES: usize = 1;
+pub const MAX_SHELL_OUTPUT_CAP_BYTES: usize = 16 * 1024 * 1024;
+
+impl Default for ShellLimits {
+    fn default() -> Self {
+        Self {
+            command_timeout_ms: DEFAULT_SHELL_TIMEOUT_MS,
+            output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+        }
+    }
+}
+
+impl ShellLimits {
+    /// Clamp a decoded pair to the configurable ranges.
+    pub fn clamped(command_timeout_ms: u64, output_cap_bytes: usize) -> Self {
+        Self {
+            command_timeout_ms: command_timeout_ms
+                .clamp(MIN_SHELL_TIMEOUT_MS, MAX_SHELL_TIMEOUT_MS),
+            output_cap_bytes: output_cap_bytes
+                .clamp(MIN_SHELL_OUTPUT_CAP_BYTES, MAX_SHELL_OUTPUT_CAP_BYTES),
+        }
+    }
+}
+
+/// The product default for how many parallel tool calls one model step may run.
+pub const DEFAULT_PARALLEL_TOOL_CALLS: u32 = 10;
+/// The configurable range for the parallel tool-call cap.
+pub const MIN_PARALLEL_TOOL_CALLS: u32 = 1;
+pub const MAX_PARALLEL_TOOL_CALLS: u32 = 64;

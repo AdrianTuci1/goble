@@ -319,21 +319,24 @@ fn the_branch_pill_checks_the_branch_out_in_the_panes_own_shell() {
     assert_eq!(s.composer_branch, "feature/x", "the active pane's pill");
 }
 
-/// With no shell there is nothing to check anything out in, so the pill is left
-/// naming the branch the repository is really on rather than one that was never
-/// checked out.
+/// With no shell there is nothing to run `git checkout` in, so no command is
+/// written, but the branch chip still binds the user's choice to the pane: the
+/// next turn is scoped to the branch the user asked for.
 #[test]
-fn a_pane_with_no_shell_does_not_move_its_branch() {
+fn a_pane_with_no_shell_binds_the_branch_without_checking_it_out() {
     let (state, actions, captured, _dir) = harness();
     state.borrow_mut().terminal.borrow_mut().sessions.remove(&1);
-    let before = state.borrow().pane_controls(1).branch.clone();
 
     (actions.on_select_branch.borrow_mut())(1, "feature/x".to_string());
 
-    assert_eq!(written(&captured), "");
+    assert_eq!(
+        written(&captured),
+        "",
+        "a pane without a shell has nowhere to run the checkout"
+    );
     assert_eq!(
         state.borrow().pane_controls(1).branch,
-        before,
-        "the pill still names the branch the repository is on"
+        "feature/x",
+        "the chip still binds the chosen branch to the pane"
     );
 }

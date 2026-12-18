@@ -283,10 +283,10 @@ impl Element for RootView {
                     return true;
                 }
                 if state.settings_overlay_open {
-                    // Models -> Add/Edit is the topmost modal: Escape asks that
-                    // overlay to close (and a dirty form raises its discard
-                    // confirmation) instead of tearing down the Settings sheet
-                    // underneath it.
+                    // Models -> Add/Edit and Conversations -> Add host are the
+                    // topmost modals: Escape closes that overlay (or raises the
+                    // model form's discard confirmation) instead of tearing down
+                    // the Settings sheet underneath it.
                     if matches!(
                         state.settings.form.as_ref(),
                         Some(crate::ui::settings::SettingsForm::Model(_))
@@ -296,6 +296,35 @@ impl Element for RootView {
                             (actions.settings.dispatch.borrow_mut())(
                                 crate::ui::settings::state::SettingsAction::RequestCloseModel,
                             );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
+                    if matches!(
+                        state.settings.form.as_ref(),
+                        Some(crate::ui::settings::SettingsForm::Host(_))
+                    ) {
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(
+                                crate::ui::settings::state::SettingsAction::RequestCloseHost,
+                            );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
+                    // The individual project page steps Back before the
+                    // settings sheet itself closes; an active rename cancels
+                    // first.
+                    if state.settings.open_project.is_some() {
+                        let action = if state.settings.project_name_editing {
+                            crate::ui::settings::state::SettingsAction::ProjectRenameCancel
+                        } else {
+                            crate::ui::settings::state::SettingsAction::CloseProject
+                        };
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(action);
                         }
                         self.redraw_requested = true;
                         return true;
@@ -310,7 +339,15 @@ impl Element for RootView {
                     return true;
                 }
                 if state.customizations_open {
-                    state.leave_customizations();
+                    // A Plugins settings surface is stacked over the page:
+                    // Escape leaves that surface first, preserving the page and
+                    // any unsaved draft, and only a second Escape leaves
+                    // Customizations.
+                    if state.plugins_page.borrow().surface_open() {
+                        state.plugins_page.borrow().close_surface();
+                    } else {
+                        state.leave_customizations();
+                    }
                     self.redraw_requested = true;
                     return true;
                 }
@@ -760,6 +797,18 @@ mod tests {
             ThreadStore::new(dir.path()).expect("thread store"),
         ));
         let view = RootView::new(&AppContext::default(), &desktop, None);
+        // Mounting the first window starts the app's background integration
+        // detection pass, which deliberately holds the frame clock open until
+        // it lands. A case about an idle window measures the window, not that
+        // startup pass, so let it finish first.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while goble_core::integration::snapshot_all_pending() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the startup integration detection pass settles"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         (view, dir)
     }
 

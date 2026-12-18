@@ -334,16 +334,20 @@ fn seed_overview(s: &mut UiState, root: &str) {
         })
         .collect();
 
-    // Real in-flight tools: the Background Tasks section counts the pane's own
-    // work through `pane_live_work`, not a fixture list.
+    // Real background tasks: the Background Tasks section lists the pane's own
+    // DSH-detached shell runs (`run_in_background: true`), never a fixture.
     let pane = s.active_pane_id;
     let runtime = s.pane_runtime.entry(pane).or_default();
     for (id, name, args) in [
-        ("call-panels", "read_file", r#"{"path":"src/panels.rs"}"#),
+        (
+            "call-panels",
+            "bash",
+            r#"{"command":"cargo run -p goble-app --example side_panels","run_in_background":true}"#,
+        ),
         (
             "call-sheet",
-            "read_file",
-            r#"{"path":"docs/design/side-panels.md"}"#,
+            "bash",
+            r#"{"command":"cargo test -p goble-app --lib side_panel","run_in_background":true}"#,
         ),
     ] {
         runtime.in_flight_tools.insert(
@@ -355,6 +359,7 @@ fn seed_overview(s: &mut UiState, root: &str) {
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: false,
             },
         );
     }
@@ -368,13 +373,13 @@ fn seed_overview(s: &mut UiState, root: &str) {
         vec![Artifact {
             path: format!("{root}/docs/side-panels.md"),
             display_path: "docs/side-panels.md".to_string(),
+            workspace: String::new(),
             conversation_id: conversation,
             title: "Side panel design sheet".to_string(),
             preview: "Rendered from the real builders, in dark and light.".to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
             source: ArtifactSource::Workspace,
-            plan: None,
             message_id: None,
         }],
     );
@@ -678,6 +683,8 @@ fn translate_commands(commands: &mut [RenderCommand], dx: f32, dy: f32) {
             RenderCommand::FillRect { rect, .. }
             | RenderCommand::FillRectFadeRight { rect, .. }
             | RenderCommand::FillRectFadeLeft { rect, .. }
+            | RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => *rect = move_rect(*rect),
             RenderCommand::DrawText { origin, .. } | RenderCommand::DrawIcon { origin, .. } => {

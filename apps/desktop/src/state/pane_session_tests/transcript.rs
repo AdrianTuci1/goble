@@ -115,8 +115,10 @@ fn an_answered_question_rebuilds_as_the_question_card() {
     assert_eq!(card.questions[0].question, "Which environment?");
     assert_eq!(card.questions[0].answer.as_deref(), Some("staging"));
 
-    // The app's real render: header + exactly one muted answer line, with no
-    // old prompt and no unselected quick reply.
+    // The app's real render: header + the question it asked + exactly one
+    // muted answer line, with no unselected quick reply. The answered card
+    // restores the question itself (DSH's 951/952), so the transcript still
+    // says what was asked.
     let mut bubble =
         goble_ui::elements::ChatMessageBubble::new(message.role, message.fragments.clone())
             .with_tool_calls(message.tool_calls.clone());
@@ -142,12 +144,15 @@ fn an_answered_question_rebuilds_as_the_question_card() {
         1,
         "the answer is drawn exactly once, got {texts:?}"
     );
-    for absent in ["Which environment?", "production"] {
-        assert!(
-            !texts.contains(&absent),
-            "the answered card draws no old prompt or unchosen option: {absent:?}: {texts:?}"
-        );
-    }
+    assert_eq!(
+        texts.iter().filter(|text| **text == "Which environment?").count(),
+        1,
+        "the answered card restores its question exactly once, got {texts:?}"
+    );
+    assert!(
+        !texts.contains(&"production"),
+        "the answered card draws no unchosen option: {texts:?}"
+    );
     let answer_color = commands.iter().find_map(|command| match command {
         goble_ui::render::RenderCommand::DrawText { text, color, .. } if text == "staging" => {
             Some(*color)
@@ -549,6 +554,7 @@ fn a_tool_call_fold_survives_a_transcript_rebuild() {
                 .join("\n"),
         ),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages =
         vec![ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![call.clone()])];
@@ -795,6 +801,7 @@ fn a_live_plan_overlay_updates_the_plan_and_restamps_the_row() {
         status: goble_core::harness::ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let in_flight = HashMap::from([("plan-1".to_string(), updated.clone())]);
     overlay_in_flight(&mut messages, &in_flight);
@@ -841,6 +848,7 @@ fn a_plan_call_keeps_the_live_phase_instead_of_naming_a_tool() {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         },
     );
 
@@ -855,4 +863,199 @@ fn a_plan_call_keeps_the_live_phase_instead_of_naming_a_tool() {
         }
         other => panic!("expected a busy turn, got {other:?}"),
     }
+}
+
+/// IU: the thinking block belongs to the turn that produced it. A prompt that
+/// arrives while the chain still runs stays after the chain; the block is not
+/// dragged below that newer prompt.
+#[test]
+fn reasoning_stays_with_its_turn_when_a_later_message_arrives() {
+    use crate::state::transcript::overlay_reasoning;
+
+    let mut messages = vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("run the suite")]),
+        ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Starting the suite.")],
+        ),
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("also check the docs")],
+        ),
+    ];
+    let rows = vec![ReasoningRow {
+        chat_id: "c1".into(),
+        step: 0,
+        mode: "contemplating".into(),
+        text: "weighing the options".into(),
+        done: false,
+    }];
+
+    overlay_reasoning(&mut messages, "c1", &rows);
+
+    assert_eq!(messages.len(), 4, "one synthetic block is added");
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert!(
+        crate::state::transcript::is_reasoning_overlay(&messages[1]),
+        "the block stays at the start of its own turn"
+    );
+    assert_eq!(messages[2].role, ChatRole::Assistant);
+    assert_eq!(messages[3].role, ChatRole::User);
+    assert!(
+        messages[3]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
+        "the later message stays after the chain it followed"
+    );
+}
+
+/// Once the later prompt has its own reply, the block follows that newer turn:
+/// the anchor moves forward only when a turn is actually answered.
+#[test]
+fn the_reasoning_anchor_moves_to_the_newest_answered_prompt() {
+    use crate::state::transcript::overlay_reasoning;
+
+    let mut messages = vec![
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("first")]),
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("done")]),
+        ChatMessage::new(ChatRole::User, vec![ChatFragment::text("second")]),
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("working")]),
+    ];
+    let rows = vec![ReasoningRow {
+        chat_id: "c1".into(),
+        step: 0,
+        mode: "contemplating".into(),
+        text: "thinking about the second turn".into(),
+        done: false,
+    }];
+
+    overlay_reasoning(&mut messages, "c1", &rows);
+
+    assert_eq!(
+        messages.len(),
+        5,
+        "the block joins the newest answered turn"
+    );
+    assert!(crate::state::transcript::is_reasoning_overlay(&messages[3]));
+    assert_eq!(messages[4].role, ChatRole::Assistant);
+    assert!(
+        messages[4]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("working"))),
+        "the second turn's reply stays after its thinking"
+    );
+}
+
+
+/// A new user message sent while the model is still thinking (before the first
+/// assistant row exists) stays BELOW the live thinking status: both the
+/// reasoning overlay and a live in-flight call land inside the turn opened by
+/// the earlier prompt, never below the new prompt.
+#[test]
+fn live_thinking_stays_above_a_later_user_message_with_no_assistant_row() {
+    use crate::state::transcript::{overlay_in_flight, overlay_reasoning};
+
+    let user = |text: &str| ChatMessage::new(ChatRole::User, vec![ChatFragment::text(text)]);
+    let row = ReasoningRow {
+        chat_id: "c1".into(),
+        step: 0,
+        mode: "contemplating".into(),
+        text: "weighing the options".into(),
+        done: false,
+    };
+    let mut messages = vec![user("run the suite"), user("also check the docs")];
+    overlay_reasoning(&mut messages, "c1", std::slice::from_ref(&row));
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert!(
+        crate::state::transcript::is_reasoning_overlay(&messages[1]),
+        "the thinking block sits before the later user message: {messages:?}"
+    );
+    assert!(
+        messages[2]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
+        "the later message stays below the live status"
+    );
+
+    let mut messages = vec![user("run the suite"), user("also check the docs")];
+    let call = ToolCall {
+        id: "call-live".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    let in_flight = std::collections::HashMap::from([("call-live".to_string(), call)]);
+    overlay_in_flight(&mut messages, &in_flight);
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert_eq!(messages[1].role, ChatRole::Assistant);
+    assert_eq!(messages[1].tool_calls[0].id, "call-live");
+    assert_eq!(messages[2].role, ChatRole::User);
+    assert!(
+        messages[2]
+            .fragments
+            .iter()
+            .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
+        "a live call lands before the later user message: roles {:?}",
+        messages.iter().map(|m| m.role).collect::<Vec<_>>()
+    );
+}
+
+/// A finished plan call updates the message's plan and revision even when it
+/// left the in-flight map before the store re-read, so the card and progress
+/// never stay on the previous running snapshot.
+#[test]
+fn a_finished_plan_call_updates_the_card_without_waiting_for_a_store_re_read() {
+    use crate::state::transcript::overlay_terminal_call;
+
+    let row = goble_desktop_service::ChatMessage {
+        id: "a1".into(),
+        role: "assistant".into(),
+        content: String::new(),
+        tool_calls: Some(
+            serde_json::json!([{
+                "id": "plan-1",
+                "name": "update_plan",
+                "arguments": {
+                    "plan": [
+                        { "step": "Parse the call", "status": "in_progress" },
+                        { "step": "Render the card", "status": "pending" }
+                    ]
+                },
+                "status": "running"
+            }])
+            .to_string(),
+        ),
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let mut messages = vec![parse_chat_row(&row)];
+    let before = messages[0].revision;
+    let finished = ToolCall {
+        id: "plan-1".into(),
+        name: "update_plan".into(),
+        arguments: serde_json::json!({
+            "plan": [
+                { "step": "Parse the call", "status": "completed" },
+                { "step": "Render the card", "status": "completed" }
+            ]
+        })
+        .to_string(),
+        status: ToolCallStatus::Finished,
+        result: Some("Plan updated: 2/2 steps complete. Plan done.".to_string()),
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    overlay_terminal_call(&mut messages, &finished);
+    let plan = messages[0].plan.as_ref().expect("the plan");
+    assert_eq!(plan.done_count(), 2, "the finished rewrite reaches the card");
+    assert_eq!(plan.progress(), "2/2 · Done");
+    assert_eq!(messages[0].tool_calls[0].status, ToolCallStatus::Finished);
+    assert_ne!(messages[0].revision, before);
 }

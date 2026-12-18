@@ -132,6 +132,11 @@ impl RootView {
         // The side panel always has a tab surface to draw: the strip is never
         // empty and its selected index is always one of its tabs.
         self.state.borrow_mut().ensure_side_tabs();
+        // The side-panel strip follows the live terminals: opening one adds
+        // its `Terminal` tab, closing the last one removes it. This runs
+        // before the snapshot, so every open/close path (pane, space, rail or
+        // dock) is reflected in the same frame without a general-topbar chip.
+        self.state.borrow_mut().sync_terminal_side_tab();
         // Native preview decoders run on their own threads: fold their decoded
         // pixels, metadata and playback events into the tab state before the
         // snapshot is taken, so the frame draws the newest result.
@@ -840,7 +845,11 @@ impl RootView {
                 turn_fold: s.turn_fold.clone(),
                 chat_row_cache: s.chat_row_cache.clone(),
                 pending_ask: s.pending_ask.clone(),
-                queued_prompt: s.queued_prompt.clone(),
+                queued_prompts: s
+                    .pane_runtime
+                    .get(&s.active_pane_id)
+                    .map(|runtime| runtime.queued_prompts.clone())
+                    .unwrap_or_default(),
                 composer_draft: s.composer_draft.clone(),
                 composer_focused: s.composer_focused,
                 side_composer_focused: s.side_composer_focused,
@@ -1034,6 +1043,20 @@ impl RootView {
                 side_panel_maximized: s.side_panel_maximized,
                 side_tabs: s.side_tabs.clone(),
                 active_side_tab: s.active_side_tab,
+                side_sub_agent_view: s.side_sub_agent_view.as_ref().map(|view| {
+                    crate::ui::SubAgentViewSnapshot {
+                        child_id: view.child_id.clone(),
+                        // The refresh loop writes the current record onto the
+                        // view; the mounted copy is the fallback when the
+                        // child has left the pane's live set.
+                        row: view.row.clone(),
+                        messages: view.messages.clone(),
+                        draft: view.draft.clone(),
+                        caret: view.caret.clone(),
+                        selection_anchor: view.selection_anchor.clone(),
+                        scroll: s.side_sub_agent_scroll.clone(),
+                    }
+                }),
                 side_rail_open: s.side_rail_open,
                 side_file: s.side_file.clone(),
                 side_file_tab: s.side_file_tab.clone(),

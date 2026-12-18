@@ -19,6 +19,7 @@ fn running_command() -> ToolCall {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

@@ -611,6 +611,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -10.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,

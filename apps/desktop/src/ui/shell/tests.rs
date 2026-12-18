@@ -22,7 +22,6 @@ use crate::root_view::RootView;
 use crate::state::{PaneSession, UiState, NEW_CONVERSATION_TITLE};
 use crate::ui::build::WINDOW_BORDER_WIDTH;
 use crate::ui::{LayoutKind, Pane, PaneKind, Space, SplitDir};
-use goble_ui::elements::running_indicator::SPINNER_FRAMES;
 use goble_ui::elements::{EventContext, LayoutContext, PaintContext, SizeConstraint};
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::render::RenderCommand;
@@ -43,8 +42,8 @@ fn cue(count: usize) -> Box<dyn Element> {
     build_live_indicator(&AppContext::default(), count, 0.0)
 }
 
-/// C3: while work is in flight the topbar cue shows the live count next to a
-/// spinner frame and the diamond that marks the count.
+/// C3: while work is in flight the topbar cue shows the live count next to the
+/// shared painted spinner ring and the diamond that marks the count.
 #[test]
 fn the_cue_shows_the_live_count_and_a_spinner() {
     let app = AppContext::default();
@@ -63,9 +62,15 @@ fn the_cue_shows_the_live_count_and_a_spinner() {
         )),
         "the count is marked with the diamond icon: {commands:?}"
     );
+    // The spinner is the shared painted ring, not a text frame: its segments
+    // are many small fills, and the cue asks the frame loop to animate it.
     assert!(
-        drawn.iter().any(|t| SPINNER_FRAMES.contains(&t.as_str())),
-        "a spinner frame is drawn: {drawn:?}"
+        commands
+            .iter()
+            .filter(|c| matches!(c, RenderCommand::FillRect { rect, .. } if rect.width() < 2.0 && rect.height() < 2.0))
+            .count()
+            >= 24,
+        "the painted spinner ring is drawn: {commands:?}"
     );
 }
 
@@ -1314,21 +1319,42 @@ fn a_pressed_floating_tab_paints_the_selected_tone() {
 /// starts at its panel's own edge), and there are no rules between tabs.
 
 /// Panel 1 keeps the control that opens the side panel: with the panel closed
-/// nothing else in the strip could bring it back.
+/// nothing else in the strip could bring it back. The empty welcome surface is
+/// the one exception — it carries no panel launcher — so the same bar grows the
+/// control once a conversation is on screen.
 #[test]
 fn the_topbar_offers_a_way_to_open_the_side_panel() {
     let (mut root, state, _desktop, _dir) = app_root();
     state.borrow_mut().right_sidebar_open = false;
     let app = AppContext::default();
+    let count_toggles = |commands: &[RenderCommand]| {
+        commands
+            .iter()
+            .filter(|command| {
+                matches!(command, RenderCommand::DrawIcon { name, .. } if name == "panel-right-outline")
+            })
+            .count()
+    };
     let commands = render_element(&mut root, window(), &app);
-    let toggles = commands
-        .iter()
-        .filter(|command| {
-            matches!(command, RenderCommand::DrawIcon { name, .. } if name == "panel-right-outline")
-        })
-        .count();
     assert_eq!(
-        toggles, 1,
+        count_toggles(&commands),
+        0,
+        "the empty welcome surface carries no open-side-panel control"
+    );
+
+    state
+        .borrow_mut()
+        .pane_runtime
+        .entry(1)
+        .or_default()
+        .messages = vec![goble_ui::ChatMessage::from_markdown(
+        goble_ui::ChatRole::User,
+        "Fix the build",
+    )];
+    let commands = render_element(&mut root, window(), &app);
+    assert_eq!(
+        count_toggles(&commands),
+        1,
         "the closed panel leaves exactly one open-side-panel control in the topbar"
     );
 }

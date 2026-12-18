@@ -133,6 +133,28 @@ impl WgpuRenderEngine {
                         *corner_radius * scale,
                     ));
                 }
+                RenderCommand::FillRectFadeTop {
+                    rect,
+                    color,
+                    corner_radius,
+                } => {
+                    rect_instances.push(RectInstance::new_fade_top(
+                        rect.scale(scale, scale),
+                        *color,
+                        *corner_radius * scale,
+                    ));
+                }
+                RenderCommand::FillRectFadeBottom {
+                    rect,
+                    color,
+                    corner_radius,
+                } => {
+                    rect_instances.push(RectInstance::new_fade_bottom(
+                        rect.scale(scale, scale),
+                        *color,
+                        *corner_radius * scale,
+                    ));
+                }
                 RenderCommand::StrokeRect {
                     rect,
                     color,

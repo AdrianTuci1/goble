@@ -22,6 +22,8 @@ pub(super) fn starts_new_batch(
         RenderCommand::FillRect { .. }
         | RenderCommand::FillRectFadeRight { .. }
         | RenderCommand::FillRectFadeLeft { .. }
+        | RenderCommand::FillRectFadeTop { .. }
+        | RenderCommand::FillRectFadeBottom { .. }
         | RenderCommand::StrokeRect { .. } => Primitive::Rect,
         RenderCommand::DrawText { .. } => Primitive::Text,
         RenderCommand::DrawIcon { .. } => Primitive::Icon,

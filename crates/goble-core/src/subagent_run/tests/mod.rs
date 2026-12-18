@@ -28,7 +28,7 @@ use crate::llm::{
 };
 use crate::mcp_manager::McpManager;
 use crate::store::Store;
-use crate::subagent::{SubAgentBudget, SubAgentId, SubAgentRecord, SubAgentSpec};
+use crate::subagent::{SubAgentBudget, SubAgentId, SubAgentRecord, SubAgentSpec, SubagentLimits};
 
 use super::cancel::ChildCancel;
 use super::host::ChildDeps;
@@ -243,10 +243,13 @@ fn host_with_wait(
         deploy_sender: None,
         mcp_manager: McpManager::new(),
         docs_dir: workspace.to_path_buf(),
+        skills_dirs: Vec::new(),
         worktrees_dir: workspace.to_path_buf(),
         registry: SubAgentRegistry::default(),
         parent_cancel: Arc::new(AtomicBool::new(false)),
         foreground_wait,
+        max_depth: SubagentLimits::default().max_depth,
+        max_parallel: SubagentLimits::default().max_parallel,
     }
 }
 
@@ -371,6 +374,7 @@ async fn spawn_through_tool(
         model: "model",
         depth: 0,
         host,
+        skills_dirs: &host.skills_dirs,
     };
     execute_tool_call(
         store,
@@ -420,6 +424,9 @@ fn harness_on(store: Store, workspace: &Path, llm: Arc<dyn LlmProvider>) -> Harn
     Harness::new(store)
         .with_llm(llm)
         .with_workspace_dir(workspace)
+        // The tests pin the children's working-dir root to their temp
+        // workspace, so the per-id subdir assertion never depends on $HOME.
+        .with_worktrees_dir(workspace)
 }
 
 fn turn_with<'a>(host: &'a SubAgentHost, chat_id: &'a str, depth: u32) -> ToolTurnContext<'a> {
@@ -429,5 +436,6 @@ fn turn_with<'a>(host: &'a SubAgentHost, chat_id: &'a str, depth: u32) -> ToolTu
         model: "model",
         depth,
         host,
+        skills_dirs: &host.skills_dirs,
     }
 }

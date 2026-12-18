@@ -898,7 +898,8 @@ fn the_models_list_reuses_the_environment_list_geometry() {
         )),
         "the model list is the Environment radius-14 card"
     );
-    // The row actions are icons (test/edit/delete), not the old text buttons.
+    // The row actions are icons (test/edit/default/delete), not the old text
+    // buttons. The atlas draws the shared `pencil` glyph for the edit action.
     let icons: Vec<String> = commands
         .iter()
         .filter_map(|command| match command {
@@ -906,7 +907,7 @@ fn the_models_list_reuses_the_environment_list_geometry() {
             _ => None,
         })
         .collect();
-    for icon in ["plug", "edit", "trash-02"] {
+    for icon in ["plug", "pencil", "check", "trash-02"] {
         assert!(
             icons.iter().any(|name| name == icon),
             "row icon {icon}: {icons:?}"
@@ -1772,30 +1773,102 @@ fn the_agent_cli_groups_collapse_and_expand_in_ui_state() {
     assert!(!fixture.state.borrow().settings.folds.contains(&fold_id));
 }
 
-/// Add/Edit host is a side sheet: the form leaves the page's own flow, the
-/// sheet owns the keyboard, Cancel/Escape closes it, and Save writes
-/// hosts.toml through the real service.
+/// Add/Edit host is a centred modal over the settings sheet (not the right
+/// side sheet): it validates inline, Cancel/Escape discards, a successful add
+/// updates the hosts list in place and closes, and the sidebar is untouched.
 #[test]
-fn the_add_host_form_is_a_docked_side_sheet_and_saves() {
+fn the_add_host_form_is_a_centered_modal_with_validation_and_save() {
     use crate::ui::settings::state::HostFormField;
     use goble_core::config::ConfigFile;
 
     let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Hosts);
+    let sidebar_before = {
+        let state = fixture.state.borrow();
+        (
+            state.sidebar_visible,
+            state.sidebar_width,
+            state.sidebar_view,
+            state.sidebar_workspaces.clone(),
+        )
+    };
     fixture.dispatch(SettingsAction::NewHost);
     {
         let state = fixture.state.borrow();
         assert_eq!(state.settings.region, SettingsRegion::Sheet);
         assert!(matches!(state.settings.form, Some(SettingsForm::Host(_))));
+        assert_eq!(
+            state.settings.focused_field.as_deref(),
+            Some("host-form.name"),
+            "the first field takes focus"
+        );
+        assert!(
+            pages::side_sheet_section(&state.settings).is_none(),
+            "the host form is never rendered in a side sheet"
+        );
     }
-    let sheet =
-        pages::form_section(&fixture.state.borrow().settings).expect("the side sheet has a form");
-    assert_eq!(sheet.title, "Add host");
-    assert!(fixture
-        .model(SettingsCategory::Hosts)
-        .sections
-        .iter()
-        .all(|section| section.id != "host-form"));
+    let app = AppContext::default();
+    {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let mut modal = pages::hosts::render_host_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(560.0, 760.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["Add host", "Name", "Host", "User", "Port", "Identity file", "Cancel", "Add"] {
+            assert!(texts.iter().any(|text| text == needle), "modal draws {needle:?}: {texts:?}");
+        }
+    }
 
+    // Empty submit keeps the modal open and paints the field errors.
+    fixture.dispatch(SettingsAction::SaveHostForm);
+    {
+        let state = fixture.state.borrow();
+        let Some(SettingsForm::Host(form)) = state.settings.form.as_ref() else {
+            panic!("validation keeps the host modal open");
+        };
+        assert!(form.errors.contains_key("host-form.name"), "{:?}", form.errors);
+        assert!(form.errors.contains_key("host-form.host"), "{:?}", form.errors);
+        let actions = fixture.actions();
+        let mut modal = pages::hosts::render_host_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(560.0, 760.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|text| text.contains("needs a name")), "{texts:?}");
+        assert!(texts.iter().any(|text| text.contains("host address")), "{texts:?}");
+    }
+
+    // Cancel/Escape discards without writing.
+    fixture.dispatch(SettingsAction::HostFormText {
+        field: HostFormField::Name,
+        value: "discarded".to_string(),
+    });
+    fixture.dispatch(SettingsAction::RequestCloseHost);
+    assert!(fixture.state.borrow().settings.form.is_none());
+    let hosts_path = fixture
+        .desktop
+        .settings_path(ConfigFile::Hosts)
+        .expect("hosts path");
+    if hosts_path.exists() {
+        let hosts = std::fs::read_to_string(&hosts_path).expect("read hosts.toml");
+        assert!(!hosts.contains("discarded"), "{hosts}");
+    }
+
+    // Open again and add a valid host: it closes and the list updates in place.
+    fixture.dispatch(SettingsAction::NewHost);
     fixture.dispatch(SettingsAction::HostFormText {
         field: HostFormField::Name,
         value: "staging-2".to_string(),
@@ -1808,19 +1881,32 @@ fn the_add_host_form_is_a_docked_side_sheet_and_saves() {
         field: HostFormField::User,
         value: "deploy".to_string(),
     });
+    fixture.dispatch(SettingsAction::HostFormText {
+        field: HostFormField::Port,
+        value: "2222".to_string(),
+    });
     fixture.dispatch(SettingsAction::SaveHostForm);
     {
         let state = fixture.state.borrow();
-        assert!(state.settings.form.is_none(), "Save closes the sheet");
+        assert!(state.settings.form.is_none(), "Save closes the modal");
         assert_eq!(state.settings.region, SettingsRegion::Page);
+        assert!(
+            state.settings.saved_hosts().iter().any(|host| host.name == "staging-2"),
+            "the hosts list updates in place: {:?}",
+            state.settings.saved_hosts()
+        );
+        let sidebar_after = (
+            state.sidebar_visible,
+            state.sidebar_width,
+            state.sidebar_view,
+            state.sidebar_workspaces.clone(),
+        );
+        assert_eq!(sidebar_before, sidebar_after, "the sidebar stays exactly as it was");
     }
-    let hosts_path = fixture
-        .desktop
-        .settings_path(ConfigFile::Hosts)
-        .expect("hosts path");
     let hosts = std::fs::read_to_string(hosts_path).expect("read hosts.toml");
     assert!(hosts.contains("staging-2"), "{hosts}");
     assert!(hosts.contains("staging2.example.com"), "{hosts}");
+    assert!(hosts.contains("2222"), "{hosts}");
 }
 
 /// Escape inside the open sheet closes it (the settings key map routes it
@@ -3428,4 +3514,297 @@ fn opening_a_settings_file_never_touches_an_existing_split() {
         state.active_side_tab_kind(),
         crate::state::SideTabKind::FileTab
     );
+}
+
+// ---------------------------------------------------------------------------
+// JQ: empty About, Projects at the end of the settings rail, individual project
+// page with folders, customizations, plugins and danger actions.
+// ---------------------------------------------------------------------------
+
+/// Settings → About is empty: the logo, app name and version, and no settings
+/// controls or file paths.
+#[test]
+fn settings_about_is_only_the_logo_name_and_version() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let model = fixture.model(SettingsCategory::About);
+    assert!(
+        model.sections.is_empty(),
+        "About has no settings sections: {:?}",
+        model.sections
+    );
+    assert_eq!(model.control_count(), 0, "About has no interactive controls");
+    let app = AppContext::default();
+    let commands = {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let mut page = render::render_page(
+            &app,
+            &pages::page_model(SettingsCategory::About, &state.settings),
+            &state.settings,
+            &actions,
+        );
+        render_element(&mut page, vec2f(900.0, 800.0), &app)
+    };
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text == "Goble"), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == &format!("Version {}", env!("CARGO_PKG_VERSION"))),
+        "the version is drawn: {texts:?}"
+    );
+    for gone in [
+        "Home directory",
+        "config.toml",
+        "environment.toml",
+        "hosts.toml",
+        "Channel",
+        "Files",
+        "Not in this build",
+        "Report a problem",
+        "Third-party licenses",
+    ] {
+        assert!(
+            !texts.iter().any(|text| text == gone),
+            "About no longer draws {gone:?}: {texts:?}"
+        );
+    }
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            goble_ui::render::RenderCommand::DrawImage { source, .. }
+                if source == "harness-goble-mark"
+        )),
+        "the About page draws the Goble logo"
+    );
+}
+
+/// The old Projects settings page is gone from the rail, the rail lists every
+/// added project at its end, and clicking one opens its individual page.
+#[test]
+fn settings_rail_lists_projects_and_opens_the_individual_project_page() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.add_workspace("/tmp/alpha", Some(&fixture.desktop));
+        state.add_workspace("/tmp/beta", Some(&fixture.desktop));
+        state.settings.page = SettingsCategory::Hosts;
+        state.settings_set_page(SettingsCategory::Hosts);
+    }
+    let projects = fixture.state.borrow().settings.projects.clone();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0].name, "alpha");
+    assert_eq!(projects[1].name, "beta");
+
+    fixture.dispatch(SettingsAction::OpenProject("/tmp/alpha".to_string()));
+    {
+        let state = fixture.state.borrow();
+        assert_eq!(state.settings.open_project.as_deref(), Some("/tmp/alpha"));
+        assert_eq!(state.settings.page, SettingsCategory::Hosts);
+    }
+    let app = AppContext::default();
+    let commands = {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let project = state
+            .settings
+            .projects
+            .iter()
+            .find(|project| project.id == "/tmp/alpha")
+            .expect("the project");
+        let mut page = pages::project_page(&app, project, &state.settings, &actions);
+        render_element(&mut page, vec2f(900.0, 1800.0), &app)
+    };
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for needle in [
+        "Back",
+        "alpha",
+        "Manage project folders and settings.",
+        "Folders",
+        "+ Add Folder",
+        "Customizations",
+        "Plugins",
+        "Danger Zone",
+        "Delete project",
+        "Delete Project",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == needle),
+            "project page draws {needle:?}: {texts:?}"
+        );
+    }
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            goble_ui::render::RenderCommand::DrawIcon { name, .. } if name == "pencil"
+        )),
+        "the editable project name carries its pencil"
+    );
+    fixture.dispatch(SettingsAction::CloseProject);
+    assert!(fixture.state.borrow().settings.open_project.is_none());
+}
+
+/// The individual project actions are wired: rename, folder add/remove, plugin
+/// toggle/copy/delete, breakdown links and delete project — all updating the
+/// project state and the durable Workspaces record.
+#[test]
+fn individual_project_actions_are_wired() {
+    use crate::ui::settings::state::{
+        ProjectBreakdown, ProjectBreakdownDetail, ProjectCustomizations, ProjectPlugin,
+    };
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.add_workspace("/tmp/alpha", Some(&fixture.desktop));
+        let workspace = state.sidebar_workspaces.last_mut().expect("the workspace");
+        workspace.title = "Alpha Studio".to_string();
+        workspace.folders = Some(vec!["/tmp/alpha".to_string(), "/tmp/alpha/docs".to_string()]);
+        workspace.plugins = Some(vec![
+            ProjectPlugin::new("subagent", "Subagent", "Delegates work.", true),
+            ProjectPlugin::new("remote", "Remote Execution", "Runs remotely.", true),
+        ]);
+        workspace.customizations = Some(ProjectCustomizations {
+            breakdowns: vec![
+                ProjectBreakdown::new("skills", "Skills", 8_420).with_details(vec![
+                    ProjectBreakdownDetail {
+                        name: "project-context".to_string(),
+                        tokens: 3_120,
+                    },
+                ]),
+                ProjectBreakdown::new("mcp-tools", "Mcp Tools", 3_160),
+            ],
+        });
+        state.sync_settings_projects();
+    }
+    fixture.dispatch(SettingsAction::OpenProject("/tmp/alpha".to_string()));
+
+    // Editable project name (pencil start, draft, commit).
+    fixture.dispatch(SettingsAction::ProjectRenameStart);
+    assert!(fixture.state.borrow().settings.project_name_editing);
+    fixture.dispatch(SettingsAction::ProjectRenameDraft("Alpha Renamed".to_string()));
+    fixture.dispatch(SettingsAction::ProjectRenameCommit);
+    {
+        let state = fixture.state.borrow();
+        assert!(!state.settings.project_name_editing);
+        assert_eq!(state.settings.projects[0].name, "Alpha Renamed");
+        let stored = state
+            .sidebar_workspaces
+            .iter()
+            .find(|workspace| workspace.path == "/tmp/alpha")
+            .expect("stored workspace");
+        assert_eq!(stored.title, "Alpha Renamed");
+    }
+
+    // Folder add and remove.
+    fixture.dispatch(SettingsAction::ProjectAddFolderPath("/tmp/alpha/tests".to_string()));
+    assert!(fixture.state.borrow().settings.projects[0]
+        .folders
+        .iter()
+        .any(|folder| folder == "/tmp/alpha/tests"));
+    fixture.dispatch(SettingsAction::ProjectRemoveFolder {
+        project: "/tmp/alpha".to_string(),
+        path: "/tmp/alpha/docs".to_string(),
+    });
+    assert!(!fixture.state.borrow().settings.projects[0]
+        .folders
+        .iter()
+        .any(|folder| folder == "/tmp/alpha/docs"));
+
+    // Plugin toggle, copy and delete.
+    fixture.dispatch(SettingsAction::ProjectPluginToggle {
+        project: "/tmp/alpha".to_string(),
+        plugin: "subagent".to_string(),
+    });
+    assert!(!fixture.state.borrow().settings.projects[0].plugins[0].enabled);
+    fixture.dispatch(SettingsAction::ProjectPluginCopy {
+        project: "/tmp/alpha".to_string(),
+        plugin: "subagent".to_string(),
+    });
+    {
+        let state = fixture.state.borrow();
+        let plugins = &state.settings.projects[0].plugins;
+        assert_eq!(plugins.len(), 3, "{plugins:?}");
+        assert_eq!(plugins[2].name, "Subagent copy");
+    }
+    fixture.dispatch(SettingsAction::ProjectPluginDelete {
+        project: "/tmp/alpha".to_string(),
+        plugin: "remote".to_string(),
+    });
+    assert_eq!(fixture.state.borrow().settings.projects[0].plugins.len(), 2);
+
+    // Breakdown link expansion.
+    fixture.dispatch(SettingsAction::ProjectToggleBreakdown {
+        project: "/tmp/alpha".to_string(),
+        breakdown: "skills".to_string(),
+    });
+    assert!(fixture
+        .state
+        .borrow()
+        .settings
+        .project_breakdowns_open
+        .contains("/tmp/alpha:skills"));
+    let app = AppContext::default();
+    let commands = {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let project = state.settings.projects[0].clone();
+        let mut page = pages::project_page(&app, &project, &state.settings, &actions);
+        render_element(&mut page, vec2f(900.0, 1800.0), &app)
+    };
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Skills (8420 tokens) 73%"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Mcp Tools (3160 tokens) 27%"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Hide breakdowns"),
+        "the expanded link flips: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("project-context")),
+        "the detail row is visible: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Subagent copy"),
+        "the copies plugin row is drawn: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Global"),
+        "the Global badge is drawn: {texts:?}"
+    );
+
+    // Delete project removes it from the rail/projects and closes the page.
+    fixture.dispatch(SettingsAction::ProjectDelete("/tmp/alpha".to_string()));
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.open_project.is_none());
+        assert!(state.settings.projects.is_empty());
+        assert!(state
+            .sidebar_workspaces
+            .iter()
+            .all(|workspace| workspace.path != "/tmp/alpha"));
+    }
 }

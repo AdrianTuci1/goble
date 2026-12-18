@@ -1,7 +1,7 @@
 use super::*;
 use crate::harness::Harness;
 
-use crate::harness::web::decode_ddg_url;
+use crate::harness::web::{decode_ddg_url, resolve_backend, WebSearchBackend};
 
 #[test]
 fn test_web_search_tool_schema() {
@@ -33,6 +33,48 @@ fn test_web_search_tool_schema() {
         .and_then(|r| r.as_array())
         .expect("web_search schema should list required");
     assert!(required.iter().any(|v| v == "query"));
+}
+
+/// IV: the Plugins → Search mode reaches the web-search runtime. Automatic
+/// follows the configured API, API requires it, and Model names its route.
+#[test]
+fn web_search_mode_selects_the_runtime_backend() {
+    use crate::harness::{WebSearchConfig, WebSearchMode};
+
+    let mut config = WebSearchConfig::default();
+    assert_eq!(config.mode, WebSearchMode::Automatic);
+    assert_eq!(
+        resolve_backend(&config).unwrap(),
+        WebSearchBackend::Direct,
+        "automatic with no API configured falls back to the direct fetch"
+    );
+
+    config.api_key = "key".into();
+    config.base_url = "https://search.example/v1".into();
+    assert_eq!(
+        resolve_backend(&config).unwrap(),
+        WebSearchBackend::Hosted,
+        "automatic uses the API once it is configured"
+    );
+
+    config.mode = WebSearchMode::Api;
+    assert_eq!(resolve_backend(&config).unwrap(), WebSearchBackend::Hosted);
+
+    config.mode = WebSearchMode::Model;
+    config.model = "search-model".into();
+    assert_eq!(
+        resolve_backend(&config).unwrap(),
+        WebSearchBackend::ModelServerSide
+    );
+
+    // API and Model never silently fall back to the direct fetch.
+    let mut missing = WebSearchConfig {
+        mode: WebSearchMode::Api,
+        ..WebSearchConfig::default()
+    };
+    assert!(resolve_backend(&missing).is_err());
+    missing.mode = WebSearchMode::Model;
+    assert!(resolve_backend(&missing).is_err());
 }
 
 #[test]

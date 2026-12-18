@@ -77,6 +77,9 @@ pub struct ToolCallEvent {
     pub status: ToolCallStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// The command was sensitive and auto approval ran it without asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_approved_sensitive: bool,
 }
 
 /// One live reasoning (thinking) transition, emitted as `chat:reasoning` so the

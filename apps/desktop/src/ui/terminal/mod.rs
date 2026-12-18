@@ -26,7 +26,9 @@ use std::rc::Rc;
 
 use goble_terminal::blocks::BlockView;
 use goble_terminal::MouseButton;
-use goble_ui::elements::{Element, Point, TerminalBlockPlumbing, TerminalLineGeometry};
+use goble_ui::elements::{
+    Element, OverlayPanelState, Point, TerminalBlockPlumbing, TerminalLineGeometry,
+};
 use goble_ui::geometry::Vector2F;
 use goble_ui::ScrollState;
 
@@ -71,6 +73,11 @@ struct TerminalView {
     /// The shared rich input bar pinned to the bottom of the pane, taken by the
     /// frame that draws it (the tree is rebuilt from scratch every frame).
     bar: Option<Box<dyn Element>>,
+    /// The floating panels the bar's menus painted last frame (the slash/@
+    /// list above the shell's rich input). The pane routes a pointer or wheel
+    /// over one of them before the block view behind it, exactly as the chat
+    /// pane does for its own composer overlay.
+    composer_overlay: Option<Rc<RefCell<OverlayPanelState>>>,
     /// The approval card for a command this pane's harness is suspended on,
     /// drawn at the end of the shell's output with the height the pane reserved
     /// for it. Taken by the frame that draws it, like the bar.

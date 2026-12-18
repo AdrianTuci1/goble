@@ -67,7 +67,10 @@ impl DesktopState {
     pub(super) fn translate_daemon_event(&self, ev: goble_daemon_protocol::DaemonEvent) {
         use goble_daemon_protocol::DaemonEvent as DE;
         let session_id = daemon_session_id(&ev);
-        self.emit("chat:updated", serde_json::json!({ "chat_id": session_id.0 }));
+        self.emit(
+            "chat:updated",
+            serde_json::json!({ "chat_id": session_id.0 }),
+        );
         match ev {
             DE::AskUser {
                 session_id,
@@ -208,6 +211,7 @@ impl DesktopState {
                 id,
                 name,
                 arguments,
+                auto_approved_sensitive,
             } => {
                 self.record_tool_call(
                     &session_id.0,
@@ -216,6 +220,7 @@ impl DesktopState {
                     Some(arguments),
                     ToolCallStatus::Running,
                     None,
+                    Some(auto_approved_sensitive),
                 );
             }
             DE::ToolCallFinished {
@@ -230,6 +235,7 @@ impl DesktopState {
                     None,
                     ToolCallStatus::Finished,
                     Some(result),
+                    None,
                 );
             }
             DE::ToolCallError {
@@ -244,6 +250,7 @@ impl DesktopState {
                     None,
                     ToolCallStatus::Error,
                     Some(message),
+                    None,
                 );
             }
             DE::ReasoningStarted {
@@ -344,17 +351,22 @@ impl DesktopState {
         arguments: Option<serde_json::Value>,
         status: ToolCallStatus,
         result: Option<String>,
+        auto_approved_sensitive: Option<bool>,
     ) {
         let event = {
             let mut in_flight = self.tool_in_flight.lock();
             let calls = in_flight.entry(chat_id.to_string()).or_default();
+            let previous = calls.get(id).cloned();
             let (name, arguments) = match (name, arguments) {
                 (Some(name), Some(arguments)) => (name, arguments),
-                _ => calls
-                    .get(id)
+                _ => previous
+                    .as_ref()
                     .map(|call| (call.name.clone(), call.arguments.clone()))
                     .unwrap_or((String::new(), serde_json::Value::Null)),
             };
+            let auto_approved_sensitive = auto_approved_sensitive
+                .or_else(|| previous.map(|call| call.auto_approved_sensitive))
+                .unwrap_or(false);
             let event = ToolCallEvent {
                 chat_id: chat_id.to_string(),
                 id: id.to_string(),
@@ -362,6 +374,7 @@ impl DesktopState {
                 arguments,
                 status,
                 result,
+                auto_approved_sensitive,
             };
             if status == ToolCallStatus::Running {
                 calls.insert(id.to_string(), event.clone());

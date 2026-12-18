@@ -5,13 +5,14 @@
 //!
 //! * `plan-{2,3,4}of4-{collapsed,expanded}-{dark,light}.png` — a running turn
 //!   whose plan has advanced to 2/4, 3/4 and 4/4. The collapsed header states
-//!   `Working for 9m › ◐ N/4 steps`; opening it draws only the step rows.
+//!   `Working for 9m › || N/4 steps`; opening it draws only the step rows, the
+//!   active step carrying the two-bar progress mark.
 //! * `plan-4of4-expanded-narrow-{dark,light}.png` — the same card in a narrow
 //!   chat, proving it shrinks to the pane instead of forcing a full-width
 //!   block.
 //! * `plan-complete-4of4-expanded-{dark,light}.png` — the settled turn: the
-//!   run header states `Worked for 9m › ✓ 4/4 steps`, and the step rows stay
-//!   under it.
+//!   run header states `Worked for 9m › ✓ 4/4 steps` in the muted grey ink, and
+//!   the grey-check step rows stay under it.
 //!
 //! Usage: `cargo run -p goble-app --example plan_artifact_preview`
 //! Output: `docs/design/previews/plan-*.png`.
@@ -71,6 +72,7 @@ fn plan_call(id: &str, done: usize, total: usize, running: bool) -> ToolCall {
         },
         result: Some("plan recorded".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

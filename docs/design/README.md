@@ -167,7 +167,11 @@ Icons are 24×24 vector glyphs from `crates/goble-ui/assets/icons`, drawn at
 and key chips. Stroke weight is constant across sizes; the icon name is the
 semantic id used by code (`ellipsis`, `flat-list`, `terminal`, `files`,
 `search`, `plus`, `fullscreen-enter`, `panel-left-outline`,
-`panel-right-outline`, …).
+`panel-right-outline`, …). The running-work marks are `status-terminal-running`,
+`status-terminal-finished`, `timer` and `robot`; the active-thinking mark is the
+shared spinner ring, not an icon. There is no failed/error mark in the shared
+status set: a non-zero exit is an ordinary finished run. The current plan step
+is the plan card's own two-vertical-bar circle, not a shared status mark.
 
 ### Previews
 
@@ -176,14 +180,32 @@ Every side-panel tab owns a content topbar under the general bar: Terminal
 toggle), Side Question (`New side question`), Files (path), Agent and Overview;
 Terminal and Task Output share the inner Terminals/Background Tasks rail with a
 full-height 1 px separator. The rail lists the panel's one attached terminal
-(`zsh`), then the Background Tasks that have run — finished and running, with
-status and time — and it deliberately carries no Artifacts or other Overview
-content; a task row opens that run's output. The floating file panel is movable
-by its titlebar, resizes from the bottom-right grip, raises on click, and keeps
-its dock toggle.
+(`zsh`) and the Background Tasks that have run on the same minimal card
+anatomy: status icon + one-line command/title, with no `running`/`finished`
+word and no elapsed clock. Both rail headings use the same muted section-header
+component and count chip on one left edge and card rhythm (`Terminals` matches
+`Background Tasks` in size, weight, colour, padding and header height). It
+deliberately carries no Artifacts or other Overview content; a task row opens
+that run's TASK DETAIL — no PTY or input, a
+pinned command/status header over a 1 px rule, the captured log scrolling
+beneath it, and a muted `Empty log` when the run produced nothing. The general
+topbar itself gives every opened background task its own tab (named by its
+command/name; closing the tab only forgets the tab and never stops the task)
+and carries the conversation title plus those task tabs only: a terminal never
+gets a chip there. The terminal lives in the SIDE-PANEL topbar instead: its
+`Terminal` tab is added when a shell opens and removed when the last one
+closes (the inner rail keeps the live terminal and Background Tasks cards).
+The floating file panel is movable by its titlebar, resizes from the
+bottom-right grip, raises on click, and keeps its dock toggle.
 Previews: `side-terminal-*`, `side-task-output-*`,
-`terminal-side-{tasks,task-output,empty}-{dark,light}` (one terminal, no
-Artifacts, one completed + one running task, task output, empty state),
+`terminal-side-{tasks,empty}-{dark,light}` (one terminal, no Artifacts, one
+completed + one running task, empty state, minimal cards),
+`task-detail-{output,empty,long}-{dark,light}` (exact command + output, a timer
+with `Empty log`, and a long log scrolled under the pinned header),
+`topbar-task-tabs{,-no-terminal}-{dark,light}` (two general task tabs with a
+live shell in the side panel's Terminal tab, then the same task tabs with every
+shell closed; the Terminal chip is in the side-panel topbar and disappears with
+the last shell, while the general topbar never carries a Terminals chip),
 `side-question-*`, `side-origin-*`, `side-insert-chip-*`, `floating-file-*`,
 `floating-file-small-*`.
 The dedicated measured side-panel sheets are linked from `side-panels.md`.
@@ -234,11 +256,13 @@ real workspace), the Conversations
 heading with its new-chat "+" and shared project menu, the Automations panel
 (tasks and empty, switch on/off), the no-model announcement and the turn-driven
 scroll rail hover, the terminal rail with prev/next and per-window close, the
-square+hue colour control, the composer's name-only model chip and its model
-popover — first stage `Model / Reasoning level / Teamwork`, the provider/model
-destination and the reasoning-level destination (`composer-model-first-*`,
-`composer-model-open-*`, `composer-effort-open-*`, `popover-scale-model-*`) —
-and the permission tray, Settings
+square+hue colour control, the composer's name-only model chip (same muted
+chrome ink as the approval label beside it) and its model popover listing every
+configured usable model first with `Manage models` / `Add model` after it, the
+chip's separate hover flyouts for the reasoning levels and the `Agent teamwork`
+toggle (`composer-model-chip-*`, `composer-model-open-*`,
+`composer-model-hover-*`, `composer-model-teamwork-*`,
+`popover-scale-model-*`) — and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat
@@ -251,8 +275,16 @@ both add overlays, the delete confirmation and saved masked rows, dark and
 light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`), the diff
 reviewer, the floating file window (also over the sidebar and side panel, with
 no tiled duplicate) and the changed-files card. Next to them: the DSH-style right-aligned user bubble and
-inline image message (`chat-parity-*`), the slash menu floating above an
-unchanged composer (`slash-menu-*`), the Review tab (all changed files in one scroller, not one expanded file) beside the main chat
+inline image message (`chat-parity-*`), the `/` and `@` suggestion popovers
+sharing the composer card's exact width above an unchanged composer — few
+results, a many-row list scrolling inside its capped card, and a narrow pane
+(`slash-menu-*`, `mention-menu-*`). The same last-painted overlay carries the
+queued-messages card (`queued-messages-*`): it hangs above the composer at the
+composer's exact width and covers the transcript without taking a row, so the
+composer stays put while prompts are queued. The preview example also measures
+the composer card closed, open and closed again and asserts the three rects are
+identical. The
+Review tab (all changed files in one scroller, not one expanded file) beside the main chat
 (`split-review-*`), the file viewer with Review beside it
 (`split-file-viewer-*`) and the narrow split (`split-review-narrow-*`). The
 review surface has no inner header band: directly under the one general topbar
@@ -260,10 +292,13 @@ its file column sits on the left as a flat list (per-extension letter badge,
 bold filename, muted tail-truncated path, counts, fold chevron, thin row
 dividers and inline stacked diff; no per-row outer border) and the "Files
 Changed" flat rail on the right at about 40% of the panel width (no per-row
-border), resized by dragging its 1 px left rule (double-click resets the 40%
-share; `review-rail-{default,narrow,wide,hover,persisted,reset}-{dark,light}.png`
-capture the live panel at both bounds, the resize cursor band, a tab switch that
-keeps the width and the reset). The general topbar ends in the tab chips plus maximize and the side-panel
+border), resized by dragging its 1 px left rule. The rail clamps to 160–520 pt
+so it can shrink into a compact list below 220 pt: the directory drops out and
+a long basename ends in an ellipsis while the type icon and status letter keep
+their slots. Double-click resets the 40% share;
+`review-rail-{default,min,dragged-narrow,dragged-wide,hover,persisted,reset}-{dark,light}.png`
+capture the live panel at the default, the compact floor, two real drags, the
+resize cursor band, a tab switch that keeps the width and the reset. The general topbar ends in the tab chips plus maximize and the side-panel
 toggle; the review's own 1 px-separated row below it carries the kebab, search
 and round menu. The
 chat's changed-files card is the simpler T3 model: one collapsible bordered
@@ -271,13 +306,55 @@ card on the chat background, "N files changed" + counts + chevron and a
 Review button, expanding to full-path rows with counts flush right; on narrow
 widths only the path shrinks, with a leading ellipsis.
 
-The transcript closes a reply that still has work in flight with its running-work
-summary (`running-summary-*`): a muted tool-row line just above the fork/usage
-row in the exact forms `1 task running`, `2 tasks and 3 subagents running`,
-`1 task and 1 subagent running` and `1 subagent running`, with no row when
-nothing runs. Hovering it opens the card list with one icon/name/status row per
-live task or subagent and a Stop at each card's trailing edge; the set covers
-every form plus the open popover, dark and light.
+The transcript closes a reply that still has work in flight with its plain
+running-work summary (`running-summary-*`): one muted line just above the
+fork/usage row in the exact forms `1 task running`, `2 tasks and 3 subagents
+running`, `1 task and 1 subagent running` and `1 subagent running`, with no row
+when nothing runs. The summary has no leading mark, no commands, no names and
+no clock — only the count grammar. Clicking it opens the popover above, whose
+muted `Background tasks` title sits over exactly one row per live task or
+subagent: the shared mark and the title, vertically centred, with no status
+word after a dot, no terminal clock, no trailing chevron and no box around the
+row. Only a stopwatch timer keeps its reading. Hover draws a 1 px bordered row
+at the standard row radius/inset and never a fill band
+(`running-work-popover-hover-1-*`, `running-work-popover-hover-many-*`). The
+set covers tasks only, subagents only and the mixed list, dark and light.
+
+The summary is the newest item only while the main thread is idle. A running
+turn hides it, and a prompt that arrives later hides it until that prompt is
+answered and the pane is idle again; the tasks themselves keep running and stay
+reachable from the terminal rail and history. `running-summary-visible-idle-*`
+shows it at the new end, `running-summary-hidden-working-*` and
+`running-summary-hidden-later-message-*` show the two hidden states, dark and
+light.
+
+Transcript chronology (`transcript-message-during-chain-*`,
+`transcript-queued-autosend-order-*`): a message that arrives while a tool chain
+is still running stays after the chain it followed, with the chain's live phase
+above it and no duplicate placeholder below it. Queued prompts append after the
+run they waited on, in send order, with each answer between its prompt and the
+next one.
+
+The shared status-mark vocabulary (`status-marks-*`) is the real icon set used
+by the popover, the side-panel subagent strip and the Overview menu: a running
+terminal and a distinct finished terminal, the stopwatch for timers and the
+robot for a subagent. There is no failed/error mark, no eye for "seen" and no
+pause glyph; a non-zero exit is an ordinary finished run. The current plan step
+draws its own two vertical bars inside a circle. Only actively-thinking work
+paints the spinner ring, the same `RunningIndicator` element the turn footer
+uses.
+
+Tool rows never draw an error/failed state: no red icon, red chevron, red text,
+failed mark or `· N failed` sentence. A command that exits non-zero is still a
+normal tool row and its expanded log may show the output; its footer reads
+`status: done` with a neutral exit code. The only adornment a tool row carries
+is a muted shield icon immediately after the action text (same baseline, before
+the disclosure chevron, not at the row end and never replacing the row icon)
+when a sensitive command was auto-approved and ran without asking the user; its
+tooltip/accessible label says `Auto-ran a sensitive command without asking`.
+Ordinary commands carry no shield. Previews:
+`tool-chain-failed-normal-{dark,light}`, `tool-chain-sensitive-shield-{dark,light}`
+and `tool-chain-normal-no-shield-{dark,light}`.
 
 The transcript also carries the expandable 1 px-border cards (`chat-questions-*`,
 `chat-steps-*`, `chat-command-*`): the questions card has an "N questions"
@@ -311,7 +388,21 @@ end-of-turn artifact card (`chat-artifact-card-*`, `chat-artifact-cards-*`,
 `chat-artifact-none-*`) sits directly above "N files changed": a 1 px-border
 rounded card with the document mark, the bold title and the Markdown-stripped
 opening clamped to three lines; several artifacts stack newest first, and a
-turn that wrote no `.goble` document draws no card at all.
+turn that wrote no `.goble` document draws no card at all. Artifact ownership
+is scoped to one project workspace, one conversation, and the turn that wrote
+the document (`artifacts-scope-alpha-*`, `artifacts-scope-beta-*`,
+`artifacts-scope-turn-*`): switching projects switches the list instead of
+showing the home directory's or a sibling conversation's documents, and a
+turn's card names only that turn's file (`artifacts-scope-plan-*` now shows a
+written `plan-delivery.md`). A multi-step plan checklist (`update_plan` / todo
+list) stays in the chat tool flow and never creates an artifact or a synthetic
+`plan:<id>` row (`plan-tool-no-artifact-*`); only a real detailed plan `.md`
+file the model writes becomes the turn's artifact card and project artifact
+(`plan-doc-artifact-*`). Background Tasks follow the DSH harness classification:
+only a detached shell/terminal/workflow started with `run_in_background: true`
+(or a foreground shell promoted to a background job on timeout) is listed;
+foreground commands, timers, lookups and plan calls are not
+(`background-foreground-only-*`, `background-true-task-*`).
 
 The topbar Search opens the centered spotlight (`spotlight-*`): scope pill,
 query field, sort/filter menu and real conversation rows. `spotlight-compare-*`
@@ -413,11 +504,13 @@ with an 8 pt gap.
 
 The Customizations page opens with one large **Customizations** heading (no
 tagline) and hosts the real Plugins inventory: section headers with count
-badges and `+ Create`, a two-column plugin card grid (one column below 800
-content points), and the grouped Skills & Rules, Custom Agents and MCP Servers
-lists. The five plugin cards are exactly Subagent, Web Search and fetch, Agent
-Loop, Shell, and Remote Execution; every card carries a DSH icon and the icon
-mapping table (with the swap path) lives in [`plugins.md`](plugins.md).
+badges and `+ Create`, a single-column plugin list, and the grouped Skills &
+Rules, Custom Agents and MCP Servers lists. The inventory has two plugin cards, Subagent and Remote Execution,
+followed by four settings rows: Search mode, Agent loop, Shell limits and
+Subagent limits. Each configurable surface has exactly one entry — the former
+Web Search and fetch, Agent Loop and Shell cards were folded into those rows,
+so no label appears twice. Every row carries a DSH icon and the icon mapping
+table (with the swap path) lives in [`plugins.md`](plugins.md).
 
 Every card and row is flat at rest — no card fill, border, divider or shared
 group panel — and becomes the sidebar conversation row's 12 pt `Hover` card
@@ -434,6 +527,27 @@ tools are mono pills in a wrapping flow, not a checked vertical list. The
 generator mounts the real `RootView`; the page is
 `customizations::build_customizations_page`, and the Blender server is preview
 data inserted into that live model, never a preview-only row or chip builder.
+
+### Plugins → Subagent limits
+
+The Plugins inventory ends with a **Subagent limits** row (sliders glyph,
+Built In badge, and the stored pair such as `1 depth · 8 parallel`). Clicking it
+pushes a full settings-style surface over the still-mounted Plugins page, with a
+**Back** control at the top and `Escape` as the same action; both preserve the
+page's scroll position, hover/selection and any uncommitted draft. The surface
+has the page title and description, one bordered card with **Maximum recursion
+depth** (default **1**, whole number 0–8) and **Subagent parallelism limit**
+(default **8**, whole number 1–64), inline red validation for empty/non-
+integer/out-of-range values, and a page action row below the card with `Reset`
+and `Save` right-aligned — outside the card's border, not inside it. Values
+persist as `[app] max_subagent_depth` and `[app] subagent_parallelism` through
+the settings file service; the harness reads them per turn and the spawn
+registry enforces the depth and live-child caps.
+
+Previews: [`plugins-subagent-limits-entry-*`, `plugins-subagent-limits-surface-*`,
+`plugins-subagent-limits-validation-*`, `plugins-subagent-limits-saved-*` and
+`plugins-subagent-limits-narrow-*`](previews/), dark and light, generated by
+`apps/desktop/examples/plugins_preview.rs` from the real `RootView`.
 
 ## GW: Native photo and video previews
 
@@ -454,6 +568,21 @@ decoder. Previews: `preview-image-{fit,zoom,transparent}-*`,
 `preview-video-{paused,playing,seek,fullscreen}-*`,
 `preview-multiple-tabs-*` and `preview-non-media-*`, dark and light, generated
 by `apps/desktop/examples/media_preview_preview.rs`.
+
+## Skill document front matter in the Markdown viewer
+
+Opening a `SKILL.md` (from the Customizations skill list or the file tree) lands
+in the formatted Markdown document view by default. Its leading YAML front
+matter is parsed instead of drawn as Markdown/source: the viewer shows a muted
+`name` label with its value and a muted `description` label with its wrapped
+value in one aligned two-column metadata block, then the Markdown body without
+the block. Single/double quoted and folded/literal/multiline descriptions
+resolve to their text; skill UI keys (`metadata.icon`, `metadata.summary`,
+`disable-slash-command`, nested mappings) never appear as document metadata.
+Missing or malformed front matter falls back gracefully: no metadata rows and
+no raw YAML block in the formatted view. Previews:
+`skill-frontmatter-{mcp-app-development,quoted-folded,missing-frontmatter}-{dark,light}`
+from `apps/desktop/examples/skill_frontmatter_preview.rs`.
 
 ## Composer caret stays on the glyph boundary (device scale)
 

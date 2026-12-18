@@ -77,7 +77,11 @@ const COMPACT_COMMIT: f32 = 280.0;
 /// double-click resets to and the width the rail starts at before its first
 /// drag.
 pub const REVIEW_RAIL_FRACTION: f32 = 0.40;
-pub const REVIEW_RAIL_MIN_WIDTH: f32 = 220.0;
+/// The rail's floor is a compact list: below 220 pt (`reviewer`'s
+/// `REVIEW_RAIL_COMPACT_WIDTH`) the muted directory drops out so the icon,
+/// status letter and elided basename keep a readable run. 160 leaves roughly
+/// 100 pt for the basename after the fixed icon/letter/gaps and insets.
+pub const REVIEW_RAIL_MIN_WIDTH: f32 = 160.0;
 pub const REVIEW_RAIL_MAX_WIDTH: f32 = 520.0;
 /// The diff column keeps this much of the panel even when the rail is at its
 /// widest. The rail's own maximum gives way to it in a narrow panel.
@@ -86,7 +90,8 @@ pub const REVIEW_DIFF_MIN_WIDTH: f32 = 280.0;
 /// the only painted thing; this only widens what the pointer can hit.
 const REVIEW_RAIL_HANDLE_HALF: f32 = 3.0;
 
-/// The rail's default width: 40% of the panel, between its own bounds.
+/// The rail's default width: 40% of the panel, between its own bounds. A
+/// narrow panel may now fall to the 160 pt compact floor instead of 220.
 pub fn default_review_rail_width(panel_width: f32) -> f32 {
     (panel_width * REVIEW_RAIL_FRACTION).clamp(REVIEW_RAIL_MIN_WIDTH, REVIEW_RAIL_MAX_WIDTH)
 }

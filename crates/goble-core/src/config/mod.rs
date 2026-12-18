@@ -220,6 +220,28 @@ pub struct GobleConfig {
     pub extra: BTreeMap<String, toml::Value>,
 }
 
+impl GobleConfig {
+    /// The sub-agent runtime limits the `[app]` section configures.
+    pub fn subagent_limits(&self) -> crate::subagent::SubagentLimits {
+        self.app.subagent_limits()
+    }
+
+    /// The selected web-search route.
+    pub fn web_search_mode(&self) -> crate::harness::WebSearchMode {
+        self.app.web_search_mode()
+    }
+
+    /// The parallel tool-call cap.
+    pub fn parallel_tool_calls(&self) -> u32 {
+        self.app.parallel_tool_calls()
+    }
+
+    /// The shell executor bounds.
+    pub fn shell_limits(&self) -> crate::harness::ShellLimits {
+        self.app.shell_limits()
+    }
+}
+
 /// `[models]` — the default selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -306,6 +328,33 @@ pub struct AppConfig {
     /// Optimize the interface and terminal output for screen readers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_reader_mode: Option<bool>,
+    /// Maximum sub-agent recursion depth: levels below the main agent. Absent
+    /// means the product default, 1. The Plugins → Subagent limits surface
+    /// writes this key; the harness reads it when it builds a turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_subagent_depth: Option<i64>,
+    /// How many sub-agents may run at once. Absent means the product default,
+    /// 8. Written by the Plugins → Subagent limits surface and enforced by the
+    /// sub-agent registry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_parallelism: Option<i64>,
+    /// The web-search route: `automatic`, `api` or `model`. Absent means the
+    /// product default, automatic. Written by Plugins → Search and read when a
+    /// turn's harness is built.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search_mode: Option<String>,
+    /// How many parallel-safe tool calls one model step may run at once.
+    /// Absent means 10. Written by Plugins → Agent Loop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_tool_calls: Option<i64>,
+    /// How long one shell command may run, in milliseconds. Absent means
+    /// 60000. Written by Plugins → Shell and enforced by the command runner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_command_timeout_ms: Option<i64>,
+    /// How many bytes of each shell output stream are retained. Absent means
+    /// 64000. Written by Plugins → Shell and enforced by the command runner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_output_cap_bytes: Option<i64>,
 }
 
 impl AppConfig {
@@ -317,6 +366,61 @@ impl AppConfig {
     /// Whether the section holds no key at all.
     pub fn is_empty(&self) -> bool {
         self.is_unset()
+    }
+
+    /// The effective recursion-depth limit: the stored key when present,
+    /// clamped to the configurable range, otherwise the product default (1).
+    pub fn subagent_max_depth(&self) -> u32 {
+        self.max_subagent_depth
+            .map(|value| value.clamp(0, i64::from(crate::subagent::MAX_SUBAGENT_DEPTH)) as u32)
+            .unwrap_or(crate::subagent::DEFAULT_SUBAGENT_MAX_DEPTH)
+    }
+
+    /// The effective parallel sub-agent limit, clamped to the configurable
+    /// range and never below one.
+    pub fn subagent_parallelism(&self) -> u32 {
+        self.subagent_parallelism
+            .map(|value| {
+                value.clamp(1, i64::from(crate::subagent::MAX_SUBAGENT_PARALLELISM)) as u32
+            })
+            .unwrap_or(crate::subagent::DEFAULT_SUBAGENT_PARALLELISM)
+    }
+
+    /// The runtime limits the harness applies to its spawn tree.
+    pub fn subagent_limits(&self) -> crate::subagent::SubagentLimits {
+        crate::subagent::SubagentLimits::new(self.subagent_max_depth(), self.subagent_parallelism())
+    }
+
+    /// The selected web-search route, with an absent key meaning automatic.
+    pub fn web_search_mode(&self) -> crate::harness::WebSearchMode {
+        self.web_search_mode
+            .as_deref()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default()
+    }
+
+    /// The parallel tool-call cap, clamped to its configurable range.
+    pub fn parallel_tool_calls(&self) -> u32 {
+        self.parallel_tool_calls
+            .map(|value| {
+                value.clamp(
+                    i64::from(crate::harness::MIN_PARALLEL_TOOL_CALLS),
+                    i64::from(crate::harness::MAX_PARALLEL_TOOL_CALLS),
+                ) as u32
+            })
+            .unwrap_or(crate::harness::DEFAULT_PARALLEL_TOOL_CALLS)
+    }
+
+    /// The shell executor bounds the command runner applies.
+    pub fn shell_limits(&self) -> crate::harness::ShellLimits {
+        crate::harness::ShellLimits::clamped(
+            self.shell_command_timeout_ms
+                .map(|value| value.max(0) as u64)
+                .unwrap_or(crate::harness::DEFAULT_SHELL_TIMEOUT_MS),
+            self.shell_output_cap_bytes
+                .map(|value| value.max(0) as usize)
+                .unwrap_or(crate::harness::DEFAULT_SHELL_OUTPUT_CAP_BYTES),
+        )
     }
 }
 

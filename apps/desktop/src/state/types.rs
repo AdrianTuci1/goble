@@ -296,6 +296,11 @@ pub struct BackgroundTaskRecord {
     pub id: String,
     /// The one-line name the row draws, phrased by the call's tool family.
     pub description: String,
+    /// The exact command the task executed, when the tool call carries one
+    /// (`run_command`/`Shell` arguments). Empty for a task with no command
+    /// line, such as a timer or a lookup; the detail view then falls back to
+    /// the row's description so the header still names the work.
+    pub command: String,
     /// The call's lifecycle: `Running` for live work, `Finished`/`Error` once
     /// it has ended.
     pub status: ToolCallStatus,
@@ -313,12 +318,25 @@ impl BackgroundTaskRecord {
         self.status == ToolCallStatus::Running
     }
 
-    /// The status word the row states beside the name.
+    /// The one-line name every card and topbar tab gives the task: the exact
+    /// command when the call carried one, else the row's description, else
+    /// the generic fallback. Status and time are deliberately not part of it.
+    pub fn title(&self) -> &str {
+        if !self.command.trim().is_empty() {
+            return self.command.trim();
+        }
+        if !self.description.trim().is_empty() {
+            return self.description.trim();
+        }
+        "Background task"
+    }
+
+    /// The status word the row states beside the name. A non-zero exit is
+    /// still a completed run, not a failed state.
     pub fn status_label(&self) -> &'static str {
         match self.status {
             ToolCallStatus::Running => "Running",
-            ToolCallStatus::Finished => "Completed",
-            ToolCallStatus::Error => "Failed",
+            ToolCallStatus::Finished | ToolCallStatus::Error => "Completed",
             ToolCallStatus::Pending => "Pending",
         }
     }
@@ -384,6 +402,8 @@ pub struct Artifact {
     /// The path as the row draws it: relative to the conversation's workspace
     /// when it lives there, otherwise the usual collapsed home path.
     pub display_path: String,
+    /// The canonical project/workspace root this artifact belongs to.
+    pub workspace: String,
     /// The conversation this document belongs to.
     pub conversation_id: String,
     /// The first Markdown heading, or the file name when the document has none.
@@ -396,16 +416,11 @@ pub struct Artifact {
     pub created_at: String,
     /// The file's modification time (RFC3339).
     pub updated_at: String,
-    /// How the app found it: an agent's write tool call, a Markdown file
-    /// created/updated in the conversation's workspace, or a plan tool call.
+    /// How the app found it: an agent's write tool call or a Markdown file
+    /// created/updated in the conversation's workspace.
     pub source: ArtifactSource,
-    /// The plan this artifact records, when the artifact IS the turn's plan.
-    /// The row draws it with the plan mark and its done/total status instead
-    /// of a file's path; the full steps travel with the record so the chat card
-    /// and the Artifacts row read one value.
-    pub plan: Option<goble_ui::elements::chat_content::ChatPlan>,
-    /// The store row that carried the plan call, when one is known. The
-    /// Artifacts row uses it to reveal the plan card in the transcript.
+    /// The store row whose write call produced the document, when one is known.
+    /// The end-of-turn chat card attaches to that writing turn.
     pub message_id: Option<String>,
 }
 
@@ -417,10 +432,6 @@ pub enum ArtifactSource {
     /// A Markdown file in the conversation's workspace whose mtime falls in
     /// the conversation's lifetime.
     Workspace,
-    /// A plan recorded by the turn's plan tool (`update_plan`, `todo_write`,
-    /// `exit_plan_mode`). It is not a file: its path is the synthetic
-    /// `plan:<key>` the Artifacts list and its opener understand.
-    Plan,
 }
 
 impl ArtifactSource {
@@ -429,7 +440,6 @@ impl ArtifactSource {
         match self {
             Self::AgentWrite => "agent",
             Self::Workspace => "workspace",
-            Self::Plan => "plan",
         }
     }
 }
@@ -519,7 +529,9 @@ pub struct PaneRuntime {
     pub command_follow_up_caret: Rc<RefCell<usize>>,
     pub command_follow_up_scroll: Rc<RefCell<goble_ui::ScrollState>>,
     pub command_follow_up_focused: Rc<RefCell<bool>>,
-    pub queued_prompt: Option<String>,
+    /// The prompts the pane's composer queued while its turn ran, in the order
+    /// the user sent them. The head is the next prompt the finished turn sends.
+    pub queued_prompts: Vec<String>,
     pub busy: bool,
     /// What this pane's agent is doing, derived from the real turn/approval/ask
     /// events (and, for a TUI agent, the terminal's own mode and running
@@ -613,7 +625,21 @@ impl SubAgentChildView {
     pub(crate) fn refresh(&mut self, row: Option<SubAgentRow>, desktop: &DesktopState) {
         self.row = row;
         match desktop.list_chat_messages(&self.child_id) {
-            Ok(rows) => self.messages = self.parse_cache.resolve(&rows),
+            Ok(rows) => {
+                let mut messages = self.parse_cache.resolve(&rows);
+                // The child's prompt is the first user row its parent wrote
+                // into its conversation (the run records it before the first
+                // model call). It is the hand-off, so the child view draws it
+                // as the parent-message card rather than as one more user
+                // bubble the child might appear to have typed.
+                if let Some(first) = messages
+                    .iter_mut()
+                    .find(|message| message.role == ChatRole::User)
+                {
+                    first.parent_message = true;
+                }
+                self.messages = messages;
+            }
             Err(e) => log::warn!("list_chat_messages({}): {e}", self.child_id),
         }
     }
@@ -1039,6 +1065,15 @@ pub struct PaneControls {
     /// clear what was typed to close it; the flag lets the menu close and the
     /// draft stay. The next edit clears it, so typing brings the menu back.
     pub slash_dismissed: Rc<RefCell<bool>>,
+    /// The command list's first visible row. App-owned like `slash_index`: the
+    /// menu is rebuilt every frame, and a wheel notch has to survive that.
+    pub slash_scroll: SlashMenuScroll,
+    /// The queued-messages row under the pointer, app-owned like the other
+    /// menu highlights so the card's actions survive the per-frame rebuild.
+    pub queued_hover: Rc<RefCell<Option<usize>>>,
+    /// The queued-messages row the keyboard focused (a click on a row, then
+    /// Up/Down). `None` leaves the composer holding the keyboard.
+    pub queued_focus: Rc<RefCell<Option<usize>>>,
 }
 
 impl PaneControls {
@@ -1104,6 +1139,9 @@ impl PaneControls {
             vim: Rc::new(RefCell::new(VimState::new())),
             slash_index: Rc::new(RefCell::new(0)),
             slash_dismissed: Rc::new(RefCell::new(false)),
+            slash_scroll: SlashMenuScroll::new(),
+            queued_hover: Rc::new(RefCell::new(None)),
+            queued_focus: Rc::new(RefCell::new(None)),
         }
     }
 

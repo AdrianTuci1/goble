@@ -194,6 +194,7 @@ fn recorded_tool_calls(events: &[HarnessServerEvent]) -> Vec<ChatToolCall> {
                 id,
                 name,
                 arguments,
+                auto_approved_sensitive,
                 ..
             } => calls.push(ChatToolCall {
                 id: id.clone(),
@@ -202,6 +203,7 @@ fn recorded_tool_calls(events: &[HarnessServerEvent]) -> Vec<ChatToolCall> {
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
+                auto_approved_sensitive: *auto_approved_sensitive,
             }),
             HarnessServerEvent::ToolCallFinished { id, result, .. } => {
                 if let Some(call) = calls.iter_mut().find(|call| &call.id == id) {

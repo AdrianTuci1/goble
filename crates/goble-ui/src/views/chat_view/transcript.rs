@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole,
+    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole, RunningWorkSummary,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
 use crate::elements::chat_message_bubble::{
@@ -17,11 +17,12 @@ use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
     command_approval_card, slash_menu_open, Align, Alignment, AppContext, AppMark, AskUserCard,
     Axis, Border, Button, ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState,
-    ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider,
+    ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider, EdgeFade,
     EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
-    MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point, QuickActionButton,
-    RunningIndicator, ScrollState, Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip,
-    TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
+    MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point,
+    QueuedMessagesCard, QuickActionButton, RunningIndicator, ScrollState, Scrollable, SlashMenu,
+    Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter,
+    CREDENTIAL_CARD_MAX_WIDTH,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -1144,7 +1145,8 @@ impl ChatView {
         let mut menu = SlashMenu::new(
             self.composer_slash_items.clone(),
             self.composer_slash_index.clone(),
-        );
+        )
+        .with_scroll(self.composer_slash_scroll.clone());
         // The card is one of the window's menus: it dismisses any other menu
         // when it opens, an outside press closes it, and the pointer over it
         // belongs to it (see `OpenMenus`). The view's own dismissal is the
@@ -1349,6 +1351,25 @@ impl ChatView {
         }
     }
 
+    /// Whether the closing running-work summary belongs at the end of the
+    /// transcript this frame.
+    ///
+    /// It is the newest item only while the main thread is idle and the last
+    /// thing said is not an unanswered prompt. A running turn hides it (its
+    /// live chain owns the tail already); a message that arrives later hides it
+    /// until that message is answered and the conversation is idle again. The
+    /// list itself is never emptied here: the work stays alive, the row is just
+    /// not drawn.
+    fn running_summary_visible(&self) -> bool {
+        if matches!(self.turn_status, TurnStatus::Busy { .. }) {
+            return false;
+        }
+        !matches!(
+            self.messages.last().map(|message| message.role),
+            Some(ChatRole::User)
+        )
+    }
+
     /// The conversation's own footer, at the end of its transcript: the branch
     /// the turn ran on (the branch glyph, its name, no "Fork"/"Branch" word),
     /// the tokens the conversation has spent (the usage glyph and its value, no
@@ -1400,7 +1421,35 @@ impl ChatView {
             .map(str::to_string);
         let has_branch = !in_flight && self.on_fork.is_some() && branch_label.is_some();
         let has_insert = self.on_insert_into_main.is_some();
-        if !has_branch && !has_usage && !has_insert {
+        // The live work summary closes the transcript while anything is still
+        // running, independent of the completed-turn footer below it. It takes
+        // no row at all once the list is empty and the popover is closed, so a
+        // finished run makes it disappear on the next frame; while the popover
+        // is open it keeps a settled row so the empty list can be seen.
+        let summary_visible = self.running_summary_visible();
+        let mut summary_open = *self.running_work_open.borrow();
+        // Hiding the row is presentational: the work itself is untouched, and
+        // the terminal rail / history still opens it. A popover cannot outlive
+        // the trigger it hangs from, so a hidden summary closes it.
+        if !summary_visible && summary_open {
+            *self.running_work_open.borrow_mut() = false;
+            summary_open = false;
+        }
+        let summary =
+            (summary_visible && (!self.running_work.is_empty() || summary_open)).then(|| {
+                RunningWorkSummary::new(
+                    self.running_work.clone(),
+                    self.running_work_open.clone(),
+                    self.running_work_overlay.clone(),
+                    self.on_open_running_work.clone(),
+                    self.on_stop_running_work.clone(),
+                    self.spinner_phase,
+                    self.animations,
+                    app,
+                )
+                .finish()
+            });
+        if summary.is_none() && !has_branch && !has_usage && !has_insert {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
@@ -1590,6 +1639,9 @@ impl ChatView {
             // transcript's LEFT text edge (inside the 15 px gutter).
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0);
+        if let Some(summary) = summary {
+            footer = footer.with_child(summary);
+        }
         if has_branch || has_usage || has_insert {
             footer = footer.with_child(row.finish());
         }
@@ -1884,6 +1936,7 @@ impl ChatView {
         // Clear the previous frame's panel now, so a dismissed list can never
         // keep taking pointer events through the view's dispatch.
         *self.composer_slash_overlay.borrow_mut() = Default::default();
+        self.running_work_overlay.borrow_mut().begin_frame();
 
         // The pane's chrome is its own full-width band, OUTSIDE the content
         // lane: the topbar (the height the floating bar takes) and the work
@@ -1981,6 +2034,31 @@ impl ChatView {
                 .messages
                 .iter()
                 .rposition(|message| message.role == ChatRole::Assistant);
+            // The live phase only rides an assistant row that belongs to a turn
+            // opened by a user prompt. An assistant row from a prelude (or a
+            // different conversation) cannot host the new turn's thinking.
+            let has_any_user = self
+                .messages
+                .iter()
+                .any(|message| message.role == ChatRole::User);
+            let live_assistant = last_assistant.filter(|&index| {
+                !has_any_user
+                    || self.messages[..index]
+                        .iter()
+                        .any(|message| message.role == ChatRole::User)
+            });
+            let active_prompt = self
+                .messages
+                .iter()
+                .enumerate()
+                .skip(last_assistant.map(|index| index + 1).unwrap_or(0))
+                .find(|(_, message)| message.role == ChatRole::User)
+                .map(|(index, _)| index)
+                .or_else(|| {
+                    self.messages
+                        .iter()
+                        .rposition(|message| message.role == ChatRole::User)
+                });
             let mut live_chain_drawn = false;
             let build_bubble = |message: &ChatMessage,
                                 live_turn: bool,
@@ -2032,7 +2110,14 @@ impl ChatView {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
                 if message.role == ChatRole::User {
-                    if let (Some(origin), Some(callback)) =
+                    if message.parent_message {
+                        let key = message
+                            .id
+                            .as_deref()
+                            .map(|id| format!("subagent-parent:{id}"))
+                            .unwrap_or_else(|| "subagent-parent:first".to_string());
+                        bubble = bubble.with_parent_message_card(key);
+                    } else if let (Some(origin), Some(callback)) =
                         (self.side_origin.clone(), self.on_show_origin.clone())
                     {
                         bubble =
@@ -2046,6 +2131,30 @@ impl ChatView {
             // newest turn is always drawn: it is the one being read or streamed.
             let batches = turn_batches(&self.messages);
             let last_batch = batches.len().saturating_sub(1);
+            // The live turn is the turn whose assistant row is the newest one,
+            // not necessarily the turn opened by the newest user message. A
+            // message can arrive while the previous turn's chain is still
+            // running (a queued prompt delivered by another client, a steer, a
+            // re-read that lands a new prompt mid-chain): that message belongs
+            // after the chain that preceded it, so the live phase stays on the
+            // assistant row above it and no placeholder is appended below it.
+            let busy = matches!(self.turn_status, TurnStatus::Busy { .. });
+            let live_batch = if busy {
+                live_assistant
+                    .or(active_prompt)
+                    .and_then(|index| batches.iter().position(|(_, _, end)| *end >= index))
+                    .unwrap_or(last_batch)
+            } else {
+                last_batch
+            };
+            // A prompt whose live turn has no assistant row yet draws the
+            // chain's first row right after that prompt, before any newer user
+            // message that arrived while the turn was still working.
+            let placeholder_after = if busy && live_assistant.is_none() && live_phase.is_some() {
+                active_prompt
+            } else {
+                None
+            };
             let folds = self.turn_fold.borrow().clone();
             let mut retained_keys = std::collections::HashSet::new();
             let mut turn_index = 0usize;
@@ -2071,12 +2180,12 @@ impl ChatView {
                         .clone()
                         .unwrap_or_else(|| format!("anon-{index}-{}", message.revision));
                     retained_keys.insert(row_key.clone());
-                    let live_turn = batch_index == last_batch
-                        && matches!(self.turn_status, TurnStatus::Busy { .. });
-                    let live = if batch_index == last_batch
-                        && Some(index) == last_assistant
-                        && live_phase.is_some()
-                    {
+                    let live_turn =
+                        message.role == ChatRole::Assistant && batch_index == live_batch && busy;
+                    // The live phase rides the newest assistant row of the live
+                    // turn; a later user message must not drag the running
+                    // chain's own row below itself.
+                    let live = if Some(index) == live_assistant && live_phase.is_some() {
                         live_phase
                             .as_ref()
                             .map(|(label, elapsed)| (label.as_str(), *elapsed))
@@ -2143,6 +2252,17 @@ impl ChatView {
                             Align::new(card).with_alignment(Alignment::TopLeft).finish(),
                         );
                     }
+                    if placeholder_after == Some(index) && !live_chain_drawn {
+                        if let Some((label, elapsed)) = live_chain.as_ref() {
+                            let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
+                            message_column = message_column.with_child(build_bubble(
+                                &placeholder,
+                                true,
+                                Some((label.as_str(), *elapsed)),
+                            ));
+                            live_chain_drawn = true;
+                        }
+                    }
                 }
             }
             if let Some(cache) = &self.row_cache {
@@ -2155,14 +2275,16 @@ impl ChatView {
             // the live phase and clock, drawn in the same place the tools will
             // appear. It is not cached; the next event replaces it, and the
             // chain never waits for a tool to acknowledge the send.
-            if let Some((label, elapsed)) = live_chain.as_ref() {
-                if !live_chain_drawn {
-                    let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
-                    message_column = message_column.with_child(build_bubble(
-                        &placeholder,
-                        true,
-                        Some((label.as_str(), *elapsed)),
-                    ));
+            if placeholder_after.is_none() {
+                if let Some((label, elapsed)) = live_chain.as_ref() {
+                    if !live_chain_drawn {
+                        let placeholder = ChatMessage::new(ChatRole::Assistant, Vec::new());
+                        message_column = message_column.with_child(build_bubble(
+                            &placeholder,
+                            true,
+                            Some((label.as_str(), *elapsed)),
+                        ));
+                    }
                 }
             }
             // DSH closes a completed assistant turn with its artifact card
@@ -2292,74 +2414,6 @@ impl ChatView {
                     app,
                 ));
             }
-            // A prompt queued while the agent was running renders as a pending
-            // block in the transcript (warp-new model) with "Send now" + dismiss.
-            if let Some(prompt) = &self.queued_prompt {
-                let sm = app.theme.spacing_px(SpacingToken::Sm);
-                let md = app.theme.spacing_px(SpacingToken::Md);
-                let family = chat_typography::chat_font(app);
-                let mut header = Flex::row()
-                    .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Text::new("Pending message")
-                            .with_color(chat_typography::chat_ink_quiet(app))
-                            .with_font_family(family)
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_LH)
-                            .finish(),
-                    );
-                if let Some(cb) = self.on_dismiss_queued.clone() {
-                    let dismiss = Button::new(
-                        Icon::new("x-close")
-                            .with_size(chat_typography::SMALL_SIZE)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_variant(ButtonVariant::Ghost)
-                    .with_on_click(move || (cb.borrow_mut())())
-                    .finish();
-                    header = header.with_child(dismiss);
-                }
-                let mut footer = Flex::row().with_main_axis_alignment(MainAxisAlignment::End);
-                if let Some(cb) = self.on_send_queued.clone() {
-                    let send_now = Button::new(
-                        Text::new("Send now")
-                            .with_theme_color(ColorToken::Bg, app)
-                            .with_font_family(family)
-                            .with_font_size(chat_typography::ROW_SIZE)
-                            .with_line_height(chat_typography::ROW_LH)
-                            .finish(),
-                    )
-                    .with_variant(ButtonVariant::Primary)
-                    .with_on_click(move || (cb.borrow_mut())())
-                    .finish();
-                    footer = footer.with_child(send_now);
-                }
-                let queued_band = Container::new(
-                    Flex::column()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .with_spacing(sm)
-                        .with_child(header.finish())
-                        .with_child(
-                            // The queued prompt is the user's own words: DSH's
-                            // 14 / 22 user-message type.
-                            Text::new(prompt.clone())
-                                .with_color(chat_typography::chat_ink(app))
-                                .with_font_family(family)
-                                .with_font_size(chat_typography::BODY_SIZE)
-                                .with_line_height(chat_typography::USER_LH)
-                                .finish(),
-                        )
-                        .with_child(footer.finish())
-                        .finish(),
-                )
-                // A full-width band of rows: no border and no rounded card.
-                .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-                .with_padding(EdgeInsets::uniform(md))
-                .finish();
-                message_column = message_column.with_child(queued_band);
-            }
             // The transcript scrolls (clipped to the viewport, wheel handled)
             // and tails the stream: the state is app-owned, so new content
             // follows the bottom until the user scrolls up, and their
@@ -2415,7 +2469,32 @@ impl ChatView {
             // The latest user message is no longer pinned under the topbar:
             // it scrolls with the transcript and leaves the visible area with
             // its own bubble.
-            let transcript: Box<dyn Element> = transcript;
+            //
+            // Both chat edge treatments are the one shared `EdgeFade`, over
+            // the transcript and under the composer: the top band dissolves
+            // scrolled content under the titlebar, and the bottom band does the
+            // same immediately above the floating composer card. They are
+            // overlays of the transcript's own stack, so they span the chat
+            // column (never the sidebars/side panel), paint above the rows but
+            // below the composer and popovers, and pass every pointer/wheel
+            // event straight through. A short or empty conversation publishes
+            // no scroll range, so neither band is drawn.
+            let fade_color = app.theme.color(ColorToken::ContentBg);
+            let transcript: Box<dyn Element> = Stack::new()
+                .with_children(vec![transcript])
+                .with_overlay(
+                    EdgeFade::top(fade_color)
+                        .with_scroll_state(self.scroll.clone())
+                        .finish(),
+                    Vector2F::zero(),
+                )
+                .with_overlay(
+                    EdgeFade::bottom(fade_color)
+                        .with_scroll_state(self.scroll.clone())
+                        .finish(),
+                    Vector2F::zero(),
+                )
+                .finish();
             let _ = &sticky;
             if self.has_terminal_blocks() {
                 if let Some(bar) = self.build_global_filter_bar(app) {
@@ -2487,7 +2566,7 @@ impl ChatView {
             .with_compact_rest(self.composer_compact_rest)
             .with_mini_extended(!self.messages.is_empty())
             .with_mini_context(self.context_row && !self.messages.is_empty())
-            .with_queued_prompt_present(self.queued_prompt.is_some())
+            .with_queued_prompt_present(!self.queued_messages.is_empty())
             .with_caret(self.composer_caret.clone())
             .with_anchor(self.composer_anchor.clone())
             // While a turn is in flight the status row above the input carries
@@ -2740,6 +2819,38 @@ impl ChatView {
                     column = column.with_child(menu);
                 }
             }
+            // The queued-messages card is the second anchored panel, directly
+            // above the composer and taking its exact side edges: the queue is
+            // an overlay too, so sending the first queued prompt does not move
+            // the composer or reflow the transcript under it. The host owns
+            // the collapse per conversation and every row action; the view
+            // only draws the card.
+            let compact_rest = self.composer_compact_rest
+                && !self.composer_focused
+                && !waiting
+                && self.composer_value.borrow().is_empty()
+                && self.composer_attachments.is_empty();
+            let queue_panel = if self.queued_messages.is_empty() {
+                None
+            } else {
+                let mut card = QueuedMessagesCard::new(self.queued_messages.clone())
+                    .with_expanded(!self.queued_messages_collapsed)
+                    .with_hover(Rc::clone(&self.queued_messages_hover))
+                    .with_focus(Rc::clone(&self.queued_messages_focus));
+                if let Some(callback) = self.on_toggle_queued_collapsed.clone() {
+                    card = card.with_on_toggle(move || (callback.borrow_mut())());
+                }
+                if let Some(callback) = self.on_send_queued.clone() {
+                    card = card.with_on_send(move |index| (callback.borrow_mut())(index));
+                }
+                if let Some(callback) = self.on_edit_queued.clone() {
+                    card = card.with_on_edit(move |index| (callback.borrow_mut())(index));
+                }
+                if let Some(callback) = self.on_delete_queued.clone() {
+                    card = card.with_on_delete(move |index| (callback.borrow_mut())(index));
+                }
+                Some(card.finish())
+            };
             // No rule between the content and the card: the floating rich
             // input is the pane's bottom surface and the content simply ends
             // above it (the column's own `md` spacing is the only gap). The
@@ -2751,15 +2862,33 @@ impl ChatView {
             // the answer settles it. The turn-status row stays as the mark
             // that the turn is suspended.
             if !waiting {
-                let composer: Box<dyn Element> = match slash_panel {
-                    Some(panel) => ComposerOverlay::new(composer, Some(panel))
-                        // Keep the exact anchor the in-flow band had: the
-                        // column's own gap now belongs to the overlay instead
-                        // of to a row that pushed the composer.
-                        .with_gap(spacing)
-                        .with_shared_state(self.composer_slash_overlay.clone())
-                        .finish(),
-                    None => composer,
+                // The draft's command list and the queued card are both
+                // anchored panels over the input, stacked bottom-up: the queue
+                // sits on the composer, the command list above it. Both ride
+                // the frame's last-painted layer, so opening or closing either
+                // leaves the composer rect and the transcript layout untouched.
+                let has_panels = slash_panel.is_some() || queue_panel.is_some();
+                let composer: Box<dyn Element> = if has_panels {
+                    let mut overlay = ComposerOverlay::new(composer, None)
+                        // The panels hang off the composer card by the shared
+                        // popover gap, with the card's exact left/right edges.
+                        .with_gap(popover::GAP)
+                        .with_anchor_inset(crate::elements::COMPOSER_CARD_GUTTER)
+                        .with_shared_state(self.composer_slash_overlay.clone());
+                    if compact_rest {
+                        overlay = overlay.with_anchored_width(
+                            crate::elements::chat_composer::COMPACT_COMPOSER_MAX_PILL_WIDTH,
+                        );
+                    }
+                    if let Some(panel) = queue_panel {
+                        overlay = overlay.with_panel(panel);
+                    }
+                    if let Some(panel) = slash_panel {
+                        overlay = overlay.with_panel(panel);
+                    }
+                    overlay.finish()
+                } else {
+                    composer
                 };
                 column = column.with_child(composer);
             }

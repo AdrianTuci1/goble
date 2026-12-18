@@ -7,10 +7,10 @@ use chrono::Utc;
 use futures::{Stream, StreamExt};
 
 use crate::harness::{
-    arc_to_sender_ref, command_candidates, execute_tool_call, harness_system_prompt,
-    harness_tool_definitions, review_command, ChatToolCall, CommandPolicy, HarnessEvent,
-    PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext, WebSearchConfig,
-    COMMAND_TOOL,
+    arc_to_sender_ref, command_candidates, command_is_sensitive_or_external, execute_tool_call,
+    harness_system_prompt, harness_tool_definitions, review_command, ChatToolCall, CommandPolicy,
+    HarnessEvent, PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext,
+    WebSearchConfig, COMMAND_TOOL,
 };
 use crate::llm::{
     CompletionRequest, CompletionStreamEvent, LlmProvider, LlmToolCall, Message, Role,
@@ -102,6 +102,7 @@ pub(crate) fn run_mission_turn(
     permission_mode: PermissionMode,
     web_search: WebSearchConfig,
     context_window: Option<u64>,
+    max_parallel_tool_calls: u32,
     subagents: SubAgentHost,
 ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
     Box::pin(async_stream::stream! {
@@ -138,6 +139,7 @@ pub(crate) fn run_mission_turn(
             permission_mode,
             web_search,
             context_window,
+            max_parallel_tool_calls,
             subagents,
         );
         while let Some(event) = inner.next().await {
@@ -169,6 +171,7 @@ pub(crate) fn run_mission(
     permission_mode: PermissionMode,
     web_search: WebSearchConfig,
     context_window: Option<u64>,
+    max_parallel_tool_calls: u32,
     subagents: SubAgentHost,
 ) -> Pin<Box<dyn Stream<Item = HarnessEvent> + Send>> {
     Box::pin(async_stream::stream! {
@@ -448,6 +451,7 @@ pub(crate) fn run_mission(
             model: &model,
             depth: 0,
             host: &subagents,
+            skills_dirs: &subagents.skills_dirs,
         };
         let mut execution_iteration = 0;
         // Action stationarity: how many rounds in a row asked for the same
@@ -717,6 +721,127 @@ pub(crate) fn run_mission(
                 }
             }
 
+            // A step made only of independent, non-suspending tools runs with
+            // the Plugins → Agent Loop parallelism cap. A `run_command` or
+            // `ask_user` call keeps the sequential path below: it gates or
+            // suspends the turn, so its order relative to the other calls is
+            // part of the turn's meaning.
+            if tool_calls.len() > 1
+                && max_parallel_tool_calls > 1
+                && tool_calls.iter().all(|call| parallel_safe_tool(&call.name))
+            {
+                let limit = max_parallel_tool_calls as usize;
+                let mut cancelled = false;
+                for start in (0..tool_calls.len()).step_by(limit) {
+                    if cancel.load(Ordering::Relaxed) {
+                        yield HarnessEvent::Error("cancelled".to_string());
+                        cancelled = true;
+                        break;
+                    }
+                    let end = (start + limit).min(tool_calls.len());
+                    for index in start..end {
+                        call_records[index].status = ToolCallStatus::Running;
+                        if let Some(id) = &assistant_msg_id {
+                            if let Err(e) = persist_tool_call_records(&store, id, &call_records) {
+                                yield HarnessEvent::Error(e.to_string());
+                                return;
+                            }
+                        }
+                        let call = &tool_calls[index];
+                        yield HarnessEvent::ToolCallStarted {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                            auto_approved_sensitive: false,
+                        };
+                    }
+                    let batch: Vec<(usize, LlmToolCall)> = (start..end)
+                        .map(|index| (index, tool_calls[index].clone()))
+                        .collect();
+                    let sender_ref = deploy_sender.as_ref().map(|f| arc_to_sender_ref(f));
+                    let outcomes = execute_parallel_batch(
+                        &store,
+                        &*runner,
+                        sender_ref,
+                        &mcp_manager,
+                        &workspace_dir,
+                        &docs_dir,
+                        batch,
+                        &web_search,
+                        &turn_ctx,
+                        limit,
+                    )
+                    .await;
+                    for (index, result) in outcomes {
+                        let call = &tool_calls[index];
+                        match result {
+                            Ok(outcome) => {
+                                let value = outcome.output;
+                                let tool_result_text = format!("{}\n{}", call.id, value);
+                                if let Err(e) = store.insert_chat_message(
+                                    &uuid::Uuid::new_v4().to_string(),
+                                    &chat_id,
+                                    "tool",
+                                    &tool_result_text,
+                                    None,
+                                    &Utc::now().to_rfc3339(),
+                                ) {
+                                    yield HarnessEvent::Error(e.to_string());
+                                    return;
+                                }
+                                call_records[index].status = ToolCallStatus::Finished;
+                                call_records[index].result = Some(value.clone());
+                                call_records[index].diff = outcome.diff;
+                                if let Some(id) = &assistant_msg_id {
+                                    if let Err(e) =
+                                        persist_tool_call_records(&store, id, &call_records)
+                                    {
+                                        yield HarnessEvent::Error(e.to_string());
+                                        return;
+                                    }
+                                }
+                                yield HarnessEvent::ToolCallFinished {
+                                    id: call.id.clone(),
+                                    result: value,
+                                };
+                            }
+                            Err(e) => {
+                                let error_text = format!("{}\n{}", call.id, e);
+                                if let Err(e2) = store.insert_chat_message(
+                                    &uuid::Uuid::new_v4().to_string(),
+                                    &chat_id,
+                                    "tool",
+                                    &error_text,
+                                    None,
+                                    &Utc::now().to_rfc3339(),
+                                ) {
+                                    yield HarnessEvent::Error(e2.to_string());
+                                    return;
+                                }
+                                call_records[index].status = ToolCallStatus::Error;
+                                call_records[index].result = Some(e.to_string());
+                                if let Some(id) = &assistant_msg_id {
+                                    if let Err(e2) =
+                                        persist_tool_call_records(&store, id, &call_records)
+                                    {
+                                        yield HarnessEvent::Error(e2.to_string());
+                                        return;
+                                    }
+                                }
+                                yield HarnessEvent::ToolCallError {
+                                    id: call.id.clone(),
+                                    message: e.to_string(),
+                                };
+                            }
+                        }
+                    }
+                }
+                if cancelled {
+                    return;
+                }
+                continue;
+            }
+
             for (index, call) in tool_calls.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     yield HarnessEvent::Error("cancelled".to_string());
@@ -760,28 +885,21 @@ pub(crate) fn run_mission(
                     }
                 }
 
-                call_records[index].status = ToolCallStatus::Running;
-                if let Some(id) = &assistant_msg_id {
-                    if let Err(e) = persist_tool_call_records(&store, id, &call_records) {
-                        yield HarnessEvent::Error(e.to_string());
-                        return;
-                    }
-                }
-                yield HarnessEvent::ToolCallStarted {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    arguments: call.arguments.clone(),
-                };
-
                 // The selected mode decides this call before its body runs.
                 // Default asks only for sensitive/external commands; Auto has
                 // the same-model reviewer decide and surfaces a refusal to the
                 // user; Full access runs; Requires review asks every time.
                 let mut asks_user = false;
+                // Whether this command is sensitive and the mode let it run
+                // without asking: the one case the tool row marks with a
+                // shield. A sensitive command that suspends for the user is
+                // not auto-run, and an ordinary command never carries it.
+                let mut auto_approved_sensitive = false;
                 if call.name == COMMAND_TOOL {
                     let command = command_candidates(call).into_iter().next().unwrap_or_default();
+                    let sensitive = command_is_sensitive_or_external(&command);
                     match permission_mode.command_policy(&command) {
-                        CommandPolicy::Run => {}
+                        CommandPolicy::Run => auto_approved_sensitive = sensitive,
                         CommandPolicy::Ask => asks_user = true,
                         CommandPolicy::AutoReview => {
                             match review_command(
@@ -794,6 +912,7 @@ pub(crate) fn run_mission(
                             .await
                             {
                                 Ok(ReviewDecision::Allow) => {
+                                    auto_approved_sensitive = sensitive;
                                     log::info!(
                                         "auto approval allowed command in chat {chat_id}: {command}"
                                     );
@@ -814,6 +933,21 @@ pub(crate) fn run_mission(
                         }
                     }
                 }
+
+                call_records[index].status = ToolCallStatus::Running;
+                call_records[index].auto_approved_sensitive = auto_approved_sensitive;
+                if let Some(id) = &assistant_msg_id {
+                    if let Err(e) = persist_tool_call_records(&store, id, &call_records) {
+                        yield HarnessEvent::Error(e.to_string());
+                        return;
+                    }
+                }
+                yield HarnessEvent::ToolCallStarted {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    auto_approved_sensitive,
+                };
                 if asks_user {
                     let candidates = command_candidates(call);
                     if candidates.is_empty() {
@@ -1078,6 +1212,76 @@ const MAX_IDENTICAL_TOOL_ROUNDS: u32 = 4;
 /// The reminder a stuck turn reads before its next request: the model has to
 /// change the call or stop and say what is blocking it.
 const STATIONARITY_NUDGE: &str = "You have called the same tool with the same arguments several times in a row and appear to be stuck. Change the call or its arguments, or stop and tell the user what is blocking you. The turn ends automatically if the identical call keeps repeating.";
+
+/// Whether a tool may run beside its siblings in one step. Read-only tools and
+/// sub-agent spawns are independent; a mutation, a credential write or a
+/// deploy touches shared state and keeps the sequential path.
+fn parallel_safe_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "codebase_search"
+            | "list_entities"
+            | "search_store"
+            | "web_search"
+            | "read_url"
+            | "user_guide"
+            | "git_status"
+            | "git_diff"
+            | "list_mcp_servers"
+            | "search_mcp_servers"
+            | "discover_mcp_tools"
+            | "get_execution_status"
+            | "list_credentials"
+            | "list_principals"
+            | "memory_read"
+            | "update_plan"
+            | "spawn_subagent"
+    )
+}
+
+/// Run one chunk of independent tool calls at most `limit` at a time and return
+/// their outcomes in the model's call order. The calls borrow the turn's
+/// store/runner/host for the duration of the batch.
+#[allow(clippy::too_many_arguments)]
+async fn execute_parallel_batch(
+    store: &Store,
+    runner: &dyn crate::harness::CommandRunner,
+    deploy_sender: Option<&(dyn Fn(&WorkerId, DesktopMessage) -> Result<()> + Send + Sync)>,
+    mcp_manager: &McpManager,
+    workspace_dir: &std::path::Path,
+    docs_dir: &std::path::Path,
+    calls: Vec<(usize, LlmToolCall)>,
+    web_search: &WebSearchConfig,
+    turn: &ToolTurnContext<'_>,
+    limit: usize,
+) -> Vec<(usize, Result<crate::harness::ToolOutcome>)> {
+    let futures = calls.into_iter().map(|(index, call)| {
+        let turn = turn.clone();
+        let web_search = web_search.clone();
+        async move {
+            let result = execute_tool_call(
+                store,
+                runner,
+                deploy_sender,
+                mcp_manager,
+                workspace_dir,
+                docs_dir,
+                &call,
+                &web_search,
+                &turn,
+            )
+            .await;
+            (index, result)
+        }
+    });
+    let mut outcomes: Vec<_> = futures::stream::iter(futures)
+        .buffer_unordered(limit.max(1))
+        .collect()
+        .await;
+    outcomes.sort_by_key(|(index, _)| *index);
+    outcomes
+}
 
 /// One tool batch as the stationarity guard compares it: order-insensitive,
 /// and object keys sorted, so a reordered batch or a re-serialized argument

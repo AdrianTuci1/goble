@@ -73,6 +73,61 @@ pub fn build_environment_dialog(
         .finish()
 }
 
+/// Build the Conversations Add/Edit host modal. It is the same centred app
+/// overlay the Add model form uses (scrim + rounded card + Cancel/Add), never
+/// the right-side form, and it sits above the Settings sheet.
+pub fn build_host_dialog(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let panel = if state.settings_overlay_open {
+        match state.settings.form.as_ref() {
+            Some(super::SettingsForm::Host(_)) => Some(pages::hosts::render_host_modal(
+                app,
+                &state.settings,
+                &actions.settings,
+            )),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let Some(panel) = panel else {
+        return Dialog::new(goble_ui::elements::Empty::new().finish())
+            .with_open(false)
+            .finish();
+    };
+    let focus_dispatch = actions.settings.dispatch.clone();
+    let panel = KeyHandler::new(panel, move |key, modifiers| {
+        if key != "Tab" {
+            return false;
+        }
+        (focus_dispatch.borrow_mut())(SettingsAction::HostFocusStep {
+            backwards: modifiers.shift,
+        });
+        true
+    })
+    .finish();
+    let dispatch = actions.settings.dispatch.clone();
+    let window_width = if state.window_size.x > 0.0 {
+        state.window_size.x
+    } else {
+        1280.0
+    };
+    let width = (window_width - MODEL_DIALOG_MARGIN * 2.0)
+        .max(320.0)
+        .min(560.0);
+    Dialog::new(panel)
+        .with_open(true)
+        .with_width(width)
+        .with_height_fraction(0.74)
+        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_close_on_escape(true)
+        .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseHost))
+        .finish()
+}
+
 /// Build the settings overlay. A closed overlay is a zero-size inert dialog.
 /// Build the Models add/edit modal. It is the standard centred app overlay
 /// (scrim + rounded sheet + Cancel/Add) over the settings sheet, never a
@@ -220,17 +275,27 @@ fn overlay_content(
     } else {
         None
     };
-    let body = render::render_page_content_with(
-        app,
-        &model,
-        settings,
-        &actions.settings,
-        Some(page.label()),
-        // The Appearance reference has no subtitle: the title and the two
-        // cards carry the page.
-        (page != crate::ui::SettingsCategory::Appearance).then_some(page.description()),
-        lead,
-    );
+    let open_project = settings
+        .open_project
+        .as_ref()
+        .and_then(|id| settings.projects.iter().find(|project| &project.id == id));
+    let body = if let Some(project) = open_project {
+        pages::project::render_project_page(app, project, settings, &actions.settings)
+    } else if page == SettingsCategory::About {
+        render::render_page_content_with(app, &model, settings, &actions.settings, None, None, None)
+    } else {
+        render::render_page_content_with(
+            app,
+            &model,
+            settings,
+            &actions.settings,
+            Some(page.label()),
+            // The Appearance reference has no subtitle: the title and the two
+            // cards carry the page.
+            (page != crate::ui::SettingsCategory::Appearance).then_some(page.description()),
+            lead,
+        )
+    };
     // K: no topbar and no reserved close row inside the settings content. The
     // page starts directly on its title; the only close affordance is a 28pt
     // circular-hover x that floats over the sheet's top-right corner, outside
@@ -348,6 +413,7 @@ fn overlay_content(
 fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Box<dyn Element> {
     let settings = &state.settings;
     let nav = photo_nav(app, settings, actions);
+    let projects = projects_rail_section(app, settings, &actions.settings);
     let feedback = actions.on_open_url.clone();
     let feedback = goble_ui::elements::HoverRow::new(
         Text::new("Give Feedback")
@@ -364,7 +430,80 @@ fn overlay_rail(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> Bo
     // L/CZ: the "Settings" heading and exactly ONE full-height grey rail under
     // it. The nav contributes no fill of its own, so the single grey column is
     // the only background; its hairline edge outlines the rail against the page.
-    rail_frame(app, nav, feedback)
+    rail_frame_with_projects(app, nav, projects, feedback)
+}
+
+/// The settings rail's Projects section: a heading styled like the rail's
+/// "Settings" heading and one clickable row per added project/folder. The old
+/// standalone Projects page is gone; clicking a row opens its project page in
+/// the content column.
+fn projects_rail_section(
+    app: &AppContext,
+    settings: &SettingsUiState,
+    actions: &SettingsActions,
+) -> Box<dyn Element> {
+    let heading = Container::new(
+        Text::new("Projects")
+            .with_font_size(12.0)
+            .with_weight(FontWeight::Medium)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(14.0, 14.0, 12.0, 6.0))
+    .finish();
+    let mut list = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    if settings.projects.is_empty() {
+        list = list.with_child(
+            Container::new(
+                Text::new("No projects yet")
+                    .with_font_size(12.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_padding(EdgeInsets::new(14.0, 4.0, 12.0, 6.0))
+            .finish(),
+        );
+    }
+    for project in &settings.projects {
+        let selected = settings.open_project.as_deref() == Some(project.id.as_str());
+        let dispatch = actions.dispatch.clone();
+        let id = project.id.clone();
+        let label = Text::new(project.name.clone())
+            .with_font_size(13.0)
+            .with_max_lines(1)
+            .with_theme_color(ColorToken::Text, app)
+            .finish();
+        let content = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(
+                Icon::new("folder-closed")
+                    .with_size(13.0)
+                    .with_theme_color(ColorToken::Muted, app)
+                    .finish(),
+            )
+            .with_child(Expanded::new(label).finish())
+            .finish();
+        let row = HoverRow::new(content)
+            .with_padding(EdgeInsets::new(14.0, 7.0, 12.0, 7.0))
+            .with_fill_width()
+            .with_selected(selected)
+            .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::OpenProject(id.clone())))
+            .finish();
+        list = list.with_child(row);
+    }
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(heading)
+        .with_child(
+            ConstrainedBox::new(list.finish())
+                .with_max_height(210.0)
+                .finish(),
+        )
+        .finish()
 }
 
 /// The rail's one surface: the muted "Settings" heading *inside* the single
@@ -453,6 +592,16 @@ fn rail_frame(
     nav: Box<dyn Element>,
     feedback: Box<dyn Element>,
 ) -> Box<dyn Element> {
+    let projects = Empty::new().with_size(vec2f(0.0, 0.0)).finish();
+    rail_frame_with_projects(app, nav, projects, feedback)
+}
+
+fn rail_frame_with_projects(
+    app: &AppContext,
+    nav: Box<dyn Element>,
+    projects: Box<dyn Element>,
+    feedback: Box<dyn Element>,
+) -> Box<dyn Element> {
     // 1033: the heading is part of the rail column, not a separate line on the
     // sheet. It shares the grey fill with the nav, so the rail reads as one
     // column from its first pixel to the window's bottom.
@@ -471,6 +620,7 @@ fn rail_frame(
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(title)
             .with_child(Expanded::new(nav).finish())
+            .with_child(projects)
             .with_child(
                 Container::new(feedback)
                     .with_padding(EdgeInsets::new(0.0, 6.0, 0.0, 0.0))
@@ -510,7 +660,6 @@ fn rail_entries() -> Vec<(&'static str, SettingsCategory)> {
         ("Environment", SettingsCategory::Secrets),
         ("Models", SettingsCategory::Providers),
         ("Browser", SettingsCategory::Connectors),
-        ("Projects", SettingsCategory::Environments),
         ("Conversations", SettingsCategory::Hosts),
         ("About", SettingsCategory::About),
     ]
@@ -743,7 +892,6 @@ mod tests {
                 "Environment",
                 "Models",
                 "Browser",
-                "Projects",
                 "Conversations",
                 "About",
             ]

@@ -132,9 +132,12 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
     }
     fn click_icon(root: &mut Box<dyn Element>, app: &AppContext, name: &str) {
         let commands = render_element(root, vec2f(1024.0, 768.0), app);
+        // The child view sits in the side panel, to the right of the pane's own
+        // card; the rightmost open control is the one inside that view when it
+        // is open, and the pane's card otherwise.
         let position = commands
             .iter()
-            .find_map(|c| match c {
+            .filter_map(|c| match c {
                 RenderCommand::DrawIcon {
                     origin,
                     name: drawn,
@@ -145,6 +148,7 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
                 }
                 _ => None,
             })
+            .max_by(|a, b| a.x.total_cmp(&b.x))
             .unwrap_or_else(|| panic!("the pane draws the {name:?} icon"));
         let mut ctx = EventContext;
         for event in [
@@ -171,28 +175,44 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
             app,
         )
     }
-    let view_of = |state: &std::cell::RefCell<UiState>| state.borrow().pane_view(1);
-    let cards = |state: &std::cell::RefCell<UiState>| -> Vec<String> {
+    let side_child = |state: &std::cell::RefCell<UiState>| -> Option<String> {
         state
             .borrow()
-            .pane_terminal_view(1)
-            .into_iter()
-            .filter_map(|block| block.card.map(|card| card.conversation_id))
-            .collect()
+            .side_sub_agent_view
+            .as_ref()
+            .map(|view| view.child_id.clone())
     };
+    let sub_tabs = |state: &std::cell::RefCell<UiState>| -> usize {
+        state
+            .borrow()
+            .side_tabs
+            .iter()
+            .filter(|tab| **tab == crate::state::SideTabKind::SubAgent)
+            .count()
+    };
+    let pane_is_shell = |state: &std::cell::RefCell<UiState>| state.borrow().pane_view(1);
 
-    // A spawn call draws its own row, so the parent's row — and the strip
-    // control that enters the child — is on screen without opening
-    // anything.
+    // A spawn call draws its own row, so the parent's row — and the card's open
+    // control — is on screen without opening anything.
 
-    // Trip one: the parent's strip opens its child.
+    // Trip one: the parent's card opens its child in the side panel's own
+    // SubAgent tab. The main pane keeps its shell; there is no takeover.
     click_icon(&mut root, &app, "arrow-up");
+    state.borrow_mut().side_panel_anim = None;
     assert_eq!(
-        view_of(&state),
-        BlockView::Agent {
-            conversation_id: "conv-child-1".to_string()
-        },
-        "the pane switches to the first child"
+        side_child(&state),
+        Some("conv-child-1".to_string()),
+        "the card opens the first child in its tab"
+    );
+    assert_eq!(
+        sub_tabs(&state),
+        1,
+        "the child gets its own side-panel tab"
+    );
+    assert_eq!(
+        pane_is_shell(&state),
+        BlockView::Terminal,
+        "the main pane never switches to the child"
     );
     let texts = pane_texts(&mut root, &app);
     assert!(
@@ -201,11 +221,10 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
             .any(|t| t.contains("CHILD CONVERSATION MARKER")),
         "the first child's conversation is drawn: {texts:?}"
     );
-    // The nested spawn call draws its own row in the child's transcript,
-    // but the child view carries no strip of its own: the delegation chrome
-    // belongs to the pane's own agent surface, so the nested row is a
-    // status line here rather than another set of controls.
-    let texts = pane_texts(&mut root, &app);
+    // The nested spawn call draws its own row in the child's transcript, but
+    // the child view carries no strip of its own: the delegation chrome
+    // belongs to the pane's own agent surface, so the nested row is a status
+    // line here rather than another set of controls.
     assert!(
         texts.iter().any(|t| t.contains("check the schema")),
         "the child's own sub-agent row is drawn: {texts:?}"
@@ -216,20 +235,24 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
     );
     assert!(
         !texts.iter().any(|t| t == "open child"),
-        "the nested row carries no open control in the child view: {texts:?}"
+        "the nested row carries no text open control in the child view: {texts:?}"
     );
 
-    // Trip two: entering the nested child from the conversation it was
-    // spawned in, the way a strip row in the pane's own surface would.
-    state
-        .borrow_mut()
-        .open_sub_agent(1, "conv-child-2", Some(&desktop));
+    // Trip two: entering the nested child from the conversation it was spawned
+    // in, through the child view's own row. The tab is reused rather than
+    // stacking a second one.
+    click_icon(&mut root, &app, "arrow-up");
+    state.borrow_mut().side_panel_anim = None;
     assert_eq!(
-        view_of(&state),
-        BlockView::Agent {
-            conversation_id: "conv-child-2".to_string()
-        },
-        "the pane switches to the nested child"
+        side_child(&state),
+        Some("conv-child-2".to_string()),
+        "the nested row enters the nested child"
+    );
+    assert_eq!(sub_tabs(&state), 1, "the nested child reuses the tab");
+    assert_eq!(
+        pane_is_shell(&state),
+        BlockView::Terminal,
+        "the pane stays on its shell through the nested trip"
     );
     let texts = pane_texts(&mut root, &app);
     assert!(
@@ -242,26 +265,23 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
         !texts
             .iter()
             .any(|t| t.contains("CHILD CONVERSATION MARKER")),
-        "the first child's transcript is off screen while the nested one shows: {texts:?}"
+        "the first child's transcript leaves when the nested one replaces it: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "explorer · check the schema"),
         "the title names the nested child: {texts:?}"
     );
-    assert_eq!(
-        cards(&state),
-        vec!["conv-child-1".to_string(), "conv-child-2".to_string()],
-        "both children keep a card, so neither conversation is stranded"
-    );
 
-    // Esc returns to the conversation the strip opened first, not to the
-    // intermediate child the user passed through.
+    // Esc closes the child's tab and leaves the parent's pane exactly where it
+    // was: the parent transcript, still on its shell.
     assert!(
         press_escape(&mut root, &app),
         "the nested child view takes Escape"
     );
+    assert_eq!(side_child(&state), None, "Escape closes the child's tab");
+    assert_eq!(sub_tabs(&state), 0);
     assert_eq!(
-        view_of(&state),
+        pane_is_shell(&state),
         BlockView::Terminal,
         "the pane's filter is back where the round trip started"
     );
@@ -274,6 +294,6 @@ fn a_nested_child_is_entered_from_its_parent_and_esc_returns_to_the_pane() {
         !texts
             .iter()
             .any(|t| t.contains("NESTED CONVERSATION MARKER")),
-        "and the nested child's transcript left with its view: {texts:?}"
+        "and the nested child's transcript left with its tab: {texts:?}"
     );
 }

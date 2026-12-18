@@ -487,7 +487,7 @@ pub fn build_chrome_row(
             .with_height(26.0)
             .finish();
         Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_child(pill)
             .finish()
@@ -643,19 +643,16 @@ pub fn build_chrome_row(
     // Panel 1 always keeps its trailing controls — the 3-dot More menu and the
     // Overview launcher — whether the side panel is open or not: the agent's
     // own topbar must never lose them.
+    let title_row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(title);
     let mut main_section = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(CONTROL_SPACING)
-        .with_child(
-            Expanded::new(
-                Flex::row()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(title)
-                    .finish(),
-            )
-            .finish(),
-        );
+        .with_child(Expanded::new(title_row.finish()).finish());
     // The update offer sits first in the trailing group, before More/Overview:
     // a compact accent pill with equal space above and below its label, shown
     // only when an update is actually available.

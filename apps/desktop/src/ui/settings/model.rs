@@ -800,6 +800,8 @@ pub enum PageBody {
     /// The Models page: the generic sections still own the keyboard order, but
     /// the Models list is drawn with the Environment page's list primitives.
     Models,
+    /// Settings → About: only the logo, app name and version, no controls.
+    About,
 }
 
 /// One page: its sections plus the header line under the title.

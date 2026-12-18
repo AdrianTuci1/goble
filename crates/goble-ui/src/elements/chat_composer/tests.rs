@@ -1986,8 +1986,8 @@ fn the_approval_mode_is_neutral_icon_and_text() {
             .unwrap_or_else(|| panic!("{:?}'s label is drawn", mode));
         assert_eq!(
             drawn,
-            app.theme.color(ColorToken::Text),
-            "{:?} paints its label in neutral ink",
+            app.theme.color(ColorToken::Muted),
+            "{:?} paints its label in the muted chrome ink shared with the model chip",
             mode
         );
         assert!(
@@ -3216,11 +3216,10 @@ fn a_background_composer_keeps_the_bands_keys_for_the_focused_one() {
     );
 }
 
-/// The model chip opens the root popover, wired to the host's state: Enter on
-/// the first cell opens the provider/model list, the model in force is taken
-/// through the host's callback, the reasoning destination reports the harness
-/// level id, Escape closes, and a background composer's open popover takes none
-/// of the focused pane's keys.
+/// The model chip opens the popover directly on the model list: the current
+/// model is taken through the host's callback, the legacy reasoning stage
+/// still reports the harness level id, Escape closes, and a background
+/// composer's open popover takes none of the focused pane's keys.
 #[test]
 fn the_model_card_reports_the_model_and_level_the_host_wires() {
     use crate::elements::{
@@ -3280,24 +3279,12 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
         &mut LayoutContext::default(),
         &app,
     );
-    // The root menu focuses Model; Enter opens the provider list in the same
-    // casing and does not pick anything yet.
+    // The popover opens directly on the model list; Enter takes the current
+    // model through the host's callback and closes.
     assert!(
         composer.dispatch_event(&key("Enter"), &mut ctx, &app),
         "the open popover takes Enter"
     );
-    assert_eq!(state.borrow().pane(), ModelTrayPane::Model);
-    assert!(chosen.borrow().is_empty());
-    assert!(*open.borrow(), "the Model destination opens in place");
-
-    // The host rebuilds after the stage change. The stage opens on the model in
-    // force; Enter reports its flat row through the host and closes.
-    let _ = composer.layout(
-        SizeConstraint::loose(vec2f(600.0, 500.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
     assert_eq!(
         chosen.borrow().as_slice(),
         &[0],
@@ -3339,9 +3326,10 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
 }
 
 /// FC/FE: the standalone footer switch is gone and the model chip carries no
-/// level; Teamwork lives directly in the model popover's first stage.
+/// level; the click popover lists the models first with the manage/add options
+/// after, while reasoning and Agent teamwork live in the chip's hover flyouts.
 #[test]
-fn the_composer_footer_has_no_teamwork_or_level_and_the_root_menu_does() {
+fn the_composer_footer_lists_models_first_and_keeps_hover_controls_off_it() {
     use crate::elements::{
         ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTrayState,
     };
@@ -3354,11 +3342,10 @@ fn the_composer_footer_has_no_teamwork_or_level_and_the_root_menu_does() {
     let open = Rc::new(RefCell::new(false));
     let tray = ComposerModelTray::new(
         vec![
-            ModelTrayHarness::new("goble", "Goble").with_models(vec![ModelTrayModel::new(
-                "m1",
-                "Model One",
-            )
-            .with_thinking(vec!["on".to_string()])]),
+            ModelTrayHarness::new("goble", "Goble").with_models(vec![
+                ModelTrayModel::new("m0", "Model Zero"),
+                ModelTrayModel::new("m1", "Model One").with_thinking(vec!["on".to_string()]),
+            ]),
         ],
         state.clone(),
         open.clone(),
@@ -3374,11 +3361,15 @@ fn the_composer_footer_has_no_teamwork_or_level_and_the_root_menu_does() {
         "the composer footer no longer draws Teamwork: {closed_texts:?}"
     );
     assert!(
+        !closed_texts.iter().any(|text| text == "Agent teamwork"),
+        "the composer footer no longer draws Agent teamwork: {closed_texts:?}"
+    );
+    assert!(
         !closed_texts.iter().any(|text| text == "On"),
         "the closed chip no longer captions the reasoning level: {closed_texts:?}"
     );
 
-    // The root menu is where all three controls live now.
+    // The click popover lists the models before the manage/add actions.
     {
         let mut state = state.borrow_mut();
         state.pane = ModelTrayPane::Root;
@@ -3387,26 +3378,39 @@ fn the_composer_footer_has_no_teamwork_or_level_and_the_root_menu_does() {
     *open.borrow_mut() = true;
     let (_, open_commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
     let texts = drawn_texts(&open_commands);
-    for label in ["Model", "Reasoning level", "Teamwork"] {
+    for label in ["Model Zero", "Model One", "Manage models", "Add model"] {
         assert!(
             texts.iter().any(|text| text == label),
-            "the first stage draws {label:?}: {texts:?}"
+            "the model list popover draws {label:?}: {texts:?}"
         );
     }
+    let model_one = texts
+        .iter()
+        .position(|text| text == "Model One")
+        .expect("the model row");
+    let manage = texts
+        .iter()
+        .position(|text| text == "Manage models")
+        .expect("the manage row");
+    let add = texts
+        .iter()
+        .position(|text| text == "Add model")
+        .expect("the add row");
+    assert!(model_one < manage && manage < add, "models first, extras after: {texts:?}");
     assert!(
         !texts.iter().any(|text| text == "Back"),
-        "the first stage is not a drilled stage: {texts:?}"
+        "the popover is no longer a drilled stage: {texts:?}"
     );
     assert!(
-        texts.iter().any(|text| text == "Off"),
-        "the row states the current value: {texts:?}"
+        !texts.iter().any(|text| text == "Reasoning level" || text == "Teamwork"),
+        "the click popover no longer carries the hover controls: {texts:?}"
     );
 }
 
-/// 454/457: an integration with no key is an honest Configure status row, not
-/// an invented model.
+/// 454/457: an unconfigured placeholder is not a usable model; the list only
+/// offers the real models and the manage/add actions after them.
 #[test]
-fn an_unconfigured_integration_draws_its_honest_status_row() {
+fn an_unconfigured_integration_placeholder_is_not_a_model_row() {
     use crate::elements::{
         ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTrayState,
     };
@@ -3416,7 +3420,7 @@ fn an_unconfigured_integration_draws_its_honest_status_row() {
     {
         let mut state = state.borrow_mut();
         state.seeded = true;
-        state.pane = ModelTrayPane::Model;
+        state.pane = ModelTrayPane::Root;
     }
     let tray = ComposerModelTray::new(
         vec![
@@ -3437,21 +3441,21 @@ fn an_unconfigured_integration_draws_its_honest_status_row() {
         .with_model_tray(tray);
     let (_, commands) = paint_composer_in(&app, &mut composer, vec2f(900.0, 600.0));
     let texts = drawn_texts(&commands);
-    for text in ["Not configured · Configure", "GPT-5"] {
-        assert!(
-            texts.iter().any(|drawn| drawn == text),
-            "{text:?}: {texts:?}"
-        );
-    }
-    // 559: provider names appear as group headings in the nested model list.
-    assert!(texts.iter().any(|text| text == "Anthropic"));
+    assert!(
+        !texts.iter().any(|drawn| drawn == "Not configured · Configure"),
+        "an unusable placeholder is never listed as a model: {texts:?}"
+    );
+    assert!(texts.iter().any(|drawn| drawn == "GPT-5"), "{texts:?}");
+    // The provider headings that survive the usable filter stay visible.
     assert!(texts.iter().any(|text| text == "OpenAI"));
+    assert!(texts.iter().any(|text| text == "Manage models"));
+    assert!(texts.iter().any(|text| text == "Add model"));
 }
 
 /// The chip is DSH's model seat (`ModelSelect.module.css` `.trigger`): the
 /// catalogue's display name rather than the host's id, no reasoning-level
-/// caption and no second reasoning control, no colour change when the card
-/// opens, and a chevron that flips with the open flag.
+/// caption and no second reasoning control, one muted ink matching the
+/// approval label beside it whether the card is open or closed.
 #[test]
 fn the_model_chip_names_only_the_catalogue_model() {
     use crate::elements::{ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState};
@@ -3506,7 +3510,7 @@ fn the_model_chip_names_only_the_catalogue_model() {
         drawn_texts(&commands)
     );
 
-    // A closed chip reads muted; opening the popover takes the primary ink.
+    // The chip keeps the muted chrome ink when the popover opens too.
     let mut opened = ChatComposer::new()
         .with_model_label("deepseek-flash")
         .with_model_tray(
@@ -3532,9 +3536,55 @@ fn the_model_chip_names_only_the_catalogue_model() {
         .expect("the open chip still names the model");
     assert_eq!(
         reopened,
-        app.theme.color(ColorToken::Text),
-        "an open chip reads its value in the primary ink"
+        app.theme.color(ColorToken::Muted),
+        "an open chip stays on the muted chrome ink"
     );
+}
+
+/// The MODEL label uses the same muted token as the approval-mode label beside
+/// it, in both themes — not a brighter/different ink.
+#[test]
+fn the_model_chip_uses_the_same_muted_ink_as_the_approval_label() {
+    use crate::elements::{
+        ApprovalMode, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState,
+    };
+    use crate::render::RenderCommand;
+
+    for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let tray = ComposerModelTray::new(
+            vec![ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
+                ModelTrayModel::new("deepseek-flash", "DeepSeek Flash"),
+            ])],
+            Rc::new(RefCell::new(ModelTrayState::default())),
+            Rc::new(RefCell::new(false)),
+        )
+        .with_current("deepseek-flash", "high");
+        let mut composer = ChatComposer::new()
+            .with_model_label("deepseek-flash")
+            .with_model_tray(tray)
+            .with_approval_mode(ApprovalMode::Manual)
+            .with_on_select_approval_mode(|_| {});
+        let (_, commands) = paint_composer_in(&app, &mut composer, vec2f(700.0, 500.0));
+        let color_of = |want: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. } if text == want => Some(*color),
+                _ => None,
+            })
+        };
+        let model = color_of("DeepSeek Flash").expect("the model chip label");
+        let approval = color_of(ApprovalMode::Manual.display_label())
+            .expect("the approval label beside it");
+        assert_eq!(model, approval, "the model label matches the approval label ink");
+        assert_eq!(
+            model,
+            app.theme.color(ColorToken::Muted),
+            "both use the muted chrome token"
+        );
+    }
 }
 
 /// The chip's value is one line inside DSH's 360pt cap: a model name that would
@@ -3797,9 +3847,106 @@ fn the_model_chip_opens_its_card_and_takes_the_keyboard() {
     );
 }
 
-fn the_model_chip_opens_the_dsh_card_above_it() {
+/// Hovering the model chip shows the two separate hover flyouts — the
+/// selected model's reasoning levels with the current level checked, and the
+/// Agent teamwork toggle — painted above the composer; opening the click list
+/// suppresses them so the two never fight.
+#[test]
+fn hovering_the_model_chip_exposes_reasoning_and_agent_teamwork_menus() {
     use crate::elements::{
-        ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState, COMPOSER_CARD_RADIUS,
+        ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayState,
+    };
+    use crate::render::RenderCommand;
+
+    let app = AppContext::default();
+    let state = Rc::new(RefCell::new(ModelTrayState::default()));
+    let open = Rc::new(RefCell::new(false));
+    let chosen_level = Rc::new(RefCell::new(None));
+    let level_log = chosen_level.clone();
+    let tray = ComposerModelTray::new(
+        vec![ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
+            ModelTrayModel::new("deepseek-flash", "DeepSeek Flash").with_thinking(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ]),
+        ])],
+        state.clone(),
+        open.clone(),
+    )
+    .with_current("deepseek-flash", "high")
+    .with_teamwork(false)
+    .with_on_select_model(|_| {})
+    .with_on_select_level(move |level| *level_log.borrow_mut() = Some(level))
+    .with_on_toggle_teamwork(|_| {});
+    let mut composer = ChatComposer::new()
+        .with_model_label("DeepSeek Flash")
+        .with_focused(true)
+        .with_model_tray(tray);
+    let first = paint_composer_with_pointer(&app, &mut composer, vec2f(760.0, 600.0), None);
+    let chip = first
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "DeepSeek Flash" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the model chip paints");
+    let hover_point = vec2f(chip.x + 8.0, chip.y + 6.0);
+    let commands = paint_composer_with_pointer(
+        &app,
+        &mut composer,
+        vec2f(760.0, 600.0),
+        Some(hover_point),
+    );
+    let texts = drawn_texts(&commands);
+    for label in ["Reasoning level", "Low", "Medium", "High", "Agent teamwork"] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the hover flyouts draw {label:?}: {texts:?}"
+        );
+    }
+    assert!(state.borrow().hover, "the hover state is live");
+    assert!(
+        !*open.borrow(),
+        "hovering never opens the click model list"
+    );
+    // The selected level carries the check mark.
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawIcon { name, .. } if name == "check"
+    )));
+
+    // Clicking the chip opens the model list, which suppresses the hover menus.
+    let mut ctx = EventContext::default();
+    let down = DispatchedEvent::MouseDown {
+        position: hover_point,
+        button: crate::event::BUTTON_PRIMARY,
+    };
+    let up = DispatchedEvent::MouseUp {
+        position: hover_point,
+        button: crate::event::BUTTON_PRIMARY,
+    };
+    assert!(composer.dispatch_event(&down, &mut ctx, &app));
+    let _ = composer.dispatch_event(&up, &mut ctx, &app);
+    assert!(*open.borrow(), "the click opens the model list");
+    let commands = paint_composer_with_pointer(&app, &mut composer, vec2f(760.0, 600.0), Some(hover_point));
+    let texts = drawn_texts(&commands);
+    assert!(texts.iter().any(|text| text == "DeepSeek Flash"));
+    assert!(texts.iter().any(|text| text == "Manage models"));
+    assert!(
+        !texts.iter().any(|text| text == "Agent teamwork"),
+        "the hover flyout is down while the click list is open: {texts:?}"
+    );
+}
+
+/// The model popover is the standard 344pt casing anchored above the chip, not
+/// a band over the input.
+#[test]
+fn the_model_popover_is_one_menu_above_the_chip() {
+    use crate::elements::{
+        ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState,
     };
     use crate::render::RenderCommand;
 
@@ -3825,17 +3972,13 @@ fn the_model_chip_opens_the_dsh_card_above_it() {
         .with_model_tray(tray)
         .with_on_send(|_| {});
     let (size, commands) = paint_composer_in(&app, &mut composer, vec2f(900.0, 600.0));
-
-    // The root pane's two cells: labels left, current values right.
     let texts = drawn_texts(&commands);
-    for label in ["Model", "Effort", "DeepSeek Flash", "On"] {
+    for label in ["DeepSeek Flash", "Manage models", "Add model"] {
         assert!(
             texts.iter().any(|text| text == label),
-            "the root pane draws {label:?}: {texts:?}"
+            "the popover draws {label:?}: {texts:?}"
         );
     }
-
-    // The card is the raised 240pt casing above the chip, not a band.
     let card = commands
         .iter()
         .find_map(|command| match command {
@@ -3843,189 +3986,23 @@ fn the_model_chip_opens_the_dsh_card_above_it() {
                 rect,
                 color,
                 corner_radius,
-            } if *color == app.theme.color(ColorToken::SurfaceRaised)
-                && (*corner_radius - 16.0).abs() < 0.01
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::popover::RADIUS).abs() < 0.01
                 && rect.min_y() < 0.0 =>
             {
                 Some(*rect)
             }
             _ => None,
         })
-        .expect("the model card paints its raised casing above the chip");
+        .expect("the model list paints its popover casing above the chip");
     assert!(
-        (card.width() - 240.0).abs() < 0.5,
-        "the root pane is DSH's 240pt settings menu: {card:?}"
+        card.width() <= crate::elements::popover::WIDTH + 0.5,
+        "the popover keeps the shared width cap: {card:?}"
     );
     assert!(
         card.width() < size.x,
-        "the card is a menu, not a band over the whole input: {card:?} in {size:?}"
+        "the popover is a menu, not a band over the input: {card:?} in {size:?}"
     );
-    // The chip sits near the composer card's leading edge, so the 240pt card
-    // cannot open leftwards from it: DSH's clamped body portal slides it right
-    // to the layout viewport's edge, which is the composer card's 12pt gutter
-    // here. It must never paint off the card (the cropping the owner saw).
-    let composer_card = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::FillRect {
-                rect,
-                color,
-                corner_radius,
-            } if *color == app.theme.color(ColorToken::Surface)
-                && (*corner_radius - COMPOSER_CARD_RADIUS).abs() < 0.01 =>
-            {
-                Some(*rect)
-            }
-            _ => None,
-        })
-        .expect("the composer paints its own card");
-    assert!(
-        card.min_x() >= composer_card.min_x() - 0.5,
-        "the model card clamps inside the composer card: {card:?} against {composer_card:?}"
-    );
-    assert!(
-        card.max_x() <= composer_card.max_x() + 0.5,
-        "the model card clamps inside the composer card: {card:?} against {composer_card:?}"
-    );
-
-    // DSH's drill chevrons on the cells, and the chip's chevron flipped up.
-    assert!(
-        commands
-            .iter()
-            .filter(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "chevron-right"
-            ))
-            .count()
-            >= 2,
-        "each root cell carries its drill chevron: {commands:?}"
-    );
-    assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawIcon { name, .. } if name == "chevron-up"
-        )),
-        "the open chip points up: {commands:?}"
-    );
-    /// 890: Home/End jump the slash card's selection to the first/last row, and
-    /// the composer keeps the keys (the draft is the filter field, not a text area
-    /// that would receive them).
-    #[test]
-    fn home_and_end_move_the_slash_cards_selection() {
-        use crate::elements::{EventContext, SlashMenuItem};
-        use crate::event::ModifiersState;
-
-        let app = AppContext::default();
-        let index = Rc::new(RefCell::new(0));
-        let dismissed = Rc::new(RefCell::new(false));
-        let mut composer = ChatComposer::new()
-            .with_value("/")
-            .with_focused(true)
-            .with_slash_menu(
-                vec![
-                    SlashMenuItem::new("help", "List the commands"),
-                    SlashMenuItem::new("clear", "Clear the transcript"),
-                    SlashMenuItem::new("new", "Start a conversation"),
-                ],
-                index.clone(),
-                dismissed,
-            )
-            .with_on_slash_move(|_| {})
-            .with_on_slash_accept(|_| {})
-            .with_on_slash_dismiss(|| {});
-        let _ = composer.layout(
-            SizeConstraint::loose(vec2f(600.0, 400.0)),
-            &mut LayoutContext::default(),
-            &app,
-        );
-        let key = |name: &str| DispatchedEvent::KeyDown {
-            key: name.to_string(),
-            modifiers: ModifiersState::none(),
-        };
-        assert!(composer.dispatch_event(&key("End"), &mut EventContext::default(), &app));
-        assert_eq!(*index.borrow(), 2, "End takes the last command");
-        assert!(composer.dispatch_event(&key("Home"), &mut EventContext::default(), &app));
-        assert_eq!(*index.borrow(), 0, "Home takes the first command");
-        assert_eq!(composer.value(), "/", "the keys never became draft text");
-    }
-
-    /// 890: typing in the open model card's search field filters its list and does
-    /// not leak into the editor; Enter takes the filtered row through the host.
-    #[test]
-    fn typing_in_the_model_card_filters_without_reaching_the_editor() {
-        use crate::elements::{
-            ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
-            ModelTrayState,
-        };
-        use crate::event::ModifiersState;
-
-        let app = AppContext::default();
-        let tray_state = Rc::new(RefCell::new(ModelTrayState::default()));
-        let open = Rc::new(RefCell::new(true));
-        let chosen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
-        let log = chosen.clone();
-        let tray = ComposerModelTray::new(
-            vec![ModelTrayHarness::new("goble", "Goble").with_models(vec![
-                ModelTrayModel::new("m1", "Model One"),
-                ModelTrayModel::new("m2", "Model Two"),
-            ])],
-            tray_state.clone(),
-            open.clone(),
-        )
-        .with_current("m1", "")
-        .with_on_select_model(move |row| log.borrow_mut().push(row));
-        let mut composer = ChatComposer::new()
-            .with_value("a draft")
-            .with_focused(true)
-            .with_model_tray(tray);
-        let _ = composer.layout(
-            SizeConstraint::loose(vec2f(600.0, 500.0)),
-            &mut LayoutContext::default(),
-            &app,
-        );
-        let mut ctx = EventContext::default();
-        let key = |name: &str| DispatchedEvent::KeyDown {
-            key: name.to_string(),
-            modifiers: ModifiersState::none(),
-        };
-        assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
-        assert_eq!(tray_state.borrow().pane(), ModelTrayPane::Model);
-
-        // "2" is a search character, not editor text: it filters to Model Two.
-        assert!(
-            composer.dispatch_event(&key("2"), &mut ctx, &app),
-            "the open card takes the typed filter character"
-        );
-        assert_eq!(tray_state.borrow().search, "2");
-        assert_eq!(tray_state.borrow().row, 1, "the filtered row is Model Two");
-        assert_eq!(composer.value(), "a draft", "the editor never saw the key");
-
-        assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
-        assert_eq!(
-            chosen.borrow().as_slice(),
-            &[1],
-            "Enter takes the filtered catalogue row"
-        );
-        assert!(!*open.borrow(), "the pick closes the card");
-
-        // Backspace edits the search, not the draft; Escape still closes.
-        *open.borrow_mut() = true;
-        let _ = composer.layout(
-            SizeConstraint::loose(vec2f(600.0, 500.0)),
-            &mut LayoutContext::default(),
-            &app,
-        );
-        assert!(composer.dispatch_event(&key("Backspace"), &mut ctx, &app));
-        assert_eq!(composer.value(), "a draft");
-        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
-        assert_eq!(
-            tray_state.borrow().pane(),
-            ModelTrayPane::Root,
-            "Escape leaves the filtered model pane first"
-        );
-        assert!(composer.dispatch_event(&key("Escape"), &mut ctx, &app));
-        assert!(!*open.borrow(), "a second Escape puts the card away");
-    }
 }
 
 /// The floating mini at rest: one centred capsule with the "Ask anything"

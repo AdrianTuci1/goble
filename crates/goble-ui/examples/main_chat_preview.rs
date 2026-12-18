@@ -45,6 +45,7 @@ fn call(id: &str, name: &str, arguments: &str) -> ToolCall {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

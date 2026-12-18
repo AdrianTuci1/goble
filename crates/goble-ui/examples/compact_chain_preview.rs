@@ -50,6 +50,7 @@ fn call(
         status,
         result: result.map(str::to_string),
         diff: diff.map(str::to_string),
+        auto_approved_sensitive: false,
     }
 }
 

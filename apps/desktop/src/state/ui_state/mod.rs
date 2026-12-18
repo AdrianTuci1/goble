@@ -47,7 +47,7 @@ mod workspace_rows;
 
 pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
-pub use file_spotlight::is_markdown_file;
+pub use file_spotlight::{is_markdown_file, is_skill_document};
 pub use inbox::{InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
@@ -89,6 +89,9 @@ pub const SIDE_AGENT_PANE_ID: u64 = u64::MAX - 1;
 /// The reserved pane id the right panel's Files tab reads a file under, so a
 /// file opens in the panel without touching the main pane tree.
 pub const SIDE_FILE_PANE_ID: u64 = u64::MAX - 2;
+/// The reserved id the side panel's Subagent tab uses for the child view's
+/// pane-bound actions. It is not a leaf and never enters the pane tree.
+pub const SIDE_SUB_AGENT_PANE_ID: u64 = u64::MAX - 3;
 
 /// The subject a fresh side-panel agent conversation starts under. It is a
 /// placeholder like [`NEW_CONVERSATION_TITLE`], replaced by the first prompt's
@@ -180,6 +183,10 @@ pub enum SideTabKind {
     ImagePreview(u32),
     /// A native video preview, keyed like [`Self::ImagePreview`].
     VideoPreview(u32),
+    /// A spawned sub-agent's own conversation in the side panel. It is its own
+    /// kind, distinct from [`Self::Agent`] (Side Question), and its chip wears
+    /// the robot mark. The child it shows is `side_sub_agent_id`.
+    SubAgent,
 }
 
 impl SideTabKind {
@@ -197,6 +204,7 @@ impl SideTabKind {
             Self::FileTab => "File",
             Self::ImagePreview(_) => "Image",
             Self::VideoPreview(_) => "Video",
+            Self::SubAgent => "Subagent",
         }
     }
 
@@ -214,6 +222,7 @@ impl SideTabKind {
             Self::FileTab => "file",
             Self::ImagePreview(_) => "image",
             Self::VideoPreview(_) => "video",
+            Self::SubAgent => "robot",
         }
     }
 
@@ -398,9 +407,10 @@ pub struct UiState {
     /// Set from the `chat:ask_user` event and re-read from the store so it
     /// survives a refresh or app restart.
     pub pending_ask: Option<AskUserUi>,
-    /// A prompt sent while the agent was busy, queued so it does not interrupt
-    /// the running turn. Shown as a pending block with "Send now" / dismiss.
-    pub queued_prompt: Option<String>,
+    /// Whether each conversation's queued-messages card is collapsed. Keyed by
+    /// the conversation id, so folding it in one conversation leaves another
+    /// expanded; an absent entry is the expanded default.
+    pub queued_messages_collapsed: HashMap<String, bool>,
     /// The main-conversation turn the open Side Question started from. It is
     /// captured on the side question's first send and reset with the side
     /// conversation, so a later side question never inherits a stale origin.
@@ -494,6 +504,13 @@ pub struct UiState {
     /// row ([`UiState::open_sub_agent`]) and left again with Esc
     /// ([`UiState::close_sub_agent_view`]).
     pub sub_agent_views: HashMap<u64, SubAgentChildView>,
+    /// The sub-agent child view open in the SIDE PANEL's Subagent tab. It is
+    /// one surface, like every side tab: opening another child replaces the
+    /// view and focuses the one tab.
+    pub side_sub_agent_view: Option<SubAgentChildView>,
+    /// The Subagent tab's own scroll, independent of the active pane's
+    /// transcript so reading a child never moves the parent.
+    pub side_sub_agent_scroll: Rc<RefCell<ScrollState>>,
     /// Whether each group of an agent pane's work dock is open, keyed by
     /// [`goble_ui::WorkSection::key`]. An absent key is an open group, so a
     /// section the user never folded lists its rows. Shared with the UI so a
@@ -871,6 +888,14 @@ pub struct UiState {
     /// id and kept oldest first. Refreshed from real files on conversation load
     /// and after an agent write, never synthesized.
     pub conversation_artifacts: HashMap<String, Vec<crate::state::Artifact>>,
+    /// Which conversation wrote each real `.goble` document, keyed by the
+    /// canonical file path. Two conversations can share a project directory;
+    /// this is what keeps a document out of the sibling conversation's list.
+    pub artifact_claims: HashMap<String, String>,
+    /// Project workspaces whose artifact claims have already been rebuilt from
+    /// the store, so the scan runs once per workspace per session rather than
+    /// on every write.
+    pub artifact_claim_workspaces: HashSet<String>,
     /// Q: the centered spotlight window opened by the topbar Search.
     pub spotlight: crate::ui::spotlight::SpotlightState,
     /// Whether the topbar workspace frame is in inline-rename mode (entered by
@@ -1430,11 +1455,7 @@ impl UiState {
         if self.overview_section_enabled("Side Questions") && self.side_questions().len() > 4 {
             keys.push("side-questions".to_string());
         }
-        let tasks = self
-            .pane_live_work(self.active_pane_id)
-            .iter()
-            .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-            .count();
+        let tasks = self.pane_background_tasks(self.active_pane_id).len();
         if self.overview_section_enabled("Background Tasks") && tasks > 4 {
             keys.push("background-tasks".to_string());
         }

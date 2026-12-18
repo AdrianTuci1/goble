@@ -15,6 +15,7 @@ const HARNESS_BASE_PROMPT: &str = r#"You are an assistant that controls a local 
 You can create/update agents, workflows and teams, run shell commands, read/write files, search the store, deploy agents/workflows to workers, schedule workflows, and check execution status.
 Use memory_write to record goals, decisions, constraints and progress into an agent's persistent memory; use memory_read to review what an agent already knows. Memory survives conversation summarization.
 Only call a tool when the user explicitly asks for an action you can perform with a tool.
+Skills are reusable procedures. When the user names one as $<skill> or asks you to use a skill, call load_skill with that name before following it; the returned SKILL.md is the authoritative procedure for the task. Load a skill only when it applies, and do not describe a skill you have not loaded.
 For work with more than one real step, call update_plan with the complete ordered checklist before starting: keep the current step in_progress and mark steps completed as they finish, so the plan card shows live progress.
 If no tool is needed, reply conversationally.
 Ask clarifying questions in normal prose by default. Call ask_user ONLY when you genuinely need the user to choose between two or more concrete, mutually exclusive options that block progress, and put those options in quick_replies. Do not turn every clarification into a question card or a numbered picker; a short prose question is the expected form.
@@ -196,6 +197,17 @@ pub(crate) fn harness_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "topic": { "type": "string" }
                 }
+            }),
+        },
+        ToolDefinition {
+            name: "load_skill".to_string(),
+            description: "Load one skill's SKILL.md by name before following it. Use this when the user writes $<skill> or names a skill. A user skill overrides a bundled skill of the same name. Returns the full front matter and instructions.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The skill name without the leading $." }
+                },
+                "required": ["name"]
             }),
         },
         ToolDefinition {

@@ -50,6 +50,54 @@ impl UiState {
         self.prune_preview_tabs();
     }
 
+    /// Whether at least one terminal is open: a live shell session or an
+    /// explicit terminal leaf in any space. The side-panel `Terminal` tab is
+    /// driven by this, so opening a terminal adds the tab and closing the last
+    /// one removes it, whatever path performed the open or close.
+    pub fn has_open_terminal(&self) -> bool {
+        if !self.terminal.borrow().sessions.is_empty() {
+            return true;
+        }
+        self.spaces.iter().any(|space| {
+            let mut leaves = Vec::new();
+            collect_leaf_pane_ids(&space.root, &mut leaves);
+            leaves
+                .into_iter()
+                .any(|id| space.root.leaf_kind(id) == Some(&PaneKind::Terminal))
+        })
+    }
+
+    /// Keep the side-panel strip in step with the live terminals. Opening a
+    /// terminal appends the panel's `Terminal` tab without stealing the
+    /// current selection; closing the last terminal closes that tab (and its
+    /// neighbour takes over). The same tab is the only terminal surface: there
+    /// is no separate general-topbar chip.
+    ///
+    /// The strip is a direct function of the live terminals, not a history:
+    /// a stale tab from a saved panel, a test fixture or a shell that has
+    /// already started is kept only while [`Self::has_open_terminal`] is true.
+    pub fn sync_terminal_side_tab(&mut self) {
+        let open = self.has_open_terminal();
+        if self.side_tabs.is_empty() {
+            self.side_tabs.push(super::SideTabKind::Overview);
+            self.active_side_tab = 0;
+        }
+        if open {
+            if !self.side_tabs.contains(&super::SideTabKind::Terminal) {
+                self.side_tabs.push(super::SideTabKind::Terminal);
+            }
+        } else if let Some(index) = self
+            .side_tabs
+            .iter()
+            .position(|kind| *kind == super::SideTabKind::Terminal)
+        {
+            self.close_side_tab(index);
+        }
+        // Closing the last tab leaves the list empty; the panel always draws a
+        // surface, so restore Overview before the snapshot reads the strip.
+        self.ensure_side_tabs();
+    }
+
     /// The terminal pane the side panel's Terminal tab is attached to.
     ///
     /// The panel attaches to a terminal that already exists instead of
@@ -128,10 +176,16 @@ impl UiState {
         self.ensure_side_terminal();
     }
 
-    /// Show `task_id`'s output in the Background Task Output tab.
+    /// Show `task_id`'s output in the side panel's Background Task Output
+    /// tab. Opening the same task twice focuses the existing tab instead of
+    /// stacking a duplicate; the panel is brought forward when collapsed.
+    /// Background tasks live in the side panel and its tabs only, never as a
+    /// chip beside the main conversation title.
     pub fn open_side_task_output(&mut self, task_id: String) {
         self.side_task_output = Some(task_id);
         self.add_side_tab(SideTabKind::TaskOutput);
+        self.right_sidebar_open = true;
+        self.start_side_panel_animation();
     }
 
     /// The tab the side panel is showing. Overview is the fallback, so the
@@ -182,6 +236,43 @@ impl UiState {
         self.right_sidebar_open = true;
     }
 
+    /// JI 2018-2021: open a skill's `SKILL.md` from the Customizations skill
+    /// list in the side panel's formatted document view. A user skill under
+    /// `~/.goble/skills/<name>/SKILL.md` wins over the bundled copy in
+    /// `~/.goble/bundled/skills/<name>/SKILL.md`; a bundled skill is
+    /// materialized on demand so the viewer always reads a real file.
+    pub fn open_skill_document(&mut self, name: String) {
+        let name = name.trim().trim_start_matches('/').trim();
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            return;
+        }
+        let Ok(home) = goble_core::app_home::GobleHome::locate() else {
+            return;
+        };
+        let mut path = None;
+        for root in home.skill_roots() {
+            let candidate = root.join(name).join("SKILL.md");
+            if candidate.is_file() {
+                path = Some(candidate);
+                break;
+            }
+        }
+        if path.is_none() && goble_core::bundled_skills::get(name).is_some() {
+            let bundled = home.bundled_skills_dir();
+            if goble_core::bundled_skills::materialize(&bundled).is_ok() {
+                let candidate = bundled.join(name).join("SKILL.md");
+                if candidate.is_file() {
+                    path = Some(candidate);
+                }
+            }
+        }
+        let Some(path) = path else {
+            return;
+        };
+        self.leave_content_pages();
+        self.open_file_side(path.to_string_lossy().into_owned());
+    }
+
     /// 1611: open a file the transcript links to in its own File tab.
     ///
     /// The generic Files tab belongs to the explicit Open File/Overview
@@ -205,13 +296,6 @@ impl UiState {
     /// formatted Markdown rather than the ordinary text editor. The tab still
     /// names the real file, so every other file control keeps working.
     pub fn open_artifact(&mut self, path: String) {
-        // A plan is not a file: its artifact path is synthetic and opens the
-        // side panel's Artifacts section (and reveals the plan card), rather
-        // than trying to read `plan:…` from disk.
-        if path.starts_with(goble_ui::elements::chat_content::PLAN_ARTIFACT_PREFIX) {
-            self.focus_plan_artifact(&path);
-            return;
-        }
         if self.side_file_tab.as_deref() != Some(path.as_str()) {
             self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
         }
@@ -445,14 +529,66 @@ impl UiState {
         }
     }
 
-    /// Close the tab at `index`. Closing the active tab selects its neighbour —
-    /// the next one when there is one, the previous one otherwise — and closing
-    /// the last tab brings Overview back, so the panel always has a surface.
-    pub fn close_side_tab(&mut self, index: usize) {
-        if index >= self.side_tabs.len() {
-            return;
+    /// Terminate the terminal the side panel's Terminal tab shows. A terminal
+    /// leaf closes like a pane (its shell is killed and the leaf removed); any
+    /// other attached session is killed in place without closing the pane that
+    /// owns it. Returns the pane id that was closed.
+    fn close_side_terminal_pane(&mut self) -> u64 {
+        let pane_id = self.side_terminal_pane_id();
+        let is_terminal_leaf = self
+            .spaces
+            .iter()
+            .any(|space| matches!(space.leaf_kind(pane_id), Some(PaneKind::Terminal)));
+        if is_terminal_leaf {
+            self.close_pane(pane_id, None);
+            // A space whose only pane is that terminal keeps its root leaf:
+            // close_pane cannot remove the last leaf, so the dead shell's pane
+            // returns to an empty chat surface instead of leaving a terminal
+            // leaf that would keep the Terminal tab alive.
+            if let Some(space_idx) = self.space_index_of_pane(pane_id) {
+                if matches!(
+                    self.spaces[space_idx].leaf_kind(pane_id),
+                    Some(PaneKind::Terminal)
+                ) {
+                    self.spaces[space_idx].set_leaf_kind(pane_id, PaneKind::Chat);
+                    self.sync_active_view();
+                    self.refresh_space_labels();
+                }
+            }
+        } else {
+            self.terminal.borrow_mut().kill_pane(pane_id);
         }
-        self.side_tabs.remove(index);
+        if self.side_terminal_pane == Some(pane_id) {
+            self.side_terminal_pane = None;
+        }
+        pane_id
+    }
+
+    /// Close the tab at `index`. Closing the Terminal tab terminates the
+    /// terminal session it shows: when another terminal is still live the tab
+    /// stays and reattaches to the surviving terminal, and when it was the last
+    /// terminal the tab closes like any other tab. Closing the active tab
+    /// selects its neighbour — the next one when there is one, the previous one
+    /// otherwise — and closing the last tab brings Overview back, so the panel
+    /// always has a surface.
+    pub fn close_side_tab(&mut self, index: usize) {
+        let Some(kind) = self.side_tabs.get(index).copied() else {
+            return;
+        };
+        if kind == super::SideTabKind::Terminal {
+            self.close_side_terminal_pane();
+            if self.has_open_terminal() {
+                // The Terminal tab is an invariant of live terminals: another
+                // shell still owns it, and the next frame attaches the tab to
+                // it through `side_terminal_pane_id`.
+                self.ensure_side_tabs();
+                return;
+            }
+        }
+        let removed = self.side_tabs.remove(index);
+        if removed == super::SideTabKind::SubAgent {
+            self.side_sub_agent_view = None;
+        }
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
             self.prune_preview_tabs();
@@ -513,7 +649,7 @@ impl UiState {
             create_focused: false,
             chat_messages: Vec::new(),
             pending_ask: None,
-            queued_prompt: None,
+            queued_messages_collapsed: HashMap::new(),
             side_question_origin: None,
             side_inserts: HashMap::new(),
             reveal_request: None,
@@ -550,6 +686,8 @@ impl UiState {
             right_sidebar_open: false,
             fullscreen: false,
             sub_agent_views: HashMap::new(),
+            side_sub_agent_view: None,
+            side_sub_agent_scroll: Rc::new(RefCell::new(ScrollState::following())),
             work_dock_open: Rc::new(RefCell::new(HashMap::new())),
             work_dock_show_all: Rc::new(RefCell::new(HashMap::new())),
             maximized_pane: None,
@@ -770,6 +908,8 @@ impl UiState {
             side_file_formatted: false,
             markdown_preview_modes: HashMap::new(),
             conversation_artifacts: HashMap::new(),
+            artifact_claims: HashMap::new(),
+            artifact_claim_workspaces: HashSet::new(),
             side_file_tab: None,
             preview_tabs: Vec::new(),
             preview_next_id: 1,
@@ -1747,6 +1887,7 @@ impl UiState {
                 view.refresh(row, desktop);
             }
         }
+        self.refresh_side_sub_agent_view(desktop);
         self.sync_active_view();
     }
 }
@@ -1793,6 +1934,77 @@ fn sessions_for_chats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// JA2 revised: the side panel's Terminal tab is tied to the live shells.
+    /// Opening one appends it without stealing the current tab, a second sync
+    /// never duplicates it, and closing the last shell removes it.
+    #[test]
+    fn the_side_terminal_tab_tracks_live_shells() {
+        let mut state = UiState::mock();
+        state.side_tabs = vec![SideTabKind::Overview];
+        state.active_side_tab = 0;
+        assert!(!state.has_open_terminal());
+
+        state.sync_terminal_side_tab();
+        assert_eq!(state.side_tabs, vec![SideTabKind::Overview]);
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::Overview);
+
+        let pane = state.active_pane_id;
+        state
+            .terminal
+            .borrow_mut()
+            .sessions
+            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state.side_tabs,
+            vec![SideTabKind::Overview, SideTabKind::Terminal],
+            "opening a shell adds the panel's Terminal tab"
+        );
+        assert_eq!(
+            state.active_side_tab_kind(),
+            SideTabKind::Overview,
+            "adding the terminal tab does not steal the selection"
+        );
+        assert!(state.has_open_terminal());
+
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state
+                .side_tabs
+                .iter()
+                .filter(|kind| **kind == SideTabKind::Terminal)
+                .count(),
+            1,
+            "a second frame never duplicates the tab"
+        );
+
+        state.terminal.borrow_mut().sessions.clear();
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state.side_tabs,
+            vec![SideTabKind::Overview],
+            "closing the last shell removes the terminal tab"
+        );
+        assert!(!state.has_open_terminal());
+    }
+
+    /// The strip is an invariant, not a history: a Terminal tab left in a
+    /// saved panel (or a stale fixture) is removed on the first sync when no
+    /// terminal is actually open, and the selection falls back to Overview.
+    #[test]
+    fn a_stale_terminal_tab_is_removed_when_no_shell_is_open() {
+        let mut state = UiState::mock();
+        state.side_tabs = vec![SideTabKind::Overview, SideTabKind::Terminal];
+        state.active_side_tab = 1;
+        state.sync_terminal_side_tab();
+        assert_eq!(
+            state.side_tabs,
+            vec![SideTabKind::Overview],
+            "no live shell means no Terminal tab"
+        );
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::Overview);
+    }
 
     /// 1611: a file opened from the transcript replaces the generic Files tab
     /// with the file's own tab; a second file from chat updates that tab and
@@ -1887,12 +2099,14 @@ mod tests {
             ConversationStatus::Running
         );
 
-        // A turn that finished is done.
+        // A turn that finished while its conversation is on screen is read, so
+        // the card stays neutral rather than turning green for the reader who
+        // just watched it finish.
         state.begin_turn(1);
         state.finish_turn(1, TurnOutcome::Success);
         assert_eq!(
             state.conversation_status("c1", true),
-            ConversationStatus::Success
+            ConversationStatus::Default
         );
 
         // The failed turn it settles into is the red square, even though the
@@ -1951,7 +2165,7 @@ mod tests {
 
         state.finish_turn(1, TurnOutcome::Success);
         state.refresh_conversation_statuses();
-        assert_eq!(card(&state, "c1"), Some(ConversationStatus::Success));
+        assert_eq!(card(&state, "c1"), Some(ConversationStatus::Default));
     }
 
     /// A live turn's card keeps the preview it already shows. The harness
@@ -2034,23 +2248,24 @@ mod tests {
         assert_eq!(state.pane_subject(pane_id), NEW_AGENT_TAB_LABEL);
 
         // The first prompt names it at once — there is no assistant reply in the
-        // store yet — with the deterministic subject, which is the topic and not
-        // the message.
+        // store yet — with the deterministic subject: the leading words of the
+        // prompt, whitespace-normalised and capped, exactly as the reference's
+        // fallback titles a session. The model may refine it afterwards.
         let prompt = "Arata un text colorat in chat";
         assert!(
             state.name_conversation_from_prompt(&chat, prompt, &desktop),
             "the first prompt is the one that names the conversation"
         );
-        let fallback = "Text colorat in chat";
+        let fallback = "Arata un text colorat in chat";
         assert_eq!(
             desktop.list_chats()[0].title,
             fallback,
             "the deterministic subject is written to the store"
         );
-        assert_ne!(
-            desktop.list_chats()[0].title,
-            prompt,
-            "the title is the topic, not the user's message"
+        assert_eq!(
+            fallback.split_whitespace().count(),
+            prompt.split_whitespace().count(),
+            "a short prompt keeps its own leading words"
         );
 
         // The `chats:updated` the write emits is what rebuilds the list: the
@@ -2158,12 +2373,12 @@ mod tests {
         );
     }
 
-    /// A prompt with nothing to name in it leaves the conversation on the
-    /// placeholder — a neutral placeholder, not the message — and reports itself
-    /// as the first prompt, so the model may still name it. A prompt that does
-    /// name a topic replaces the placeholder.
+    /// The reference's fallback does not judge greetings: a pleasantry is still
+    /// the first prompt, so it names the conversation with its own leading
+    /// words. Only a prompt with nothing in it — blank, a slash command — leaves
+    /// the placeholder standing.
     #[test]
-    fn a_pleasantry_does_not_name_a_new_conversation() {
+    fn a_pleasantry_names_a_new_conversation_and_keeps_its_name() {
         let dir = tempfile::tempdir().expect("temp thread-store dir");
         let desktop = DesktopState::new(
             goble_core::store::Store::open_in_memory().expect("in-memory store"),
@@ -2177,11 +2392,51 @@ mod tests {
             state.name_conversation_from_prompt(&chat, "Thanks!", &desktop),
             "the pleasantry is still the conversation's first prompt"
         );
-        assert!(state.name_conversation_from_prompt(&chat, "   ", &desktop));
-        assert_eq!(desktop.list_chats()[0].title, NEW_CONVERSATION_TITLE);
+        assert_eq!(desktop.list_chats()[0].title, "Thanks!");
+        // The first prompt is the only one that names it: a blank line and a
+        // later turn leave the name it was given.
+        assert!(!state.name_conversation_from_prompt(&chat, "   ", &desktop));
+        assert!(!state.name_conversation_from_prompt(&chat, "fix the sidebar", &desktop));
+        assert_eq!(desktop.list_chats()[0].title, "Thanks!");
 
-        assert!(state.name_conversation_from_prompt(&chat, "fix the sidebar", &desktop));
-        assert_eq!(desktop.list_chats()[0].title, "Sidebar");
+        // A prompt with nothing to name at all keeps the placeholder, so the
+        // first real message can still name the conversation.
+        let blank = desktop
+            .create_chat(NEW_CONVERSATION_TITLE, None, None)
+            .expect("a second conversation nobody has named");
+        assert!(!state.name_conversation_from_prompt(&blank, "   ", &desktop));
+        assert!(!state.name_conversation_from_prompt(&blank, "/help", &desktop));
+        assert_eq!(
+            desktop
+                .list_chats()
+                .into_iter()
+                .find(|chat| chat.id == blank)
+                .map(|chat| chat.title),
+            Some(NEW_CONVERSATION_TITLE.to_string())
+        );
+    }
+
+    /// The deterministic subject is the leading words, capped at the reference's
+    /// six words / 48 characters: a long first prompt gets a subject, not the
+    /// message handed back.
+    #[test]
+    fn a_long_first_prompt_is_capped_to_a_subject() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = DesktopState::new(
+            goble_core::store::Store::open_in_memory().expect("in-memory store"),
+            goble_desktop_service::ThreadStore::new(dir.path()).expect("thread store"),
+        );
+        let chat = desktop
+            .create_chat(NEW_CONVERSATION_TITLE, None, None)
+            .expect("a conversation nobody has named");
+        let mut state = UiState::mock();
+        let prompt = "Please refactor the sidebar and then make the topbar match the reference";
+        assert!(state.name_conversation_from_prompt(&chat, prompt, &desktop));
+        let title = desktop.list_chats()[0].title.clone();
+        assert_eq!(title, "Please refactor the sidebar and then");
+        assert_ne!(title, prompt, "the fallback is not the whole message");
+        assert!(title.split_whitespace().count() <= 6);
+        assert!(title.chars().count() <= 48);
     }
 
     /// A harness conversation the user named is not looked up in the harness's

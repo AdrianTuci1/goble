@@ -103,6 +103,24 @@ pub fn build_tab_strip(
                 Some(browser_tab_label(state)),
                 state.browser_favicon.clone(),
             )
+        } else if *kind == SideTabKind::SubAgent {
+            // The chip names the child it shows: the live description, or the
+            // child id when no record is held. The robot glyph is the kind's.
+            (
+                state.side_sub_agent_view.as_ref().map(|view| {
+                    view.row
+                        .as_ref()
+                        .map(|row| {
+                            if row.description.trim().is_empty() {
+                                row.subagent_type.clone()
+                            } else {
+                                row.description.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| view.child_id.clone())
+                }),
+                None,
+            )
         } else if *kind == SideTabKind::FileTab {
             (
                 state
@@ -123,13 +141,19 @@ pub fn build_tab_strip(
         } else {
             (None, None)
         };
+        // Every chip, the Terminal tab included, carries the same hover close
+        // control. Closing the Terminal chip terminates the terminal it shows:
+        // while another terminal is still live the tab stays and reattaches to
+        // it, and closing the last terminal removes the tab and selects its
+        // neighbour.
+        let closeable = true;
         let chip = SideTabChip::new(
             app,
             *kind,
             label,
             favicon,
             selected,
-            true,
+            closeable,
             move || (on_select.borrow_mut())(SideTabAction::Select(index)),
             move || (on_close.borrow_mut())(SideTabAction::Close(index)),
         )
@@ -1324,6 +1348,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vertical,
                 precise: true,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1337,6 +1362,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vec2f(-40.0, 0.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -1352,6 +1378,7 @@ mod tests {
                 &DispatchedEvent::Scroll {
                     delta: vec2f(-10.0, 0.0),
                     precise: true,
+                    position: None,
                 },
                 &mut ctx,
                 &app,
@@ -1377,6 +1404,7 @@ mod tests {
             &DispatchedEvent::Scroll {
                 delta: vec2f(-100.0, 0.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,

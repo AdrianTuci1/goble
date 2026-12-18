@@ -662,6 +662,7 @@ impl App {
         let event = DispatchedEvent::Scroll {
             delta,
             precise: true,
+            position: app_context.borrow().pointer_position(),
         };
         let mut event_ctx = crate::elements::EventContext;
         let app_context = app_context.borrow().clone();
@@ -927,6 +928,7 @@ impl ApplicationHandler for App {
                     .borrow()
                     .window_control
                     .set_cursor(CursorKind::Default);
+                self.app_context.borrow().clear_pointer_position();
             }
             // A terminal tells the program it hosts whether the user is looking
             // at it (mode 1004), so the focus has to reach the element tree.
@@ -1004,6 +1006,7 @@ impl ApplicationHandler for App {
                 let pos = vec2f(logical.x as f32, logical.y as f32);
                 self.cursor_position = pos;
                 self.cursor_inside = true;
+                self.app_context.borrow().set_pointer_position(pos);
                 let event = DispatchedEvent::MouseMove { position: pos };
                 let mut event_ctx = crate::elements::EventContext::default();
                 let app_context = self.app_context.borrow().clone();
@@ -1039,7 +1042,11 @@ impl ApplicationHandler for App {
                     scroll_phase(phase),
                     std::time::Instant::now(),
                 );
-                let event = DispatchedEvent::Scroll { delta, precise };
+                let event = DispatchedEvent::Scroll {
+                    delta,
+                    precise,
+                    position: Some(self.cursor_position),
+                };
                 let mut event_ctx = crate::elements::EventContext;
                 let app_context = self.app_context.borrow().clone();
                 let before = app_context.scroll_moves();

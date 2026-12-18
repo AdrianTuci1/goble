@@ -111,7 +111,7 @@ fn setup_review(state: &mut UiState, repo_path: &Path) {
     state.select_diff_file(pane, None);
 }
 
-fn setup_model_tray(state: &mut UiState, model: &str, level: &str, pane_kind: &str) {
+fn setup_model_tray(state: &mut UiState, model: &str, level: &str, _pane_kind: &str) {
     use goble_ui::elements::ModelTrayPane;
 
     state.model_groups = model_groups();
@@ -123,14 +123,30 @@ fn setup_model_tray(state: &mut UiState, model: &str, level: &str, pane_kind: &s
     {
         let mut tray = controls.model_tray_state.borrow_mut();
         tray.seeded = true;
-        tray.pane = match pane_kind {
-            "effort" => ModelTrayPane::Effort,
-            "model" => ModelTrayPane::Model,
-            _ => ModelTrayPane::Root,
-        };
+        tray.pane = ModelTrayPane::Root;
     }
     *controls.model_menu_open.borrow_mut() = true;
     *controls.model_tray_open.borrow_mut() = true;
+}
+
+fn setup_model_hover(state: &mut UiState, model: &str, level: &str, teamwork: bool) {
+    use goble_ui::elements::ModelTrayPane;
+
+    state.model_groups = model_groups();
+    state.agent_teamwork = teamwork;
+    let pane = state.active_pane_id;
+    state.selected_model = model.to_string();
+    let controls = state.pane_controls_mut(pane);
+    controls.model = model.to_string();
+    controls.thinking = level.to_string();
+    {
+        let mut tray = controls.model_tray_state.borrow_mut();
+        tray.seeded = true;
+        tray.pane = ModelTrayPane::Root;
+        tray.teamwork = teamwork;
+    }
+    *controls.model_menu_open.borrow_mut() = false;
+    *controls.model_tray_open.borrow_mut() = false;
 }
 
 fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
@@ -141,30 +157,18 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             state.active_side_tab = 0;
             *state.chrome_overview_open.borrow_mut() = true;
         }
-        "model-open" => {
-            // The first stage: Model, Reasoning level, and the Teamwork switch.
+        "model-open" | "model-hover" => {
+            // The click popover lists the models first, manage/add after.
             setup_model_tray(state, "claude-sonnet-4", "high", "root");
-        }
-        "model-hover" => {
-            // The Model destination: the provider-grouped model list.
-            setup_model_tray(state, "claude-sonnet-4", "high", "model");
         }
         "model-levels" => {
-            // The Reasoning level destination: the model's own levels with the
-            // level in force checked.
-            setup_model_tray(state, "claude-sonnet-4", "high", "effort");
+            // Hovering the chip shows the reasoning hover menu beside its
+            // Agent teamwork toggle.
+            setup_model_hover(state, "claude-sonnet-4", "high", false);
         }
         "model-teamwork-off" | "model-teamwork-on" | "model-teamwork-toggle" => {
-            // Teamwork is a control on the first stage, not a stage of its own.
-            setup_model_tray(state, "claude-sonnet-4", "high", "root");
             let on = name != "model-teamwork-off";
-            state.agent_teamwork = on;
-            let pane = state.active_pane_id;
-            state
-                .pane_controls_mut(pane)
-                .model_tray_state
-                .borrow_mut()
-                .teamwork = on;
+            setup_model_hover(state, "claude-sonnet-4", "high", on);
         }
         "permissions" | "permissions-hover" => {
             let pane = state.active_pane_id;
@@ -215,13 +219,6 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
                 .borrow_mut()
                 .menu_open = true;
         }
-        "slash-menu" => {
-            let pane = state.active_pane_id;
-            state.composer_draft = "/".to_string();
-            state.composer_focused = true;
-            state.pane_sessions.entry(pane).or_default().draft = "/".to_string();
-            *state.pane_controls_mut(pane).slash_dismissed.borrow_mut() = false;
-        }
         other => panic!("unknown popover scenario {other}"),
     }
 }
@@ -252,7 +249,10 @@ fn hover_label(scenario: &str) -> Option<&'static str> {
         "view-options-hover" => Some("Flat list"),
         "permissions-hover" => Some("Auto"),
         "model-hover" => Some("Claude Opus 4"),
-        "model-teamwork-toggle" => Some("Teamwork"),
+        "model-levels" => Some("Claude Sonnet 4"),
+        "model-teamwork-off" | "model-teamwork-on" | "model-teamwork-toggle" => {
+            Some("Claude Sonnet 4")
+        }
         _ => None,
     }
 }
@@ -377,7 +377,6 @@ fn main() -> anyhow::Result<()> {
         "view-options-hover",
         "add-workspace",
         "session-tray",
-        "slash-menu",
     ];
 
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {

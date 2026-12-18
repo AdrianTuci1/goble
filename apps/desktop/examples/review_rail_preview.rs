@@ -1,14 +1,16 @@
-//! HJ: the Review tab's Files Changed rail, rendered from the real app tree.
+//! IN: the Review tab's Files Changed rail, rendered from the real app tree.
 //!
 //! The sheet mounts the real `RootView` over a temporary repository and opens
-//! the real side-panel Review tab. It then exercises the shipped rail edge:
-//! the default 40% share, the 220/520 pt bounds, the hover cursor band, a tab
-//! switch that keeps the dragged width, and a double-click reset back to the
-//! 40% default. Every image is one frame of that live tree, in dark and light.
+//! the real side-panel Review tab. It exercises the shipped rail edge with
+//! real pointer events: the default 40% share, the new 160 pt compact floor, a
+//! drag to a narrow and a wide width, the hover cursor band, a tab switch that
+//! keeps the dragged width, and a double-click reset back to the default. The
+//! compact shots use a long basename so the elision is visible. Every image is
+//! one frame of that live tree, in dark and light.
 //!
 //! Usage: cargo run -p goble-app --example review_rail_preview
-//! Output: docs/design/previews/review-rail-{default,narrow,wide,hover,
-//!         persisted,reset}-{dark,light}.png
+//! Output: docs/design/previews/review-rail-{default,min,dragged-narrow,
+//!         dragged-wide,hover,persisted,reset}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -44,19 +46,21 @@ fn window() -> Vector2F {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Default,
-    Narrow,
-    Wide,
+    Min,
+    DraggedNarrow,
+    DraggedWide,
     Hover,
     Persisted,
     Reset,
 }
 
 impl State {
-    fn all() -> [Self; 6] {
+    fn all() -> [Self; 7] {
         [
             Self::Default,
-            Self::Narrow,
-            Self::Wide,
+            Self::Min,
+            Self::DraggedNarrow,
+            Self::DraggedWide,
             Self::Hover,
             Self::Persisted,
             Self::Reset,
@@ -66,8 +70,9 @@ impl State {
     fn name(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::Narrow => "narrow",
-            Self::Wide => "wide",
+            Self::Min => "min",
+            Self::DraggedNarrow => "dragged-narrow",
+            Self::DraggedWide => "dragged-wide",
             Self::Hover => "hover",
             Self::Persisted => "persisted",
             Self::Reset => "reset",
@@ -120,6 +125,12 @@ fn write_workspace() -> anyhow::Result<tempfile::TempDir> {
     std::fs::write(
         root.join("docs").join("side-panels.md"),
         "# Side panels\n\nThe Review rail edge is a real drag handle.\n",
+    )?;
+    // A basename long enough that the 160 pt compact rail has to elide it.
+    std::fs::write(
+        root.join("src")
+            .join("a_very_long_module_name_that_elides.rs"),
+        "pub const COMPACT: bool = true;\n",
     )?;
     Ok(dir)
 }
@@ -265,6 +276,43 @@ fn save(
     raster::rasterize_to_png(assets, app, commands, window(), SCALE, None, path)
 }
 
+fn dispatch(root: &mut Box<dyn Element>, app: &AppContext, event: DispatchedEvent) {
+    let _ = root.dispatch_event(&event, &mut EventContext::default(), app);
+}
+
+/// Drag the rail's rule by `delta_x` with real pointer events, then render the
+/// next frame so the shot is the shipped drag path, not a stored width.
+fn drag_rule(
+    root: &mut Box<dyn Element>,
+    app: &AppContext,
+    delta_x: f32,
+) -> (Vec<RenderCommand>, RectF) {
+    let commands = render(root, app, None);
+    let rule = rail_rule(&commands, app).expect("the Review rail paints");
+    let start = vec2f(rule.min_x() + 0.5, rule.min_y() + rule.height() * 0.5);
+    dispatch(
+        root,
+        app,
+        DispatchedEvent::MouseDown {
+            position: start,
+            button: 0,
+        },
+    );
+    let end = vec2f(start.x + delta_x, start.y);
+    dispatch(root, app, DispatchedEvent::MouseMove { position: end });
+    dispatch(
+        root,
+        app,
+        DispatchedEvent::MouseUp {
+            position: end,
+            button: 0,
+        },
+    );
+    let commands = render(root, app, None);
+    let rule = rail_rule(&commands, app).expect("the dragged rail paints");
+    (commands, rule)
+}
+
 fn main() -> anyhow::Result<()> {
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../")
@@ -289,34 +337,40 @@ fn main() -> anyhow::Result<()> {
         } = build_preview(&app)?;
         // The diff read lands on a worker; the rail heading appears once the
         // real detail is in the snapshot.
-        let mut commands = Vec::new();
+        let mut commands = render(&mut root, &app, None);
         for _ in 0..200 {
-            commands = render(&mut root, &app, None);
             if rail_rule(&commands, &app).is_some() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
+            commands = render(&mut root, &app, None);
         }
         for state_kind in State::all() {
-            match state_kind {
-                State::Default => *state.borrow().review_rail_width.borrow_mut() = 0.0,
-                State::Narrow => {
-                    *state.borrow().review_rail_width.borrow_mut() =
-                        goble_app::ui::diff_panel::REVIEW_RAIL_MIN_WIDTH;
-                }
-                State::Wide => {
-                    *state.borrow().review_rail_width.borrow_mut() =
-                        goble_app::ui::diff_panel::REVIEW_RAIL_MAX_WIDTH;
-                }
-                State::Hover => *state.borrow().review_rail_width.borrow_mut() = 0.0,
-                State::Persisted => *state.borrow().review_rail_width.borrow_mut() = 320.0,
-                State::Reset => *state.borrow().review_rail_width.borrow_mut() = 500.0,
+            // Every shot starts from the unsized default on the one Review
+            // tab, then follows the real interaction the state names.
+            {
+                let mut s = state.borrow_mut();
+                s.side_tabs = vec![SideTabKind::Review];
+                s.active_side_tab = 0;
+                *s.review_rail_width.borrow_mut() = 0.0;
             }
             commands = render(&mut root, &app, None);
-            let mut rule = rail_rule(&commands, &app).expect("the Review rail paints");
+            let default_rule = rail_rule(&commands, &app).expect("the default rail paints");
+            let mut rule = default_rule;
 
             match state_kind {
+                State::Default | State::Hover => {}
+                State::Min => {
+                    (commands, rule) = drag_rule(&mut root, &app, 10_000.0);
+                }
+                State::DraggedNarrow => {
+                    (commands, rule) = drag_rule(&mut root, &app, 200.0);
+                }
+                State::DraggedWide => {
+                    (commands, rule) = drag_rule(&mut root, &app, -160.0);
+                }
                 State::Persisted => {
+                    let (_, before) = drag_rule(&mut root, &app, 120.0);
                     {
                         let mut s = state.borrow_mut();
                         s.side_tabs = vec![SideTabKind::Review, SideTabKind::Overview];
@@ -329,32 +383,44 @@ fn main() -> anyhow::Result<()> {
                     }
                     commands = render(&mut root, &app, None);
                     rule = rail_rule(&commands, &app).expect("the Review rail returns");
+                    assert!(
+                        (rule.min_x() - before.min_x()).abs() < 0.5,
+                        "the dragged width survives the tab switch: {:?} vs {:?}",
+                        before,
+                        rule
+                    );
                 }
                 State::Reset => {
-                    let mid = vec2f(rule.min_x() + 0.5, rule.min_y() + rule.height() / 2.0);
-                    let mut ctx = EventContext::default();
-                    let _ = root.dispatch_event(
-                        &DispatchedEvent::MouseDoubleClick {
+                    let (_, wide) = drag_rule(&mut root, &app, -160.0);
+                    let mid = vec2f(wide.min_x() + 0.5, wide.min_y() + wide.height() / 2.0);
+                    dispatch(
+                        &mut root,
+                        &app,
+                        DispatchedEvent::MouseDoubleClick {
                             position: mid,
                             button: 0,
                         },
-                        &mut ctx,
-                        &app,
                     );
                     commands = render(&mut root, &app, None);
                     rule = rail_rule(&commands, &app).expect("the reset rail paints");
-                }
-                State::Hover => {
-                    let pointer = vec2f(rule.min_x() + 0.5, rule.min_y() + rule.height() * 0.5);
-                    commands = render(&mut root, &app, Some(pointer));
-                    debug_assert_eq!(
-                        app.window_control.cursor(),
-                        goble_ui::platform::window::CursorKind::EwResize,
-                        "the rail rule is the col-resize band"
+                    assert!(
+                        (rule.min_x() - default_rule.min_x()).abs() < 1.0,
+                        "double-click resets the rail to the default: {:?} vs {:?}",
+                        default_rule,
+                        rule
                     );
-                    crosshair(&mut commands, rule, &app);
                 }
-                _ => {}
+            }
+
+            if state_kind == State::Hover {
+                let pointer = vec2f(rule.min_x() + 0.5, rule.min_y() + rule.height() * 0.5);
+                commands = render(&mut root, &app, Some(pointer));
+                debug_assert_eq!(
+                    app.window_control.cursor(),
+                    goble_ui::platform::window::CursorKind::EwResize,
+                    "the rail rule is the col-resize band"
+                );
+                crosshair(&mut commands, rule, &app);
             }
 
             let out = out_dir.join(format!(
@@ -363,9 +429,10 @@ fn main() -> anyhow::Result<()> {
             ));
             save(&assets, &app, &commands, &out)?;
             println!(
-                "review rail · {} · {theme_name} · rule x {:.1}",
+                "review rail · {} · {theme_name} · rule x {:.1} (default {:.1})",
                 state_kind.name(),
-                rule.min_x()
+                rule.min_x(),
+                default_rule.min_x()
             );
         }
     }

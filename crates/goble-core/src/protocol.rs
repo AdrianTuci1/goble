@@ -248,6 +248,8 @@ pub enum WorkerMessage {
         id: String,
         name: String,
         arguments: serde_json::Value,
+        #[serde(default)]
+        auto_approved_sensitive: bool,
     },
     ToolCallFinished {
         trace_id: String,

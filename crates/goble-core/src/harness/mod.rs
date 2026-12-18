@@ -19,7 +19,7 @@ use crate::llm::{CompletionResponse, LlmProvider};
 use crate::mcp_manager::McpManager;
 use crate::protocol::DesktopMessage;
 use crate::store::Store;
-use crate::subagent::{SubAgentId, SubAgentRecord};
+use crate::subagent::{SubAgentId, SubAgentRecord, SubagentLimits};
 use crate::subagent_run::{
     SubAgentHost, SubAgentRegistry, DEFAULT_FOREGROUND_CHILD_WAIT, PARENT_CANCEL_REASON,
 };
@@ -74,10 +74,17 @@ pub use runner::{
 };
 pub use text_diff::{unified_diff, unified_diff_with_context, DIFF_CONTEXT};
 pub use types::{
-    ChatToolCall, CommandDecision, HarnessEvent, ThinkingMode, ToolCallStatus, ToolOutcome,
-    ToolSchema, WebSearchConfig, MAX_RECORDED_DIFF, MAX_TOOL_OUTPUT_BYTES,
+    ChatToolCall, CommandDecision, HarnessEvent, ShellLimits, ThinkingMode, ToolCallStatus,
+    ToolOutcome, ToolSchema, WebSearchConfig, WebSearchMode, DEFAULT_PARALLEL_TOOL_CALLS,
+    DEFAULT_SHELL_OUTPUT_CAP_BYTES, DEFAULT_SHELL_TIMEOUT_MS, MAX_PARALLEL_TOOL_CALLS,
+    MAX_RECORDED_DIFF, MAX_SHELL_OUTPUT_CAP_BYTES, MAX_SHELL_TIMEOUT_MS, MAX_TOOL_OUTPUT_BYTES,
+    MIN_PARALLEL_TOOL_CALLS, MIN_SHELL_OUTPUT_CAP_BYTES, MIN_SHELL_TIMEOUT_MS,
 };
 
+pub use commands::{
+    command_is_read_only, command_line, command_workdir, display_command_line,
+    read_only_exit_is_success,
+};
 pub(crate) use commands::{command_candidates, run_approved_command, COMMAND_TOOL};
 pub use definitions::RICH_TEXT_GUIDE;
 pub(crate) use definitions::{
@@ -121,6 +128,9 @@ pub struct Harness {
     /// in the checkout the app was launched from.
     worktrees_dir: PathBuf,
     docs_dir: PathBuf,
+    /// Nearent-first roots for skills the agent may load: the user's
+    /// `~/.goble/skills`, then the bundled `~/.goble/bundled/skills`.
+    skills_dirs: Vec<PathBuf>,
     reasoning_enabled: bool,
     auto_approve: bool,
     permission_mode_cell: PermissionModeCell,
@@ -132,6 +142,10 @@ pub struct Harness {
     /// The sub-agent children this harness has spawned (S3). Shared with every
     /// turn and every child, so the records outlive the turn that spawned them.
     subagents: SubAgentRegistry,
+    /// The recursion-depth and parallelism bounds the spawn tree enforces.
+    subagent_limits: SubagentLimits,
+    /// How many parallel-safe tool calls one model step may run at once.
+    max_parallel_tool_calls: u32,
 }
 
 impl Harness {
@@ -153,13 +167,56 @@ impl Harness {
             docs_dir: crate::app_home::GobleHome::locate()
                 .map(|h| h.docs_user_guide_dir())
                 .unwrap_or_else(|_| PathBuf::from(".goble/docs/user-guide")),
+            skills_dirs: crate::app_home::GobleHome::locate()
+                .map(|h| h.skill_roots())
+                .unwrap_or_else(|_| {
+                    vec![
+                        PathBuf::from(".goble/skills"),
+                        PathBuf::from(".goble/bundled/skills"),
+                    ]
+                }),
             reasoning_enabled: false,
             auto_approve: false,
             permission_mode_cell: PermissionModeCell::new(PermissionMode::default()),
             web_search: WebSearchConfig::default(),
             context_window: None,
             subagents: SubAgentRegistry::default(),
+            subagent_limits: SubagentLimits::default(),
+            max_parallel_tool_calls: DEFAULT_PARALLEL_TOOL_CALLS,
         }
+    }
+
+    /// Apply the configured sub-agent recursion-depth and parallelism limits.
+    /// The app reads them from `[app] max_subagent_depth` and
+    /// `[app] subagent_parallelism` when it builds a turn.
+    pub fn with_subagent_limits(mut self, limits: SubagentLimits) -> Self {
+        self.subagent_limits = limits;
+        self
+    }
+
+    /// Apply the Plugins → Agent Loop limit: how many parallel-safe tool calls
+    /// one model step may run at once.
+    pub fn with_parallel_tool_calls(mut self, max_parallel: u32) -> Self {
+        self.max_parallel_tool_calls = max_parallel.max(MIN_PARALLEL_TOOL_CALLS);
+        self
+    }
+
+    /// Set the roots the agent reads skills from. The caller passes the user
+    /// catalog before the bundled catalog so a user override wins.
+    pub fn with_skills_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.skills_dirs = dirs;
+        self
+    }
+
+    /// Load one skill for the agent by name. The user catalog is consulted
+    /// before the bundled catalog, matching discovery.
+    pub fn load_skill(&self, name: &str) -> anyhow::Result<String> {
+        crate::bundled_skills::read_skill(name, &self.skills_dirs)
+    }
+
+    /// The roots the agent may load skills from, nearest first.
+    pub fn skill_roots(&self) -> &[PathBuf] {
+        &self.skills_dirs
     }
 
     pub fn with_reasoning(mut self, enabled: bool) -> Self {
@@ -314,9 +371,12 @@ impl Harness {
             mcp_manager: self.mcp_manager.clone(),
             docs_dir: self.docs_dir.clone(),
             worktrees_dir: self.worktrees_dir.clone(),
+            skills_dirs: self.skills_dirs.clone(),
             registry: self.subagents.clone(),
             parent_cancel: Arc::clone(&self.cancel),
             foreground_wait: DEFAULT_FOREGROUND_CHILD_WAIT,
+            max_depth: self.subagent_limits.max_depth,
+            max_parallel: self.subagent_limits.max_parallel,
         }
     }
 
@@ -371,6 +431,7 @@ impl Harness {
                 permission_mode,
                 self.web_search.clone(),
                 self.context_window,
+                self.max_parallel_tool_calls,
                 self.subagent_host(),
             ),
         );
@@ -437,6 +498,7 @@ impl Harness {
                 permission_mode,
                 self.web_search.clone(),
                 self.context_window,
+                self.max_parallel_tool_calls,
                 self.subagent_host(),
             ),
         );
@@ -480,6 +542,7 @@ impl Harness {
                 permission_mode,
                 self.web_search.clone(),
                 self.context_window,
+                self.max_parallel_tool_calls,
                 self.subagent_host(),
             ),
         );

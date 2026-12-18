@@ -175,6 +175,7 @@ fn messages() -> Vec<ChatMessage> {
             "--- a/src/checkout/order-totals.ts\n+++ b/src/checkout/order-totals.ts\n@@ -12,7 +12,10 @@ export function orderTotal(\n   const base = subtotal(items);\n-  const taxable = base - discountCents;\n+  const taxable = Math.max(0, base - discountCents);\n   const tax = taxFor(taxable, region);\n-  return new Money(taxable + tax);\n+  const total = taxable + tax;\n+  return Money.fromCents(Math.round(total));\n }\n"
                 .to_string(),
         ),
+        auto_approved_sensitive: false,
     };
     let test = ToolCall {
         id: "call-test-checkout".to_string(),
@@ -183,6 +184,7 @@ fn messages() -> Vec<ChatMessage> {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let now = Utc::now();
     let assistant = ChatMessage::from_markdown(
@@ -392,6 +394,7 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         },
     );
     state.conversation_usage.insert(

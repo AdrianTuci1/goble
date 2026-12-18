@@ -9,7 +9,7 @@ use super::*;
 fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
     let app = AppContext::default();
     let (mut root, state, _dir) = app_root();
-    let size = vec2f(1200.0, 900.0);
+    let size = vec2f(1200.0, 2400.0);
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
     let label = commands
@@ -57,14 +57,31 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
     let texts = drawn_texts(&commands);
     for plugin in [
         "Subagent",
-        "Web Search and fetch",
-        "Agent Loop",
-        "Shell",
         "Remote Execution",
+        "Search mode",
+        "Agent loop",
+        "Shell limits",
+        "Subagent limits",
     ] {
         assert!(
             texts.iter().any(|text| text == plugin),
             "the Plugins surface draws {plugin:?}: {texts:?}"
+        );
+    }
+    // Each configurable surface is one row only: the old Web Search and
+    // fetch, Agent Loop and Shell plugin cards must not come back next to
+    // their settings entries.
+    for removed in ["Web Search and fetch", "Agent Loop", "Shell"] {
+        assert!(
+            !texts.iter().any(|text| text == removed),
+            "the duplicate {removed:?} plugin card is gone: {texts:?}"
+        );
+    }
+    for surface in ["Search mode", "Agent loop", "Shell limits", "Subagent limits"] {
+        assert_eq!(
+            texts.iter().filter(|text| *text == surface).count(),
+            1,
+            "the {surface:?} surface has exactly one entry: {texts:?}"
         );
     }
     for section in ["Plugins", "Skills & Rules", "Custom Agents", "MCP Servers"] {
@@ -73,17 +90,24 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
             "the page draws the {section:?} section: {texts:?}"
         );
     }
-    for expected in ["+ Create", "Built In", "/commit", "9 tools enabled"] {
+    for expected in ["+ Create", "Built In", "/octomus-guide", "9 tools enabled"] {
         assert!(
             texts.iter().any(|text| text == expected),
             "the page draws {expected:?}: {texts:?}"
         );
     }
     assert!(
-        texts.iter().any(|text| text == "5"),
+        texts.iter().any(|text| text == "16"),
         "the Plugins count badge is drawn: {texts:?}"
     );
-    for icon in ["agentmode", "globe", "refresh", "terminal-square", "cloud"] {
+    for icon in [
+        "agentmode",
+        "globe",
+        "refresh",
+        "terminal-square",
+        "cloud",
+        "sliders",
+    ] {
         assert!(
             commands.iter().any(|command| matches!(
                 command,
@@ -203,10 +227,12 @@ fn plugin_rows_follow_the_sidebar_hover_and_selected_treatment() {
     let row_origin = hovered
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "/commit" => Some(*origin),
+            RenderCommand::DrawText { text, origin, .. } if text == "/octomus-guide" => {
+                Some(*origin)
+            }
             _ => None,
         })
-        .expect("the /commit row");
+        .expect("the /octomus-guide row");
     let row_point = row_origin + vec2f(12.0, 8.0);
     let _ = render_at(&mut root, &app, size, row_point);
     let row_hover = render_at(&mut root, &app, size, row_point);
@@ -226,13 +252,13 @@ fn plugin_rows_follow_the_sidebar_hover_and_selected_treatment() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, color, .. }
-                if text.starts_with("Create a clean commit") =>
+                if text.starts_with("Guide to Octomus CLI") =>
             {
                 Some(*color)
             }
             _ => None,
         })
-        .expect("the /commit description");
+        .expect("the /octomus-guide description");
     assert_eq!(
         row_description,
         app.theme.color(ColorToken::Text),
@@ -304,18 +330,18 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
             .unwrap_or_else(|| panic!("the {needle:?} row"))
     };
     let subagent = origin_of("Subagent");
-    let web = origin_of("Web Search and fetch");
-    let commit = origin_of("/commit");
-    let review = origin_of("/review");
+    let remote = origin_of("Remote Execution");
+    let commit = origin_of("/octomus-guide");
+    let review = origin_of("/automation");
     assert!(
-        (subagent.x - web.x).abs() < 0.5,
-        "plugin entries share one list column: {subagent:?} {web:?}"
+        (subagent.x - remote.x).abs() < 0.5,
+        "plugin entries share one list column: {subagent:?} {remote:?}"
     );
     assert!(
-        web.y > subagent.y,
-        "plugin entries stack as rows: {subagent:?} {web:?}"
+        remote.y > subagent.y,
+        "plugin entries stack as rows: {subagent:?} {remote:?}"
     );
-    let plugin_pitch = web.y - subagent.y;
+    let plugin_pitch = remote.y - subagent.y;
     let skill_pitch = review.y - commit.y;
     assert!(
         (plugin_pitch - skill_pitch).abs() < 1.0,
@@ -325,7 +351,7 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
     assert!(texts.iter().any(|text| text == "Built In"));
     assert!(texts
         .iter()
-        .any(|text| text.starts_with("Search the web, fetch pages")));
+        .any(|text| text.starts_with("Run agent work on a connected remote host")));
 
     // + Create -> New plugin appends a custom row and the count follows.
     let create = commands
@@ -348,7 +374,7 @@ fn plugin_rows_are_list_rows_without_a_kebab() {
     click(&mut root, &app, new_plugin + vec2f(8.0, 4.0));
     let after = render_element(&mut root, size, &app);
     let page = state.borrow().plugins_page.clone();
-    assert_eq!(page.borrow().cards.len(), 6, "+ Create adds a plugin row");
+    assert_eq!(page.borrow().cards.len(), 3, "+ Create adds a plugin row");
     assert!(
         drawn_texts(&after)
             .iter()
@@ -400,20 +426,26 @@ fn plugin_group_sections_collapse_and_show_empty_states() {
     );
     let skills = header_at(&commands, "Skills & Rules");
     assert!(
-        drawn_texts(&commands).iter().any(|text| text == "/commit"),
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "/octomus-guide"),
         "the Skills & Rules group starts expanded"
     );
     click(&mut root, &app, skills + vec2f(6.0, 6.0));
     let collapsed = render_element(&mut root, size, &app);
     assert!(
-        !drawn_texts(&collapsed).iter().any(|text| text == "/commit"),
+        !drawn_texts(&collapsed)
+            .iter()
+            .any(|text| text == "/octomus-guide"),
         "the chevron collapses the group"
     );
     assert!(state.borrow().plugins_page.borrow().is_collapsed("skills"));
     click(&mut root, &app, skills + vec2f(6.0, 6.0));
     let reopened = render_element(&mut root, size, &app);
     assert!(
-        drawn_texts(&reopened).iter().any(|text| text == "/commit"),
+        drawn_texts(&reopened)
+            .iter()
+            .any(|text| text == "/octomus-guide"),
         "the chevron reopens the group"
     );
 
@@ -458,30 +490,30 @@ fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
             .unwrap_or_else(|| panic!("the {name:?} row"))
     };
     let subagent = origin(&wide, "Subagent");
-    let web = origin(&wide, "Web Search and fetch");
-    let commit = origin(&wide, "/commit");
-    let review = origin(&wide, "/review");
+    let remote = origin(&wide, "Remote Execution");
+    let commit = origin(&wide, "/octomus-guide");
+    let review = origin(&wide, "/automation");
     assert!(
-        (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
-        "wide is one list column: {subagent:?} {web:?}"
+        (subagent.x - remote.x).abs() < 0.5 && remote.y > subagent.y,
+        "wide is one list column: {subagent:?} {remote:?}"
     );
     assert!(
-        ((web.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
+        ((remote.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
         "wide plugin rows share the list pitch"
     );
 
     let _ = render_element(&mut root, vec2f(820.0, 900.0), &app);
     let narrow = render_element(&mut root, vec2f(820.0, 900.0), &app);
     let subagent = origin(&narrow, "Subagent");
-    let web = origin(&narrow, "Web Search and fetch");
-    let commit = origin(&narrow, "/commit");
-    let review = origin(&narrow, "/review");
+    let remote = origin(&narrow, "Remote Execution");
+    let commit = origin(&narrow, "/octomus-guide");
+    let review = origin(&narrow, "/automation");
     assert!(
-        (subagent.x - web.x).abs() < 0.5 && web.y > subagent.y,
-        "narrow is still one list column: {subagent:?} {web:?}"
+        (subagent.x - remote.x).abs() < 0.5 && remote.y > subagent.y,
+        "narrow is still one list column: {subagent:?} {remote:?}"
     );
     assert!(
-        ((web.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
+        ((remote.y - subagent.y) - (review.y - commit.y)).abs() < 1.0,
         "narrow plugin rows share the list pitch"
     );
 }
@@ -491,7 +523,7 @@ fn plugin_rows_keep_the_list_pitch_at_wide_and_narrow_widths() {
 #[test]
 fn customizations_page_has_one_large_title_and_no_tagline() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let commands = render_element(&mut root, size, &app);
     let sidebar_width = state.borrow().sidebar_width;
@@ -557,11 +589,12 @@ fn customizations_page_has_one_large_title_and_no_tagline() {
 /// GQ/1508-1512: plugin cards and every grouped row are flat at rest, become
 /// one independent 12pt sidebar-style hover card under the pointer, keep
 /// their text at the same origin while hovering, and Skills & Rules rows
-/// carry no leading icon.
+/// draw no leading icon. Their slash-name starts at the same content gutter
+/// as the other iconless rows.
 #[test]
 fn customizations_rows_are_independent_hover_only_cards() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let sidebar_width = state.borrow().sidebar_width;
     let hover = app.theme.color(ColorToken::Hover);
@@ -608,7 +641,10 @@ fn customizations_rows_are_independent_hover_only_cards() {
                 "Subagent",
                 origin_of(commands, "Subagent") + vec2f(10.0, 6.0),
             ),
-            ("/commit", origin_of(commands, "/commit") + vec2f(10.0, 6.0)),
+            (
+                "/octomus-guide",
+                origin_of(commands, "/octomus-guide") + vec2f(10.0, 6.0),
+            ),
             ("Explore", origin_of(commands, "Explore") + vec2f(10.0, 6.0)),
             ("Browser", origin_of(commands, "Browser") + vec2f(10.0, 6.0)),
         ]
@@ -652,11 +688,18 @@ fn customizations_rows_are_independent_hover_only_cards() {
         "rows have no persistent card border or shared group panel"
     );
 
-    // Skills & Rules: only /command + Built In badge + description. No icon
-    // is drawn inside the row's band.
-    let skill = origin_of(&rest, "/commit");
+    // Skills & Rules: slash command + Built In badge + one-line description,
+    // with no leading icon and no icon-sized placeholder gap. The slash-name
+    // starts at the row's content gutter, so it aligns with the Custom Agents
+    // rows that have never drawn an icon.
+    let skill = origin_of(&rest, "/octomus-guide");
+    let agent = origin_of(&rest, "Explore");
+    assert!(
+        (skill.x - agent.x).abs() < 0.5,
+        "Skills & Rules names align left with the iconless Custom Agents rows: {skill:?} {agent:?}"
+    );
     let skill_band = goble_ui::geometry::rectf(
-        skill.x - 12.0,
+        skill.x - 34.0,
         skill.y - 10.0,
         size.x - sidebar_width - 64.0,
         36.0,
@@ -669,7 +712,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
                     && origin.y >= skill_band.min_y()
                     && origin.y <= skill_band.max_y()
         )),
-        "Skills & Rules rows draw no leading icon"
+        "Skills & Rules rows draw no leading icon (and no placeholder glyph)"
     );
     let skill_texts: Vec<&str> = rest
         .iter()
@@ -687,11 +730,11 @@ fn customizations_rows_are_independent_hover_only_cards() {
     assert_eq!(
         skill_texts,
         vec![
-            "/commit",
+            "/octomus-guide",
             "Built In",
-            "Create a clean commit from the current changes.",
+            "Guide to Octomus CLI, desktop, slash commands, keys and customizations.",
         ],
-        "a Skills & Rules row is only the slash command, badge and description"
+        "a Skills & Rules row is only the name, badge and one-line description"
     );
     // GS/1517: Custom Agents draw no leading icon either — only the name,
     // Built In badge and description.
@@ -771,13 +814,13 @@ fn customizations_rows_are_independent_hover_only_cards() {
     // the next plugin row.
     let rest = render_element(&mut root, size, &app);
     let subagent = origin_of(&rest, "Subagent") + vec2f(10.0, 6.0);
-    let web = origin_of(&rest, "Web Search and fetch") + vec2f(10.0, 6.0);
+    let remote = origin_of(&rest, "Remote Execution") + vec2f(10.0, 6.0);
     let _ = render_at(&mut root, &app, size, subagent);
     let hovered = render_at(&mut root, &app, size, subagent);
     let cards = hover_cards(&hovered);
     assert_eq!(cards.len(), 1, "one plugin row is hovered at a time");
     assert!(
-        !contains(&cards[0], web),
+        !contains(&cards[0], remote),
         "the Subagent row's card does not sit over the next plugin row: {cards:?}"
     );
     assert!(
@@ -792,7 +835,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
 #[test]
 fn mcp_rows_expand_and_toggle_enabled_and_disabled_tools() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let commands = render_element(&mut root, size, &app);
     let origin_of = |commands: &[RenderCommand], needle: &str| {
@@ -918,7 +961,7 @@ fn mcp_rows_expand_and_toggle_enabled_and_disabled_tools() {
 #[test]
 fn mcp_kebab_is_hover_only_and_its_actions_change_the_page() {
     let app = AppContext::default();
-    let size = vec2f(1400.0, 1200.0);
+    let size = vec2f(1400.0, 2400.0);
     let (mut root, state, _dir) = open_customizations_page(&app, size);
     let sidebar_width = state.borrow().sidebar_width;
     let origin_of = |commands: &[RenderCommand], needle: &str| {
@@ -1163,4 +1206,723 @@ fn customizations_is_exclusive_and_a_conversation_click_returns() {
             "the conversation is the surface on screen"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// IH: Plugins → Subagent limits
+// ---------------------------------------------------------------------------
+
+fn exact_text_origin(commands: &[RenderCommand], needle: &str) -> Option<Vector2F> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+        _ => None,
+    })
+}
+
+/// The settings card's own 1px border, the rounded casing around both inputs.
+/// Matched by the section card radius and by containing the first and last
+/// row labels, so the Plugins page behind the surface cannot masquerade as it.
+fn settings_card_around(commands: &[RenderCommand], first: Vector2F, last: Vector2F) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - 1.0).abs() < 0.01
+                && (*corner_radius - 12.0).abs() < 0.01
+                && first.x >= rect.min_x()
+                && first.x <= rect.max_x()
+                && first.y >= rect.min_y()
+                && first.y <= rect.max_y()
+                && last.y >= rect.min_y()
+                && last.y <= rect.max_y() =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the card border around the inputs")
+}
+
+/// A `SettingsButton`'s 28pt rect: a secondary button paints a fill and a 1px
+/// border at the button radius, a primary one paints the accent fill.
+fn settings_button_rect(commands: &[RenderCommand], text_origin: Vector2F) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            }
+            | RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 8.0).abs() < 0.01
+                && (rect.height() - 28.0).abs() < 0.01
+                && text_origin.x >= rect.min_x()
+                && text_origin.x <= rect.max_x()
+                && text_origin.y >= rect.min_y()
+                && text_origin.y <= rect.max_y() =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the settings button rect")
+}
+
+#[test]
+fn plugins_lists_the_subagent_limits_entry_and_opens_a_surface_over_the_page() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Subagent limits"),
+        "the Plugins section has the subagent-limits entry: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "1 depth · 8 parallel"),
+        "the entry shows the defaults 1/8 before the surface opens: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if *name == "sliders"
+        )),
+        "the entry carries its sliders glyph"
+    );
+
+    let entry = exact_text_origin(&commands, "Subagent limits").expect("the limits entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "the Plugins page stays behind");
+        let plugins = s.plugins_page.borrow();
+        assert!(
+            plugins.limits_open(),
+            "the limits surface is stacked over it"
+        );
+        assert_eq!(plugins.limits_depth_draft(), "1");
+        assert_eq!(plugins.limits_parallel_draft(), "8");
+    }
+    for expected in [
+        "Back",
+        "Plugins / Subagent limits",
+        "Subagent limits",
+        "Maximum recursion depth",
+        "Subagent parallelism limit",
+        "Save",
+        "Reset",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the surface draws {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|text| text == "No plugins yet."),
+        "the empty Plugins section is not substituted for the surface"
+    );
+}
+
+/// TODO 1855: the bordered card groups the two numeric inputs only. `Reset`
+/// and `Save` sit below that card, on one right-aligned row outside the
+/// border rather than in the card's footer.
+#[test]
+fn subagent_limits_actions_sit_outside_the_card_right_aligned() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    state.borrow().plugins_page.borrow().open_limits(1, 8);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+
+    let depth = exact_text_origin(&commands, "Maximum recursion depth").expect("depth row");
+    let parallel =
+        exact_text_origin(&commands, "Subagent parallelism limit").expect("parallel row");
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    let reset = exact_text_origin(&commands, "Reset").expect("Reset");
+
+    let card = settings_card_around(&commands, depth, parallel);
+    assert!(
+        save.y > card.max_y() && reset.y > card.max_y(),
+        "Save/Reset are below the card, outside its border: card {card:?}, Save {save:?}, Reset {reset:?}"
+    );
+
+    let reset_rect = settings_button_rect(&commands, reset);
+    let save_rect = settings_button_rect(&commands, save);
+    assert!(
+        reset_rect.max_x() < save_rect.min_x(),
+        "Reset precedes Save on the action row"
+    );
+    assert!(
+        (reset_rect.min_y() - save_rect.min_y()).abs() < 1.0,
+        "Reset and Save share one row: {reset_rect:?} vs {save_rect:?}"
+    );
+    assert!(
+        (save_rect.max_x() - card.max_x()).abs() <= 1.0,
+        "the action row is right-aligned with the card: Save right {}, card right {}",
+        save_rect.max_x(),
+        card.max_x()
+    );
+    assert!(
+        save.x > card.min_x() + card.width() / 2.0,
+        "the actions sit in the page column's right half: Save {save:?}, card {card:?}"
+    );
+}
+
+#[test]
+fn back_returns_to_plugins_exactly_where_it_was_and_keeps_the_draft() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+
+    let commands = render_element(&mut root, size, &app);
+    let entry = exact_text_origin(&commands, "Subagent limits").expect("the limits entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+
+    // Move the page behind the surface and type into the depth field.
+    let page_scroll = state.borrow().plugins_page.borrow().scroll.clone();
+    page_scroll.borrow_mut().scroll_by(90.0);
+    let _ = render_element(&mut root, size, &app);
+    let before = page_scroll.borrow().offset();
+    assert!(
+        before > 0.0,
+        "the Plugins page is scrolled behind the surface"
+    );
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft("2".into());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Back"),
+        "the surface has its Back control: {texts:?}"
+    );
+
+    let back = exact_text_origin(&commands, "Back").expect("the Back control");
+    click(&mut root, &app, back + vec2f(10.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "Back lands on the Plugins page");
+        let plugins = s.plugins_page.borrow();
+        assert!(!plugins.limits_open(), "Back closes the limits surface");
+        assert_eq!(
+            plugins.limits_depth_draft(),
+            "2",
+            "Back preserves the unsaved draft"
+        );
+    }
+    assert_eq!(
+        page_scroll.borrow().offset(),
+        before,
+        "the Plugins page keeps its scroll position"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Subagent limits"),
+        "the Plugins entry is visible again: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Plugins / Subagent limits"),
+        "the surface's breadcrumb is gone"
+    );
+
+    // Reopening resumes the draft rather than resetting it to the file.
+    let entry = exact_text_origin(&commands, "Subagent limits").expect("the limits entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().plugins_page.borrow().limits_depth_draft(),
+        "2",
+        "the re-opened surface keeps the draft"
+    );
+}
+
+#[test]
+fn subagent_limits_validate_inline_persist_and_reset_to_defaults() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, dir) = open_customizations_page(&app, size);
+    let config = dir.path().join("config.toml");
+    state.borrow().plugins_page.borrow().open_limits(1, 8);
+    let _ = render_element(&mut root, size, &app);
+
+    // Empty and out-of-range values get their own inline sentences.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft(String::new());
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_parallel_draft("0".into());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Enter a value."),
+        "the empty depth input explains itself: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Enter a whole number from 1 to 64."),
+        "the zero parallelism value is out of range: {texts:?}"
+    );
+
+    // Save is disabled while invalid: a press writes nothing.
+    let save = exact_text_origin(&commands, "Save").expect("the Save button");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let invalid = std::fs::read_to_string(&config).unwrap_or_default();
+    assert!(
+        !invalid.contains("max_subagent_depth"),
+        "an invalid Save never writes the file: {invalid:?}"
+    );
+
+    // Depth above the documented bound is rejected with its range.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft("9".into());
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_parallel_draft("12".into());
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Enter a whole number from 0 to 8."),
+        "the depth input names its 0–8 range: {texts:?}"
+    );
+
+    // A valid pair writes both keys through the settings service.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .set_limits_depth_draft("2".into());
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("the Save button");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("max_subagent_depth = 2"),
+        "the recursion depth persists: {saved:?}"
+    );
+    assert!(
+        saved.contains("subagent_parallelism = 12"),
+        "the parallelism limit persists: {saved:?}"
+    );
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text.contains("Saved to config.toml")),
+        "the surface confirms the write"
+    );
+
+    // Reset unsets both keys and restores the 1/8 defaults in the inputs.
+    let reset = exact_text_origin(&commands, "Reset").expect("the Reset button");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let reset_text = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        !reset_text.contains("max_subagent_depth") && !reset_text.contains("subagent_parallelism"),
+        "Reset removes both keys: {reset_text:?}"
+    );
+    let plugins = state.borrow().plugins_page.clone();
+    assert_eq!(plugins.borrow().limits_depth_draft(), "1");
+    assert_eq!(plugins.borrow().limits_parallel_draft(), "8");
+}
+
+// ---------------------------------------------------------------------------
+// IV: Plugins → Search, Agent loop and Shell surfaces
+// ---------------------------------------------------------------------------
+
+/// The three settings entries are part of the Plugins inventory, each shows the
+/// stored value, and each opens its own surface over the page with Back.
+#[test]
+fn plugins_lists_search_agent_loop_and_shell_entries_and_opens_each_surface() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    for expected in [
+        "Search mode",
+        "Agent loop",
+        "Shell limits",
+        "Automatic",
+        "10 parallel",
+        "60000 ms · 64000 bytes",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Plugins page lists {expected:?}: {texts:?}"
+        );
+    }
+
+    // Search: a separate surface with Back and the active-mode sentence.
+    let entry = exact_text_origin(&commands, "Search mode").expect("the Search entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    {
+        let s = state.borrow();
+        assert!(s.customizations_open, "the Plugins page stays behind");
+        let plugins = s.plugins_page.borrow();
+        assert!(plugins.search_open(), "the Search surface is stacked");
+        assert_eq!(
+            plugins.search_mode(),
+            goble_core::harness::WebSearchMode::Automatic
+        );
+    }
+    for expected in [
+        "Back",
+        "Plugins / Search",
+        "Search",
+        "Search mode",
+        "Automatic",
+        "Active mode: Uses the configured Search API when one is set; otherwise fetches results directly.",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Search surface draws {expected:?}: {texts:?}"
+        );
+    }
+    let back = exact_text_origin(&commands, "Back").expect("Search Back");
+    click(&mut root, &app, back + vec2f(10.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert!(!state.borrow().plugins_page.borrow().search_open());
+
+    // Agent loop: one numeric input, default 10.
+    let commands = render_element(&mut root, size, &app);
+    let entry = exact_text_origin(&commands, "Agent loop").expect("the Agent loop entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    {
+        let s = state.borrow();
+        let plugins = s.plugins_page.borrow();
+        assert!(plugins.agent_loop_open());
+        assert_eq!(plugins.agent_loop.draft(0), "10");
+    }
+    for expected in [
+        "Back",
+        "Plugins / Agent loop",
+        "Agent loop",
+        "Parallel tool calls",
+        "10",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Agent loop surface draws {expected:?}: {texts:?}"
+        );
+    }
+    let back = exact_text_origin(&commands, "Back").expect("Agent loop Back");
+    click(&mut root, &app, back + vec2f(10.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+
+    // Shell: the timeout and the per-stream cap, on 60000/64000.
+    let commands = render_element(&mut root, size, &app);
+    let entry = exact_text_origin(&commands, "Shell limits").expect("the Shell entry");
+    click(&mut root, &app, entry + vec2f(12.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    {
+        let s = state.borrow();
+        let plugins = s.plugins_page.borrow();
+        assert!(plugins.shell_open());
+        assert_eq!(plugins.shell.draft(0), "60000");
+        assert_eq!(plugins.shell.draft(1), "64000");
+    }
+    for expected in [
+        "Back",
+        "Plugins / Shell",
+        "Shell",
+        "Command timeout (ms)",
+        "How long one command may run before it is terminated.",
+        "Output cap per stream (bytes)",
+        "60000",
+        "64000",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "the Shell surface draws {expected:?}: {texts:?}"
+        );
+    }
+}
+
+/// Escape closes the stacked surface and leaves Customizations and its page
+/// state intact.
+#[test]
+fn escape_closes_a_plugin_settings_surface_without_leaving_plugins() {
+    use goble_ui::event::ModifiersState;
+
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, _dir) = open_customizations_page(&app, size);
+    state.borrow().plugins_page.borrow().open_agent_loop(10);
+    let _ = render_element(&mut root, size, &app);
+
+    let escape = DispatchedEvent::KeyDown {
+        key: "Escape".to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    let mut ctx = goble_ui::elements::EventContext::default();
+    let _ = root.dispatch_event(&escape, &mut ctx, &app);
+    let _ = render_element(&mut root, size, &app);
+
+    let s = state.borrow();
+    assert!(s.customizations_open, "Escape stays on the Plugins page");
+    assert!(!s.plugins_page.borrow().surface_open());
+}
+
+/// Selecting a search mode writes it immediately and the surface explains the
+/// mode now in force.
+#[test]
+fn search_mode_selection_persists_and_explains_the_active_mode() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, dir, desktop) = open_customizations_page_with_desktop(&app, size);
+    let config = dir.path().join("config.toml");
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .open_search(goble_core::harness::WebSearchMode::Automatic);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+
+    // The entry behind the surface also says Automatic, to the right of the
+    // select's own control column; the select trigger is the left-most.
+    let trigger = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Automatic" => Some(*origin),
+            _ => None,
+        })
+        .min_by(|a, b| a.x.partial_cmp(&b.x).unwrap())
+        .expect("the search select");
+    click(&mut root, &app, trigger + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert!(
+        *state
+            .borrow()
+            .plugins_page
+            .borrow()
+            .search
+            .menu_open()
+            .borrow(),
+        "the select opens its mode menu"
+    );
+    // Close the menu; the menu's rows are a deferred layer the plain frame
+    // helper does not paint, so the selection below goes through the same
+    // state write the select's on-change runs.
+    click(&mut root, &app, trigger + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+
+    let page = state.borrow().plugins_page.clone();
+    page.borrow()
+        .set_search_mode(goble_core::harness::WebSearchMode::Api);
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        Rc::clone(&state),
+        Some(desktop),
+        Rc::new(RefCell::new(crate::media::MediaState::mock())),
+    );
+    actions.dispatch(crate::ui::settings::SettingsAction::SaveWebSearchMode {
+        mode: "api".to_string(),
+    });
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+
+    assert_eq!(
+        state.borrow().plugins_page.borrow().search_mode(),
+        goble_core::harness::WebSearchMode::Api
+    );
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("web_search_mode = \"api\""),
+        "the selection persists: {saved:?}"
+    );
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text
+            == "Active mode: Sends every web search to the configured Search API endpoint."),
+        "the description follows the active mode: {texts:?}"
+    );
+
+    // Reset clears the key back to Automatic through the surface button.
+    let reset = exact_text_origin(&commands, "Reset").expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().plugins_page.borrow().search_mode(),
+        goble_core::harness::WebSearchMode::Automatic
+    );
+    let reset_text = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        !reset_text.contains("web_search_mode"),
+        "Reset removes the key, restoring Automatic: {reset_text:?}"
+    );
+}
+
+/// The Agent loop and Shell inputs validate inline, persist through the
+/// settings service and reset to their defaults.
+#[test]
+fn agent_loop_and_shell_validate_persist_and_reset_to_defaults() {
+    let app = AppContext::default();
+    let size = vec2f(1200.0, 900.0);
+    let (mut root, state, dir) = open_customizations_page(&app, size);
+    let config = dir.path().join("config.toml");
+
+    // Agent loop: empty and out-of-range are rejected before Save.
+    state.borrow().plugins_page.borrow().open_agent_loop(10);
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().agent_loop.set_draft(0, String::new());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "Enter a value."),
+        "the empty cap explains itself: {texts:?}"
+    );
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let empty_write = std::fs::read_to_string(&config).unwrap_or_default();
+    assert!(
+        !empty_write.contains("parallel_tool_calls"),
+        "an invalid Save writes nothing: {empty_write:?}"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().agent_loop.set_draft(0, "0".into());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    assert!(
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Enter a whole number from 1 to 64."),
+        "the zero cap names its range"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().agent_loop.set_draft(0, "4".into());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("parallel_tool_calls = 4"),
+        "the cap persists: {saved:?}"
+    );
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset").expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().plugins_page.borrow().agent_loop.draft(0),
+        "10"
+    );
+
+    // Shell: both inputs validate, persist and reset.
+    state
+        .borrow()
+        .plugins_page
+        .borrow()
+        .open_shell(60_000, 64_000);
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().shell.set_draft(0, "0".into());
+        page.borrow().shell.set_draft(1, String::new());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Enter a whole number from 1 to 3600000."),
+        "the timeout range is named: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Enter a value."),
+        "the empty cap explains itself: {texts:?}"
+    );
+
+    {
+        let page = state.borrow().plugins_page.clone();
+        page.borrow().shell.set_draft(0, "9000".into());
+        page.borrow().shell.set_draft(1, "32000".into());
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let save = exact_text_origin(&commands, "Save").expect("Save");
+    click(&mut root, &app, save + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let _ = render_element(&mut root, size, &app);
+    let saved = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        saved.contains("shell_command_timeout_ms = 9000"),
+        "the timeout persists: {saved:?}"
+    );
+    assert!(
+        saved.contains("shell_output_cap_bytes = 32000"),
+        "the cap persists: {saved:?}"
+    );
+    let reset = exact_text_origin(&render_element(&mut root, size, &app), "Reset").expect("Reset");
+    click(&mut root, &app, reset + vec2f(8.0, 6.0));
+    let _ = render_element(&mut root, size, &app);
+    let plugins = state.borrow().plugins_page.clone();
+    assert_eq!(plugins.borrow().shell.draft(0), "60000");
+    assert_eq!(plugins.borrow().shell.draft(1), "64000");
+    let reset_text = std::fs::read_to_string(&config).expect("config.toml");
+    assert!(
+        !reset_text.contains("shell_command_timeout_ms")
+            && !reset_text.contains("shell_output_cap_bytes"),
+        "Reset removes both keys: {reset_text:?}"
+    );
 }

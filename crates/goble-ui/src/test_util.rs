@@ -36,9 +36,10 @@ pub fn command_counts(commands: &[RenderCommand]) -> RenderCommandCounts {
             RenderCommand::DrawIcon { .. } => counts.draw_icon += 1,
             RenderCommand::ClipRect { .. } => counts.clip_rect += 1,
             RenderCommand::PopClip => counts.pop_clip += 1,
-            RenderCommand::FillRectFadeRight { .. } | RenderCommand::FillRectFadeLeft { .. } => {
-                counts.fill_rect_fade += 1
-            }
+            RenderCommand::FillRectFadeRight { .. }
+            | RenderCommand::FillRectFadeLeft { .. }
+            | RenderCommand::FillRectFadeTop { .. }
+            | RenderCommand::FillRectFadeBottom { .. } => counts.fill_rect_fade += 1,
             RenderCommand::DrawImage { .. } => counts.draw_image += 1,
         }
     }
@@ -143,6 +144,16 @@ pub fn is_pill(command: &RenderCommand, commands: &[RenderCommand]) -> bool {
             rect,
             corner_radius,
             ..
+        }
+        | RenderCommand::FillRectFadeTop {
+            rect,
+            corner_radius,
+            ..
+        }
+        | RenderCommand::FillRectFadeBottom {
+            rect,
+            corner_radius,
+            ..
         } => *corner_radius > 0.0 && !has_border(rect) && !is_text_highlight(rect),
         RenderCommand::StrokeRect {
             rect,
@@ -173,6 +184,16 @@ pub fn pills(commands: &[RenderCommand]) -> Vec<String> {
                 rect,
                 corner_radius,
                 ..
+            }
+            | RenderCommand::FillRectFadeTop {
+                rect,
+                corner_radius,
+                ..
+            }
+            | RenderCommand::FillRectFadeBottom {
+                rect,
+                corner_radius,
+                ..
             } => format!("rounded fill {rect:?} radius {corner_radius}"),
             RenderCommand::StrokeRect { rect, width, .. } => {
                 format!("border {rect:?} width {width}")
@@ -192,6 +213,8 @@ pub fn pill_rects(commands: &[RenderCommand]) -> Vec<RectF> {
             RenderCommand::FillRect { rect, .. }
             | RenderCommand::FillRectFadeRight { rect, .. }
             | RenderCommand::FillRectFadeLeft { rect, .. }
+            | RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. }
             | RenderCommand::StrokeRect { rect, .. } => Some(*rect),
             _ => None,
         })

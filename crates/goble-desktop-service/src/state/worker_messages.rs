@@ -141,6 +141,7 @@ impl DesktopState {
                 id,
                 name,
                 arguments,
+                ..
             } => {
                 if let Some(exec) = self.executions.lock().get_mut(&trace_id) {
                     exec.trace.add_event(TraceEvent::ToolCallStarted {

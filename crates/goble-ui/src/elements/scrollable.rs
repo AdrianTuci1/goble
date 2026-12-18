@@ -785,7 +785,7 @@ impl Element for Scrollable {
             // pointer was when the last paint ran.
             self.cursor = Some(*position);
         }
-        if let DispatchedEvent::Scroll { delta, precise } = event {
+        if let DispatchedEvent::Scroll { delta, precise, .. } = event {
             let Some(state) = self.state.as_ref() else {
                 return false;
             };
@@ -1546,8 +1546,7 @@ mod tests {
                     .finish(),
             )
             .finish();
-        let mut scrollable =
-            Scrollable::new(column, Axis::Vertical).with_state(Rc::clone(state));
+        let mut scrollable = Scrollable::new(column, Axis::Vertical).with_state(Rc::clone(state));
         scrollable.layout(
             SizeConstraint::loose(vec2f(300.0, viewport_height)),
             &mut LayoutContext::default(),

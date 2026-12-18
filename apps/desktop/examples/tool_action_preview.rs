@@ -61,6 +61,7 @@ fn call(
         status,
         result: Some(result.to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

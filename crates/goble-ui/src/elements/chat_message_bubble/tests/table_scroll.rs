@@ -286,6 +286,7 @@ fn a_narrow_three_column_table_scrolls_and_fades_both_edges() {
         &DispatchedEvent::Scroll {
             delta: vec2f(-120.0, 0.0),
             precise: true,
+            position: None,
         },
         &mut ctx,
         &app,

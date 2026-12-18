@@ -133,6 +133,7 @@ fn overview_see_all_opens_the_full_page_and_back_returns() {
                 &DispatchedEvent::Scroll {
                     delta: vec2f(0.0, -180.0),
                     precise: false,
+                    position: None,
                 },
                 &mut ctx,
                 &app,
@@ -334,11 +335,11 @@ fn artifacts_list_real_markdown_last_four_in_overview_and_rail() {
     }
 }
 
-/// A plan tool call is listed in the side panel's Artifacts section as well as
-/// drawn on its conversation's chain header: the header and the artifact row
-/// state the same live progress, and the steps unfold from that header.
+/// JM: a plan tool call is drawn on its conversation's chain header and step
+/// card, but it is NOT an artifact: the Artifacts section lists only the real
+/// `.goble` Markdown document this conversation wrote.
 #[test]
-fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_on_the_chain_header() {
+fn a_plan_tool_call_draws_on_the_chain_header_without_an_artifact_entry() {
     let mut app = AppContext::default();
     let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
     let (chat_id, _workspace) = seed_artifact_conversation(
@@ -373,15 +374,20 @@ fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_on_the_chain_h
         )
         .expect("plan row");
     state.borrow_mut().refresh_messages(&desktop);
+    let artifacts = state.borrow().artifacts();
+    assert_eq!(artifacts.len(), 1, "only the written document is an artifact: {artifacts:?}");
+    assert_eq!(artifacts[0].title, "Release notes");
+    assert!(
+        artifacts.iter().all(|artifact| !artifact.path.starts_with("plan:")),
+        "no synthetic plan:<id> artifact is listed"
+    );
 
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let texts = drawn_texts(&commands);
     for expected in [
         // The chat chain header states the plan's progress; the card itself is
-        // the step list behind that header, not a duplicated title block.
+        // the step list behind that header, not an artifact row.
         "1/3 steps",
-        // The Artifacts row's own progress suffix and the document.
-        "1/3",
         "Release notes",
     ] {
         assert!(
@@ -389,6 +395,10 @@ fn a_plan_is_listed_in_the_side_panel_artifacts_section_and_drawn_on_the_chain_h
             "the side panel and chat draw {expected:?}: {texts:?}"
         );
     }
+    assert!(
+        !texts.iter().any(|text| text == "Ship the plan card"),
+        "the plan's tool title is not drawn as an artifact row: {texts:?}"
+    );
 }
 
 /// Clicking an artifact opens the side panel's file tab and draws the file
@@ -712,6 +722,7 @@ fn overview_search_header_scrolls_with_the_list() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -180.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,
@@ -2148,6 +2159,7 @@ fn overview_popover_caps_to_the_window_and_pins_its_header() {
             &DispatchedEvent::Scroll {
                 delta: vec2f(0.0, -60.0),
                 precise: false,
+                position: None,
             },
             &mut ctx,
             &app,

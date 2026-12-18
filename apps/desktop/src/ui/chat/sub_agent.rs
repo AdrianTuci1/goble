@@ -30,37 +30,27 @@ pub(crate) fn build_sub_agent_child_view(
     active: bool,
     session: &PaneChatSnapshot,
     child: &SubAgentViewSnapshot,
+    allow_reply: bool,
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
     let md = app.theme.spacing_px(SpacingToken::Md);
-    // The title's status mark is the transcript card's own mark, so the row and
-    // the view it enters agree on what each status looks like. A running child
-    // turns, the way grok-build's takeover frame does; an ended one settles
-    // into its status colour.
-    let running = child.row.as_ref().is_some_and(|row| row.is_running());
-    let (bullet, bullet_color) = match &child.row {
-        Some(row) if running => (spinner_frame(session.work_dock_phase), ColorToken::Warning),
-        Some(row) => row.status_affordance(),
+    // The title's status mark is the shared one: the neutral robot for every
+    // child state, with no failed mark. There is no eye for "seen" and no
+    // pause glyph. The mark alone carries state; the title draws no
+    // `completed in …` status word and no clock.
+    let mark = match &child.row {
+        Some(row) => goble_ui::elements::StatusMark::for_subagent(row.status),
         // A child whose live record the pane no longer holds still has its
-        // conversation. The mark is the one every status draws.
-        None => ("◆", ColorToken::Muted),
+        // conversation; the robot is the shared child mark.
+        None => goble_ui::elements::StatusMark::new(goble_ui::elements::StatusMarkKind::SubAgent),
     };
-    let (subject, status) = match &child.row {
+    let subject = match &child.row {
         // The title names the child by its type and the description the parent
-        // gave it, and states what it is doing — its activity while it runs,
-        // its terminal phrase once it ends.
-        Some(row) => (
-            format!("{} · {}", row.subagent_type, row.description),
-            row.panel_status(),
-        ),
+        // gave it.
+        Some(row) => format!("{} · {}", row.subagent_type, row.description),
         // With no live record the conversation's own name is all there is.
-        None => (child.child_id.clone(), "no live record".to_string()),
+        None => child.child_id.clone(),
     };
-    let elapsed = child
-        .row
-        .as_ref()
-        .filter(|row| row.is_running())
-        .map(|row| goble_ui::elements::chat_content::format_elapsed(row.elapsed));
     let on_close = actions.on_close_sub_agent.clone();
     let close = {
         let on_close = on_close.clone();
@@ -73,37 +63,18 @@ pub(crate) fn build_sub_agent_child_view(
         .with_on_click(move || (on_close.borrow_mut())(pane_id))
         .finish()
     };
-    let mut title_row = Flex::row()
+    let title_row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(sm)
-        .with_child(
-            Text::new(bullet)
-                .with_theme_color(bullet_color, app)
-                .with_font_size(12.0)
-                .finish(),
-        )
+        .with_child(mark.finish())
         .with_child(
             Text::new(subject)
                 .with_theme_color(ColorToken::Text, app)
                 .with_font_size(12.0)
                 .finish(),
         )
-        .with_child(
-            Text::new(status)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(11.0)
-                .finish(),
-        )
         .with_child(Spacer::new().finish());
-    if let Some(elapsed) = elapsed {
-        title_row = title_row.with_child(
-            Text::new(elapsed)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_size(11.0)
-                .finish(),
-        );
-    }
     let title = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -132,7 +103,7 @@ pub(crate) fn build_sub_agent_child_view(
     // to the child's conversation, the way grok-build's takeover lets the user
     // type in the child's own input. A child still working owns that
     // conversation, so its view stays read-only until it settles.
-    let can_reply = child.row.as_ref().is_none_or(|row| !row.is_running());
+    let can_reply = allow_reply && child.row.as_ref().is_none_or(|row| !row.is_running());
     let draft = child.draft.clone();
     let on_change_draft = draft.clone();
     let on_send_child = actions.on_send_sub_agent_message.clone();
@@ -162,7 +133,7 @@ pub(crate) fn build_sub_agent_child_view(
         )
         // This pane's transcript scroll, block filters and fold map: a child's
         // rows are read with the same tools as any other conversation's.
-        .with_scroll_state(session.scroll.clone())
+        .with_scroll_state(child.scroll.clone())
         .with_terminal_filters(state.terminal_filters.clone())
         .with_reasoning_expanded(state.reasoning_expanded.clone())
         .with_card_fold(state.card_fold.clone())
@@ -224,12 +195,4 @@ pub(crate) fn build_sub_agent_child_view(
         view = view.without_composer();
     }
     view.finish()
-}
-
-/// The spinner glyph the takeover frame draws for `phase`, the same frames the
-/// pane's dock and the turn footer use.
-fn spinner_frame(phase: f32) -> &'static str {
-    let count = goble_ui::elements::SPINNER_FRAMES.len();
-    let index = (phase.rem_euclid(1.0) * count as f32) as usize;
-    goble_ui::elements::SPINNER_FRAMES[index.min(count - 1)]
 }

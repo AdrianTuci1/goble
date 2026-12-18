@@ -21,8 +21,8 @@ use goble_ui::elements::{
     Divider, EdgeInsets, Element, Empty, EventContext, Expanded, Fill, Flex, HoverRow, Icon,
     KeyHandler, LayoutContext, MainAxisAlignment, MainAxisSize, MenuId, MenuPointer, Padding,
     PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, ScrollState, Scrollable,
-    SearchInput, SizeConstraint, Spacer, Stack, Text, TextInput, Tooltip, TooltipPosition,
-    TopbarButton,
+    SearchInput, SizeConstraint, Spacer, Stack, StatusMark, StatusMarkKind, Text, TextInput,
+    Tooltip, TooltipPosition, TopbarButton,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
@@ -48,9 +48,12 @@ mod pills;
 mod topbar;
 
 use helpers::{
-    muted_line, overview_card_meta, overview_icon_card, overview_section_block,
-    overview_section_see_all, panel_row, section_header, side_body_with_rail, task_output_view,
+    muted_line, overview_card_meta, overview_icon_card, overview_icon_card_with_leading,
+    overview_section_block, overview_section_see_all, panel_row, section_header,
+    side_body_with_rail, task_output_view,
 };
+#[doc(hidden)]
+pub use helpers::{preview_reset_task_detail_scroll, preview_scroll_task_detail_to};
 use pills::side_tab_topbar;
 use topbar::button_small;
 
@@ -388,6 +391,35 @@ pub fn build_side_panel(
                     None,
                 )
             }
+            SideTabKind::SubAgent => {
+                // The child's own conversation, in its own panel tab: the same
+                // renderer as the pane takeover, but read-only (the child's
+                // takeover keeps the reply input) and with its own transcript
+                // scroll. The active pane's live records feed any nested child
+                // rows; the mounted child supplies its own scroll.
+                match state.side_sub_agent_view.as_ref() {
+                    Some(child) => {
+                        let session = state
+                            .pane_chat
+                            .get(&state.active_pane_id)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                crate::ui::chat::pane_session_snapshot(state, state.active_pane_id)
+                            });
+                        crate::ui::chat::build_sub_agent_child_view(
+                            app,
+                            state,
+                            actions,
+                            crate::state::SIDE_SUB_AGENT_PANE_ID,
+                            true,
+                            &session,
+                            child,
+                            false,
+                        )
+                    }
+                    None => side_tabs::no_file_message(app),
+                }
+            }
             SideTabKind::Terminal => {
                 // IC: the tab mounts the one terminal it is attached to, not
                 // whichever pane happens to be active. The attachment is
@@ -477,12 +509,16 @@ pub fn build_side_panel(
             // pane content is flush to the panel edges, exactly like a
             // main pane, so its composer shares the main composer's
             // baseline. No second inner frame.
-            SideTabKind::Agent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+            SideTabKind::Agent | SideTabKind::SubAgent => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             // The file tab owns its own 6 px markdown inset and a flush
             // tree column; the tab wrapper must not add a second frame.
             SideTabKind::FileTab | SideTabKind::ImagePreview(_) | SideTabKind::VideoPreview(_) => {
                 EdgeInsets::new(0.0, 0.0, 0.0, 0.0)
             }
+            // IZ2: the task detail's command header and its one-pixel rule span
+            // the panel content edge to edge, so the generic content inset is
+            // not added around it.
+            SideTabKind::TaskOutput => EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
             _ => EdgeInsets::uniform(
                 crate::ui::panes::PANE_AREA_INSET + crate::ui::panes::PANE_INSET + 8.0,
             ),
@@ -913,9 +949,11 @@ fn build_overview_content(
             } else {
                 row.description.clone()
             };
-            rows.push(overview_icon_card(
+            rows.push(overview_icon_card_with_leading(
                 app,
-                "message-plus-square",
+                goble_ui::elements::SubAgentStatusCircle::new(row.status)
+                    .with_phase(state.work_dock_phase)
+                    .finish(),
                 title,
                 None,
                 false,
@@ -943,19 +981,11 @@ fn build_overview_content(
         for artifact in state.artifacts.iter().take(4.min(total)) {
             let on_open = actions.on_open_artifact.clone();
             let path = artifact.path.clone();
-            let meta = artifact
-                .plan
-                .as_ref()
-                .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
             rows.push(overview_icon_card(
                 app,
-                if artifact.plan.is_some() {
-                    "flat-list"
-                } else {
-                    "file"
-                },
+                "file",
                 artifact.title.clone(),
-                meta,
+                None,
                 false,
                 move || (on_open.borrow_mut())(path.clone()),
             ));
@@ -1022,47 +1052,39 @@ fn build_overview_content(
         sections = sections.with_child(block);
     }
 
-    // 639/1423: the active pane's actual running tasks, on the same card
-    // anatomy and with a "See all" that opens every task in the section page.
+    // 639/1423: the active pane's background tasks — the live run plus the
+    // finished history the rail keeps — on the same card anatomy and with a
+    // "See all" that opens every task in the section page. The leading mark is
+    // the shared status mark: a running terminal or the distinct finished
+    // terminal; a non-zero exit is still finished.
     let tasks: Vec<_> = state
-        .pane_live_work
+        .pane_background_tasks
         .get(&active)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
     if state.overview_section_enabled("Background Tasks") && !tasks.is_empty() {
         let total = tasks.len();
         let first = if total <= 4 { 0 } else { total - 4 };
         let mut rows: Vec<Box<dyn Element>> = Vec::new();
         for task in &tasks[first..] {
-            let text = task.description.to_ascii_lowercase();
-            // 615: the running task uses the terminal-2 glyph with a blinking
-            // cursor bar; a failed command uses circle-x; an elapsed/timed task
-            // shows the timer glyph.
-            let icon = if text.contains("fail") || text.contains("error") {
-                "circle-x"
-            } else if text.contains("elapsed") || text.contains("timed") {
-                "timer"
-            } else {
-                "terminal-2"
-            };
             let label = if task.description.trim().is_empty() {
                 "Background task"
             } else {
                 task.description.as_str()
             };
             let on_side_tab = on_side_tab.clone();
-            rows.push(overview_icon_card(
+            let task_id = task.id.clone();
+            let mark = StatusMark::new(StatusMarkKind::for_terminal(
+                task.is_running(),
+                task.status == goble_core::harness::ToolCallStatus::Error,
+            ));
+            rows.push(overview_icon_card_with_leading(
                 app,
-                icon,
+                mark.finish(),
                 label.to_string(),
                 None,
                 false,
-                move || (on_side_tab.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                move || (on_side_tab.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone())),
             ));
         }
         let see_all = (total > 4).then(|| {
@@ -1185,33 +1207,32 @@ fn build_overview_section_page(
         }
         OVERVIEW_TASKS_SEE_ALL => {
             let tasks: Vec<_> = state
-                .pane_live_work
+                .pane_background_tasks
                 .get(&state.active_pane_id)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter(|item| item.kind == crate::state::PaneWorkKind::Task)
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
             let on_side = actions.on_side_tab.clone();
             for task in &tasks {
-                let text = task.description.to_ascii_lowercase();
-                let icon = if text.contains("fail") || text.contains("error") {
-                    "circle-x"
-                } else if text.contains("elapsed") || text.contains("timed") {
-                    "timer"
+                let label = if task.description.trim().is_empty() {
+                    "Background task".to_string()
                 } else {
-                    "terminal-2"
+                    task.description.clone()
                 };
                 let on_side = on_side.clone();
-                rows.push(overview_icon_card(
+                let task_id = task.id.clone();
+                let mark = StatusMark::new(StatusMarkKind::for_terminal(
+                    task.is_running(),
+                    task.status == goble_core::harness::ToolCallStatus::Error,
+                ));
+                rows.push(overview_icon_card_with_leading(
                     app,
-                    icon,
-                    task.description.clone(),
+                    mark.finish(),
+                    label,
                     None,
                     false,
-                    move || (on_side.borrow_mut())(SideTabAction::Add(SideTabKind::TaskOutput)),
+                    move || {
+                        (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone()))
+                    },
                 ));
             }
             if rows.is_empty() {
@@ -1224,15 +1245,11 @@ fn build_overview_section_page(
             for artifact in &state.artifacts {
                 let on_open = on_open.clone();
                 let path = artifact.path.clone();
-                let meta = artifact
-                    .plan
-                    .as_ref()
-                    .map(|plan| format!("{}/{}", plan.done_count(), plan.total()));
                 rows.push(overview_icon_card(
                     app,
                     "file",
                     artifact.title.clone(),
-                    meta,
+                    None,
                     false,
                     move || (on_open.borrow_mut())(path.clone()),
                 ));

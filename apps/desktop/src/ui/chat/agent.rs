@@ -246,7 +246,9 @@ pub fn build_agent_chat(
     // conversation, not its own: the child's transcript under a title naming the
     // child, and no composer of the parent's.
     if let Some(child) = session.sub_agent_view.clone() {
-        return build_sub_agent_child_view(app, state, actions, pane_id, active, &session, &child);
+        return build_sub_agent_child_view(
+            app, state, actions, pane_id, active, &session, &child, true,
+        );
     }
 
     // The bar names the conversation this pane talks to, or the placeholder
@@ -334,7 +336,9 @@ pub fn build_agent_chat(
     let on_skip_ask = actions.on_skip_ask.clone();
     let on_command_decision = actions.on_command_decision.clone();
     let on_send_queued = actions.on_send_queued.clone();
-    let on_dismiss_queued = actions.on_dismiss_queued.clone();
+    let on_edit_queued = actions.on_edit_queued.clone();
+    let on_delete_queued = actions.on_delete_queued.clone();
+    let on_toggle_queued_collapsed = actions.on_toggle_queued_collapsed.clone();
     let on_dismiss_side_insert = actions.on_dismiss_side_insert.clone();
     let on_open_url = actions.on_open_url.clone();
     // The row is drawn in this pane, so the child view (S6) opens in this pane:
@@ -362,9 +366,27 @@ pub fn build_agent_chat(
             (stop.borrow_mut())(pane_id, goble_ui::RunningWorkKind::Task, call_id)
         }))
     };
+    // The live-work summary's cards carry only the item's kind and id, so the
+    // pane id is baked in here, as the transcript's own sub-agent rows do.
+    let on_stop_running_work: Rc<RefCell<dyn FnMut(goble_ui::RunningWorkKind, String)>> = {
+        let stop = actions.on_stop_running_work.clone();
+        Rc::new(RefCell::new(
+            move |kind: goble_ui::RunningWorkKind, id: String| {
+                (stop.borrow_mut())(pane_id, kind, id);
+            },
+        ))
+    };
+    let on_open_running_work: Rc<RefCell<dyn FnMut(goble_ui::RunningWorkKind, String)>> = {
+        let open = actions.on_open_running_work.clone();
+        Rc::new(RefCell::new(
+            move |kind: goble_ui::RunningWorkKind, id: String| {
+                (open.borrow_mut())(pane_id, kind, id);
+            },
+        ))
+    };
     // No tasks/sub-agents strip in the chat panel header: work items live in
     // the side panel's rail/Overview and in the live "Working for …" transcript
-    // row/tool chain. 1385 removed the legacy closing summary row.
+    // row/tool chain.
     let work_dock: Option<Box<dyn Element>> = None;
     let on_select_harness = actions.on_select_harness.clone();
     let on_select_dir = actions.on_select_dir.clone();
@@ -385,9 +407,17 @@ pub fn build_agent_chat(
     // unconfigured/not-installed states.
     let mut groups = state.model_groups.clone();
     for integration in &state.integrations {
-        // 515: only adapters that are actually installed/available (or that
-        // report models) appear; a missing CLI is Settings-only.
-        if !integration.installed && integration.models.is_empty() {
+        // Only an installed, usable integration can run a turn: a missing CLI,
+        // a disabled adapter or a signed-out one is Settings-only and never
+        // appears in the composer's usable model picker.
+        if !integration.installed
+            || matches!(
+                integration.health,
+                goble_core::integration::IntegrationHealth::NotFound
+                    | goble_core::integration::IntegrationHealth::Disabled
+                    | goble_core::integration::IntegrationHealth::NotAuthenticated
+            )
+        {
             continue;
         }
         let mut models: Vec<goble_harness_types::HarnessModel> = integration
@@ -434,22 +464,27 @@ pub fn build_agent_chat(
     }
     let tray_harnesses: Vec<ModelTrayHarness> = groups
         .iter()
-        .map(|group| {
-            ModelTrayHarness::new(group.harness.clone(), group.label.clone()).with_models(
-                group
-                    .models
-                    .iter()
-                    .map(|model| {
-                        ModelTrayModel::new(model.id.clone(), model.name.clone())
-                            .with_thinking(model.thinking.clone())
-                    })
-                    .collect(),
-            )
+        .filter_map(|group| {
+            let models: Vec<ModelTrayModel> = group
+                .models
+                .iter()
+                .filter(|model| {
+                    !model.id.trim().is_empty() && !model.id.starts_with("__configure__:")
+                })
+                .map(|model| {
+                    ModelTrayModel::new(model.id.clone(), model.name.clone())
+                        .with_thinking(model.thinking.clone())
+                })
+                .collect();
+            (!models.is_empty()).then(|| {
+                ModelTrayHarness::new(group.harness.clone(), group.label.clone())
+                    .with_models(models)
+            })
         })
         .collect();
     // What a pick resolves to: the model ids in the order the tray draws them,
     // since the tray reports the row it took rather than the id behind it.
-    let tray_model_ids: Vec<String> = groups
+    let tray_model_ids: Vec<String> = tray_harnesses
         .iter()
         .flat_map(|group| group.models.iter().map(|model| model.id.clone()))
         .collect();
@@ -656,6 +691,13 @@ pub fn build_agent_chat(
         .with_animations(!state.reduce_motion)
         // The pane's work dock: drawn under the header, above the transcript.
         .with_work_dock(work_dock)
+        // The closing summary of live tasks/subagents, its app-owned hover
+        // popover, and the controls that stop or open each entry. The list is
+        // empty once everything settles, which drops the row entirely.
+        .with_running_work(session.running_work.clone())
+        .with_running_work_open(session.running_work_open.clone())
+        .with_on_stop_running_work(on_stop_running_work)
+        .with_on_open_running_work(on_open_running_work)
         // A link inside a paragraph dispatches `ChatAction::OpenUrl`; a
         // sub-agent card's controls enter and stop the child this pane spawned.
         .with_on_action(chat_action_relay(
@@ -745,7 +787,15 @@ pub fn build_agent_chat(
         .with_on_command_decision(move |outcome| {
             (on_command_decision.borrow_mut())(pane_id, outcome)
         })
-        .with_queued_prompt(session.queued_prompt.clone())
+        // The prompts this pane queued while its turn ran: the card above the
+        // composer lists them, and every row action names its own position so
+        // the host keeps the queue's order.
+        .with_queued_messages(session.queued_prompts.clone())
+        .with_queued_messages_collapsed(session.queued_messages_collapsed)
+        .with_queued_messages_interaction(
+            controls.queued_hover.clone(),
+            controls.queued_focus.clone(),
+        )
         // A Side Question queued into this MAIN conversation rides above the
         // input as the tinted blue chip; its own dismiss drops it without
         // sending. The composer footer is untouched.
@@ -753,12 +803,34 @@ pub fn build_agent_chat(
         .with_on_dismiss_queued_insert(move || (on_dismiss_side_insert.borrow_mut())())
         // A Show request brings the origin row into view once it has painted.
         .with_reveal_message(session.reveal.clone())
-        .with_on_send_queued(in_pane(&on_pane_activate, pane_id, move || {
-            (on_send_queued.borrow_mut())()
-        }))
-        .with_on_dismiss_queued(in_pane(&on_pane_activate, pane_id, move || {
-            (on_dismiss_queued.borrow_mut())()
-        }))
+        .with_on_send_queued(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_send_queued.borrow_mut())(pane_id, index);
+            },
+        ))
+        .with_on_edit_queued(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_edit_queued.borrow_mut())(pane_id, index);
+            },
+        ))
+        .with_on_delete_queued(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_delete_queued.borrow_mut())(pane_id, index);
+            },
+        ))
+        .with_on_toggle_queued_collapsed(in_pane(
+            &on_pane_activate,
+            pane_id,
+            move || {
+                (on_toggle_queued_collapsed.borrow_mut())(pane_id);
+            },
+        ))
         // The submit paths all resolve the pane through the active-pane
         // contract, so the pane whose composer was pressed becomes the active
         // one first: a click on a background pane's send sends *its* draft to
@@ -841,7 +913,8 @@ pub fn build_agent_chat(
             let on_model_select = actions.on_model_select.clone();
             let on_thinking_select = actions.on_thinking_select.clone();
             let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
-            let on_configure = actions.on_open_models_settings.clone();
+            let on_manage_models = actions.on_open_models_settings.clone();
+            let on_add_model = actions.on_add_model.clone();
             let tray = ComposerModelTray::new(
                 tray_harnesses.clone(),
                 controls.model_tray_state.clone(),
@@ -854,13 +927,15 @@ pub fn build_agent_chat(
                 (on_toggle_teamwork.borrow_mut())(enabled);
             })
             .with_max_height(goble_ui::elements::popover::max_height(state.window_size.y))
+            .with_on_manage_models(move || {
+                (on_manage_models.borrow_mut())();
+            })
+            .with_on_add_model(move || {
+                (on_add_model.borrow_mut())();
+            })
             .with_on_select_model(move |row| {
                 if let Some(id) = tray_model_ids.get(row) {
-                    if id.starts_with("__configure__:") {
-                        (on_configure.borrow_mut())();
-                    } else {
-                        (on_model_select.borrow_mut())(pane_id, id.clone());
-                    }
+                    (on_model_select.borrow_mut())(pane_id, id.clone());
                 }
             })
             .with_on_select_level(move |level| {
@@ -1019,6 +1094,7 @@ pub fn build_agent_chat(
             controls.slash_index.clone(),
             controls.slash_dismissed.clone(),
         )
+        .with_composer_slash_scroll(controls.slash_scroll.clone())
         .with_composer_on_slash_move(move |index| (on_slash_move.borrow_mut())(index))
         .with_composer_on_slash_accept(in_pane_with(
             &on_pane_activate,
@@ -1475,12 +1551,11 @@ mod link_action_tests {
         );
     }
 
-    /// The live sub-agent row is a status line in the transcript: the controls
-    /// that enter and stop the child belong to the pane's strip above it, so
-    /// the reply draws neither. The row still names the child's description and
-    /// the model the pane runs on.
+    /// The live sub-agent row is one `Started <mark> <title>` line in the
+    /// transcript. Its controls are icon-only (enter/stop the child), never
+    /// labelled buttons, and the row names no model or status text of its own.
     #[test]
-    fn a_sub_agent_row_draws_no_controls_in_the_transcript() {
+    fn a_sub_agent_row_draws_only_icon_controls_in_the_transcript() {
         let app = AppContext::default();
         let message = ChatMessage::new(ChatRole::Assistant, vec![])
             .with_tool_calls(vec![spawn_call(ToolCallStatus::Running)]);
@@ -1511,23 +1586,32 @@ mod link_action_tests {
             })
             .collect();
         assert!(
-            texts
-                .iter()
-                .any(|text| text.contains("running: “audit the migration”")),
+            texts.iter().any(|text| text == "Started ")
+                && texts
+                    .iter()
+                    .any(|text| text.contains("audit the migration")),
             "the row names the delegation, got {texts:?}"
         );
         assert!(
-            texts
-                .iter()
-                .any(|text| text.contains("· Responding (deepseek)")),
-            "the row names the pane's model, got {texts:?}"
+            !texts.iter().any(|text| text.contains("deepseek")),
+            "the row is mark + title, not a model line, got {texts:?}"
         );
         assert!(
             !texts
                 .iter()
                 .any(|text| text == "Stop" || text == "open child"),
-            "the transcript row draws no controls, got {texts:?}"
+            "the transcript row draws no labelled controls, got {texts:?}"
         );
+        // The affordances are the two icon controls, in place on the row.
+        for icon in ["arrow-up", "x-close"] {
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if name == icon
+                )),
+                "the row draws its {icon} control, got {commands:?}"
+            );
+        }
     }
 
     /// The spawn call the row tests click.
@@ -1539,6 +1623,7 @@ mod link_action_tests {
             status,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }
     }
 
@@ -1619,6 +1704,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Finished,
             result: Some("1: fn main() {}".to_string()),
             diff: None,
+            auto_approved_sensitive: false,
         };
         let edit = ToolCall {
             id: "call_edit".to_string(),
@@ -1628,6 +1714,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Error,
             result: Some("old_text not found".to_string()),
             diff: None,
+            auto_approved_sensitive: false,
         };
         let search = ToolCall {
             id: "call_search".to_string(),
@@ -1636,6 +1723,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         };
         let spawn = ToolCall {
             id: "call_spawn".to_string(),
@@ -1644,6 +1732,7 @@ mod agent_pill_tests {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         };
 
         {
@@ -1695,14 +1784,17 @@ mod agent_pill_tests {
             // The groupable calls start folded into their runs; opening each
             // run is what draws the member rows this lock measures. The fold
             // map is the same app-owned one a header click writes.
-            s.tool_fold.borrow_mut().insert(
-                format!("verb-group:{}", goble_ui::tool_fold_key(&read, 0)),
-                goble_ui::ToolDisplayMode::Expanded,
-            );
-            s.tool_fold.borrow_mut().insert(
-                format!("verb-group:{}", goble_ui::tool_fold_key(&search, 2)),
-                goble_ui::ToolDisplayMode::Expanded,
-            );
+            for key in [
+                format!("work-run:{}", goble_ui::tool_fold_key(&read, 0)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&read, 0)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&edit, 1)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&search, 2)),
+                format!("phase-group:{}", goble_ui::tool_fold_key(&spawn, 3)),
+            ] {
+                s.tool_fold
+                    .borrow_mut()
+                    .insert(key, goble_ui::ToolDisplayMode::Expanded);
+            }
             s.pane_runtime.insert(1, runtime);
         }
 
@@ -1718,10 +1810,11 @@ mod agent_pill_tests {
             "Reading the sidebar, then the panes.",
             "sidebar.rs",
             "panes.rs",
-            "Search \"fn build\" in src",
-            // The transcript names a spawned child by what it is: `Agent`,
-            // the word grok-build gives the row, not the tool's own name.
-            "Agent ",
+            // The live search row follows the same natural-action vocabulary
+            // as the rest of the chain.
+            "Searching fn",
+            // A spawned child's parent row is `Started <mark> <title>` now.
+            "Started ",
         ];
         let rows: Vec<goble_ui::Vector2F> = row_labels
             .iter()

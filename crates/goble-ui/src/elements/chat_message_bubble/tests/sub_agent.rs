@@ -43,44 +43,46 @@ fn sub_agent_call_shows_its_own_rows() {
     );
 }
 
-/// Each of the four statuses draws its own line on the parent transcript.
+/// Each of the four statuses draws its own form of the same `Started` row on
+/// the parent transcript.
 ///
-/// A running child leads with the spinner frame, the delegation's own mark,
-/// and an ended one with the status diamond in its status colour. Both keep the
-/// description and the detail that says where the child is.
+/// A running child carries one frame of the shared spinner; an ended child
+/// settles into its check/status mark. The mark alone carries the state: no
+/// `completed in …` word follows the title. The row still names the description
+/// the parent gave it, and there is exactly one row per spawn.
 #[test]
-fn each_sub_agent_status_draws_its_own_line() {
+fn each_sub_agent_status_draws_its_own_started_row() {
     let cases = [
         (
             SubAgentRowStatus::Running,
             "reading",
             Duration::from_millis(4500),
             None,
-            "running: “audit the migration” · Responding",
+            "◐",
         ),
         (
             SubAgentRowStatus::Completed,
             "",
             Duration::from_secs(43),
             Some("migration audited"),
-            "completed in 43s",
+            "✓",
         ),
         (
             SubAgentRowStatus::Failed,
             "",
             Duration::from_secs(12),
             Some("child turn failed"),
-            "failed in 12s · child turn failed",
+            "■",
         ),
         (
             SubAgentRowStatus::Cancelled,
             "",
             Duration::from_secs(5),
             Some("stopped by the user"),
-            "cancelled in 5.0s",
+            "■",
         ),
     ];
-    for (status, activity, elapsed, outcome, line) in cases {
+    for (status, activity, elapsed, outcome, mark) in cases {
         let call = spawn_call(ToolCallStatus::Finished);
         let record = record("conv-child-1", status, activity, elapsed, outcome);
         // A spawn call draws its own row, collapsed by default: no run has to be
@@ -90,39 +92,41 @@ fn each_sub_agent_status_draws_its_own_line() {
         let rows = drawn_row_texts(&commands);
         let row = rows
             .iter()
-            .find(|row| row.contains("Agent "))
+            .find(|row| row.contains("Started "))
             .unwrap_or_else(|| panic!("status {status:?} draws its row, got {rows:?}"));
-        // One plain ruler row: the verb, the child and what it is doing, with
-        // no mark, status glyph, body or card.
         assert!(
-            row.starts_with("Agent "),
-            "status {status:?} names the spawned child with no leading mark, got {row:?}"
+            row.starts_with("Started "),
+            "status {status:?} names the spawned child after `Started`, got {row:?}"
         );
         assert!(
-            !row.contains('◆') && !row.contains('◈') && !row.contains('❯'),
-            "status {status:?} draws no status glyph, got {row:?}"
+            row.contains(mark),
+            "status {status:?} draws its {mark:?} mark, got {row:?}"
         );
         assert!(
-            row.contains("“audit the migration”"),
+            row.contains("audit the migration"),
             "status {status:?} draws the description, got {row:?}"
         );
-        assert!(
-            row.contains(line),
-            "status {status:?} must draw {line:?}, got {row:?}"
-        );
+        for absent in ["completed in", "failed in", "cancelled in", " · running"] {
+            assert!(
+                !row.contains(absent),
+                "status {status:?} carries no {absent:?}, got {row:?}"
+            );
+        }
         assert_eq!(
-            rows.iter().filter(|row| row.starts_with("Agent ")).count(),
+            rows.iter()
+                .filter(|row| row.starts_with("Started "))
+                .count(),
             1,
-            "the call draws one plain row, got {rows:?}"
+            "the call draws one Started row, got {rows:?}"
         );
     }
 }
 
-/// A running child's row states what the child is doing and the model it is
-/// doing it with, from the pane's own label. It carries neither the record's
-/// activity nor its ticking clock: those belong to the pane's strip.
+/// A running child's Started row exposes neither the record's activity nor its
+/// clock, and an ended one states no terminal phrase either: the mark alone
+/// carries the state. The model label no longer appears here.
 #[test]
-fn a_running_sub_agent_row_states_responding_and_the_panes_model() {
+fn a_running_sub_agent_row_states_started_and_the_terminal_phrase_settles() {
     let call = spawn_call(ToolCallStatus::Finished);
     let live = record(
         "conv-child-1",
@@ -139,33 +143,18 @@ fn a_running_sub_agent_row_states_responding_and_the_panes_model() {
     let rows = drawn_row_texts(&paint_bubble_at(&mut bubble, &app, 800.0));
     let row = rows
         .iter()
-        .find(|row| row.contains("Agent "))
+        .find(|row| row.contains("Started "))
         .unwrap_or_else(|| panic!("the running row is drawn, got {rows:?}"));
     assert!(
-        row.contains("Agent running: “audit the migration” · Responding (deepseek)"),
-        "the row names the delegation and the model, got {row:?}"
+        row.contains("audit the migration"),
+        "the row names the child's description, got {row:?}"
     );
     assert!(
-        !row.contains("reading the schema") && !row.contains("1.5s"),
-        "the activity and the elapsed time are the strip's, got {row:?}"
+        !row.contains("reading the schema") && !row.contains("1.5s") && !row.contains("Responding"),
+        "the activity, clock and model are not the transcript row's, got {row:?}"
     );
 
-    // A pane with no model label states the response without a parenthesis.
-    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
-        .with_tool_calls(vec![call.clone()])
-        .with_sub_agents(HashMap::from([(call.id.clone(), live)]));
-    let rows = drawn_row_texts(&paint_bubble_at(&mut bubble, &app, 800.0));
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("running: “audit the migration” · Responding")),
-        "an unknown model draws `Responding` alone, got {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("Responding (")),
-        "no empty parentheses are drawn, got {rows:?}"
-    );
-
-    // The terminal row states its duration inside its own phrase.
+    // The terminal row has no duration after the settled mark.
     let record = record(
         "conv-child-1",
         SubAgentRowStatus::Completed,
@@ -180,8 +169,12 @@ fn a_running_sub_agent_row_states_responding_and_the_panes_model() {
     );
     let rows = drawn_row_texts(&commands);
     assert!(
-        rows.iter().any(|row| row.contains("completed in 30s")),
-        "a completed row states its duration once, got {rows:?}"
+        rows.iter().any(|row| row.contains("✓")),
+        "a completed row keeps its check mark, got {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("completed in")),
+        "a completed row states no duration word, got {rows:?}"
     );
     assert!(
         !rows.iter().any(|row| row.contains("running the tests")),
@@ -218,7 +211,7 @@ fn a_sub_agent_card_opens_its_child_and_never_folds() {
     let paint = |bubble: &mut ChatMessageBubble| paint_bubble_at(bubble, &app, 800.0);
     let folded = drawn_row_texts(&paint(&mut bubble));
     assert_eq!(
-        folded.iter().filter(|row| row.contains("Agent ")).count(),
+        folded.iter().filter(|row| row.contains("Started ")).count(),
         1,
         "the card draws its own line, got {folded:?}"
     );
@@ -229,7 +222,7 @@ fn a_sub_agent_card_opens_its_child_and_never_folds() {
 
     // A click on the card's words enters the child.
     let commands = paint(&mut bubble);
-    let origin = run_origin(&commands, "Agent ");
+    let origin = run_origin(&commands, "Started ");
     click_at(&mut bubble, &app, origin + vec2f(2.0, 4.0));
     assert_eq!(
         *actions.borrow(),
@@ -244,7 +237,7 @@ fn a_sub_agent_card_opens_its_child_and_never_folds() {
     assert_eq!(
         drawn_row_texts(&paint(&mut bubble))
             .iter()
-            .filter(|row| row.contains("Agent "))
+            .filter(|row| row.contains("Started "))
             .count(),
         1,
         "the card stays one line after the click"
@@ -372,7 +365,7 @@ fn a_resting_row_carries_its_diamond() {
         ToolCallStatus::Finished,
         ToolCallStatus::Error,
     ] {
-        let (commands, _) = paint_tool_calls(vec![call("ls", "{}", status, None)]);
+        let (commands, _) = paint_tool_calls_still(vec![call("ls", "{}", status, None)]);
         assert_eq!(
             drawn_row_texts(&commands),
             vec!["ls".to_string()],
@@ -382,7 +375,14 @@ fn a_resting_row_carries_its_diamond() {
         assert_eq!(
             runs[0].1,
             app.theme.color(ColorToken::Muted),
-            "status {status:?} rests in the quiet colour"
+            "status {status:?} draws in the ordinary quiet ink"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { color, .. } if *color == app.theme.color(ColorToken::Error)
+            )),
+            "status {status:?} draws no error-coloured icon"
         );
     }
 

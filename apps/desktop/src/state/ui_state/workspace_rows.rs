@@ -34,6 +34,17 @@ pub struct SidebarWorkspace {
     /// field and migrate as local.
     #[serde(default)]
     pub target: String,
+    /// The folders attached to this project. Absent means the workspace's own
+    /// `path`; `Some([])` is a project whose folders were all removed.
+    #[serde(default)]
+    pub folders: Option<Vec<String>>,
+    /// The project's plugin rows. Absent means the built-in global plugins.
+    #[serde(default)]
+    pub plugins: Option<Vec<crate::ui::settings::state::ProjectPlugin>>,
+    /// The project's token-usage customizations. Absent is the honest empty
+    /// shape (zero tokens, no recorded breakdowns).
+    #[serde(default)]
+    pub customizations: Option<crate::ui::settings::state::ProjectCustomizations>,
 }
 
 impl SidebarWorkspace {
@@ -43,6 +54,52 @@ impl SidebarWorkspace {
             path: path.into(),
             title: String::new(),
             target: "local".to_string(),
+            folders: None,
+            plugins: None,
+            customizations: None,
+        }
+    }
+
+    /// The project's folders as Settings → Projects shows them.
+    pub fn project_folders(&self) -> Vec<String> {
+        match &self.folders {
+            Some(folders) => folders.clone(),
+            None => {
+                if self.path.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![self.path.clone()]
+                }
+            }
+        }
+    }
+
+    /// The project's plugin rows, defaulting to the built-in global set.
+    pub fn project_plugins(&self) -> Vec<crate::ui::settings::state::ProjectPlugin> {
+        match &self.plugins {
+            Some(plugins) => plugins.clone(),
+            None => crate::ui::settings::state::default_project_plugins(),
+        }
+    }
+
+    /// The project's customization token breakdown.
+    pub fn project_customizations(
+        &self,
+    ) -> crate::ui::settings::state::ProjectCustomizations {
+        self.customizations
+            .clone()
+            .unwrap_or_else(crate::ui::settings::state::ProjectCustomizations::empty)
+    }
+
+    /// The settings-page projection of this workspace.
+    pub fn settings_project(&self) -> crate::ui::settings::state::SettingsProject {
+        crate::ui::settings::state::SettingsProject {
+            id: self.path.clone(),
+            name: self.display_title(),
+            folders: self.project_folders(),
+            plugins: self.project_plugins(),
+            customizations: self.project_customizations(),
+            remote_target: self.remote_target().map(str::to_string),
         }
     }
 
@@ -108,6 +165,195 @@ impl UiState {
         self.sidebar_group_ui
             .borrow_mut()
             .retain(|key, _| folders.iter().any(|folder| folder == key));
+        self.sync_settings_projects();
+    }
+
+    /// Rebuild the settings rail's Projects list and open project page source
+    /// from the durable Workspaces records.
+    pub fn sync_settings_projects(&mut self) {
+        self.settings.projects = self
+            .sidebar_workspaces
+            .iter()
+            .map(SidebarWorkspace::settings_project)
+            .collect();
+        if let Some(open) = &self.settings.open_project {
+            if !self.sidebar_workspaces.iter().any(|workspace| &workspace.path == open) {
+                self.settings.open_project = None;
+                self.settings.project_name_editing = false;
+                self.settings.project_name_focused = false;
+            }
+        }
+    }
+
+    /// Rename a project by its workspace path (the individual project page's
+    /// editable name). A blank name is refused with an error sentence.
+    pub fn rename_project(
+        &mut self,
+        path: &str,
+        name: &str,
+        desktop: Option<&DesktopState>,
+    ) -> Result<(), String> {
+        let title = name.trim();
+        if title.is_empty() {
+            return Err("The project name can’t be empty.".to_string());
+        }
+        let Some(workspace) = self
+            .sidebar_workspaces
+            .iter_mut()
+            .find(|workspace| workspace.path == path)
+        else {
+            return Err("This project is no longer available.".to_string());
+        };
+        let folder = super::refresh::conversation_group(Some(path));
+        workspace.title = if title == folder { String::new() } else { title.to_string() };
+        self.persist_workspaces(desktop);
+        self.sync_settings_projects();
+        Ok(())
+    }
+
+    /// Add one folder to a project, deduplicated.
+    pub fn add_project_folder(
+        &mut self,
+        path: &str,
+        folder: &str,
+        desktop: Option<&DesktopState>,
+    ) -> bool {
+        let folder = folder.trim().trim_end_matches('/').to_string();
+        if folder.is_empty() {
+            return false;
+        }
+        let Some(workspace) = self
+            .sidebar_workspaces
+            .iter_mut()
+            .find(|workspace| workspace.path == path)
+        else {
+            return false;
+        };
+        let mut folders = workspace.project_folders();
+        if folders.iter().any(|existing| existing == &folder) {
+            return false;
+        }
+        folders.push(folder);
+        workspace.folders = Some(folders);
+        self.persist_workspaces(desktop);
+        self.sync_settings_projects();
+        true
+    }
+
+    /// Remove one folder from a project.
+    pub fn remove_project_folder(
+        &mut self,
+        path: &str,
+        folder: &str,
+        desktop: Option<&DesktopState>,
+    ) -> bool {
+        let Some(workspace) = self
+            .sidebar_workspaces
+            .iter_mut()
+            .find(|workspace| workspace.path == path)
+        else {
+            return false;
+        };
+        let mut folders = workspace.project_folders();
+        let before = folders.len();
+        folders.retain(|existing| existing != folder);
+        if folders.len() == before {
+            return false;
+        }
+        workspace.folders = Some(folders);
+        self.persist_workspaces(desktop);
+        self.sync_settings_projects();
+        true
+    }
+
+    /// Toggle/enable one project plugin row.
+    pub fn toggle_project_plugin(
+        &mut self,
+        path: &str,
+        plugin_id: &str,
+        desktop: Option<&DesktopState>,
+    ) -> bool {
+        let Some(workspace) = self
+            .sidebar_workspaces
+            .iter_mut()
+            .find(|workspace| workspace.path == path)
+        else {
+            return false;
+        };
+        let mut plugins = workspace.project_plugins();
+        let Some(plugin) = plugins.iter_mut().find(|plugin| plugin.id == plugin_id) else {
+            return false;
+        };
+        plugin.enabled = !plugin.enabled;
+        workspace.plugins = Some(plugins);
+        self.persist_workspaces(desktop);
+        self.sync_settings_projects();
+        true
+    }
+
+    /// Duplicate one project plugin row under a new id.
+    pub fn copy_project_plugin(
+        &mut self,
+        path: &str,
+        plugin_id: &str,
+        desktop: Option<&DesktopState>,
+    ) -> bool {
+        let Some(workspace) = self
+            .sidebar_workspaces
+            .iter_mut()
+            .find(|workspace| workspace.path == path)
+        else {
+            return false;
+        };
+        let mut plugins = workspace.project_plugins();
+        let Some(source) = plugins.iter().find(|plugin| plugin.id == plugin_id).cloned() else {
+            return false;
+        };
+        let base = source.id.clone();
+        let mut index = 2;
+        let mut id = format!("{base}-copy");
+        while plugins.iter().any(|plugin| plugin.id == id) {
+            id = format!("{base}-copy-{index}");
+            index += 1;
+        }
+        let copy = crate::ui::settings::state::ProjectPlugin {
+            id,
+            name: format!("{} copy", source.name),
+            description: source.description,
+            global: source.global,
+            enabled: source.enabled,
+        };
+        plugins.push(copy);
+        workspace.plugins = Some(plugins);
+        self.persist_workspaces(desktop);
+        self.sync_settings_projects();
+        true
+    }
+
+    /// Delete one project plugin row.
+    pub fn delete_project_plugin(
+        &mut self,
+        path: &str,
+        plugin_id: &str,
+        desktop: Option<&DesktopState>,
+    ) -> bool {
+        let Some(workspace) = self
+            .sidebar_workspaces
+            .iter_mut()
+            .find(|workspace| workspace.path == path)
+        else {
+            return false;
+        };
+        let mut plugins = workspace.project_plugins();
+        let before = plugins.len();
+        plugins.retain(|plugin| plugin.id != plugin_id);
+        if plugins.len() == before {
+            return false;
+        }
+        workspace.plugins = Some(plugins);
+        self.persist_workspaces(desktop);
+        self.sync_settings_projects();
+        true
     }
 
     /// Persist the Workspaces list through the desktop service (a tests-only
@@ -163,6 +409,7 @@ impl UiState {
         let workspace = SidebarWorkspace::new(path);
         self.sidebar_workspaces.push(workspace.clone());
         self.persist_workspaces(desktop);
+        self.sync_settings_projects();
         Some(workspace)
     }
 
@@ -191,9 +438,11 @@ impl UiState {
             path,
             title: title.trim().to_string(),
             target: format!("ssh:{target}"),
+            ..SidebarWorkspace::default()
         };
         self.sidebar_workspaces.push(workspace.clone());
         self.persist_workspaces(desktop);
+        self.sync_settings_projects();
         Some(workspace)
     }
 
@@ -436,6 +685,7 @@ impl UiState {
             ui.borrow_mut().close_menu();
         }
         self.persist_workspaces(desktop);
+        self.sync_settings_projects();
     }
 
     /// Reveal a Workspace's directory in the platform's file manager — DSH's
@@ -505,9 +755,11 @@ impl UiState {
                 path: rename.path.clone(),
                 title: stored_title,
                 target: "local".to_string(),
+                ..SidebarWorkspace::default()
             }),
         }
         self.persist_workspaces(desktop);
+        self.sync_settings_projects();
         self.sidebar_workspace_rename = None;
     }
 

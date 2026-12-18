@@ -88,6 +88,11 @@ pub enum DispatchedEvent {
         /// the fraction over to the next event instead of rounding every
         /// pixel up to a row.
         precise: bool,
+        /// Where the pointer was when the wheel turned, when the platform
+        /// knows. A floating panel only owns the wheel over its own rect; over
+        /// the transcript the transcript keeps it. `None` is the shape a test
+        /// or a scripted dispatch uses when it has no pointer.
+        position: Option<crate::geometry::Vector2F>,
     },
 }
 
@@ -98,6 +103,20 @@ impl DispatchedEvent {
         Self::Scroll {
             delta,
             precise: false,
+            position: None,
+        }
+    }
+
+    /// A wheel delta with the pointer position the platform read when it
+    /// turned: a floating overlay uses it to keep the transcript's wheel.
+    pub fn scroll_at(
+        delta: crate::geometry::Vector2F,
+        position: crate::geometry::Vector2F,
+    ) -> Self {
+        Self::Scroll {
+            delta,
+            precise: false,
+            position: Some(position),
         }
     }
 }

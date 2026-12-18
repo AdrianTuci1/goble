@@ -399,6 +399,8 @@ fn command_bounds(commands: &[RenderCommand]) -> Option<RectF> {
             RenderCommand::FillRect { rect, .. }
             | RenderCommand::FillRectFadeRight { rect, .. }
             | RenderCommand::FillRectFadeLeft { rect, .. }
+            | RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => add(*rect),
             RenderCommand::DrawText {
@@ -1657,11 +1659,7 @@ fn plan_card_for(app: &AppContext) -> Box<dyn Element> {
             PlanStep::pending("Cover it with tests"),
         ],
     };
-    let card = goble_ui::elements::chat_message_bubble::build_plan_card(
-        app,
-        &plan,
-        Rc::new(RefCell::new(|_| {})),
-    );
+    let card = goble_ui::elements::chat_message_bubble::build_plan_card(app, &plan);
     ConstrainedBox::new(card).with_width(720.0).finish()
 }
 
@@ -1677,6 +1675,7 @@ fn tool_bubble(app: &AppContext, running: bool) -> Box<dyn Element> {
         },
         result: (!running).then(|| "test result: ok. 214 passed".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let bubble = ChatMessageBubble::new(ChatRole::Assistant, vec![])
         .with_tool_calls(vec![call])

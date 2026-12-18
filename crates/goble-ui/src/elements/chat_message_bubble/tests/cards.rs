@@ -304,7 +304,7 @@ fn a_work_thread_shows_worked_for_and_progress_then_opens_its_checklist() {
         })
         .count();
     assert_eq!(running, 1, "the header marks the running thread");
-    let pause_bars = commands
+    let progress_bars = commands
         .iter()
         .filter(|command| {
             matches!(
@@ -315,7 +315,7 @@ fn a_work_thread_shows_worked_for_and_progress_then_opens_its_checklist() {
             )
         })
         .count();
-    assert_eq!(pause_bars, 2, "the active step draws its running marks");
+    assert_eq!(progress_bars, 2, "the active step draws its running marks");
     assert_eq!(fold.borrow().get("work-1"), Some(&true));
 }
 

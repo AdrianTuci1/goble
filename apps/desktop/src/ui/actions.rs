@@ -257,6 +257,9 @@ pub struct UiActions {
     /// pane, the item's kind and its id (a tool call's id, or a child's
     /// conversation id).
     pub on_stop_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
+    /// Open a live-work entry: a subagent's own side-panel tab, or a task's
+    /// output tab. The caller names the item's kind and id.
+    pub on_open_running_work: Rc<RefCell<dyn FnMut(u64, goble_ui::RunningWorkKind, String)>>,
     /// Leave the child view `pane_id` shows and put the pane back on the
     /// conversation it came from; the child's card stays in the block list.
     pub on_close_sub_agent: Rc<RefCell<dyn FnMut(u64)>>,
@@ -314,10 +317,15 @@ pub struct UiActions {
     /// Enter a conversation's agent view in a pane by clicking the card it left
     /// behind in the terminal (Warp-new style: the `EnterAgentView` block).
     pub on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
-    /// Send a queued prompt now (interrupting the in-flight turn).
-    pub on_send_queued: Rc<RefCell<dyn FnMut()>>,
-    /// Dismiss a queued prompt.
-    pub on_dismiss_queued: Rc<RefCell<dyn FnMut()>>,
+    /// Send one queued prompt now (interrupting the in-flight turn): `(pane,
+    /// row)`.
+    pub on_send_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    /// Put one queued prompt back into the composer for editing: `(pane, row)`.
+    pub on_edit_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    /// Drop one queued prompt: `(pane, row)`.
+    pub on_delete_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
+    /// Fold or open the queued-messages card for the pane's conversation.
+    pub on_toggle_queued_collapsed: Rc<RefCell<dyn FnMut(u64)>>,
     /// Dismiss the queued Side Question chip in the MAIN composer.
     pub on_dismiss_side_insert: Rc<RefCell<dyn FnMut()>>,
     pub on_menu: Rc<RefCell<dyn FnMut()>>,
@@ -345,6 +353,9 @@ pub struct UiActions {
     pub on_settings: Rc<RefCell<dyn FnMut()>>,
     /// Open Settings on the Providers/Models page.
     pub on_open_models_settings: Rc<RefCell<dyn FnMut()>>,
+    /// Open the Add model form in Settings (the composer model popover's
+    /// Add model row).
+    pub on_add_model: Rc<RefCell<dyn FnMut()>>,
     pub on_close_settings_overlay: Rc<RefCell<dyn FnMut()>>,
     /// Maximize the right overview panel over the main pane, or restore it.
     pub on_toggle_side_panel_maximized: Rc<RefCell<dyn FnMut()>>,
@@ -483,6 +494,10 @@ pub struct UiActions {
     pub on_reveal_side_folder: Rc<RefCell<dyn FnMut(String)>>,
     /// Open a Markdown artifact in the side panel's file tab, formatted.
     pub on_open_artifact: Rc<RefCell<dyn FnMut(String)>>,
+    /// Open a skill's `SKILL.md` from the Customizations skill list, leaving the
+    /// full page for the side panel's formatted document view. The argument is
+    /// the skill name (`octomus-guide`, without the leading slash).
+    pub on_open_skill: Rc<RefCell<dyn FnMut(String)>>,
     /// Y/849: the "Open File" launcher opens the recent-file spotlight.
     pub on_open_files_tab: Rc<RefCell<dyn FnMut()>>,
     /// 849: one dispatch for the recent-file spotlight (open, query, choose).

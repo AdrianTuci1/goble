@@ -1,10 +1,25 @@
 use super::*;
 use crate::elements::chat_content::{ChatFragment, ChatRole};
-use crate::elements::{AppContext, HistoryLoadStatus, LayoutContext, PaintContext, SizeConstraint};
+use crate::elements::{
+    AppContext, HistoryLoadStatus, HoverChipLayer, LayoutContext, PaintContext, SizeConstraint,
+};
 use crate::event::DispatchedEvent;
 use crate::geometry::vec2f;
-use crate::render::Renderer;
+use crate::render::{RenderCommand, Renderer};
 use crate::theme::{ColorToken, SpacingToken};
+
+/// A frame's own tree plus the last-painted layer: the composer overlays (the
+/// slash/@ list and the queued card) draw there, so a test that wants to see
+/// the whole frame reads both.
+fn render_chat_with_layer(
+    view: &mut Box<dyn Element>,
+    size: Vector2F,
+    app: &AppContext,
+) -> Vec<RenderCommand> {
+    let (mut frame, layer) = chat_frame_and_layer(view, size, app);
+    frame.extend(layer);
+    frame
+}
 
 #[test]
 fn a_failed_turn_draws_its_reason_in_the_transcript() {
@@ -578,66 +593,275 @@ fn the_work_dock_sits_under_the_header_and_above_the_transcript() {
 }
 
 #[test]
-fn chat_view_renders_the_queued_prompt_as_a_borderless_band() {
+fn the_queued_messages_card_sits_above_the_composer_at_the_composer_width() {
     use crate::render::RenderCommand;
-    use crate::test_util::{command_counts, render_element};
+    use crate::test_util::render_element;
 
     let app = AppContext::default();
-    // A message keeps the view on the transcript branch: the queued prompt
-    // only appears alongside a conversation.
     let messages = vec![ChatMessage::new(
         ChatRole::Assistant,
         vec![ChatFragment::text("working…")],
     )];
     let mut view = ChatView::new()
         .with_messages(messages)
-        .with_queued_prompt(Some("run the tests".to_string()))
+        .with_queued_messages(vec!["run the tests".to_string()])
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
-    let counts = command_counts(&commands);
-    assert!(
-        counts.draw_text > 0,
-        "the queued prompt should render its label and text"
-    );
-    // The composer is borderless (owner feedback), so the pane draws no
-    // outline at all; the queued prompt is a flat band rather than a card, so
-    // the only rounded surfaces in the pane are the composer's own card and
-    // input segment — the queued prompt adds none of its own.
-    let outlines = commands
-        .iter()
-        .filter(|command| matches!(command, RenderCommand::StrokeRect { .. }))
-        .count();
-    assert_eq!(
-        outlines, 0,
-        "the borderless composer and the queued band draw no outline"
-    );
-    let rounded: Vec<f32> = commands
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
+    let texts: Vec<&str> = commands
         .iter()
         .filter_map(|command| match command {
-            RenderCommand::FillRect { corner_radius, .. } if *corner_radius > 0.0 => {
-                Some(*corner_radius)
-            }
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
-    // The composer's own rounded surfaces: the card and its input segment.
-    // The rich input draws no send control any more (the owner removed the
-    // circular send button), and nothing else in this pane is rounded.
-    let composer_radii = [
-        crate::elements::COMPOSER_CARD_RADIUS,
-        crate::elements::COMPOSER_INPUT_RADIUS,
-    ];
-    assert_eq!(
-        rounded.len(),
-        composer_radii.len(),
-        "only the composer's card and input segment are rounded; the queued prompt paints no card of its own: {rounded:?}"
-    );
+    for text in [
+        "Queued Messages",
+        "Sends after agent finishes working",
+        "1",
+        "run the tests",
+    ] {
+        assert!(
+            texts.iter().any(|drawn| *drawn == text),
+            "the card draws {text:?}: {texts:?}"
+        );
+    }
+
+    // The card's own border is the one outline in the pane (the composer is
+    // borderless), and its fill is the rounded card shape.
+    let card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect { rect, width, .. } if *width <= 1.5 => Some(*rect),
+            _ => None,
+        })
+        .expect("the queued card draws its hairline border");
     assert!(
-        composer_radii
-            .iter()
-            .all(|wanted| rounded.iter().any(|radius| (radius - wanted).abs() < 0.01)),
-        "the rounded surfaces are the composer's own: {rounded:?}"
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, corner_radius, .. }
+                if rect == &card && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+        )),
+        "the card's fill is the composer card's radius"
     );
+
+    // The card and the composer card share their left and right edges: the
+    // card is inset by the composer's own gutter, not a differently sized sheet.
+    let composer = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01
+                && rect.min_y() > card.max_y() =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the composer card below the queue");
+    assert!(
+        (composer.min_x() - card.min_x()).abs() < 0.5
+            && (composer.width() - card.width()).abs() < 0.5,
+        "the queue card matches the composer's width: card {card:?}, composer {composer:?}"
+    );
+}
+
+/// A collapsed card keeps the header (and count) and hides every prompt row;
+/// the fold is the caller's flag, so a rebuild with the same flag stays folded.
+#[test]
+fn the_queued_messages_card_folds_to_its_header() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("working…")],
+    )];
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_queued_messages(vec!["run the tests".to_string()])
+        .with_queued_messages_collapsed(true)
+        .finish();
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
+    let texts: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| *text == "Queued Messages"));
+    assert!(texts.iter().any(|text| *text == "1"));
+    assert!(texts
+        .iter()
+        .any(|text| *text == "Sends after agent finishes working"));
+    assert!(
+        !texts.iter().any(|text| *text == "run the tests"),
+        "the folded card hides its prompt rows: {texts:?}"
+    );
+}
+
+/// The pointer's row reveals the three trailing controls; they are laid out in
+/// the reserved action column instead of over the prompt's text.
+#[test]
+fn hovering_a_queued_row_reveals_its_three_actions() {
+    use crate::elements::EventContext;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let hover = Rc::new(RefCell::new(None));
+    let focus = Rc::new(RefCell::new(None));
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("working…")],
+    )];
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_queued_messages(vec![
+            "run the tests".to_string(),
+            "then the linter".to_string(),
+        ])
+        .with_queued_messages_interaction(Rc::clone(&hover), Rc::clone(&focus))
+        .finish();
+    let first = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
+    let row_text = first
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "run the tests" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the first queued row draws its text");
+    let _ = view.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: row_text + vec2f(4.0, 3.0),
+        },
+        &mut EventContext::default(),
+        &app,
+    );
+    assert_eq!(*hover.borrow(), Some(0), "the pointer names the first row");
+    let revealed = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
+    let icons: Vec<String> = revealed
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    for icon in ["arrow-up", "pencil", "trash-02"] {
+        assert!(
+            icons.iter().any(|name| name == icon),
+            "the hovered row reveals {icon:?}: {icons:?}"
+        );
+    }
+}
+
+/// The row controls answer the pointer with their own row index, and the
+/// keyboard can send / edit / delete the focused row as well.
+#[test]
+fn the_queued_row_controls_report_their_row_and_answer_the_keyboard() {
+    use crate::elements::EventContext;
+    use crate::event::ModifiersState;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let hover = Rc::new(RefCell::new(Some(1)));
+    let focus = Rc::new(RefCell::new(None));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let edited = Rc::new(RefCell::new(Vec::new()));
+    let deleted = Rc::new(RefCell::new(Vec::new()));
+    let messages = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("working…")],
+    )];
+    let with_callbacks = |view: ChatView| {
+        let s = Rc::clone(&sent);
+        let e = Rc::clone(&edited);
+        let d = Rc::clone(&deleted);
+        view.with_on_send_queued(move |index| s.borrow_mut().push(index))
+            .with_on_edit_queued(move |index| e.borrow_mut().push(index))
+            .with_on_delete_queued(move |index| d.borrow_mut().push(index))
+    };
+    let mut view = with_callbacks(
+        ChatView::new()
+            .with_messages(messages.clone())
+            .with_queued_messages(vec![
+                "run the tests".to_string(),
+                "then the linter".to_string(),
+            ])
+            .with_composer_focused(true)
+            .with_queued_messages_interaction(Rc::clone(&hover), Rc::clone(&focus)),
+    )
+    .finish();
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
+    let icon_at = |name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    ..
+                } if *drawn == name => Some(*origin + vec2f(7.0, 7.0)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the hovered row draws {name:?}"))
+    };
+    let click = |view: &mut Box<dyn Element>, at: Vector2F| {
+        let mut ctx = EventContext::default();
+        let _ = view.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        let _ = view.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+    };
+    click(&mut view, icon_at("arrow-up"));
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[1],
+        "the send control names the row it belongs to"
+    );
+    click(&mut view, icon_at("pencil"));
+    assert_eq!(edited.borrow().as_slice(), &[1]);
+    click(&mut view, icon_at("trash-02"));
+    assert_eq!(deleted.borrow().as_slice(), &[1]);
+
+    // Keyboard: the focused row answers Enter / E / Delete, and each action
+    // takes the queue's focus away so the composer can own the keyboard again.
+    let key = |key: &str| DispatchedEvent::KeyDown {
+        key: key.to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    let mut ctx = EventContext::default();
+    for pressed in ["Enter", "e", "Delete"] {
+        *focus.borrow_mut() = Some(1);
+        assert!(
+            view.dispatch_event(&key(pressed), &mut ctx, &app),
+            "the queued row consumes {pressed:?}"
+        );
+        assert_eq!(
+            *focus.borrow(),
+            None,
+            "the row action releases the queue focus after {pressed:?}"
+        );
+    }
 }
 
 /// `e` advances every tool call in the transcript through
@@ -663,6 +887,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
                 .join("\n"),
         ),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages =
         vec![ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![call])];
@@ -767,6 +992,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
                 .join("\n"),
         ),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages = vec![ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![call("call_a", "cmd-a"), call("call_b", "cmd-b")])];
@@ -868,6 +1094,7 @@ fn a_background_chat_pane_does_not_take_the_fold_key() {
         status: ToolCallStatus::Finished,
         result: Some("line 1\nline 2".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages =
         vec![ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![call])];
@@ -927,6 +1154,7 @@ fn the_agent_transcript_paints_no_pill() {
             status,
             result: result.map(str::to_string),
             diff: None,
+            auto_approved_sensitive: false,
         };
 
     let read = call(
@@ -1012,7 +1240,7 @@ fn the_agent_transcript_paints_no_pill() {
             "Which environment?",
             vec!["staging".to_string(), "production".to_string()],
         )))
-        .with_queued_prompt(Some("then run the linter".to_string()))
+        .with_queued_messages(vec!["then run the linter".to_string()])
         .with_turn_status(TurnStatus::still_running(vec![WorkKindCount {
             kind: WorkKind::Execution,
             count: 1,
@@ -1083,6 +1311,7 @@ fn a_live_sub_agent_keeps_the_transcript_animating() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages = vec![ChatMessage::new(
         ChatRole::Assistant,
@@ -1372,6 +1601,7 @@ fn the_transcript_draws_the_tool_rows_the_lock_covers() {
         status: ToolCallStatus::Finished,
         result: Some("1: fn main() {}".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     let edit = ToolCall {
         id: "call_edit".to_string(),
@@ -1380,6 +1610,7 @@ fn the_transcript_draws_the_tool_rows_the_lock_covers() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let messages = vec![ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![read.clone(), edit.clone()])];
@@ -1475,7 +1706,7 @@ fn a_composerless_view_shows_no_input_line_and_hands_escape_to_its_handler() {
         .without_composer()
         .with_on_escape(move || *fired_clone.borrow_mut() += 1)
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 800.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 800.0), &app);
     let texts: Vec<&str> = commands
         .iter()
         .filter_map(|c| match c {
@@ -2623,6 +2854,7 @@ fn the_usage_popover_closes_without_a_second_click() {
         &DispatchedEvent::Scroll {
             delta: vec2f(0.0, -10.0),
             precise: false,
+            position: None,
         },
         &mut ctx,
         &app,
@@ -3271,9 +3503,14 @@ fn the_model_band_opens_over_the_strip_like_the_command_list() {
             .unwrap_or_default(),
     );
     let command_row = line_of(&frame, "/clear");
+    // The slash card is an overlay with the shared popover gap; the model list
+    // still takes the in-flow slot with its own tail air. They sit within one
+    // gap of each other rather than on the same pixel, and both are above the
+    // composer.
     assert!(
-        (command_row - model_row).abs() < 0.5,
-        "the two bands share one slot: command row at {command_row}, model row at {model_row}"
+        (command_row - model_row).abs() <= 12.5,
+        "the two bands share the slot above the input: command row at {command_row}, \
+         model row at {model_row}"
     );
 }
 
@@ -3549,6 +3786,455 @@ fn the_slash_menu_opens_above_the_composer_without_moving_anything() {
     assert!(
         app.hover_chips.borrow().is_empty(),
         "a dismissed list queues no overlay"
+    );
+}
+
+/// A card at `radius` in `color`: the composer card is the `Surface` 26pt
+/// rounding, the menu card the `SurfaceRaised` 12pt popover casing.
+fn composer_surface_card(
+    commands: &[RenderCommand],
+    app: &AppContext,
+    color: ColorToken,
+    radius: f32,
+) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color: command_color,
+                corner_radius,
+            } if *command_color == app.theme.color(color)
+                && (*corner_radius - radius).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {color:?} {radius}pt card is drawn: {commands:?}"))
+}
+
+/// Render the view's own tree and then the last-painted layer the composer
+/// overlay queues, returning both command lists so a test reads what a frame
+/// really painted.
+fn chat_frame_and_layer(
+    view: &mut Box<dyn Element>,
+    size: Vector2F,
+    app: &AppContext,
+) -> (Vec<RenderCommand>, Vec<RenderCommand>) {
+    let frame = crate::test_util::render_element(view, size, app);
+    let mut layer_ctx = PaintContext::new(Renderer::new());
+    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, app);
+    let layer = layer_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+    (frame, layer)
+}
+
+fn menu_labels(commands: &[RenderCommand]) -> Vec<String> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. }
+                if text.starts_with('/') || text.starts_with('@') =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `/` and `@` suggestion popovers take the composer card's exact width,
+/// not a content sheet: same left/right edges, directly above it with the
+/// shared gap, on a wide and a narrow pane, while the composer keeps its rect.
+#[test]
+fn the_slash_and_mention_popovers_match_the_composer_card_edges() {
+    use crate::elements::{popover, SlashMenuItem};
+    use crate::render::{RenderCommand, Renderer};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for width in [600.0_f32, 380.0] {
+        for (prefix, heading) in [('/', "Commands"), ('@', "Paths")] {
+            let items: Vec<SlashMenuItem> = (0..12)
+                .map(|index| {
+                    SlashMenuItem::new(
+                        format!("item-{index}"),
+                        format!("Long description for row {index} that clips"),
+                    )
+                    .with_prefix(prefix)
+                    .with_icon("file")
+                })
+                .collect();
+            let build = |dismissed: bool| {
+                ChatView::new()
+                    .with_messages(vec![ChatMessage::new(
+                        ChatRole::Assistant,
+                        vec![ChatFragment::text("Type / to run a command.")],
+                    )])
+                    .with_composer_hints(vec![crate::elements::ShortcutHint::new(
+                        &["⌘", "K"],
+                        "commands",
+                    )])
+                    .with_composer_focused(true)
+                    .with_composer_value(prefix.to_string())
+                    .with_composer_slash_menu(
+                        items.clone(),
+                        Rc::new(RefCell::new(0)),
+                        Rc::new(RefCell::new(dismissed)),
+                    )
+                    .finish()
+            };
+            let app = AppContext::default();
+            let mut closed = build(true);
+            let (closed_frame, _) = chat_frame_and_layer(&mut closed, vec2f(width, 520.0), &app);
+            let composer = composer_surface_card(
+                &closed_frame,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+
+            let mut open = build(false);
+            let (open_frame, layer) = chat_frame_and_layer(&mut open, vec2f(width, 520.0), &app);
+            let open_composer = composer_surface_card(
+                &open_frame,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+            assert_eq!(
+                composer, open_composer,
+                "{prefix} popover at {width}: opening it must not move the composer"
+            );
+            let menu =
+                composer_surface_card(&layer, &app, ColorToken::SurfaceRaised, popover::RADIUS);
+            assert!(
+                (menu.min_x() - open_composer.min_x()).abs() < 0.5
+                    && (menu.max_x() - open_composer.max_x()).abs() < 0.5,
+                "{prefix} popover at {width}: the card's edges are the composer card's \
+                 ({menu:?} vs {open_composer:?})"
+            );
+            assert!(
+                (menu.max_y() - (open_composer.min_y() - popover::GAP)).abs() < 0.5,
+                "{prefix} popover at {width}: it hangs off the composer by the shared gap \
+                 ({menu:?} vs {open_composer:?})"
+            );
+            assert!(
+                menu.min_y() >= 0.5 && menu.max_x() <= width + 0.5,
+                "{prefix} popover at {width}: the card stays inside the window: {menu:?}"
+            );
+            let labels = menu_labels(&layer);
+            assert!(
+                labels
+                    .iter()
+                    .any(|label| *label == format!("{prefix}item-0")),
+                "{prefix} popover at {width}: its rows are drawn: {labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| *label == format!("{prefix}item-11")),
+                "{prefix} popover at {width}: a many-row list is capped, not grown: {labels:?}"
+            );
+            assert!(
+                layer.iter().any(
+                    |command| matches!(command, RenderCommand::DrawText { text, .. } if text == heading)
+                ),
+                "{prefix} popover at {width}: the source heading is drawn: {layer:?}"
+            );
+        }
+    }
+}
+
+/// The queued-messages card is an overlay too: a conversation with queued
+/// prompts paints exactly the same composer and transcript frame as one without
+/// them, and the card rides the last-painted layer instead of taking a row.
+#[test]
+fn the_queued_card_overlays_without_moving_the_composer() {
+    use crate::elements::popover;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let build = |queued: bool| {
+        let mut view = ChatView::new()
+            .with_messages(vec![
+                ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the tests")]),
+                ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Working…")]),
+            ])
+            .with_composer_focused(true)
+            .with_composer_value("keep this draft");
+        if queued {
+            view = view.with_queued_messages(vec![
+                "run the tests".to_string(),
+                "then the linter".to_string(),
+            ]);
+        }
+        view.finish()
+    };
+
+    let mut closed = build(false);
+    let closed_frame = render_element(&mut closed, vec2f(600.0, 800.0), &app);
+    let closed_composer = composer_surface_card(
+        &closed_frame,
+        &app,
+        ColorToken::Surface,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+
+    let mut queued = build(true);
+    let (open_frame, layer) = chat_frame_and_layer(&mut queued, vec2f(600.0, 800.0), &app);
+    assert_eq!(
+        format!("{closed_frame:?}"),
+        format!("{open_frame:?}"),
+        "the queued card is an overlay: the transcript and composer frame is          identical with and without it"
+    );
+    let open_composer = composer_surface_card(
+        &open_frame,
+        &app,
+        ColorToken::Surface,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+    assert_eq!(
+        closed_composer, open_composer,
+        "the composer keeps its rect while the card is up"
+    );
+    assert!(
+        layer.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Queued Messages"
+        )),
+        "the card draws on the overlay layer: {layer:?}"
+    );
+    let card = composer_surface_card(
+        &layer,
+        &app,
+        ColorToken::SurfaceRaised,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+    assert!(
+        (card.min_x() - open_composer.min_x()).abs() < 0.5
+            && (card.max_x() - open_composer.max_x()).abs() < 0.5,
+        "the queue card takes the composer's exact edges: {card:?} vs {open_composer:?}"
+    );
+    assert!(
+        (card.max_y() - (open_composer.min_y() - popover::GAP)).abs() < 0.5,
+        "the card hangs directly above the composer: {card:?} vs {open_composer:?}"
+    );
+}
+
+/// Every suggestion draft leaves the composer, caret and transcript exactly
+/// where they were closed, on a wide and a narrow pane, for `/` and `@`.
+#[test]
+fn suggestion_overlays_leave_closed_open_closed_frames_identical() {
+    use crate::elements::SlashMenuItem;
+
+    for width in [920.0_f32, 380.0] {
+        for prefix in ['/', '@'] {
+            let items: Vec<SlashMenuItem> = (0..14)
+                .map(|index| {
+                    SlashMenuItem::new(
+                        format!("item-{index}"),
+                        format!("Long description for row {index} that clips"),
+                    )
+                    .with_prefix(prefix)
+                    .with_icon("file")
+                })
+                .collect();
+            let dismissed = Rc::new(RefCell::new(true));
+            let mut view = ChatView::new()
+                .with_messages(vec![
+                    ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello there")]),
+                    ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Hi")]),
+                ])
+                .with_composer_focused(true)
+                .with_composer_value(prefix.to_string())
+                .with_composer_caret(Rc::new(RefCell::new(1)))
+                .with_composer_slash_menu(items, Rc::new(RefCell::new(0)), Rc::clone(&dismissed))
+                .finish();
+            let app = AppContext::default();
+            let (before, _) = chat_frame_and_layer(&mut view, vec2f(width, 650.0), &app);
+            let before_composer = composer_surface_card(
+                &before,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+
+            *dismissed.borrow_mut() = false;
+            let (open, layer) = chat_frame_and_layer(&mut view, vec2f(width, 650.0), &app);
+            let open_composer = composer_surface_card(
+                &open,
+                &app,
+                ColorToken::Surface,
+                crate::elements::COMPOSER_CARD_RADIUS,
+            );
+            assert_eq!(
+                before_composer, open_composer,
+                "{prefix} at {width}: opening the list must not move the composer"
+            );
+            assert_eq!(
+                format!("{before:?}"),
+                format!("{open:?}"),
+                "{prefix} at {width}: the whole tree (transcript, composer, caret) is \
+                 identical open and closed"
+            );
+            assert!(!layer.is_empty(), "{prefix} at {width}: the list is open");
+
+            *dismissed.borrow_mut() = true;
+            let (after, _) = chat_frame_and_layer(&mut view, vec2f(width, 650.0), &app);
+            assert_eq!(
+                format!("{before:?}"),
+                format!("{after:?}"),
+                "{prefix} at {width}: closing leaves no gap and moves nothing"
+            );
+        }
+    }
+}
+
+/// The wheel belongs to the overlay only inside its own rect. Over the
+/// transcript the transcript keeps it: a wheel above the open card does not
+/// move the list's rows.
+#[test]
+fn a_wheel_over_the_transcript_does_not_scroll_the_suggestion_card() {
+    use crate::elements::{popover, SlashMenuItem};
+
+    let app = AppContext::default();
+    let items: Vec<SlashMenuItem> = (0..18)
+        .map(|index| SlashMenuItem::new(format!("item-{index}"), format!("Row {index}")))
+        .collect();
+    let mut view = ChatView::new()
+        .with_messages(vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Hello")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Hi")]),
+        ])
+        .with_composer_focused(true)
+        .with_composer_value("/")
+        .with_composer_slash_menu(
+            items,
+            Rc::new(RefCell::new(0)),
+            Rc::new(RefCell::new(false)),
+        )
+        .finish();
+    let (frame, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let card = composer_surface_card(&layer, &app, ColorToken::SurfaceRaised, popover::RADIUS);
+    let labels = menu_labels(&layer);
+    assert!(labels.iter().any(|label| label == "/item-0"), "{labels:?}");
+
+    // The pointer is on the transcript above the card, not on the card.
+    let above = vec2f(card.min_x() + 12.0, (card.min_y() - 24.0).max(1.0));
+    assert!(!crate::elements::interactive::contains(card, above));
+    let _ = view.dispatch_event(
+        &DispatchedEvent::scroll_at(vec2f(0.0, -popover::ROW_HEIGHT * 7.0), above),
+        &mut crate::elements::EventContext::default(),
+        &app,
+    );
+    let (_, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let after_outside = menu_labels(&layer);
+    assert!(
+        after_outside.iter().any(|label| label == "/item-0"),
+        "the transcript's wheel did not move the card's rows: {after_outside:?}"
+    );
+
+    // Now the pointer is on the card: the same wheel scrolls its list.
+    let inside = vec2f(card.min_x() + 12.0, card.min_y() + 12.0);
+    assert!(view.dispatch_event(
+        &DispatchedEvent::scroll_at(vec2f(0.0, -popover::ROW_HEIGHT * 7.0), inside,),
+        &mut crate::elements::EventContext::default(),
+        &app,
+    ));
+    let (_, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let after_inside = menu_labels(&layer);
+    assert!(
+        !after_inside.iter().any(|label| label == "/item-0"),
+        "the card's own wheel scrolled its rows: {after_inside:?}"
+    );
+    assert!(
+        after_inside.iter().any(|label| label == "/item-7"),
+        "later rows came into the card: {after_inside:?}"
+    );
+}
+
+/// A many-result list stops at the room above the composer and scrolls inside
+/// the card: the wheel shows later rows instead of moving the transcript.
+#[test]
+fn a_long_suggestion_popover_scrolls_inside_its_card() {
+    use crate::elements::{popover, SlashMenuItem};
+    use crate::event::{DispatchedEvent, ModifiersState};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let items: Vec<SlashMenuItem> = (0..14)
+        .map(|index| SlashMenuItem::new(format!("item-{index}"), format!("Row {index}")))
+        .collect();
+    let mut view = ChatView::new()
+        .with_composer_focused(true)
+        .with_composer_value("/")
+        .with_composer_slash_menu(
+            items,
+            Rc::new(RefCell::new(0)),
+            Rc::new(RefCell::new(false)),
+        )
+        .finish();
+    let (frame, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let composer = composer_surface_card(
+        &frame,
+        &app,
+        ColorToken::Surface,
+        crate::elements::COMPOSER_CARD_RADIUS,
+    );
+    let first = composer_surface_card(&layer, &app, ColorToken::SurfaceRaised, popover::RADIUS);
+    assert!(
+        first.height() < 14.0 * popover::ROW_HEIGHT,
+        "a many-row list is shorter than its rows: {first:?}"
+    );
+    assert!(
+        first.max_y() <= composer.min_y() - popover::GAP + 0.5,
+        "the capped card still hangs above the composer: {first:?} vs {composer:?}"
+    );
+    let labels = menu_labels(&layer);
+    assert!(labels.iter().any(|label| label == "/item-0"), "{labels:?}");
+    assert!(
+        !labels.iter().any(|label| label == "/item-13"),
+        "the last row starts below the fold: {labels:?}"
+    );
+
+    // A wheel with no pointer position still reaches the open card's list.
+    assert!(
+        view.dispatch_event(
+            &DispatchedEvent::scroll(vec2f(0.0, -popover::ROW_HEIGHT * 6.0)),
+            &mut crate::elements::EventContext::default(),
+            &app,
+        ),
+        "the open card takes the wheel"
+    );
+    let (_, layer) = chat_frame_and_layer(&mut view, vec2f(600.0, 520.0), &app);
+    let labels = menu_labels(&layer);
+    assert!(
+        !labels.iter().any(|label| label == "/item-0"),
+        "the first rows scrolled away: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "/item-6"),
+        "later rows came into the card: {labels:?}"
+    );
+
+    // Escape still dismisses; the wheel route must not have taken the keys.
+    let key = |key: &str| DispatchedEvent::KeyDown {
+        key: key.to_string(),
+        modifiers: ModifiersState::none(),
+    };
+    assert!(
+        view.dispatch_event(
+            &key("Escape"),
+            &mut crate::elements::EventContext::default(),
+            &app
+        ),
+        "Escape belongs to the open list"
     );
 }
 
@@ -4840,7 +5526,7 @@ fn the_notice_surfaces_draw_dsh_type() {
     )];
     let mut view = ChatView::new()
         .with_messages(messages)
-        .with_queued_prompt(Some("run the tests".to_string()))
+        .with_queued_messages(vec!["run the tests".to_string()])
         .with_turn_error(Some("Incorrect API key provided".to_string()))
         .with_usage(TokenUsage {
             input: 400,
@@ -4848,7 +5534,7 @@ fn the_notice_surfaces_draw_dsh_type() {
             output: 90,
         })
         .finish();
-    let commands = render_element(&mut view, vec2f(600.0, 900.0), &app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 900.0), &app);
 
     let run = |prefix: &str| {
         commands
@@ -4870,19 +5556,22 @@ fn the_notice_surfaces_draw_dsh_type() {
             .unwrap_or_else(|| panic!("the run {prefix:?} is drawn"))
     };
 
-    // The queued prompt: DSH's user-message type over the quiet label.
+    // The queued card: a 13 px row, a 13 px header and the 12 px sends-after
+    // line. The card's own ink is the text colour, its explanation muted.
     let prompt = run("run the tests");
-    assert_eq!(prompt.0, 14.0, "the queued prompt is the 14 px user line");
+    assert_eq!(prompt.0, 13.0, "the queued row is the process tier");
     assert!(
-        (prompt.1 - chat_typography::USER_LH).abs() < 1e-5,
-        "the queued prompt sits on the 22 px user line, got {}",
+        (prompt.1 - 1.35).abs() < 1e-5,
+        "the queued row is a single 13 / 18 line, got {}",
         prompt.1
     );
     assert_eq!(prompt.2, app.theme.color(ColorToken::Text));
-    let pending = run("Pending message");
-    assert_eq!(pending.0, 13.0, "the queued header is the process tier");
-    assert!((pending.1 - chat_typography::ROW_LH).abs() < 1e-5);
-    assert_eq!(pending.2, app.theme.color(ColorToken::Muted));
+    let header = run("Queued Messages");
+    assert_eq!(header.0, 13.0, "the queued header is the process tier");
+    assert_eq!(header.2, app.theme.color(ColorToken::Text));
+    let explanation = run("Sends after agent finishes working");
+    assert_eq!(explanation.0, 12.0);
+    assert_eq!(explanation.2, app.theme.color(ColorToken::Muted));
 
     // The failed turn: 13 / 20 semibold error title, 13 / 20 quiet reason.
     let title = run("Agent turn failed");
@@ -5327,6 +6016,7 @@ fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }, ToolCall {
             id: "c1".to_string(),
             name: "edit_file".to_string(),
@@ -5334,6 +6024,7 @@ fn the_changed_files_card_closes_the_turn_after_the_final_answer() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: Some(diff.to_string()),
+            auto_approved_sensitive: false,
         }])
         .with_work_run(
             "Edited 1 file.",
@@ -5391,6 +6082,7 @@ fn a_completed_turn_shows_its_changed_files_and_review_action() {
             status: ToolCallStatus::Finished,
             result: None,
             diff: Some(diff.to_string()),
+            auto_approved_sensitive: false,
         }]);
     let summary = crate::elements::chat_content::changed_files_for_message(&message)
         .expect("the diff makes a summary");
@@ -5539,6 +6231,7 @@ fn the_artifact_card_sits_above_the_changed_files_card() {
                 status: ToolCallStatus::Finished,
                 result: None,
                 diff: Some(diff.to_string()),
+                auto_approved_sensitive: false,
             }])
             .with_artifacts(artifacts)
     }
@@ -6077,6 +6770,7 @@ fn top_edge_sentinel_loads_older_pages_and_reports_status() {
             &crate::event::DispatchedEvent::Scroll {
                 delta: vec2f(0.0, 2_000.0),
                 precise: false,
+                position: None,
             },
             &mut event_ctx,
             &app,
@@ -6540,7 +7234,7 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
             .with_composer_branch_label("main")
             .with_composer_model_label("DeepSeek Flash")
             .with_composer_value("keep this draft")
-            .with_queued_prompt(Some("queued follow-up".to_string()))
+            .with_queued_messages(vec!["queued follow-up".to_string()])
             .with_composer_on_attach(|| {})
             .finish()
     };
@@ -6565,7 +7259,7 @@ fn the_context_row_is_only_drawn_while_the_conversation_is_empty() {
     // One message: only the context row retires; the rest of the rich composer
     // (draft, model seat, attach) is unchanged.
     let mut existing = build(vec![message]);
-    let existing_commands = render_element(&mut existing, vec2f(width, height), &app);
+    let existing_commands = render_chat_with_layer(&mut existing, vec2f(width, height), &app);
     let existing_texts: Vec<&str> = existing_commands
         .iter()
         .filter_map(|command| match command {
@@ -6700,6 +7394,7 @@ fn a_running_turn_stays_compact_and_compresses_on_completion() {
         status,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let started = chrono::Utc::now().to_rfc3339();
     let texts = |message: ChatMessage, status: TurnStatus| {
@@ -6842,6 +7537,7 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let read_call = ToolCall {
         id: "r1".to_string(),
@@ -6850,6 +7546,7 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let started = chrono::Utc::now().to_rfc3339();
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
@@ -6910,9 +7607,18 @@ fn the_plan_progress_lives_on_the_chain_header_and_unfolds_only_its_steps() {
     assert!(
         running.iter().any(|command| matches!(
             command,
+            RenderCommand::FillRect { rect, .. }
+                if (rect.width() - 2.0).abs() < f32::EPSILON
+                    && (rect.height() - 6.0).abs() < f32::EPSILON
+        )),
+        "the header carries the plan's two-bar progress mark: {running:?}"
+    );
+    assert!(
+        !running.iter().any(|command| matches!(
+            command,
             RenderCommand::DrawIcon { name, .. } if name == "status-running"
         )),
-        "the header carries the plan's running mark: {running:?}"
+        "the plan's progress mark is not a spinner: {running:?}"
     );
 
     let expanded = render(true, TurnStatus::busy(TurnActivity::Responding, None, 1));
@@ -6964,6 +7670,7 @@ fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let read = ToolCall {
         id: "r2".to_string(),
@@ -6972,6 +7679,7 @@ fn a_completed_plan_keeps_its_progress_on_the_collapsed_chain_header() {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![plan, read])
@@ -7057,6 +7765,7 @@ fn a_plan_only_turn_still_draws_the_chain_header_progress() {
         status: ToolCallStatus::Finished,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(vec![plan])
@@ -7128,6 +7837,7 @@ fn the_plan_card_fits_its_content_in_a_wide_and_a_narrow_chat() {
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     };
     let started = chrono::Utc::now().to_rfc3339();
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new())
@@ -7231,6 +7941,7 @@ fn a_sent_prompt_starts_the_chain_with_thinking_until_the_first_tool_or_answer()
         status: ToolCallStatus::Running,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     }];
     let tool = ChatMessage::new(ChatRole::Assistant, Vec::new())
         .with_tool_calls(calls)
@@ -7670,6 +8381,7 @@ fn the_live_chain_first_row_updates_in_place_and_settles_with_the_turn() {
             status: ToolCallStatus::Running,
             result: None,
             diff: None,
+            auto_approved_sensitive: false,
         }])
         .with_work_run("Read 1 file.", None, None);
     let running = commands(
@@ -7735,6 +8447,7 @@ fn credential_request_messages(kind: &str, variable: Option<&str>) -> Vec<ChatMe
         status: goble_core::harness::ToolCallStatus::Finished,
         result: Some("A credential request card is now shown in the conversation.".to_string()),
         diff: None,
+        auto_approved_sensitive: false,
     };
     vec![
         ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the job.")]),
@@ -7930,5 +8643,598 @@ fn tab_focuses_a_credential_card_and_enter_opens_its_flow() {
             title: "Modal Token ID".to_string(),
             scope: CredentialScope::Global,
         }]
+    );
+}
+
+/// IG: the real ChatView builder wires the closing summary to a click-opened
+/// popover; clicking a row names the work and dismisses the popover, so the app
+/// can open that task's or subagent's side-panel tab.
+#[test]
+fn clicking_the_running_summary_opens_the_popover_and_a_row_opens_its_work() {
+    use crate::elements::chat_content::{RunningWorkItem, RunningWorkKind};
+    use crate::elements::{EventContext, HoverChipLayer, Stack};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    fn commands(root: &mut Box<dyn Element>, app: &AppContext) -> Vec<RenderCommand> {
+        render_element(root, vec2f(640.0, 620.0), app)
+    }
+
+    let app = AppContext::default();
+    app.set_window_size(vec2f(640.0, 620.0));
+    let open = Rc::new(RefCell::new(false));
+    let opened = Rc::new(RefCell::new(Vec::<(RunningWorkKind, String)>::new()));
+    let sink = Rc::clone(&opened);
+    let on_open: Rc<RefCell<dyn FnMut(RunningWorkKind, String)>> =
+        Rc::new(RefCell::new(move |kind, id| {
+            sink.borrow_mut().push((kind, id));
+        }));
+    let items =
+        vec![
+            RunningWorkItem::new("task-1", RunningWorkKind::Task, "Run cargo test", "running")
+                .with_elapsed(std::time::Duration::from_secs(42)),
+        ];
+
+    let mut closed = Stack::new()
+        .with_children(vec![
+            ChatView::new()
+                .without_composer()
+                .with_messages(vec![ChatMessage::new(
+                    ChatRole::Assistant,
+                    vec![ChatFragment::text("The suite is still running.")],
+                )])
+                .with_running_work(items.clone())
+                .with_running_work_open(Rc::clone(&open))
+                .with_on_open_running_work(Rc::clone(&on_open))
+                .finish(),
+            HoverChipLayer::new().finish(),
+        ])
+        .finish();
+    let painted = commands(&mut closed, &app);
+    let trigger = painted
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text.contains("1 task running") => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the closed summary paints its count");
+    let mut ctx = EventContext::default();
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: trigger + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: trigger + vec2f(2.0, 2.0),
+            button: 0,
+        },
+    ] {
+        closed.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert!(*open.borrow(), "a click on the summary opens the popover");
+
+    let mut opened_panel = Stack::new()
+        .with_children(vec![
+            ChatView::new()
+                .without_composer()
+                .with_messages(vec![ChatMessage::new(
+                    ChatRole::Assistant,
+                    vec![ChatFragment::text("The suite is still running.")],
+                )])
+                .with_running_work(items)
+                .with_running_work_open(Rc::clone(&open))
+                .with_on_open_running_work(on_open)
+                .finish(),
+            HoverChipLayer::new().finish(),
+        ])
+        .finish();
+    let painted = commands(&mut opened_panel, &app);
+    let row = painted
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "Run cargo test" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the popover paints its row");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: row + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: row + vec2f(2.0, 2.0),
+            button: 0,
+        },
+    ] {
+        opened_panel.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(
+        *opened.borrow(),
+        vec![(RunningWorkKind::Task, "task-1".to_string())],
+        "the row names the work the app opens in the side panel"
+    );
+    assert!(!*open.borrow(), "opening the work dismisses the popover");
+}
+
+/// The chat column's two soft edges are the one shared `EdgeFade` treatment:
+/// scrolled content dissolves under the top edge, and the row that runs into
+/// the floating composer dissolves before it. Both are drawn only while the
+/// transcript has content on that side, and they stay inside the chat column.
+#[test]
+fn a_scrolled_transcript_fades_its_top_edge_and_the_row_above_the_composer() {
+    use crate::elements::{EdgeFade, ScrollState, CHAT_EDGE_FADE_HEIGHT};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages: Vec<ChatMessage> = (0..40)
+        .map(|i| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "streamed row {i}\nsecond line\nthird line\nfourth line\nfifth line"
+                ))],
+            )
+        })
+        .collect();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .finish();
+    let size = vec2f(600.0, 480.0);
+    let _ = view.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let max = scroll.borrow().max_offset();
+    assert!(max > 200.0, "the fixture transcript scrolls: max {max}");
+    scroll.borrow_mut().scroll_by(-max / 2.0);
+
+    let commands = render_element(&mut view, size, &app);
+    let fades: Vec<(bool, crate::geometry::RectF)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRectFadeTop { rect, .. } => Some((true, *rect)),
+            RenderCommand::FillRectFadeBottom { rect, .. } => Some((false, *rect)),
+            _ => None,
+        })
+        .collect();
+    let top = fades
+        .iter()
+        .find(|(is_top, _)| *is_top)
+        .map(|(_, rect)| *rect)
+        .expect("scrolled content fades under the top edge");
+    let bottom = fades
+        .iter()
+        .find(|(is_top, _)| !*is_top)
+        .map(|(_, rect)| *rect)
+        .expect("content fading above the composer draws a bottom edge");
+    assert_eq!(top.height(), CHAT_EDGE_FADE_HEIGHT);
+    assert_eq!(bottom.height(), CHAT_EDGE_FADE_HEIGHT);
+    assert_eq!(top.min_x(), 0.0);
+    assert_eq!(top.width(), size.x, "the top fade spans the chat column");
+    assert_eq!(bottom.width(), size.x);
+    assert!(
+        (bottom.max_y() - top.height() - (size.y - bottom.height())).abs() > 1.0
+            || bottom.min_y() > top.max_y(),
+        "the top and bottom bands sit on their own edges: {top:?} {bottom:?}"
+    );
+
+    // The composer is painted after — and below — the bottom band, so the
+    // card is never dissolved by its own fade.
+    let bottom_index = commands
+        .iter()
+        .position(|command| matches!(command, RenderCommand::FillRectFadeBottom { .. }))
+        .expect("bottom fade painted");
+    let composer_index = commands.iter().enumerate().skip(bottom_index + 1).find_map(
+        |(index, command)| match command {
+            RenderCommand::FillRect {
+                color,
+                corner_radius,
+                ..
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(index)
+            }
+            _ => None,
+        },
+    );
+    if let Some(composer_index) = composer_index {
+        let composer_top = commands[composer_index - 1..=composer_index]
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect { rect, .. } => Some(rect.min_y()),
+                _ => None,
+            })
+            .unwrap_or(f32::INFINITY);
+        assert!(
+            bottom.max_y() <= composer_top + 0.5,
+            "the bottom band ends above the composer card: {bottom:?} vs {composer_top}"
+        );
+    }
+
+    // The overlay is the shared component, not an ad-hoc rectangle.
+    let mut single = EdgeFade::bottom(app.theme.color(ColorToken::ContentBg)).finish();
+    let single_commands = render_element(&mut single, size, &app);
+    assert!(single_commands
+        .iter()
+        .any(|command| matches!(command, RenderCommand::FillRectFadeBottom { .. })));
+}
+
+#[test]
+fn an_empty_or_short_chat_draws_no_edge_bands() {
+    use crate::elements::ScrollState;
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let short = vec![ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("A short answer with nothing to scroll.")],
+    )];
+    for messages in [Vec::new(), short] {
+        let scroll = Rc::new(RefCell::new(ScrollState::following()));
+        let mut view = ChatView::new()
+            .with_messages(messages)
+            .with_scroll_state(scroll)
+            .finish();
+        let commands = render_element(&mut view, vec2f(600.0, 480.0), &app);
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRectFadeTop { .. } | RenderCommand::FillRectFadeBottom { .. }
+            )),
+            "an empty or short chat has no first/last row to fade"
+        );
+    }
+}
+
+/// The dissolve is paint only: a wheel over the top band still scrolls the
+/// transcript underneath it.
+#[test]
+fn a_wheel_over_the_top_fade_reaches_the_transcript() {
+    use crate::elements::{EventContext, ScrollState};
+    use crate::render::Renderer;
+
+    let app = AppContext::default();
+    let messages: Vec<ChatMessage> = (0..40)
+        .map(|i| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {i}\nsecond line\nthird line\nfourth line"
+                ))],
+            )
+        })
+        .collect();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .finish();
+    let size = vec2f(600.0, 480.0);
+    let _ = view.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let before = scroll.borrow().offset();
+    assert!(
+        before > 100.0,
+        "the fixture starts at the end of its stream"
+    );
+
+    let mut paint_ctx = PaintContext::new(Renderer::new());
+    view.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
+    let mut event_ctx = EventContext::default();
+    view.dispatch_event(
+        &DispatchedEvent::MouseMove {
+            position: vec2f(300.0, 12.0),
+        },
+        &mut event_ctx,
+        &app,
+    );
+    view.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta: vec2f(0.0, 120.0),
+            precise: false,
+            position: None,
+        },
+        &mut event_ctx,
+        &app,
+    );
+    assert!(
+        scroll.borrow().offset() < before,
+        "the wheel under the fade moved the transcript: {} -> {}",
+        before,
+        scroll.borrow().offset()
+    );
+}
+
+/// In the app the chat column is narrower than the pane (the draggable content
+/// lane). The edge bands follow that column, not the pane: they never paint
+/// over the empty gutters, the sidebar or the side panel.
+#[test]
+fn the_edge_bands_stay_inside_the_narrow_content_lane() {
+    use crate::elements::{LaneEdge, ScrollState};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let messages: Vec<ChatMessage> = (0..40)
+        .map(|i| {
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!(
+                    "row {i}\nsecond line\nthird line\nfourth line"
+                ))],
+            )
+        })
+        .collect();
+    let scroll = Rc::new(RefCell::new(ScrollState::following()));
+    let mut view = ChatView::new()
+        .with_messages(messages)
+        .with_scroll_state(scroll.clone())
+        .with_content_lane(
+            Some(340.0),
+            false,
+            None,
+            Rc::new(RefCell::new(
+                |_x: f32, _edge: LaneEdge, _base: f32, _column: f32| {},
+            )),
+            Rc::new(RefCell::new(|_x: f32| {})),
+            Rc::new(RefCell::new(|| {})),
+        )
+        .finish();
+    let size = vec2f(900.0, 480.0);
+    let _ = view.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let max = scroll.borrow().max_offset();
+    scroll.borrow_mut().scroll_by(-max / 2.0);
+    let commands = render_element(&mut view, size, &app);
+
+    let fades: Vec<crate::geometry::RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRectFadeTop { rect, .. }
+            | RenderCommand::FillRectFadeBottom { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fades.len(), 2, "both chat edges are painted: {fades:?}");
+    let (expected_x, expected_width) = crate::elements::lane_column(size.x, Some(340.0));
+    assert!(
+        expected_width < size.x,
+        "the fixture keeps the lane narrower than the pane"
+    );
+    for rect in fades {
+        assert!(
+            (rect.width() - expected_width).abs() < 1.0,
+            "the band is the content lane's width, not the pane's: {rect:?} vs {expected_width}"
+        );
+        assert!(
+            (rect.min_x() - expected_x).abs() < 1.0,
+            "the band is centred in the lane, away from the gutters: {rect:?} vs {expected_x}"
+        );
+    }
+}
+
+/// IU: a message sent while a tool chain is still running keeps its place
+/// after the chain. The live phase stays on the newest assistant row above it
+/// and is not duplicated as a placeholder below the newer user bubble.
+#[test]
+fn a_message_sent_during_a_tool_chain_stays_after_it() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::ToolCall;
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+    use goble_core::harness::ToolCallStatus;
+
+    let app = AppContext::default();
+    let size = vec2f(760.0, 700.0);
+    let first_prompt = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let running_chain =
+        ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![ToolCall {
+            id: "call-1".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            status: ToolCallStatus::Running,
+            result: None,
+            diff: None,
+            auto_approved_sensitive: false,
+        }]);
+    let later_prompt = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("One more thing: check the docs.")],
+    );
+    let status = TurnStatus::busy(
+        TurnActivity::Tool {
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+        },
+        Some(Duration::from_secs(5)),
+        1,
+    );
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(vec![first_prompt, running_chain, later_prompt])
+        .with_turn_status(status)
+        .with_animations(false)
+        .finish();
+    let commands = render_element(&mut view, size, &app);
+    let origin = |needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+    };
+    let live = origin("Reading files").expect("the chain paints its live phase");
+    let later = origin("One more thing").expect("the later message paints");
+    assert!(
+        later.y > live.y,
+        "the later message stays after the chain that preceded it: \
+         chain at {live:?}, message at {later:?}"
+    );
+    let live_rows = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Reading files")))
+        .count();
+    assert_eq!(
+        live_rows, 1,
+        "the running phase is not duplicated below the later message"
+    );
+}
+
+/// JA: a newly sent user message during the model's thinking appears BELOW
+/// the live thinking/working status, never above it. The header belongs to the
+/// assistant turn opened before that message, even before an assistant row has
+/// been persisted.
+#[test]
+fn a_new_user_message_during_thinking_stays_below_the_live_status() {
+    use std::time::Duration;
+
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let first = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let later = ChatMessage::new(
+        ChatRole::User,
+        vec![ChatFragment::text("One more thing: check the docs too.")],
+    );
+    let status = TurnStatus::busy(
+        TurnActivity::WaitingForResponse,
+        Some(Duration::from_secs(5)),
+        0,
+    );
+    let mut view = ChatView::new()
+        .without_composer()
+        .with_messages(vec![first, later])
+        .with_turn_status(status)
+        .with_animations(false)
+        .finish();
+    let commands = render_element(&mut view, vec2f(760.0, 700.0), &app);
+    let y = |needle: &str| {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+    };
+    let live = y("Thinking 5s").expect("the live thinking status is drawn");
+    let first_y = y("Run the suite").expect("the first prompt is drawn");
+    let later_y = y("One more thing").expect("the later user message is drawn");
+    assert!(
+        first_y < live && live < later_y,
+        "the later user message stays below the live status: first {first_y}, live {live}, later {later_y}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Thinking 5s")))
+            .count(),
+        1,
+        "the live status is drawn once, above the later message"
+    );
+}
+
+/// IU: the closing running-work summary is the newest item only while the
+/// pane is idle. A running turn hides it; a later unanswered prompt hides it;
+/// the same live tasks bring it back once that prompt is answered and the pane
+/// is idle again.
+#[test]
+fn the_running_summary_shows_only_when_idle_and_newest() {
+    use std::time::Duration;
+
+    use crate::elements::chat_content::{RunningWorkItem, RunningWorkKind};
+    use crate::elements::{TurnActivity, TurnStatus};
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let items = vec![RunningWorkItem::new(
+        "task-1",
+        RunningWorkKind::Task,
+        "Run cargo test -p goble-ui",
+        "running",
+    )
+    .with_elapsed(Duration::from_secs(42))];
+    let user = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Run the suite.")]);
+    let assistant = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("The suite is still running.")],
+    );
+    let labels = |messages: Vec<ChatMessage>, status: TurnStatus| -> Vec<String> {
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(messages)
+            .with_running_work(items.clone())
+            .with_turn_status(status)
+            .with_animations(false)
+            .finish();
+        render_element(&mut view, vec2f(640.0, 620.0), &app)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let has_summary = |labels: &[String]| labels.iter().any(|text| text == "1 task running");
+    let idle = TurnStatus::Idle;
+    let busy = TurnStatus::busy(TurnActivity::Thinking, None, 1);
+
+    assert!(
+        has_summary(&labels(vec![user.clone(), assistant.clone()], idle.clone())),
+        "idle with the reply newest draws the summary"
+    );
+    assert!(
+        !has_summary(&labels(vec![user.clone(), assistant.clone()], busy.clone())),
+        "a running main turn hides the summary"
+    );
+    assert!(
+        !has_summary(&labels(
+            vec![user.clone(), assistant.clone(), user.clone()],
+            idle.clone()
+        )),
+        "a later unanswered prompt hides the summary"
+    );
+    assert!(
+        !has_summary(&labels(
+            vec![user.clone(), assistant.clone(), user.clone()],
+            busy.clone()
+        )),
+        "a running turn with a later prompt hides it too"
+    );
+    // The later prompt is answered and the turn is idle again: the same live
+    // work brings the summary back at the new end of the conversation.
+    assert!(
+        has_summary(&labels(
+            vec![user, assistant.clone(), assistant.clone()],
+            idle.clone()
+        )),
+        "idle again with live work draws the summary at the new end"
     );
 }

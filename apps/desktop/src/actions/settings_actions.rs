@@ -492,6 +492,215 @@ fn handle(
                 vec![fields::reset_op(&path)],
             );
         }
+        SettingsAction::SaveSubagentLimits {
+            max_depth,
+            parallelism,
+        } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_limits_error(
+                    "This build has no desktop service, so the limits were not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            let ops = vec![
+                ConfigOp::set(
+                    &["app", "max_subagent_depth"],
+                    ConfigValue::Int(i64::from(max_depth)),
+                ),
+                ConfigOp::set(
+                    &["app", "subagent_parallelism"],
+                    ConfigValue::Int(i64::from(parallelism)),
+                ),
+            ];
+            match write_ops_result(state, desktop, ConfigFile::Config, ops) {
+                Ok(_) => state.plugins_page.borrow().mark_limits_saved(
+                    max_depth,
+                    parallelism,
+                    format!("Saved to config.toml: depth {max_depth}, parallelism {parallelism}."),
+                ),
+                Err(error) => state.plugins_page.borrow().set_limits_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetSubagentLimits => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_limits_error(
+                    "This build has no desktop service, so the defaults were not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::unset(&["app", "max_subagent_depth"]),
+                    ConfigOp::unset(&["app", "subagent_parallelism"]),
+                ],
+            ) {
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_limits_reset("Reset to the defaults: depth 1, parallelism 8.".into()),
+                Err(error) => state.plugins_page.borrow().set_limits_error(error.notice()),
+            }
+        }
+        SettingsAction::SaveWebSearchMode { mode } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_search_error(
+                    "This build has no desktop service, so the mode was not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::set(
+                    &["app", "web_search_mode"],
+                    ConfigValue::Str(mode.clone()),
+                )],
+            ) {
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_search_saved(&mode, format!("Saved search mode: {mode}.")),
+                Err(error) => state.plugins_page.borrow().set_search_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetWebSearchMode => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_search_error(
+                    "This build has no desktop service, so the default was not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::unset(&["app", "web_search_mode"])],
+            ) {
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_search_reset("Reset to the default: Automatic.".into()),
+                Err(error) => state.plugins_page.borrow().set_search_error(error.notice()),
+            }
+        }
+        SettingsAction::SaveParallelToolCalls { max_parallel } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_agent_loop_error(
+                    "This build has no desktop service, so the limit was not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::set(
+                    &["app", "parallel_tool_calls"],
+                    ConfigValue::Int(i64::from(max_parallel)),
+                )],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_agent_loop_saved(
+                    max_parallel,
+                    format!("Saved to config.toml: {max_parallel} parallel tool calls."),
+                ),
+                Err(error) => state
+                    .plugins_page
+                    .borrow()
+                    .set_agent_loop_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetParallelToolCalls => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_agent_loop_error(
+                    "This build has no desktop service, so the default was not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![ConfigOp::unset(&["app", "parallel_tool_calls"])],
+            ) {
+                Ok(_) => state
+                    .plugins_page
+                    .borrow()
+                    .mark_agent_loop_reset("Reset to the default: 10 parallel tool calls.".into()),
+                Err(error) => state
+                    .plugins_page
+                    .borrow()
+                    .set_agent_loop_error(error.notice()),
+            }
+        }
+        SettingsAction::SaveShellLimits {
+            timeout_ms,
+            output_cap_bytes,
+        } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_shell_error(
+                    "This build has no desktop service, so the limits were not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::set(
+                        &["app", "shell_command_timeout_ms"],
+                        ConfigValue::Int(i64::from(timeout_ms)),
+                    ),
+                    ConfigOp::set(
+                        &["app", "shell_output_cap_bytes"],
+                        ConfigValue::Int(i64::from(output_cap_bytes)),
+                    ),
+                ],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_shell_saved(
+                    timeout_ms,
+                    output_cap_bytes,
+                    format!(
+                        "Saved to config.toml: {timeout_ms} ms timeout, {output_cap_bytes} bytes per stream."
+                    ),
+                ),
+                Err(error) => state.plugins_page.borrow().set_shell_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetShellLimits => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_shell_error(
+                    "This build has no desktop service, so the defaults were not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::unset(&["app", "shell_command_timeout_ms"]),
+                    ConfigOp::unset(&["app", "shell_output_cap_bytes"]),
+                ],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_shell_reset(
+                    "Reset to the defaults: 60000 ms, 64000 bytes per stream.".into(),
+                ),
+                Err(error) => state.plugins_page.borrow().set_shell_error(error.notice()),
+            }
+        }
         SettingsAction::ResetThemeColours => {
             let Some(desktop) = desktop else {
                 no_service(state);
@@ -932,9 +1141,12 @@ fn handle(
         SettingsAction::SaveConnectorForm => save_connector_form(state, desktop),
         // ---- hosts -----------------------------------------------------
         SettingsAction::NewHost => {
-            state.settings.form = Some(SettingsForm::Host(Box::new(HostForm::default())));
+            let form = HostForm::default();
+            let first = form.first_focus_field();
+            state.settings.form = Some(SettingsForm::Host(Box::new(form)));
             clear_form_drafts(state, "host-form.");
             open_sheet(state);
+            state.settings.focused_field = first;
         }
         SettingsAction::EditHost(name) => {
             if let Some(host) = state
@@ -944,16 +1156,20 @@ fn handle(
                 .find(|host| host.name == name)
                 .cloned()
             {
-                state.settings.form = Some(SettingsForm::Host(Box::new(HostForm {
+                let form = HostForm {
                     editing: Some(host.name.clone()),
                     name: host.name.clone(),
                     host: host.host.clone(),
                     user: host.user.clone().unwrap_or_default(),
                     port: host.port.map(|port| port.to_string()).unwrap_or_default(),
                     identity: host.identity.clone().unwrap_or_default(),
-                })));
+                    ..HostForm::default()
+                };
+                let first = form.first_focus_field();
+                state.settings.form = Some(SettingsForm::Host(Box::new(form)));
                 clear_form_drafts(state, "host-form.");
                 open_sheet(state);
+                state.settings.focused_field = first;
             }
         }
         SettingsAction::DeleteHost(name) => {
@@ -993,6 +1209,9 @@ fn handle(
             let id = host_form_id(field).to_string();
             state.settings.set_draft(&id, value.clone());
             if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
+                form.errors.remove(&id);
+                form.status = None;
+                form.dirty = true;
                 match field {
                     crate::ui::settings::state::HostFormField::Name => form.name = value,
                     crate::ui::settings::state::HostFormField::Host => form.host = value,
@@ -1002,7 +1221,176 @@ fn handle(
                 }
             }
         }
+        SettingsAction::HostFormFocus(field) => {
+            state.settings.focused_field = field.map(|field| field.id().to_string());
+        }
+        SettingsAction::HostFocusStep { backwards } => {
+            let next = match state.settings.form.as_ref() {
+                Some(SettingsForm::Host(form)) => {
+                    form.cycle_focus(state.settings.focused_field.as_deref(), backwards)
+                }
+                _ => None,
+            };
+            state.settings.focused_field = next;
+        }
         SettingsAction::SaveHostForm => save_host_form(state, desktop),
+        SettingsAction::RequestCloseHost => close_sheet(state),
+        // ---- project pages ---------------------------------------------
+        SettingsAction::OpenProject(id) => {
+            state.sync_settings_projects();
+            state.settings.open_project = Some(id);
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+            state.settings.focused_field = None;
+            state.settings.region = crate::ui::settings::SettingsRegion::Rail;
+            state.settings.scroll.borrow_mut().reset();
+            state.settings.close_select_menus();
+        }
+        SettingsAction::CloseProject => {
+            state.settings.open_project = None;
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+            state.settings.focused_field = None;
+            state.settings.scroll.borrow_mut().reset();
+        }
+        SettingsAction::ProjectRenameStart => {
+            let name = state
+                .settings
+                .open_project
+                .as_ref()
+                .and_then(|id| state.settings.projects.iter().find(|project| &project.id == id))
+                .map(|project| project.name.clone());
+            if let Some(name) = name {
+                state.settings.project_name_editing = true;
+                state.settings.project_name_draft = name;
+                state.settings.project_name_focused = true;
+                state.settings.focused_field = None;
+            }
+        }
+        SettingsAction::ProjectRenameDraft(value) => {
+            state.settings.project_name_draft = value;
+            state.settings.project_name_focused = true;
+        }
+        SettingsAction::ProjectRenameFocus(focused) => {
+            state.settings.project_name_focused = focused;
+            if !focused && state.settings.project_name_editing {
+                commit_project_rename(state, desktop);
+            }
+        }
+        SettingsAction::ProjectRenameCommit => commit_project_rename(state, desktop),
+        SettingsAction::ProjectRenameCancel => {
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+        }
+        SettingsAction::ProjectAddFolder => {
+            match goble_ui::platform::current::pick_directory() {
+                Some(path) => add_folder_to_open_project(state, desktop, &path),
+                None => {
+                    state.settings.set_status(
+                        StatusKind::Warning,
+                        "No folder picker is available in this build.",
+                    );
+                }
+            }
+        }
+        SettingsAction::ProjectAddFolderPath(path) => {
+            add_folder_to_open_project(state, desktop, &path);
+        }
+        SettingsAction::ProjectRemoveFolder { project, path } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if state.remove_project_folder(&project, &path, desktop_state) {
+                state
+                    .settings
+                    .set_status(StatusKind::Success, format!("Removed folder {path}."));
+            }
+        }
+        SettingsAction::ProjectPluginToggle { project, plugin } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if let Some(target) = state
+                .settings
+                .projects
+                .iter()
+                .find(|candidate| candidate.id == project)
+                .and_then(|candidate| {
+                    candidate
+                        .plugins
+                        .iter()
+                        .find(|entry| entry.id == plugin)
+                        .map(|entry| (entry.name.clone(), entry.enabled))
+                })
+            {
+                if state.toggle_project_plugin(&project, &plugin, desktop_state) {
+                    let next = !target.1;
+                    state.settings.set_status(
+                        StatusKind::Success,
+                        format!(
+                            "{} {}.",
+                            target.0,
+                            if next { "enabled" } else { "disabled" }
+                        ),
+                    );
+                }
+            }
+        }
+        SettingsAction::ProjectPluginCopy { project, plugin } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if state.copy_project_plugin(&project, &plugin, desktop_state) {
+                state
+                    .settings
+                    .set_status(StatusKind::Success, "Copied the plugin.".to_string());
+            }
+        }
+        SettingsAction::ProjectPluginDelete { project, plugin } => {
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            if state.delete_project_plugin(&project, &plugin, desktop_state) {
+                state
+                    .settings
+                    .set_status(StatusKind::Success, "Deleted the plugin.".to_string());
+            }
+        }
+        SettingsAction::ProjectTogglePlugins(project) => {
+            if !state.settings.project_plugins_collapsed.remove(&project) {
+                state.settings.project_plugins_collapsed.insert(project);
+            }
+        }
+        SettingsAction::ProjectToggleBreakdown {
+            project,
+            breakdown,
+        } => {
+            let key = format!("{project}:{breakdown}");
+            if !state.settings.project_breakdowns_open.remove(&key) {
+                state.settings.project_breakdowns_open.insert(key);
+            }
+        }
+        SettingsAction::ProjectDelete(project) => {
+            let name = state
+                .settings
+                .projects
+                .iter()
+                .find(|candidate| candidate.id == project)
+                .map(|candidate| candidate.name.clone())
+                .unwrap_or_else(|| project.clone());
+            let desktop_state = desktop.map(|desktop| &**desktop);
+            state.delete_workspace(&project, desktop_state);
+            if state.settings.open_project.as_deref() == Some(project.as_str()) {
+                state.settings.open_project = None;
+                state.settings.project_name_editing = false;
+                state.settings.project_name_focused = false;
+                state.settings.project_name_draft.clear();
+                state.settings.focused_field = None;
+            }
+            state.settings.project_plugins_collapsed.remove(&project);
+            state
+                .settings
+                .project_breakdowns_open
+                .retain(|key| !key.starts_with(&format!("{project}:")));
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Deleted project {name}."));
+        }
         // ---- environments ----------------------------------------------
         SettingsAction::EnvNewGroup(value) => {
             state.settings.env_new_group = value.clone();
@@ -2066,17 +2454,33 @@ fn write_ops(
     file: ConfigFile,
     ops: Vec<ConfigOp>,
 ) {
+    let _ = write_ops_result(state, desktop, file, ops);
+}
+
+/// The write path with its outcome returned, for a surface that shows the
+/// service's own sentence (Plugins → Subagent limits) instead of the settings
+/// page's generic notice.
+fn write_ops_result(
+    state: &mut UiState,
+    desktop: &Arc<DesktopState>,
+    file: ConfigFile,
+    ops: Vec<ConfigOp>,
+) -> Result<goble_core::config::ConfigView, ConfigError> {
     let expected = state.settings.revision(file);
     match desktop.apply_setting_ops(file, &ops, expected.as_ref()) {
         Ok(view) => {
-            state.adopt_settings_view(view);
+            state.adopt_settings_view(view.clone());
             state.settings.set_status(
                 StatusKind::Success,
                 format!("Saved to {}.", file.file_name()),
             );
             state.refresh_settings_all(desktop);
+            Ok(view)
         }
-        Err(error) => write_error(state, desktop, error),
+        Err(error) => {
+            write_error(state, desktop, error.clone());
+            Err(error)
+        }
     }
 }
 
@@ -2831,12 +3235,38 @@ fn save_host_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
         return;
     };
     let field = |id: &str, fallback: &str| state.settings.draft(id, fallback).trim().to_string();
+    let mut checked = form.clone();
+    checked.name = field("host-form.name", &form.name);
+    checked.host = field("host-form.host", &form.host);
+    checked.user = field("host-form.user", &form.user);
+    checked.port = field("host-form.port", &form.port);
+    checked.identity = field("host-form.identity", &form.identity);
+    let existing: Vec<String> = state
+        .settings
+        .saved_hosts()
+        .iter()
+        .map(|host| host.name.clone())
+        .collect();
+    let errors = checked.validate(&existing);
+    if !errors.is_empty() {
+        if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
+            form.errors = errors;
+            form.status = Some((
+                StatusKind::Error,
+                "Check the highlighted fields before adding the host.".to_string(),
+            ));
+        }
+        state
+            .settings
+            .set_status(StatusKind::Error, "Host was not saved.");
+        return;
+    }
     let draft = HostDraft {
-        name: field("host-form.name", &form.name),
-        host: field("host-form.host", &form.host),
-        user: non_empty(&field("host-form.user", &form.user)),
-        port: parse_optional::<u16>(&field("host-form.port", &form.port)),
-        identity: non_empty(&field("host-form.identity", &form.identity)),
+        name: checked.name,
+        host: checked.host,
+        user: non_empty(&checked.user),
+        port: parse_optional::<u16>(&checked.port),
+        identity: non_empty(&checked.identity),
     };
     let expected = state.settings.revision(ConfigFile::Hosts);
     match desktop.upsert_host(form.editing.as_deref(), &draft, expected.as_ref()) {
@@ -2848,7 +3278,54 @@ fn save_host_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
                 .set_status(StatusKind::Success, format!("Saved host {}.", draft.name));
             state.refresh_settings_all(desktop);
         }
-        Err(error) => write_error(state, desktop, error),
+        Err(error) => {
+            if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
+                form.status = Some((StatusKind::Error, error.notice()));
+            }
+            write_error(state, desktop, error);
+        }
+    }
+}
+
+fn commit_project_rename(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
+    let Some(project) = state.settings.open_project.clone() else {
+        return;
+    };
+    let name = state.settings.project_name_draft.trim().to_string();
+    let desktop_state = desktop.map(|desktop| &**desktop);
+    match state.rename_project(&project, &name, desktop_state) {
+        Ok(()) => {
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Renamed project to {name}."));
+        }
+        Err(error) => {
+            state.settings.set_status(StatusKind::Error, error);
+        }
+    }
+}
+
+fn add_folder_to_open_project(
+    state: &mut UiState,
+    desktop: Option<&Arc<DesktopState>>,
+    path: &str,
+) {
+    let Some(project) = state.settings.open_project.clone() else {
+        return;
+    };
+    let desktop_state = desktop.map(|desktop| &**desktop);
+    if state.add_project_folder(&project, path, desktop_state) {
+        state
+            .settings
+            .set_status(StatusKind::Success, format!("Added folder {path}."));
+    } else if !path.trim().is_empty() {
+        state.settings.set_status(
+            StatusKind::Warning,
+            "That folder is already part of this project.",
+        );
     }
 }
 

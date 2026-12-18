@@ -152,6 +152,7 @@ mod tests {
             status: ToolCallStatus::Finished,
             result: None,
             diff: diff.map(str::to_string),
+            auto_approved_sensitive: false,
         }
     }
 

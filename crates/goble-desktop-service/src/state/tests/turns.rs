@@ -462,12 +462,14 @@ fn tool_events_fill_and_clear_the_in_flight_map() {
         id: "t1".into(),
         name: "read_file".into(),
         arguments: serde_json::json!({"path": "src/lib.rs"}),
+        auto_approved_sensitive: false,
     });
     state.translate_daemon_event(goble_daemon_protocol::DaemonEvent::ToolCallStarted {
         session_id: sid.clone(),
         id: "t2".into(),
         name: "run_command".into(),
         arguments: serde_json::json!({"command": "ls"}),
+        auto_approved_sensitive: true,
     });
 
     let in_flight = state.in_flight_tool_calls("chat-1");
@@ -507,7 +509,17 @@ fn tool_events_fill_and_clear_the_in_flight_map() {
         .collect();
     assert_eq!(tool_events.len(), 4, "one chat:tool per transition");
     assert_eq!(tool_events[1]["id"], "t2");
+    assert_eq!(
+        tool_events[1]["auto_approved_sensitive"],
+        serde_json::json!(true),
+        "the live event carries the sensitive auto-run flag"
+    );
     assert_eq!(tool_events[2]["result"], "ok");
+    assert!(
+        tool_events[2]["auto_approved_sensitive"] == serde_json::json!(true)
+            || tool_events[2].get("auto_approved_sensitive").is_none(),
+        "the finished event omits or preserves the auto-run flag"
+    );
     assert_eq!(tool_events[3]["status"], "error");
 }
 

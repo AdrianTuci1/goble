@@ -6,11 +6,13 @@
 //! - **Integrations** — the same provider/model list as Models (same entries,
 //!   icons, grouping and order), where clicking a row opens the provider
 //!   configuration overlay;
-//! - **Agent CLIs** — one foldable group per catalog harness, with its real
-//!   detection status, launch command and the `[harness.<id>]` override form.
+//! - **Agent CLIs** — one clickable list row per catalog harness with its
+//!   icon, running/configured state and launch command; a row click opens the
+//!   `[harness.<id>]` configuration overlay.
 //!
-//! The Add/Edit forms are side sheets (`state.form`); see `pages::form_section`.
-//! Every write goes through the same revision-fenced document editor.
+//! The Add/Edit model, host and agent-CLI forms are centred overlays over the
+//! list; the remaining forms are side sheets (`state.form`). Every write goes
+//! through the same revision-fenced document editor.
 
 use goble_core::config::{ConfigFile, HarnessView, ModelView};
 use goble_core::harness::HarnessStatus;
@@ -380,13 +382,15 @@ fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
             .iter()
             .map(|harness| {
                 let mut detail = format!(
-                    "{} · {}",
+                    "{} · {} · {}",
                     harness_state_label(harness),
-                    harness.command
+                    harness.command,
+                    if harness.configured {
+                        "configured"
+                    } else {
+                        "catalog"
+                    }
                 );
-                if harness.configured {
-                    detail.push_str(" · configured");
-                }
                 if let Some((_, text)) = state
                     .test_results
                     .get(&format!("harness.{}", harness.id))

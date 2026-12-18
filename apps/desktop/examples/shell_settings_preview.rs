@@ -387,7 +387,7 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
 /// rows return None (they must show no submenu).
 fn composer_model_hover_row(name: &str) -> Option<&'static str> {
     match name {
-        "composer-model-teamwork" => Some("Agent teamwork"),
+        "composer-model-teamwork" | "composer-model-teamwork-off" => Some("Agent teamwork"),
         "composer-model-nested"
         | "composer-model-zorder"
         | "composer-model-anthropic" => Some("Claude Sonnet 4"),
@@ -885,6 +885,12 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "composer-model-teamwork",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-teamwork-off",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,

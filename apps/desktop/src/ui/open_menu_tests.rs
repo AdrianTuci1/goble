@@ -1441,45 +1441,67 @@ fn agent_teamwork_is_a_footer_row_with_a_nested_switch_popover() {
             _ => None,
         })
         .collect();
+    const TEAMWORK_DESCRIPTION: &str = goble_ui::elements::TEAMWORK_PANE_DESCRIPTION;
     assert_eq!(
         side_texts.iter().filter(|text| *text == "Agent teamwork").count(),
-        2,
-        "the footer row opens its side popover with the Agent teamwork switch: {side_texts:?}"
+        1,
+        "the footer summary is the only Agent teamwork row; the side pane uses its reference title: {side_texts:?}"
     );
-    let teamwork_origins: Vec<Vector2F> = side
+    assert_eq!(
+        side_texts
+            .iter()
+            .filter(|text| *text == "Enable agent teamwork")
+            .count(),
+        1,
+        "the side popover title row reads Enable agent teamwork: {side_texts:?}"
+    );
+    assert_eq!(
+        side_texts
+            .iter()
+            .filter(|text| *text == TEAMWORK_DESCRIPTION)
+            .count(),
+        1,
+        "the reference explanation appears once under the title row: {side_texts:?}"
+    );
+    let enable_origin = text_origin(&side, "Enable agent teamwork")
+        .expect("the side popover's Enable agent teamwork title row");
+    let description_command = side
         .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Agent teamwork" => {
-                Some(*origin)
-            }
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text, origin, max_width, ..
+            } if text == TEAMWORK_DESCRIPTION => Some((*origin, *max_width)),
             _ => None,
         })
-        .collect();
-    let nested_origin = teamwork_origins
-        .iter()
-        .copied()
-        .max_by(|a, b| a.x.total_cmp(&b.x))
-        .expect("nested Agent teamwork row");
+        .expect("the wrapped Teamwork description paints");
     assert!(
-        nested_origin.x > teamwork_row.x + 100.0,
-        "the side popover opens beside the footer row: {nested_origin:?} vs {teamwork_row:?}"
+        description_command.1.is_finite() && description_command.1 < 230.0,
+        "the description wraps inside the 240pt side pane instead of running one line: {description_command:?}"
     );
     assert!(
-        (nested_origin.y - teamwork_row.y).abs() < 24.0,
-        "the side popover is anchored to the Agent teamwork footer row: {nested_origin:?} vs {teamwork_row:?}"
+        description_command.0.y > enable_origin.y + 8.0,
+        "the description sits below the Enable agent teamwork title row: {description_command:?} vs {enable_origin:?}"
+    );
+    assert!(
+        enable_origin.x > teamwork_row.x + 100.0,
+        "the side popover opens beside the footer row: {enable_origin:?} vs {teamwork_row:?}"
+    );
+    assert!(
+        (enable_origin.y - teamwork_row.y).abs() < 24.0,
+        "the side popover is anchored to the Agent teamwork footer row: {enable_origin:?} vs {teamwork_row:?}"
     );
     assert!(
         side_texts.iter().any(|text| text == "Off"),
-        "the switch shows its current Off state: {side_texts:?}"
+        "the footer summary shows the current Off state: {side_texts:?}"
     );
     assert!(
         app.open_menus.surfaces().len() >= 2,
         "the footer side popover reports a second surface beside the model list"
     );
 
-    // Clicking the switch row toggles and persists the mode while the chain
-    // stays open, and both the parent state and the switch show On.
-    let switch_point = nested_origin + vec2f(20.0, 6.0);
+    // Clicking the title/switch row toggles and persists the mode immediately
+    // while the chain stays open; the footer summary updates to On.
+    let switch_point = enable_origin + vec2f(20.0, 6.0);
     click(&mut root, &app, switch_point);
     let after = frame(&mut root, &app, Some(switch_point));
     assert!(
@@ -1506,8 +1528,33 @@ fn agent_teamwork_is_a_footer_row_with_a_nested_switch_popover() {
         })
         .collect();
     assert!(
-        after_texts.iter().filter(|text| *text == "On").count() >= 2,
-        "the footer state and nested switch both reflect On: {after_texts:?}"
+        after_texts.iter().any(|text| text == "On"),
+        "the footer summary reflects On immediately: {after_texts:?}"
+    );
+    assert!(
+        !after_texts.iter().any(|text| text == "Off"),
+        "the stale Off state is gone after the toggle: {after_texts:?}"
+    );
+    assert!(
+        after_texts.iter().any(|text| text == "Enable agent teamwork")
+            && after_texts.iter().any(|text| text == TEAMWORK_DESCRIPTION),
+        "the side pane stays open with the same single title + description: {after_texts:?}"
+    );
+    // Clicking again toggles back to Off immediately, still without closing.
+    click(&mut root, &app, switch_point);
+    let off_again = frame(&mut root, &app, Some(switch_point));
+    assert!(!state.borrow().agent_teamwork, "the nested switch toggles Off");
+    assert!(!desktop.get_agent_teamwork());
+    let off_texts: Vec<String> = off_again
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        off_texts.iter().any(|text| text == "Off"),
+        "the footer summary reflects Off immediately: {off_texts:?}"
     );
 
     // Close and reopen the chain fresh, then hover a model without teamwork
@@ -1547,4 +1594,148 @@ fn agent_teamwork_is_a_footer_row_with_a_nested_switch_popover() {
         !no_team_texts.iter().any(|text| text == "Thinking effort"),
         "a non-reasoning model has no thinking submenu either: {no_team_texts:?}"
     );
+}
+
+/// KU: a model row's trailing chevron and selected check share one slot. The
+/// selected row shows only the check at rest; hovering it (and keeping its
+/// Thinking effort submenu open) swaps that same slot to the chevron — never
+/// both, never shifted — while non-selected rows keep their chevron.
+#[test]
+fn selected_model_row_check_swaps_to_chevron_on_hover_in_the_same_slot() {
+    let app = AppContext::default();
+    let (mut root, state, desktop, _dir) = seeded(&app);
+    let _ = frame(&mut root, &app, None);
+    let pane_id = state.borrow().active_pane_id;
+    {
+        use goble_harness_types::HarnessModel;
+        let mut s = state.borrow_mut();
+        s.model_groups = vec![ModelGroup {
+            harness: "anthropic".to_string(),
+            label: "Anthropic".to_string(),
+            models: vec![
+                HarnessModel::new("claude-opus-4", "Claude Opus 4").with_thinking(vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ]),
+                HarnessModel::new("claude-sonnet-4", "Claude Sonnet 4").with_thinking(vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ]),
+            ],
+        }];
+        s.integrations.clear();
+        s.agent_teamwork = false;
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "claude-sonnet-4".to_string();
+        controls.thinking = "high".to_string();
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    state.borrow_mut().composer_focused = true;
+    let _ = frame(&mut root, &app, None);
+    let commands = frame(&mut root, &app, None);
+    let icon_center = |commands: &[RenderCommand], name: &str, near_y: f32| -> Option<Vector2F> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name: drawn,
+                origin,
+                size,
+                ..
+            } if drawn == name => {
+                let center = *origin + vec2f(*size / 2.0, *size / 2.0);
+                ((center.y - near_y).abs() < 10.0).then_some(center)
+            }
+            _ => None,
+        })
+    };
+    let selected_text =
+        top_text_origin(&commands, "Claude Sonnet 4").expect("selected Claude Sonnet 4 row");
+    let selected_y = selected_text.y + 6.0;
+    let rest_check = icon_center(&commands, "check", selected_y)
+        .expect("the selected model row shows its check at rest");
+    assert!(
+        icon_center(&commands, "chevron-right", selected_y).is_none(),
+        "the selected row shows only the check, not a chevron beside it"
+    );
+    let other_text =
+        top_text_origin(&commands, "Claude Opus 4").expect("non-selected Claude Opus 4 row");
+    let other_y = other_text.y + 6.0;
+    assert!(
+        icon_center(&commands, "chevron-right", other_y).is_some(),
+        "the non-selected reasoning row keeps its chevron"
+    );
+    assert!(
+        icon_center(&commands, "check", other_y).is_none(),
+        "only the selected row carries a check"
+    );
+
+    // Hovering the selected row opens its Thinking effort flyout and swaps
+    // the check for a chevron in exactly the same slot.
+    let hover_point = selected_text + vec2f(30.0, 6.0);
+    let mut hovered = Vec::new();
+    for _ in 0..3 {
+        hovered = frame(&mut root, &app, Some(hover_point));
+    }
+    let submenu_open = |state: &Rc<RefCell<UiState>>| {
+        state
+            .borrow()
+            .pane_controls(pane_id)
+            .model_tray_state
+            .borrow()
+            .submenu_index
+            .borrow()
+            .is_some()
+    };
+    assert!(
+        submenu_open(&state),
+        "hovering the selected model row opens its nested submenu"
+    );
+    let selected_text =
+        top_text_origin(&hovered, "Claude Sonnet 4").expect("selected row still paints");
+    let hover_y = selected_text.y + 6.0;
+    let hover_chevron = icon_center(&hovered, "chevron-right", hover_y)
+        .expect("hovering the selected row swaps its check for the chevron");
+    assert!(
+        icon_center(&hovered, "check", hover_y).is_none(),
+        "the hovered selected row must not keep the check beside the chevron"
+    );
+    assert!(
+        (hover_chevron.x - rest_check.x).abs() < 0.01
+            && (hover_chevron.y - rest_check.y).abs() < 0.01,
+        "the chevron occupies the check's exact slot with no shift: {hover_chevron:?} vs {rest_check:?}"
+    );
+    let other_text =
+        top_text_origin(&hovered, "Claude Opus 4").expect("non-selected row still paints");
+    assert!(
+        icon_center(&hovered, "chevron-right", other_text.y + 6.0).is_some(),
+        "the non-selected row keeps its chevron while the selected row is hovered"
+    );
+
+    // Moving the pointer into the open flyout keeps the selected row's chevron
+    // (the submenu stays open in place of the default check).
+    let nested_origin =
+        top_text_origin(&hovered, "Thinking effort").expect("the Thinking effort flyout header");
+    let flyout_point = nested_origin + vec2f(20.0, 6.0);
+    let mut in_flyout = Vec::new();
+    for _ in 0..3 {
+        in_flyout = frame(&mut root, &app, Some(flyout_point));
+    }
+    assert!(
+        submenu_open(&state),
+        "moving into the flyout keeps the nested submenu open"
+    );
+    let selected_text =
+        top_text_origin(&in_flyout, "Claude Sonnet 4").expect("selected row still paints");
+    let in_flyout_chevron = icon_center(&in_flyout, "chevron-right", selected_text.y + 6.0)
+        .expect("the selected row keeps its chevron while its submenu is open");
+    assert!(
+        icon_center(&in_flyout, "check", selected_text.y + 6.0).is_none(),
+        "the open-submenu selected row does not show the check beside the chevron"
+    );
+    assert!(
+        (in_flyout_chevron.x - rest_check.x).abs() < 0.01,
+        "the open-submenu chevron stays in the same slot: {in_flyout_chevron:?} vs {rest_check:?}"
+    );
+    let _ = desktop;
 }

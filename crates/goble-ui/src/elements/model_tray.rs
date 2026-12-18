@@ -11,9 +11,10 @@
 //!
 //! Under the list, below a divider, sits the Goble-specific footer: the
 //! **Agent teamwork** row (showing the current state and opening a nested
-//! side popover with the On/Off switch that updates the app-owned mode) above
-//! **Add model**, which opens the Add model overlay directly. The footer is
-//! part of the same first popover and never replaces or covers the model list.
+//! side popover whose title row pairs `Enable agent teamwork` with the On/Off
+//! switch above the reference description paragraph) above **Add model**,
+//! which opens the Add model overlay directly. The footer is part of the same
+//! first popover and never replaces or covers the model list.
 //!
 //! The tree is rebuilt every frame, so the open flag, the keyboard highlight
 //! and the nested submenu cells live in the app-owned [`ModelTrayState`]. A
@@ -46,10 +47,18 @@ pub const MODEL_TRAY_ROWS: usize = 8;
 pub const MODEL_MENU_WIDTH: f32 = 296.0;
 pub const MODEL_MENU_RADIUS: f32 = 10.0;
 pub const MODEL_MENU_ICON_SIZE: f32 = 12.0;
-/// The composer model popover chain's height cap is 56% of the shared popover
-/// cap: 30% smaller than the previous 0.8 compact cap (first list, nested
-/// flyouts and pinned footer included).
-pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.56;
+/// The composer model popover chain's height cap is 44.8% of the shared
+/// popover cap: another 20% smaller than the previous 0.56 compact cap (first
+/// list, nested flyouts and pinned footer included), while the list still
+/// scrolls and the nested flyouts stay clamped inside the window.
+pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.448;
+
+/// The Agent teamwork side popover's width: wide enough for the reference
+/// explanation to wrap into a short paragraph beside the On/Off switch.
+pub const TEAMWORK_PANE_WIDTH: f32 = 240.0;
+
+/// The reference copy under the Agent teamwork switch.
+pub const TEAMWORK_PANE_DESCRIPTION: &str = "Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.";
 
 /// One provider a pane can run, as the popover recognises it: the name its
 /// section heading shows and the models that provider runs.
@@ -742,13 +751,16 @@ fn selector_rows(
         }
     }
     // Footer under the model list, below a divider: Agent teamwork above
-    // Add model. The Agent teamwork row opens a nested side popover carrying
-    // the On/Off switch; Add model stays the last row and opens the overlay
-    // directly. It is a global setting, never a per-model submenu row.
+    // Add model. The Agent teamwork row opens a nested side popover matching
+    // the reference: a title row `Enable agent teamwork` with the On/Off
+    // switch at the top right and the wrapped explanation below it. There is
+    // no extra title or duplicate row. Add model stays the last row and opens
+    // the overlay directly; Agent teamwork is a global setting, never a
+    // per-model submenu row.
     let state_label = if teamwork { "On" } else { "Off" };
     let switch_tray = tray.clone();
-    let switch_row = PopupMenuItem::new("Agent teamwork")
-        .with_trailing(state_label)
+    let switch_row = PopupMenuItem::new("Enable agent teamwork")
+        .with_wrapped_description(TEAMWORK_PANE_DESCRIPTION)
         .with_switch(teamwork)
         .with_keep_open()
         .with_on_select(move || {
@@ -757,6 +769,7 @@ fn selector_rows(
     let teamwork_row = PopupMenuItem::new("Agent teamwork")
         .with_trailing(state_label)
         .with_separator_before()
+        .with_submenu_width(TEAMWORK_PANE_WIDTH)
         .with_children(vec![switch_row]);
     items.push(teamwork_row);
     actions.push(None);
@@ -1252,7 +1265,7 @@ impl ComposerModelTray {
     }
 
     /// Cap the popover at the host window's Overview max height; the model
-    /// chain then applies its own 30%-smaller cap (`MODEL_MENU_MAX_HEIGHT_FACTOR`).
+    /// chain then applies its own smaller cap (`MODEL_MENU_MAX_HEIGHT_FACTOR`).
     pub fn with_max_height(mut self, height: f32) -> Self {
         self.max_height = height.max(popover::MIN_MAX_HEIGHT);
         self
@@ -1593,11 +1606,21 @@ mod tests {
         let teamwork = item(&items, "Agent teamwork");
         assert!(teamwork.separator_before, "the footer sits below a divider");
         assert_eq!(teamwork.trailing.as_deref(), Some("Off"));
+        assert_eq!(
+            teamwork.submenu_width,
+            Some(TEAMWORK_PANE_WIDTH),
+            "the teamwork side pane is wide enough to wrap the explanation"
+        );
         assert_eq!(teamwork.children.len(), 1, "the footer row opens its side popover");
         let switch = &teamwork.children[0];
-        assert_eq!(switch.label, "Agent teamwork");
+        assert_eq!(switch.label, "Enable agent teamwork");
         assert_eq!(switch.switch, Some(false));
-        assert_eq!(switch.trailing.as_deref(), Some("Off"));
+        assert_eq!(switch.trailing, None, "the switch is the only state control, no duplicate On/Off text");
+        assert!(switch.description_wrap, "the explanation wraps below the title row");
+        assert_eq!(
+            switch.description.as_deref(),
+            Some(TEAMWORK_PANE_DESCRIPTION)
+        );
         assert!(switch.keep_open, "the switch stays open when toggled");
         let add = item(&items, "Add model");
         assert!(
@@ -1797,14 +1820,20 @@ mod tests {
         let actions = tray.actions();
         let (items, _) = selector_rows(&catalogue, "claude-supported", "high", true, &actions);
 
-        // The footer row opens a side popover carrying one On/Off switch row.
+        // The footer row opens a side popover whose title row pairs the
+        // reference label with one On/Off switch above the wrapped explanation.
         let footer = item(&items, "Agent teamwork");
         assert_eq!(footer.trailing.as_deref(), Some("On"));
         assert_eq!(footer.children.len(), 1);
         let switch = &footer.children[0];
-        assert_eq!(switch.label, "Agent teamwork");
+        assert_eq!(switch.label, "Enable agent teamwork");
         assert_eq!(switch.switch, Some(true));
-        assert_eq!(switch.trailing.as_deref(), Some("On"));
+        assert_eq!(switch.trailing, None);
+        assert!(switch.description_wrap);
+        assert_eq!(
+            switch.description.as_deref(),
+            Some(TEAMWORK_PANE_DESCRIPTION)
+        );
         assert!(switch.keep_open, "the toggle stays open in the flyout");
         (switch.on_select.as_ref().unwrap().borrow_mut())();
         assert_eq!(*toggled.borrow(), Some(false));
@@ -2166,11 +2195,11 @@ mod tests {
         );
     }
     #[test]
-    fn the_model_popover_max_height_is_thirty_percent_smaller_than_the_compact_cap() {
-        let previous_compact_factor = 0.8_f32;
+    fn the_model_popover_max_height_is_another_twenty_percent_smaller_than_the_last_pass() {
+        let previous_compact_factor = 0.56_f32;
         assert!(
-            (MODEL_MENU_MAX_HEIGHT_FACTOR - previous_compact_factor * 0.7).abs() < 0.001,
-            "the cap is ~30% below the previous 0.8 compact factor"
+            (MODEL_MENU_MAX_HEIGHT_FACTOR - previous_compact_factor * 0.8).abs() < 0.001,
+            "the cap is another 20% below the previous 0.56 compact factor"
         );
         let many: Vec<ModelTrayModel> = (0..40)
             .map(|index| ModelTrayModel::new(format!("m{index}"), format!("Model {index:02}")))
@@ -2209,8 +2238,8 @@ mod tests {
             "the model panel respects its smaller cap: {panel:?} cap {model_cap}"
         );
         assert!(
-            panel.height() <= previous_model_cap * 0.71,
-            "the many-row model list is ~30% shorter than the previous compact cap: {panel:?} vs {previous_model_cap}"
+            panel.height() <= previous_model_cap * 0.81,
+            "the many-row model list is another ~20% shorter than the previous compact cap: {panel:?} vs {previous_model_cap}"
         );
         assert!(
             panel.height() > model_cap - 12.0,

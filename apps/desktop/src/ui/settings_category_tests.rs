@@ -3629,7 +3629,6 @@ fn settings_rail_lists_projects_and_opens_the_individual_project_page() {
         })
         .collect();
     for needle in [
-        "Back",
         "alpha",
         "Manage project folders and settings.",
         "Folders",
@@ -3646,6 +3645,10 @@ fn settings_rail_lists_projects_and_opens_the_individual_project_page() {
         );
     }
     assert!(
+        !texts.iter().any(|text| text == "Back"),
+        "the project page uses the sidebar selection instead of a Back button: {texts:?}"
+    );
+    assert!(
         commands.iter().any(|command| matches!(
             command,
             goble_ui::render::RenderCommand::DrawIcon { name, .. } if name == "pencil"
@@ -3654,6 +3657,14 @@ fn settings_rail_lists_projects_and_opens_the_individual_project_page() {
     );
     fixture.dispatch(SettingsAction::CloseProject);
     assert!(fixture.state.borrow().settings.open_project.is_none());
+
+    // Choosing a normal settings menu page takes the sidebar selection back
+    // from the project and renders that page normally.
+    fixture.dispatch(SettingsAction::OpenProject("/tmp/alpha".to_string()));
+    fixture.dispatch(SettingsAction::Navigate(SettingsCategory::General));
+    let state = fixture.state.borrow();
+    assert!(state.settings.open_project.is_none());
+    assert_eq!(state.settings.page, SettingsCategory::General);
 }
 
 /// The individual project actions are wired: rename, folder add/remove, plugin

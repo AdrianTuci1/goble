@@ -266,7 +266,11 @@ fn overlay_content(
     let available = (sheet_width - rail_width - 48.0).max(220.0);
     // The page's own title ("General", "Appearance", …) is primary ink inside
     // the page; "Settings" is only the rail's heading above the grey column.
-    let lead = if page == SettingsCategory::General {
+    let open_project = settings
+        .open_project
+        .as_ref()
+        .and_then(|id| settings.projects.iter().find(|project| &project.id == id));
+    let lead = if page == SettingsCategory::General && open_project.is_none() {
         Some(layout_cards(
             app,
             narrow,
@@ -277,10 +281,6 @@ fn overlay_content(
     } else {
         None
     };
-    let open_project = settings
-        .open_project
-        .as_ref()
-        .and_then(|id| settings.projects.iter().find(|project| &project.id == id));
     let body = if let Some(project) = open_project {
         pages::project::render_project_page(app, project, settings, &actions.settings)
     } else if page == SettingsCategory::About {
@@ -736,12 +736,19 @@ fn photo_nav_with(
         .collect();
     let pages: Vec<SettingsCategory> = entries.iter().map(|(_, page)| *page).collect();
     let nav = SettingsNav::new(vec![SettingsNavGroup::new("").with_items(items)])
-        .with_selected(selected)
         .without_surface()
         // The overlay's rail frame owns the one full-height edge, including the
         // "Settings" heading band above the nav.
         .without_edge()
-        .without_search()
+        .without_search();
+    // An open project is the selected sidebar item, so the normal page rows
+    // drop their selected band and weight until a menu row is chosen again.
+    let nav = if settings.open_project.is_some() {
+        nav.without_selected()
+    } else {
+        nav.with_selected(selected)
+    };
+    let nav = nav
         .with_on_select(move |selected| {
             if let Some(page) = pages.get(selected).copied() {
                 (dispatch.borrow_mut())(SettingsAction::Navigate(page));
@@ -1604,22 +1611,27 @@ mod tests {
             .unwrap_or_else(|| panic!("a full-width rail row highlight near {text:?}"))
     }
 
-    /// JV: the Projects heading follows the last settings menu row by exactly
-    /// one rail-row gap, and each project row has the menu row's typography,
-    /// inset, height and selected fill — in both colour schemes.
+    /// JV/JW: the Projects heading follows the last settings menu row by
+    /// exactly one rail-row gap, each project row has the menu row's
+    /// typography, inset, height and selected fill, and an open project is the
+    /// single selected sidebar item in both colour schemes.
     #[test]
     fn projects_follow_the_menu_rows_with_matching_typography_and_states() {
         for theme in [Theme::dark(), Theme::light()] {
             let mut app = AppContext::default();
             app.theme = theme;
-            let settings = projects_settings(Some("/tmp/alpha"));
             let actions = SettingsActions::new(|_: SettingsAction| {});
+            let menu_settings = projects_settings(None);
+            let settings = projects_settings(Some("/tmp/alpha"));
+            // The menu-row reference: General is the selected page.
+            let menu_commands = rail_commands_with_cursor(&app, &menu_settings, &actions, None);
             let commands = rail_commands_with_cursor(&app, &settings, &actions, None);
 
             let (general_pos, general_size, general_lh, general_weight, general_color) =
-                rail_draw_text(&commands, "General");
+                rail_draw_text(&menu_commands, "General");
             let (about_pos, about_size, about_lh, about_weight, about_color) =
                 rail_draw_text(&commands, "About");
+            let (general_pos_open, ..) = rail_draw_text(&commands, "General");
             let (projects_pos, ..) = rail_draw_text(&commands, "Projects");
             let (alpha_pos, alpha_size, alpha_lh, alpha_weight, alpha_color) =
                 rail_draw_text(&commands, "Alpha Studio");
@@ -1634,6 +1646,16 @@ mod tests {
             assert_eq!(about_size, SETTINGS_NAV_LABEL_SIZE);
             assert_eq!(about_lh, 1.4);
             assert_eq!(about_weight, FontWeight::Regular);
+
+            // With a project selected, no normal menu row keeps the selected
+            // weight: the project row is the only selected sidebar item.
+            let (_, _, _, open_general_weight, _) = rail_draw_text(&commands, "General");
+            assert_eq!(
+                open_general_weight,
+                FontWeight::Regular,
+                "normal menu rows are unselected while a project is selected in {:?}",
+                app.theme.name
+            );
 
             assert_eq!(
                 (alpha_size, alpha_lh, alpha_weight, alpha_color),
@@ -1670,36 +1692,56 @@ mod tests {
             // Selected rows carry the same inset band: 8px from the rail edge,
             // 184px wide, 32px high, radius 8.
             let selected = app.theme.color(ColorToken::Selected);
-            let selected_rect = |label_pos: &Vector2F| {
-                commands
-                    .iter()
-                    .find_map(|command| match command {
-                        RenderCommand::FillRect {
-                            rect,
-                            color,
-                            corner_radius,
-                        } if *color == selected
-                            && (rect.height() - SETTINGS_NAV_ROW_HEIGHT).abs() < 0.5
-                            && (rect.width()
-                                - (SETTINGS_RAIL_WIDTH - SETTINGS_RAIL_PADDING * 2.0))
-                                .abs()
-                                < 0.5
-                            && (*corner_radius - SETTINGS_NAV_ROW_RADIUS).abs() < 0.5
-                            && label_pos.y >= rect.origin.y
-                            && label_pos.y < rect.origin.y + rect.height() =>
-                        {
-                            Some(*rect)
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| panic!("the selected row fill in {:?}", app.theme.name))
+            let selected_rect = |commands: &[RenderCommand],
+                                 label_pos: &Vector2F|
+             -> Option<goble_ui::geometry::RectF> {
+                commands.iter().find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == selected
+                        && (rect.height() - SETTINGS_NAV_ROW_HEIGHT).abs() < 0.5
+                        && (rect.width() - (SETTINGS_RAIL_WIDTH - SETTINGS_RAIL_PADDING * 2.0))
+                            .abs()
+                            < 0.5
+                        && (*corner_radius - SETTINGS_NAV_ROW_RADIUS).abs() < 0.5
+                        && label_pos.y >= rect.origin.y
+                        && label_pos.y < rect.origin.y + rect.height() =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
             };
-            let menu_selected = selected_rect(&general_pos);
-            let project_selected = selected_rect(&alpha_pos);
+            let menu_selected =
+                selected_rect(&menu_commands, &general_pos).expect("the selected menu row fill");
+            let project_selected =
+                selected_rect(&commands, &alpha_pos).expect("the selected project row fill");
             assert!((project_selected.origin.x - menu_selected.origin.x).abs() < 0.5);
             assert!((project_selected.width() - menu_selected.width()).abs() < 0.5);
             assert!((project_selected.height() - menu_selected.height()).abs() < 0.5);
             assert!((project_selected.origin.x - SETTINGS_RAIL_PADDING).abs() < 0.5);
+            assert!(
+                selected_rect(&commands, &general_pos_open).is_none(),
+                "the normal menu row carries no selected band while a project is selected in {:?}",
+                app.theme.name
+            );
+            let selected_fills = commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::FillRect { rect, color, .. }
+                            if *color == selected && rect.width() > 150.0
+                    )
+                })
+                .count();
+            assert_eq!(
+                selected_fills, 1,
+                "exactly one sidebar row is selected in {:?}",
+                app.theme.name
+            );
 
             // Every project keeps its folder icon, aligned to the menu label's
             // left inset, and the row height is unchanged.
@@ -1728,11 +1770,11 @@ mod tests {
                 )),
             );
             let project_band = hover_rect_near(&project_hover, &beta_pos);
-            let appearance_pos = rail_draw_text(&commands, "Appearance").0;
+            let appearance_pos = rail_draw_text(&menu_commands, "Appearance").0;
             let appearance_row_top = appearance_pos.y - SETTINGS_NAV_ROW_INSET;
             let menu_hover = rail_commands_with_cursor(
                 &app,
-                &settings,
+                &menu_settings,
                 &actions,
                 Some(vec2f(
                     RAIL_WIDTH / 2.0,

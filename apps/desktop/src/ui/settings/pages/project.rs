@@ -1,8 +1,9 @@
 //! The individual project settings page: the project's name and folders, its
 //! customization token usage, its plugins and its delete action. It is drawn in
-//! the settings content column with the settings chrome and a Back control;
-//! every control dispatches through the same settings actions as the rest of
-//! the sheet.
+//! the settings content column like every other page; the Settings sidebar's
+//! selected project row is its navigation (choosing a menu row swaps the page
+//! normally), so the content carries no Back button. Every control dispatches
+//! through the same settings actions as the rest of the sheet.
 
 use goble_ui::color::ColorU;
 use goble_ui::elements::settings::{
@@ -35,21 +36,6 @@ pub fn render_project_page(
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
     let mut children: Vec<Box<dyn Element>> = Vec::new();
-
-    // Back to the settings page behind the project page.
-    let back_dispatch = actions.dispatch.clone();
-    let back = SettingsButton::new("Back")
-        .ghost()
-        .with_icon("arrow-left")
-        .with_height(28.0)
-        .with_on_click(move || (back_dispatch.borrow_mut())(SettingsAction::CloseProject))
-        .finish();
-    children.push(Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(back)
-        .finish());
-    children.push(gap(14.0));
 
     // Header: editable project name with pencil, subtitle.
     let name_dispatch = actions.dispatch.clone();

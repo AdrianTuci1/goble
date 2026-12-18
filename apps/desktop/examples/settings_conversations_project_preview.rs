@@ -499,6 +499,56 @@ fn main() -> anyhow::Result<()> {
                 s.settings.open_project = Some("/tmp/goble-work/alpha-studio".to_string());
             },
         )?;
+        // Switching projects through the sidebar: Beta becomes the single
+        // selected row and its page replaces Alpha's in the same content pane.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            tall,
+            "settings-project-beta",
+            dark,
+            |state, desktop| {
+                {
+                    let mut s = state.borrow_mut();
+                    s.settings_set_page(SettingsCategory::General);
+                    seed_projects(&mut s);
+                }
+                dispatch_all(
+                    state,
+                    desktop,
+                    &[
+                        SettingsAction::OpenProject("/tmp/goble-work/alpha-studio".to_string()),
+                        SettingsAction::OpenProject("/tmp/goble-work/beta-analytics".to_string()),
+                    ],
+                );
+            },
+        )?;
+        // Switching back to a normal Settings menu item via the sidebar swaps
+        // the right-hand page normally and clears the project selection.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            tall,
+            "settings-project-general",
+            dark,
+            |state, desktop| {
+                {
+                    let mut s = state.borrow_mut();
+                    s.settings_set_page(SettingsCategory::General);
+                    seed_projects(&mut s);
+                }
+                dispatch_all(
+                    state,
+                    desktop,
+                    &[
+                        SettingsAction::OpenProject("/tmp/goble-work/alpha-studio".to_string()),
+                        SettingsAction::Navigate(SettingsCategory::General),
+                    ],
+                );
+            },
+        )?;
     }
     Ok(())
 }

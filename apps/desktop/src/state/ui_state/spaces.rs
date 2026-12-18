@@ -379,6 +379,12 @@ impl UiState {
             self.spaces[space].set_leaf_kind(id, PaneKind::Settings { page });
         }
         self.settings.page = page;
+        // Choosing a menu page leaves any selected project's individual page:
+        // the sidebar selection is the only navigation between them.
+        self.settings.open_project = None;
+        self.settings.project_name_editing = false;
+        self.settings.project_name_focused = false;
+        self.settings.project_name_draft.clear();
         self.settings.nav_index = SettingsUiState::nav_index_of(page);
         self.settings.region = crate::ui::settings::SettingsRegion::Rail;
         self.settings.row_index = 0;

@@ -350,6 +350,9 @@ pub struct UiSnapshot {
     /// The paths a `@` draft lists, read from the active pane's working
     /// directory while that draft asks for them. Empty otherwise.
     pub mention_paths: Vec<String>,
+    /// Settings → Appearance → Chat Layout: draw the context indicator ring
+    /// after the composer's access-mode control.
+    pub context_quota_indicator: bool,
     /// Currently selected model (shown as the composer's model label).
     pub selected_model: String,
     /// Harnesses the composer can route a turn to (native + registered BYOH).

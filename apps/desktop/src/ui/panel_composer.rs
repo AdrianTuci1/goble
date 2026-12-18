@@ -22,8 +22,8 @@
 use goble_ui::elements::chat_composer::{ChatComposer, AGENT_COMPOSER_BOTTOM_GUTTER};
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    ApprovalMode, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
-    TurnActivity, TurnStatus, TurnStatusFooter,
+    context_usage_fraction, ApprovalMode, Element, EventContext, LayoutContext, PaintContext,
+    Point, SizeConstraint, TurnActivity, TurnStatus, TurnStatusFooter,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -128,7 +128,7 @@ pub(crate) fn build_fullscreen_panel_composer(
     let on_select_model = actions.on_select_model.clone();
     let on_select_approval = actions.on_select_approval_mode.clone();
 
-    ChatComposer::new()
+    let mut composer = ChatComposer::new()
         .with_value(session.composer_draft.clone())
         .with_attachments(session.composer_attachments.clone())
         .with_focused(state.side_composer_focused)
@@ -166,8 +166,14 @@ pub(crate) fn build_fullscreen_panel_composer(
         .with_on_select_model(move || (on_select_model.borrow_mut())())
         .with_on_select_approval_mode(move |mode| {
             (on_select_approval.borrow_mut())(SIDE_AGENT_PANE_ID, mode);
-        })
-        .finish()
+        });
+    if state.context_quota_indicator {
+        composer = composer.with_context_indicator(context_usage_fraction(
+            session.usage_last_call.map(|usage| usage.input),
+            session.usage_context_window,
+        ));
+    }
+    composer.finish()
 }
 
 /// The one extra row the floating card may show: the tool that is executing

@@ -4248,3 +4248,159 @@ fn the_mini_expands_on_focus_and_collapses_on_blur() {
         "the narrow pane's submit drops focus for the extended mini"
     );
 }
+
+/// Settings → Appearance → Chat Layout: the context indicator is an empty ring
+/// with a progress arc drawn immediately after the access-mode control, at the
+/// same small optical size and vertical centre as the surrounding controls. It
+/// carries no text (not even on hover), and when it is off the footer controls
+/// close up with no reserved gap.
+#[test]
+fn the_context_ring_follows_the_access_mode_and_closes_up_when_off() {
+    use crate::elements::{ApprovalMode, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE};
+    use crate::geometry::{RectF, Vector2F};
+    use crate::render::RenderCommand;
+    use crate::theme::SpacingToken;
+    use crate::vim::VimState;
+
+    let app = AppContext::default();
+    let composer = |progress: Option<f32>| {
+        let mut composer = ChatComposer::new()
+            .with_value("context")
+            .with_model_label("DeepSeek V4 Flash")
+            .with_approval_mode(ApprovalMode::AlwaysApprove)
+            .with_on_select_approval_mode(|_| {})
+            .with_vim(Rc::new(RefCell::new(VimState::new())))
+            .with_on_send(|_| {});
+        if let Some(progress) = progress {
+            composer = composer.with_context_indicator(progress);
+        }
+        composer
+    };
+
+    let ring_track = |commands: &[RenderCommand]| -> Option<RectF> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001
+                && (rect.width() - CONTEXT_RING_SIZE).abs() < 0.001
+                && (rect.height() - CONTEXT_RING_SIZE).abs() < 0.001 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    };
+    let ring_progress = |commands: &[RenderCommand]| -> usize {
+        commands
+            .iter()
+            .filter(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } => {
+                    (rect.width() - CONTEXT_RING_STROKE).abs() < 0.01
+                        && (rect.height() - CONTEXT_RING_STROKE).abs() < 0.01
+                        && (*corner_radius - CONTEXT_RING_STROKE / 2.0).abs() < 0.001
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let text_origin = |commands: &[RenderCommand], label: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} is drawn: {:?}", drawn_texts(commands)))
+    };
+
+    let (_, off) = paint_composer_in(&app, &mut composer(None), vec2f(700.0, 500.0));
+    let (_, empty) = paint_composer_in(&app, &mut composer(Some(0.0)), vec2f(700.0, 500.0));
+    let (_, half) = paint_composer_in(&app, &mut composer(Some(0.5)), vec2f(700.0, 500.0));
+    let (_, high) = paint_composer_in(&app, &mut composer(Some(0.9)), vec2f(700.0, 500.0));
+
+    assert!(
+        ring_track(&off).is_none() && ring_progress(&off) == 0,
+        "the disabled setting leaves no ring in the composer"
+    );
+    assert_eq!(
+        ring_progress(&empty),
+        0,
+        "an empty context ring draws the empty circle only"
+    );
+    assert!(
+        ring_progress(&half) > 0,
+        "a half-full context paints an arc"
+    );
+    assert!(
+        ring_progress(&high) > ring_progress(&half),
+        "more context fills more of the ring"
+    );
+
+    let track = ring_track(&half).expect("the enabled indicator draws its ring");
+    let icon = half
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "shield-alert" => Some((*origin, *size)),
+            _ => None,
+        })
+        .expect("the access-mode control draws its icon");
+    assert!(
+        track.min_x() > icon.0.x,
+        "the ring sits to the right of the access-mode control: {track:?} vs {icon:?}"
+    );
+    // The ring's centre shares the icon's vertical centre (both are centred in
+    // the same footer row).
+    assert!(
+        ((track.min_y() + track.height() / 2.0) - (icon.0.y + icon.1 / 2.0)).abs() < 1.0,
+        "the ring is vertically centred with the surrounding controls"
+    );
+    // Immediately after the access mode and before the modal badge that follows.
+    let badge_x = text_origin(&half, "INSERT").x;
+    assert!(
+        track.max_x() < badge_x,
+        "the ring precedes the controls after the access mode"
+    );
+
+    // With the setting off, the following control closes up by exactly the
+    // ring's diameter plus the footer's gap — no empty slot is reserved.
+    let off_badge_x = text_origin(&off, "INSERT").x;
+    let sm = app.theme.spacing_px(SpacingToken::Sm);
+    assert!(
+        ((badge_x - off_badge_x) - (CONTEXT_RING_SIZE + sm)).abs() < 0.5,
+        "off closes the row by the ring and its gap: {} vs {} (gap {sm})",
+        badge_x - off_badge_x,
+        CONTEXT_RING_SIZE
+    );
+
+    // The ring draws no percentage or label on its own, and hovering it adds
+    // no tooltip text either.
+    let texts = drawn_texts(&half);
+    assert!(
+        !texts.iter().any(|text| text.contains('%') || text == "50%"),
+        "the ring carries no percentage text: {texts:?}"
+    );
+    let hovered = paint_composer_with_pointer(
+        &app,
+        &mut composer(Some(0.5)),
+        vec2f(700.0, 500.0),
+        Some(vec2f(
+            track.min_x() + track.width() / 2.0,
+            track.min_y() + track.height() / 2.0,
+        )),
+    );
+    assert_eq!(
+        drawn_texts(&hovered),
+        texts,
+        "hovering the ring must not add text or a tooltip"
+    );
+}

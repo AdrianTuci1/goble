@@ -645,6 +645,10 @@ pub struct UiState {
     /// beside the session total; the host reports per call, not per turn.
     pub conversation_last_usage: HashMap<String, goble_ui::TokenUsage>,
     pub conversation_usage_calls: HashMap<String, u64>,
+    /// Each configured model's declared context window, keyed by both its
+    /// slug and model id. The composer's context ring reads the same window
+    /// the turn compactor does, and unknown/unconfigured models stay absent.
+    pub model_context_windows: HashMap<String, u64>,
     /// Custom theme color overrides as `#rrggbb` hex, set via the color wheel
     /// pickers in Settings→Appearance. `None` uses the theme's built-in color.
     pub theme_primary: Option<String>,

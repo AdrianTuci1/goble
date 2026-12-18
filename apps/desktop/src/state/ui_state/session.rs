@@ -1222,10 +1222,12 @@ impl UiState {
                         .get(&session.conversation_id)
                         .copied()
                         .unwrap_or(0),
-                    // The host's model configuration owns the window; the
-                    // snapshot does not read it here, so the dialog says the
-                    // number is unknown rather than inventing one.
-                    usage_context_window: None,
+                    // The model configuration's declared window for this pane's
+                    // model; unknown when the model has none declared.
+                    usage_context_window: {
+                        let model = self.pane_agent_model(*pane_id);
+                        self.model_context_windows.get(&model).copied()
+                    },
                 },
             );
         }

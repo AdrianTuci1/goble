@@ -9238,3 +9238,222 @@ fn the_running_summary_shows_only_when_idle_and_newest() {
         "idle again with live work draws the summary at the new end"
     );
 }
+
+/// KG (TODO 2149-2151): Settings → Appearance → Chat Layout's context
+/// indicator controls a ring-only composer control immediately after the
+/// access mode. Its arc follows the latest call's input against the model's
+/// declared context window; off removes it and the footer closes up. Dark and
+/// light both draw it in their own theme inks and never add text/percentage.
+#[test]
+fn chat_layout_context_indicator_ring_follows_real_usage_after_access_mode() {
+    use crate::color::ColorU;
+    use crate::elements::{
+        ApprovalMode, Element, LayoutContext, PaintContext, SizeConstraint, CONTEXT_RING_SIZE,
+        CONTEXT_RING_STROKE,
+    };
+    use crate::geometry::vec2f;
+    use crate::render::{RenderCommand, Renderer};
+    use crate::theme::Theme;
+    use goble_core::llm::TokenUsage;
+
+    fn render(
+        theme: Theme,
+        enabled: bool,
+        input: Option<u64>,
+        window: Option<u64>,
+    ) -> (Vec<RenderCommand>, AppContext) {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let last_call = input.map(|input| TokenUsage {
+            input,
+            cached: None,
+            output: 40,
+        });
+        let mut view = ChatView::new()
+            .with_messages(vec![ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("Done.")],
+            )])
+            .with_composer_focused(true)
+            .with_composer_model_label("DeepSeek V4 Flash")
+            .with_composer_approval_mode(ApprovalMode::AlwaysApprove)
+            .with_on_select_approval_mode(|_| {})
+            .with_on_send(|_| {})
+            .with_usage(last_call.unwrap_or_default())
+            .with_usage_detail(last_call, input.map(|_| 1).unwrap_or(0), window)
+            .with_context_indicator(enabled)
+            .finish();
+        let _ = view.layout(
+            SizeConstraint::loose(vec2f(720.0, 640.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        let commands = ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        (commands, app)
+    }
+
+    let ring_track = |commands: &[RenderCommand]| -> Option<(crate::geometry::RectF, ColorU)> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                color,
+                width,
+                corner_radius,
+            } if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001
+                && (rect.width() - CONTEXT_RING_SIZE).abs() < 0.001
+                && (rect.height() - CONTEXT_RING_SIZE).abs() < 0.001 =>
+            {
+                Some((*rect, *color))
+            }
+            _ => None,
+        })
+    };
+    let ring_arc = |commands: &[RenderCommand]| -> usize {
+        commands
+            .iter()
+            .filter(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } => {
+                    (rect.width() - CONTEXT_RING_STROKE).abs() < 0.01
+                        && (rect.height() - CONTEXT_RING_STROKE).abs() < 0.01
+                        && (*corner_radius - CONTEXT_RING_STROKE / 2.0).abs() < 0.001
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let window = 128_000;
+    for theme in [Theme::dark(), Theme::light()] {
+        let (off, _) = render(theme.clone(), false, Some(96_000), Some(window));
+        assert!(
+            ring_track(&off).is_none() && ring_arc(&off) == 0,
+            "setting off draws no indicator: {:?}",
+            theme.name
+        );
+
+        let (empty, _) = render(theme.clone(), true, Some(0), Some(window));
+        let (quarter, _) = render(theme.clone(), true, Some(32_000), Some(window));
+        let (most, _) = render(theme.clone(), true, Some(112_000), Some(window));
+        let (full, _) = render(theme.clone(), true, Some(window), Some(window));
+        let (unknown, _) = render(theme.clone(), true, Some(64_000), None);
+        assert_eq!(
+            ring_arc(&empty),
+            0,
+            "zero usage is the empty ring only ({})",
+            theme.name
+        );
+        assert_eq!(
+            ring_arc(&unknown),
+            0,
+            "an unknown context window stays an honest empty ring ({})",
+            theme.name
+        );
+        assert!(
+            ring_arc(&quarter) > 0 && ring_arc(&most) > ring_arc(&quarter),
+            "real usage fills the arc progressively ({}): quarter {}, most {}",
+            theme.name,
+            ring_arc(&quarter),
+            ring_arc(&most)
+        );
+        // Full clamps to the whole ring stroke, not overflowing.
+        let full_tracks = full
+            .iter()
+            .filter(|command| {
+                matches!(command, RenderCommand::StrokeRect { width, corner_radius, .. }
+                if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                    && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001)
+            })
+            .count();
+        assert_eq!(
+            full_tracks, 2,
+            "a full ring draws track + full stroke ({})",
+            theme.name
+        );
+
+        let (track, track_color) = ring_track(&most).expect("the enabled ring is drawn");
+        let (_, app) = render(theme.clone(), true, Some(112_000), Some(window));
+        let arc_color = most
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if (rect.width() - CONTEXT_RING_STROKE).abs() < 0.01
+                    && (rect.height() - CONTEXT_RING_STROKE).abs() < 0.01
+                    && (*corner_radius - CONTEXT_RING_STROKE / 2.0).abs() < 0.001 =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .expect("the arc paints progress segments");
+        assert_ne!(track_color, arc_color);
+        assert_eq!(
+            arc_color,
+            app.theme.live_accent(),
+            "progress uses the live accent ink in {}",
+            theme.name
+        );
+        // Immediately after the access mode: to the right of its label and at
+        // the same vertical centre as its icon.
+        let label_origin = most
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Full access" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the access-mode label is drawn");
+        let icon = most
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "shield-alert" => Some((*origin, *size)),
+                _ => None,
+            })
+            .expect("the access-mode icon is drawn");
+        assert!(
+            track.min_x() > label_origin.x && track.min_x() > icon.0.x,
+            "the ring follows the access-mode control ({})",
+            theme.name
+        );
+        assert!(
+            ((track.min_y() + track.height() / 2.0) - (icon.0.y + icon.1 / 2.0)).abs() < 1.0,
+            "the ring shares the access-mode control's vertical centre ({})",
+            theme.name
+        );
+        // Ring only: no percentage or context label is added anywhere.
+        let drawn = texts(&most);
+        assert!(
+            !drawn.iter().any(|text| text.contains('%')),
+            "no percentage text is drawn ({})",
+            theme.name
+        );
+        assert_eq!(track.width(), CONTEXT_RING_SIZE);
+    }
+}

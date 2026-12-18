@@ -69,6 +69,24 @@ impl UiState {
             self.selected_model = desktop.default_model(&self.settings_llm_provider);
         }
         self.model_groups = desktop.model_groups(&self.settings_llm_provider);
+        // The context window the ring draws is the one turns compact against:
+        // every configured `[model.<slug>]` table's declared window, indexed by
+        // slug, model id and raw model field so a pane's chosen model resolves
+        // whichever name it carries.
+        self.model_context_windows.clear();
+        let config = desktop.config();
+        for (slug, entry) in &config.model {
+            let Some(window) = entry.context_window.filter(|window| *window > 0) else {
+                continue;
+            };
+            self.model_context_windows.insert(slug.clone(), window);
+            self.model_context_windows
+                .insert(entry.model_id(slug), window);
+            let raw = entry.model.trim();
+            if !raw.is_empty() {
+                self.model_context_windows.insert(raw.to_string(), window);
+            }
+        }
         // Detection runs its own background pass (see integration.rs): the
         // settings frame reads the cache instead of spawning every CLI's
         // `--version`/`models` probe.

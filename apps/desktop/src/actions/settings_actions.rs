@@ -701,6 +701,77 @@ fn handle(
                 Err(error) => state.plugins_page.borrow().set_shell_error(error.notice()),
             }
         }
+        SettingsAction::SaveCuaConfig {
+            enabled,
+            allow_system_input,
+            consent,
+        } => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_cua_error(
+                    "This build has no desktop service, so computer use was not saved.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            let normalized_consent = match consent.as_str() {
+                "always" => "always",
+                "deny" => "deny",
+                _ => "ask",
+            };
+            let ops = vec![
+                ConfigOp::set(&["cua", "enabled"], ConfigValue::Bool(enabled)),
+                ConfigOp::set(
+                    &["cua", "allow_system_input"],
+                    ConfigValue::Bool(allow_system_input),
+                ),
+                ConfigOp::set(
+                    &["cua", "consent"],
+                    ConfigValue::Str(normalized_consent.to_string()),
+                ),
+            ];
+            match write_ops_result(state, desktop, ConfigFile::Config, ops) {
+                Ok(_) => state.plugins_page.borrow().mark_cua_saved(
+                    enabled,
+                    allow_system_input,
+                    normalized_consent,
+                    format!(
+                        "Saved computer use: {} · {} · consent {}.",
+                        if enabled { "enabled" } else { "disabled" },
+                        if allow_system_input {
+                            "system input allowed"
+                        } else {
+                            "background input only"
+                        },
+                        normalized_consent
+                    ),
+                ),
+                Err(error) => state.plugins_page.borrow().set_cua_error(error.notice()),
+            }
+        }
+        SettingsAction::ResetCuaConfig => {
+            let Some(desktop) = desktop else {
+                state.plugins_page.borrow().set_cua_error(
+                    "This build has no desktop service, so the defaults were not written.".into(),
+                );
+                no_service(state);
+                return;
+            };
+            match write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![
+                    ConfigOp::unset(&["cua", "enabled"]),
+                    ConfigOp::unset(&["cua", "allow_system_input"]),
+                    ConfigOp::unset(&["cua", "consent"]),
+                ],
+            ) {
+                Ok(_) => state.plugins_page.borrow().mark_cua_reset(
+                    "Reset computer use: disabled, system input off, consent ask.".into(),
+                ),
+                Err(error) => state.plugins_page.borrow().set_cua_error(error.notice()),
+            }
+        }
         SettingsAction::ResetThemeColours => {
             let Some(desktop) = desktop else {
                 no_service(state);
@@ -1260,7 +1331,13 @@ fn handle(
                 .settings
                 .open_project
                 .as_ref()
-                .and_then(|id| state.settings.projects.iter().find(|project| &project.id == id))
+                .and_then(|id| {
+                    state
+                        .settings
+                        .projects
+                        .iter()
+                        .find(|project| &project.id == id)
+                })
                 .map(|project| project.name.clone());
             if let Some(name) = name {
                 state.settings.project_name_editing = true;
@@ -1285,17 +1362,15 @@ fn handle(
             state.settings.project_name_focused = false;
             state.settings.project_name_draft.clear();
         }
-        SettingsAction::ProjectAddFolder => {
-            match goble_ui::platform::current::pick_directory() {
-                Some(path) => add_folder_to_open_project(state, desktop, &path),
-                None => {
-                    state.settings.set_status(
-                        StatusKind::Warning,
-                        "No folder picker is available in this build.",
-                    );
-                }
+        SettingsAction::ProjectAddFolder => match goble_ui::platform::current::pick_directory() {
+            Some(path) => add_folder_to_open_project(state, desktop, &path),
+            None => {
+                state.settings.set_status(
+                    StatusKind::Warning,
+                    "No folder picker is available in this build.",
+                );
             }
-        }
+        },
         SettingsAction::ProjectAddFolderPath(path) => {
             add_folder_to_open_project(state, desktop, &path);
         }
@@ -1356,10 +1431,7 @@ fn handle(
                 state.settings.project_plugins_collapsed.insert(project);
             }
         }
-        SettingsAction::ProjectToggleBreakdown {
-            project,
-            breakdown,
-        } => {
+        SettingsAction::ProjectToggleBreakdown { project, breakdown } => {
             let key = format!("{project}:{breakdown}");
             if !state.settings.project_breakdowns_open.remove(&key) {
                 state.settings.project_breakdowns_open.insert(key);

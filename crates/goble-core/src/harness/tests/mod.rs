@@ -11,6 +11,7 @@ use crate::store::Store;
 mod agents;
 mod commands;
 mod credentials;
+mod cua;
 mod definitions;
 mod entities;
 mod files;

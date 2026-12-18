@@ -756,6 +756,14 @@ pub struct AppView {
     pub shell_output_cap_bytes: Option<i64>,
 }
 
+/// `[cua]` as the UI reads it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CuaView {
+    pub enabled: Option<bool>,
+    pub allow_system_input: Option<bool>,
+    pub consent: Option<String>,
+}
+
 /// `[theme]` as the UI reads it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeView {
@@ -911,6 +919,7 @@ pub struct GroupView {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigSections {
     pub app: AppView,
+    pub cua: CuaView,
     pub theme: ThemeView,
     pub models: Vec<ModelView>,
     pub default_model: Option<String>,

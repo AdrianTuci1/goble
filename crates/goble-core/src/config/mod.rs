@@ -36,9 +36,9 @@ pub mod watch;
 
 pub use document::{
     host_views, sha256_hex, ApiKeySource, AppView, ConfigDocument, ConfigError, ConfigFile,
-    ConfigOp, ConfigProblem, ConfigRevision, ConfigSections, ConfigValue, ConfigView, EnvValueView,
-    EnvVarView, FieldError, GroupView, HarnessView, HostView, McpView, ModelView, RemoteAgentView,
-    RemoteView, SecretState, ThemeView, TypedDocument,
+    ConfigOp, ConfigProblem, ConfigRevision, ConfigSections, ConfigValue, ConfigView, CuaView,
+    EnvValueView, EnvVarView, FieldError, GroupView, HarnessView, HostView, McpView, ModelView,
+    RemoteAgentView, RemoteView, SecretState, ThemeView, TypedDocument,
 };
 pub use editor::{seed_default_document, write_atomic_private, ConfigEditor, EditOutcome};
 pub use import::{import_store_prefs_once, ImportOutcome};
@@ -85,6 +85,16 @@ pub const CONFIG_HEADER: &str = "\
 #
 #   [mcp_servers.penpot]
 #   url = \"http://localhost:4400/mcp\"
+#
+# [cua] configures computer use (the goble-cua helper and its safety policy).
+#   enabled = true             expose the computer_use tool to agents
+#   allow_system_input = false system/XTEST pointer+keyboard input stays off unless true
+#   consent = \"ask\"            \"ask\" (require saved per-app grant), \"always\" (auto-grant), \"deny\"
+#
+#   [cua]
+#   enabled = true
+#   allow_system_input = false
+#   consent = \"ask\"
 #
 # [theme] is goble's own section and grok has no equivalent: `dark` picks the
 # built-in base, `preset` names a palette (goble-night, goble-day, tokyonight,
@@ -164,7 +174,7 @@ pub const CONFIG_HEADER: &str = "\
 /// The top-level sections this schema models. Everything else a file carries
 /// (grok's `[cli]`, `[ui]`, `[marketplace]`, `[privacy]`, …) is kept verbatim in
 /// [`GobleConfig::extra`] so a save does not drop another tool's settings.
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 10] = [
     "app",
     "model",
     "models",
@@ -174,6 +184,7 @@ const SECTIONS: [&str; 9] = [
     "llm",
     "remote_agents",
     "remote",
+    "cua",
 ];
 
 /// `~/.goble/config.toml`.
@@ -199,6 +210,10 @@ pub struct GobleConfig {
     /// override, extra args and environment variables. goble's own section.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub harness: BTreeMap<String, HarnessConfig>,
+    /// `[cua]` — computer-use policy: enablement, system input approval and
+    /// per-application consent mode.
+    #[serde(skip_serializing_if = "CuaConfig::is_unset")]
+    pub cua: CuaConfig,
     /// `[theme]` — goble's own appearance settings.
     pub theme: ThemeConfig,
     /// The pre-grok `[llm]` section, read only. [`GobleConfig::absorb_legacy`]
@@ -239,6 +254,60 @@ impl GobleConfig {
     /// The shell executor bounds.
     pub fn shell_limits(&self) -> crate::harness::ShellLimits {
         self.app.shell_limits()
+    }
+
+    /// The computer-use policy section.
+    pub fn cua_config(&self) -> &CuaConfig {
+        &self.cua
+    }
+}
+
+/// `[cua]` — computer-use policy. Defaults keep the tool disabled and system
+/// input off; consent defaults to requiring a saved per-app grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CuaConfig {
+    /// Expose the `computer_use` tool and allow helper calls.
+    pub enabled: bool,
+    /// Explicit opt-in for physical/system pointer and keyboard input
+    /// (XTEST on Linux, CGEvent on macOS, SendInput on Windows).
+    pub allow_system_input: bool,
+    /// Per-application consent policy: `ask`, `always` or `deny`.
+    pub consent: String,
+    /// Optional explicit helper executable path (defaults to the packaged
+    /// `goble-cua-helper` beside the app binary or `GOBLE_CUA_HELPER`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helper_path: Option<String>,
+    /// Optional consent-store JSON path (defaults to `~/.goble/cua-consent.json`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent_store: Option<String>,
+    /// Optional audit log JSONL path (defaults to `~/.goble/cua-audit.jsonl`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_log: Option<String>,
+}
+
+impl Default for CuaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_system_input: false,
+            consent: "ask".to_string(),
+            helper_path: None,
+            consent_store: None,
+            audit_log: None,
+        }
+    }
+}
+
+impl CuaConfig {
+    /// Whether the section says nothing, so a save can leave it out.
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The validated consent mode, defaulting to `ask`.
+    pub fn consent_mode(&self) -> goble_cua::ConsentMode {
+        goble_cua::ConsentMode::parse(&self.consent).unwrap_or_default()
     }
 }
 
@@ -927,6 +996,7 @@ impl GobleConfig {
         }
 
         section!("app", config.app);
+        section!("cua", config.cua);
         section!("model", config.model);
         section!("models", config.models);
         section!("mcp_servers", config.mcp_servers);

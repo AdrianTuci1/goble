@@ -17,8 +17,9 @@ use crate::harness::HARNESSES;
 
 use super::document::{
     group_views, host_views, ApiKeySource, AppView, ConfigDocument, ConfigError, ConfigFile,
-    ConfigOp, ConfigProblem, ConfigRevision, ConfigSections, ConfigValue, ConfigView, FieldError,
-    HarnessView, McpView, ModelView, RemoteAgentView, RemoteView, SecretState, ThemeView,
+    ConfigOp, ConfigProblem, ConfigRevision, ConfigSections, ConfigValue, ConfigView, CuaView,
+    FieldError, HarnessView, McpView, ModelView, RemoteAgentView, RemoteView, SecretState,
+    ThemeView,
 };
 use super::GobleConfig;
 
@@ -428,6 +429,35 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         description: "How many bytes of each output stream are retained. Default 64000.",
         kind: FieldKind::Integer { min: 1, max: 16777216 },
         default: Some("64000"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    // [cua] — Plugins → Computer Use. Not a rail row; the Plugins surface writes
+    // these paths and the harness reads them when a turn is built.
+    ConfigFieldSpec {
+        path: &["cua", "enabled"],
+        label: "Computer use",
+        description: "Expose the computer_use tool and allow native helper calls.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["cua", "allow_system_input"],
+        label: "Allow system input",
+        description: "Permit explicit system pointer/keyboard input; background AX input stays default.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["cua", "consent"],
+        label: "Application consent",
+        description: "Per-app consent mode: ask, always or deny.",
+        kind: FieldKind::Enum(&["ask", "always", "deny"]),
+        default: Some("ask"),
         page: SettingsPage::Agent,
         secret: false,
     },
@@ -1444,6 +1474,7 @@ pub fn redacted_view(
 
     let sections = ConfigSections {
         app: app_view(&typed.app),
+        cua: cua_view(&typed.cua),
         theme: theme_view(&typed.theme),
         models: model_views(&typed),
         default_model: typed.models.default.clone(),
@@ -1530,6 +1561,14 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         parallel_tool_calls: app.parallel_tool_calls,
         shell_command_timeout_ms: app.shell_command_timeout_ms,
         shell_output_cap_bytes: app.shell_output_cap_bytes,
+    }
+}
+
+fn cua_view(cua: &crate::config::CuaConfig) -> CuaView {
+    CuaView {
+        enabled: Some(cua.enabled),
+        allow_system_input: Some(cua.allow_system_input),
+        consent: Some(cua.consent.clone()),
     }
 }
 

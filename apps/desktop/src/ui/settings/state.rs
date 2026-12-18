@@ -2311,6 +2311,14 @@ pub enum SettingsAction {
     },
     /// Plugins → Shell: unset both keys, restoring 60000/64000.
     ResetShellLimits,
+    /// Plugins → Computer use: write enabled, allow system input and consent.
+    SaveCuaConfig {
+        enabled: bool,
+        allow_system_input: bool,
+        consent: String,
+    },
+    /// Plugins → Computer use: unset the [cua] policy keys, restoring defaults.
+    ResetCuaConfig,
     /// Restore every theme channel override and the preset to the built-in
     /// base: five unsets in one write.
     ResetThemeColours,

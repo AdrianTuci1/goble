@@ -28,6 +28,7 @@ use goble_core::harness::ToolCallStatus;
 use goble_core::llm::TokenUsage;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
+use goble_ui::color::ColorU;
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
 use goble_ui::geometry::Vector2F;
 use goble_ui::render::{RenderCommand, Renderer};
@@ -476,7 +477,26 @@ fn render(
     // on the next. Three passes are what the real window settles in.
     let _ = paint_frame(&app, &mut root, size, None);
     let _ = paint_frame(&app, &mut root, size, None);
-    let commands = paint_frame(&app, &mut root, size, None);
+    // Review diff syntax colouring lands from the highlighter worker after the
+    // first frames (the idle window keeps painting until it arrives). Wait for
+    // the changed webhook file's function token before capturing.
+    const FUNCTION: ColorU = ColorU::new(0x7a, 0xa2, 0xf7, 0xff);
+    let start = std::time::Instant::now();
+    let commands = loop {
+        let commands = paint_frame(&app, &mut root, size, None);
+        let coloured = commands.iter().any(|command| {
+            matches!(command, RenderCommand::DrawText { text, color, .. }
+                if text == "orderTotal" && *color == FUNCTION)
+        });
+        if coloured {
+            break commands;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the review highlighter never coloured the hero diff"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     raster::rasterize_to_png(assets, &app, &commands, size, SCALE, None, out)?;
     save_running_command_closeup(&commands, out, theme_name)?;
     println!("hero · {theme_name} · {}", out.display());

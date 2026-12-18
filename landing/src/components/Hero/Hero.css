@@ -3,7 +3,7 @@
   width: 100%;
   max-width: var(--container-width);
   margin: 0 auto;
-  padding: 4rem 1.5rem 0 1.5rem;
+  padding: 4rem 2.5rem 0 2.5rem;
   display: flex;
   flex-direction: column;
 }
@@ -177,7 +177,7 @@
   width: 100%;
   max-width: var(--container-width);
   margin: 0 auto;
-  padding: 0 2.5rem;
+  padding: 0;
 }
 
 .gpu-dashboard-placeholder {
@@ -235,7 +235,8 @@
 }
 
 @media (max-width: 900px) {
-  .hero-showcase-wrap {
-    padding: 0 1.25rem;
+  .hero-section {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
   }
 }

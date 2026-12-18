@@ -11,21 +11,6 @@ const TESTING_STEPS = [
   { time: '1:15', label: 'Data retrieval optimization', state: 'run' },
 ];
 
-const MODEL_ROWS = [
-  { name: 'Fusion', selected: true },
-  { name: 'Ultra' },
-  { name: 'Normal' },
-  { name: 'Lite' },
-];
-
-const ALL_MODELS = [
-  { name: 'SWE-2', glyph: '◈' },
-  { name: 'Fable 5.1', glyph: '✳' },
-  { name: 'GPT-6 Astra', glyph: '◉' },
-  { name: 'Grok 4.7', glyph: '◎' },
-  { name: 'Gemini 3.8 Flash', glyph: '✦' },
-];
-
 const GpuProfiling = () => {
   return (
     <section className="teammate-section">
@@ -86,67 +71,21 @@ const GpuProfiling = () => {
 
           <article className="teammate-card">
             <div className="teammate-visual model-visual">
-              <div className="model-picker">
-                <div className="model-search">
-                  <span className="model-search-icon">⌕</span>
-                  <span>Search all models</span>
-                </div>
-                <div className="model-list">
-                  {MODEL_ROWS.map((row) => (
-                    <div className={`model-row ${row.selected ? 'selected' : ''}`} key={row.name}>
-                      {row.name}
-                    </div>
-                  ))}
-                  <div className="model-divider" />
-                  <div className="model-section-label">All models</div>
-                  {ALL_MODELS.map((model) => (
-                    <div className="model-row" key={model.name}>
-                      <span className="model-glyph">{model.glyph}</span>
-                      {model.name}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="model-detail">
-                <div className="model-detail-title">Fusion</div>
-                <div className="model-detail-desc">
-                  Pairs frontier intelligence with cost-efficient execution
-                </div>
-                <div className="model-detail-row">
-                  <span>Lead</span>
-                  <span className="model-detail-value">Claude Fable 5.1 ⌄</span>
-                </div>
-                <div className="model-detail-row">
-                  <span>Effort</span>
-                  <span className="model-detail-value">High ⌄</span>
-                </div>
-                <div className="model-detail-row">
-                  <span>Sidekick</span>
-                  <span className="model-detail-value">SWE-2 Medium ⌄</span>
-                </div>
-                <div className="model-detail-row">
-                  <span>Fast mode</span>
-                  <span className="model-toggle" />
-                </div>
-                <div className="model-detail-row model-detail-fusion">
-                  <span />
-                  <span className="model-detail-value">Fusion</span>
-                </div>
-                <div className="model-gradient-bar">
-                  <span className="model-gradient-knob" />
-                </div>
-              </div>
+              <img
+                className="model-screenshot"
+                src="/media/model-picker.png"
+                alt="Goble model picker with reasoning effort and agent teamwork in the composer"
+              />
             </div>
             <div className="teammate-caption">
               <span className="teammate-caption-text">
-                Fusion mixes and matches models to get the most from each
+                Models, reasoning effort, and agent teamwork in the composer
               </span>
             </div>
             <h3 className="teammate-heading">Gets the best from every frontier model</h3>
             <p className="teammate-text">
-              Access frontier performance for up to 60% less. Octomus mixes and
-              matches models to get the most from each
+              Pick the right model for every task, tune its thinking effort,
+              and let agents coordinate on shared work — all from the composer
             </p>
           </article>
         </div>

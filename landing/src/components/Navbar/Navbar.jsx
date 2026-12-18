@@ -71,7 +71,7 @@ const Navbar = () => {
       <nav className="navbar">
         <div className="nav-left">
           <a href="/" className="logo">
-            <img src="/icon.svg" alt="Octomus Logo" className="logo-icon" />
+            <img src="/icon.png" alt="Octomus Logo" className="logo-icon" />
             octomus
           </a>
         </div>

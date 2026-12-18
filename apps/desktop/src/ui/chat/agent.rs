@@ -5,8 +5,9 @@ use std::time::SystemTime;
 use goble_terminal::blocks::BlockView;
 use goble_terminal::BlockOwner;
 use goble_ui::elements::{
-    AppContext, ComposerModelTray, CrossAxisAlignment, Element, Expanded, Flex, LaneEdge,
-    MainAxisSize, ModelTrayHarness, ModelTrayModel, PopupMenuItem,
+    model_tray_display_label, model_tray_selections, AppContext, ComposerModelTray,
+    CrossAxisAlignment, Element, Expanded, Flex, LaneEdge, MainAxisSize, ModelTrayHarness,
+    ModelTrayModel, PopupMenuItem,
 };
 use goble_ui::{ChatFragment, ChatMessage, ChatRole, ChatView, WorkSection};
 
@@ -426,6 +427,8 @@ pub fn build_agent_chat(
             .map(|model| {
                 goble_harness_types::HarnessModel::new(model.id.clone(), model.name.clone())
                     .with_thinking(model.efforts.clone())
+                    .with_harness_backed(true)
+                    .with_teamwork(false)
             })
             .collect();
         // 549: the primary CLI adapters run the provider catalog their harness
@@ -442,7 +445,16 @@ pub fn build_agent_chat(
                 if let Some(group) = state.model_groups.iter().find(|group| {
                     group.harness == provider || group.label.eq_ignore_ascii_case(provider)
                 }) {
-                    models = group.models.clone();
+                    // Borrowed provider models still run through the CLI
+                    // harness, so carry the harness metadata with them.
+                    models = group
+                        .models
+                        .iter()
+                        .cloned()
+                        .map(|model| {
+                            model.with_harness_backed(true).with_teamwork(false)
+                        })
+                        .collect();
                 }
             }
         }
@@ -474,6 +486,8 @@ pub fn build_agent_chat(
                 .map(|model| {
                     ModelTrayModel::new(model.id.clone(), model.name.clone())
                         .with_thinking(model.thinking.clone())
+                        .with_harness_backed(model.harness_backed)
+                        .with_teamwork(model.teamwork)
                 })
                 .collect();
             (!models.is_empty()).then(|| {
@@ -482,12 +496,9 @@ pub fn build_agent_chat(
             })
         })
         .collect();
-    // What a pick resolves to: the model ids in the order the tray draws them,
-    // since the tray reports the row it took rather than the id behind it.
-    let tray_model_ids: Vec<String> = tray_harnesses
-        .iter()
-        .flat_map(|group| group.models.iter().map(|model| model.id.clone()))
-        .collect();
+    // What a pick resolves to, in the order the tray lists rows: a direct
+    // model carries its id, while a harness row carries its variant too.
+    let tray_selections = model_tray_selections(&tray_harnesses);
 
     // Append the live terminal blocks this pane's conversation owns, so a
     // command run from the agent input (`!cmd`) shows where it ran.
@@ -906,12 +917,19 @@ pub fn build_agent_chat(
     // environment it can honestly choose is its only submit-time control (A3,
     // model half).
     if session.worker.is_none() && native_harness {
-        chat = chat.with_composer_model_label(controls.model.clone());
+        let composer_model_label = model_tray_display_label(
+            &tray_harnesses,
+            &controls.model,
+            &controls.thinking,
+        )
+        .unwrap_or_else(|| controls.model.clone());
+        chat = chat.with_composer_model_label(composer_model_label);
         // The same control opens the tray: the model chip is the one entry
         // point, and the band above the input is where the columns show.
         {
             let on_model_select = actions.on_model_select.clone();
             let on_thinking_select = actions.on_thinking_select.clone();
+            let on_thinking_select_for_model = actions.on_thinking_select.clone();
             let on_toggle_teamwork = actions.on_toggle_agent_teamwork.clone();
             let on_manage_models = actions.on_open_models_settings.clone();
             let on_add_model = actions.on_add_model.clone();
@@ -921,6 +939,7 @@ pub fn build_agent_chat(
                 controls.model_tray_open.clone(),
             )
             .with_current(controls.model.clone(), controls.thinking.clone())
+            .with_last_layer(true)
             .with_credential_source(state.llm_credential_source.clone())
             .with_teamwork(state.agent_teamwork)
             .with_on_toggle_teamwork(move |enabled| {
@@ -934,8 +953,11 @@ pub fn build_agent_chat(
                 (on_add_model.borrow_mut())();
             })
             .with_on_select_model(move |row| {
-                if let Some(id) = tray_model_ids.get(row) {
-                    (on_model_select.borrow_mut())(pane_id, id.clone());
+                if let Some(selection) = tray_selections.get(row) {
+                    (on_model_select.borrow_mut())(pane_id, selection.model_id.clone());
+                    if let Some(variant) = selection.variant.clone() {
+                        (on_thinking_select_for_model.borrow_mut())(pane_id, variant);
+                    }
                 }
             })
             .with_on_select_level(move |level| {
@@ -949,7 +971,8 @@ pub fn build_agent_chat(
         chat = chat
             .with_composer_approval_mode(controls.approval_mode)
             .with_composer_approval_menu_open(controls.approval_menu_open.clone())
-            .with_composer_approval_menu_highlight(controls.approval_menu_highlight.clone());
+            .with_composer_approval_menu_highlight(controls.approval_menu_highlight.clone())
+            .with_context_indicator(state.context_quota_indicator);
     } else if session.worker.is_none() {
         // A custom harness owns the agent turn: its mark names what answers,
         // where the native agent would draw its model and approval controls.

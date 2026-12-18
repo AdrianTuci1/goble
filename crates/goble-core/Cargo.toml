@@ -45,6 +45,7 @@ parking_lot.workspace = true
 tracing.workspace = true
 log.workspace = true
 dirs = "6"
+goble-cua = { path = "../goble-cua" }
 goble-sandbox = { path = "../goble-sandbox", features = ["tokio"] }
 goble-workflow = { path = "../goble-workflow" }
 

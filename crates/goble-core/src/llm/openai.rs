@@ -73,7 +73,7 @@ struct OpenAiStreamOptions {
     include_usage: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(super) struct OpenAiMessage {
     role: String,
     pub(super) content: Option<String>,
@@ -87,6 +87,53 @@ pub(super) struct OpenAiMessage {
     pub(super) tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<OpenAiToolCall>>,
+    /// Multimodal content parts (mime type, base64 data). Text-only messages
+    /// keep their historical string `content` wire shape.
+    #[serde(skip)]
+    image_parts: Vec<(String, String)>,
+}
+
+impl Serialize for OpenAiMessage {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("role", &self.role)?;
+        if self.image_parts.is_empty() {
+            map.serialize_entry("content", &self.content)?;
+        } else {
+            let mut parts: Vec<serde_json::Value> = Vec::new();
+            if let Some(content) = &self.content {
+                if !content.is_empty() {
+                    parts.push(serde_json::json!({
+                        "type": "text",
+                        "text": content,
+                    }));
+                }
+            }
+            for (mime_type, data) in &self.image_parts {
+                parts.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{mime_type};base64,{data}"),
+                    },
+                }));
+            }
+            map.serialize_entry("content", &parts)?;
+        }
+        if self.reasoning_content.is_some() {
+            map.serialize_entry("reasoning_content", &self.reasoning_content)?;
+        }
+        if self.tool_call_id.is_some() {
+            map.serialize_entry("tool_call_id", &self.tool_call_id)?;
+        }
+        if self.tool_calls.is_some() {
+            map.serialize_entry("tool_calls", &self.tool_calls)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -196,55 +243,86 @@ pub(super) fn into_openai_messages(
     messages: Vec<Message>,
     thinking_provider: bool,
 ) -> Vec<OpenAiMessage> {
-    messages
-        .into_iter()
-        .map(|m| {
-            let role = match m.role {
-                Role::System => "system",
-                Role::User => "user",
-                Role::Assistant => "assistant",
-                Role::Tool => "tool",
-            }
-            .to_string();
-            let tool_calls = m.tool_calls.as_ref().map(|calls| {
-                calls
-                    .iter()
-                    .map(|c| OpenAiToolCall {
-                        id: c.id.clone(),
-                        tool_type: "function".to_string(),
-                        function: OpenAiFunctionCall {
-                            name: c.name.clone(),
-                            arguments: c.arguments.to_string(),
-                        },
-                    })
-                    .collect()
-            });
-            // DeepSeek checks the assistant turns of a thinking-mode
-            // conversation for this field, and a tool-call turn is not exempt:
-            // the API wants the chain of thought it streamed for that call.
-            // Echoing an empty string where the model reasoned is itself the
-            // rejection it answers with "must be passed back". A row from
-            // before the field was stored, or a turn that reasoned nothing,
-            // still satisfies the check with the empty string, so an old
-            // conversation is not bricked.
-            let reasoning_content = (thinking_provider && m.role == Role::Assistant)
-                .then(|| m.reasoning_content.clone().unwrap_or_default());
-            let tool_call_id = m.tool_call_id.clone();
-            let content = provider_content(&m);
-            OpenAiMessage {
+    let mut out = Vec::with_capacity(messages.len());
+    for m in messages {
+        let is_tool = m.role == Role::Tool;
+        let role = match m.role {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+        }
+        .to_string();
+        let tool_calls = m.tool_calls.as_ref().map(|calls| {
+            calls
+                .iter()
+                .map(|c| OpenAiToolCall {
+                    id: c.id.clone(),
+                    tool_type: "function".to_string(),
+                    function: OpenAiFunctionCall {
+                        name: c.name.clone(),
+                        arguments: c.arguments.to_string(),
+                    },
+                })
+                .collect()
+        });
+        // DeepSeek checks the assistant turns of a thinking-mode
+        // conversation for this field, and a tool-call turn is not exempt:
+        // the API wants the chain of thought it streamed for that call.
+        // Echoing an empty string where the model reasoned is itself the
+        // rejection it answers with "must be passed back". A row from
+        // before the field was stored, or a turn that reasoned nothing,
+        // still satisfies the check with the empty string, so an old
+        // conversation is not bricked.
+        let reasoning_content = (thinking_provider && m.role == Role::Assistant)
+            .then(|| m.reasoning_content.clone().unwrap_or_default());
+        let tool_call_id = m.tool_call_id.clone();
+        let content = provider_content(&m);
+        let image_parts: Vec<(String, String)> = m
+            .images
+            .iter()
+            .map(|image| (image.mime_type.clone(), image.data.clone()))
+            .collect();
+        // OpenAI-compatible tool messages accept text only. Keep the tool
+        // result row intact and follow it with a user message carrying the
+        // image parts so the model still sees the screenshot.
+        if is_tool && !image_parts.is_empty() {
+            let label = tool_call_id.clone().unwrap_or_else(|| "tool".to_string());
+            out.push(OpenAiMessage {
                 role,
-                // The field is always a string. An empty assistant turn and a
-                // tool result with nothing to report would otherwise serialize
-                // as `null`, and DeepSeek's request deserializer rejects that
-                // with "content should be a string or a list" (422) instead of
-                // reading it as an empty message.
                 content: Some(content),
                 reasoning_content,
                 tool_call_id,
                 tool_calls,
-            }
-        })
-        .collect()
+                image_parts: Vec::new(),
+            });
+            out.push(OpenAiMessage {
+                role: "user".to_string(),
+                content: Some(format!(
+                    "Image attached to the computer_use result for tool call {label}:"
+                )),
+                reasoning_content: None,
+                tool_call_id: None,
+                tool_calls: None,
+                image_parts,
+            });
+            continue;
+        }
+        out.push(OpenAiMessage {
+            role,
+            // The field is always a string. An empty assistant turn and a
+            // tool result with nothing to report would otherwise serialize
+            // as `null`, and DeepSeek's request deserializer rejects that
+            // with "content should be a string or a list" (422) instead of
+            // reading it as an empty message.
+            content: Some(content),
+            reasoning_content,
+            tool_call_id,
+            tool_calls,
+            image_parts,
+        });
+    }
+    out
 }
 
 /// The shape of a request, for logs: role, whether a chain of thought is

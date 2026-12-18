@@ -48,6 +48,52 @@ The crate is pinned by path in the root `Cargo.toml`. Upgrading means
 re-extracting the new archive into `vendor/alacritty_terminal`, updating the
 version and SHA-256 here, and re-running `cargo test -p goble-terminal`.
 
+### DSH macOS computer-use helper (`cua-macos/native`)
+
+`crates/goble-cua/native/macos/` reuses the MIT-licensed Swift 6 macOS native
+computer-use helper from DSH, with attribution to both DSH and the
+MIT-licensed CUA driver sources it adapts.
+
+- Upstream DSH license: MIT, Copyright (c) 2026 DeepSeek — full text in
+  `crates/goble-cua/native/macos/LICENSE.dsh`
+- Upstream CUA driver adaptation: <https://github.com/trycua/cua> tag
+  `cua-driver-rs-v0.28.0` (commit `1b50c02e2d34734f64d2d22f54eb76cc97b4a663`),
+  MIT, Copyright (c) 2025 Cua AI, Inc. — full text in
+  `crates/goble-cua/native/macos/LICENSE.cua-driver`; the adapted files and
+  changes are recorded in `crates/goble-cua/native/macos/upstream.json`
+- Application icon adapted from Lucide `mouse-pointer-click`: ISC,
+  Copyright (c) 2026 Lucide Icons and Contributors — full text in
+  `crates/goble-cua/native/macos/LICENSE.computer-use-icon`
+- Location: `crates/goble-cua/native/macos/`
+- Used by: `goble-cua-helper` on macOS (`crates/goble-cua/src/backend/macos/`)
+  built as the standalone `goble-cua-helper.app` TCC helper bundle
+- Goble modifications (bundle/executable identity, runtime/cache paths,
+  `useSystemInput` HID opt-in, packaging/resources) are listed in
+  `crates/goble-cua/native/macos/ATTRIBUTION.md`.
+
+### DSH Windows CUA helper (goble-cua-windows.exe)
+
+- Upstream: DeepSeek Harness (DSH) `@deepseek-ai/dsh-cua-windows`
+  `packages/experimental/cua-windows/native` (source commit
+  `2e39e70496aa02986ca6a820c5d497e816b69d7e`, version `0.2.2-rc.5`)
+- License: MIT, Copyright (c) 2026 DeepSeek — full text in
+  `crates/goble-cua/native/windows/LICENSE-DSH-MIT`
+- Location: `crates/goble-cua/native/windows/` (source, attribution and build
+  project), compiled as the separate `.NET` helper `goble-cua-windows.exe`
+- Used by: `crates/goble-cua` Windows backend on `cfg(target_os = "windows")`
+- Attribution/modifications: `crates/goble-cua/native/windows/NOTICE.md`
+
+The vendored source is the DSH Windows `.NET`/Win32/UI Automation/Windows
+Graphics Capture helper. Goble renames the output assembly to
+`goble-cua-windows.exe`, maps application authorization to Goble's AUMID and
+executable identity hashes, and adds the Goble protocol adapter
+(`GobleServer.cs`, `GobleOperations.cs`), background window-message input with
+held-input tracking and input gaps (`GobleInput.cs`), and the matching Win32
+interop declarations. Host policy, consent, protocol, and the single
+`computer_use` tool remain Goble's Rust code; no DSH JavaScript runtime is
+vendored. The helper is MIT-licensed and is not part of any release in this
+phase.
+
 ## Harness marks
 
 `crates/goble-ui/assets/icons/harness-claude.svg`, `harness-codex.svg`,

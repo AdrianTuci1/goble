@@ -68,6 +68,9 @@ pub use content_lane::{
     CONTENT_LANE_PASSIVE_MIN_WIDTH, CONTENT_LANE_PASSIVE_RATIO,
 };
 pub use context_pill::{ContextPill, PillTraySide, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE};
+pub use context_ring::{
+    context_usage_fraction, ContextRing, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE,
+};
 pub use conversation_card::{ConversationCard, ConversationCardStatus, CARD_RAIL_WIDTH};
 pub use credential_card::{
     CredentialAction, CredentialActionCallback, CredentialCard, CredentialEnvironment,
@@ -101,8 +104,10 @@ pub use media_preview::{
 pub use memo::MemoizedElement;
 pub use modal::Modal;
 pub use model_tray::{
-    level_label, ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane,
-    ModelTrayState, MODEL_TRAY_MENU_ID, MODEL_TRAY_ROWS,
+    level_label, model_tray_display_label, model_tray_selections, provider_icon, ComposerModelTray,
+    ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTraySelection, ModelTrayState,
+    MODEL_MENU_ICON_SIZE, MODEL_MENU_MAX_HEIGHT_FACTOR, MODEL_MENU_RADIUS, MODEL_MENU_WIDTH,
+    MODEL_TRAY_MENU_ID, MODEL_TRAY_ROWS,
 };
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;
@@ -860,6 +865,7 @@ pub mod constrained_box;
 pub mod container;
 pub mod content_lane;
 pub mod context_pill;
+pub mod context_ring;
 pub mod conversation_card;
 pub mod conversation_list_item;
 pub mod conversation_sidebar;

@@ -612,3 +612,23 @@ fn agent_teamwork_round_trips_through_the_settings_store() {
         "the next read sees the persisted off"
     );
 }
+
+#[test]
+fn the_selected_model_and_variant_persist_together() {
+    let (_dir, state) = tmp_state();
+    let chat_id = state.create_chat("Models", None, None).expect("create chat");
+    assert_eq!(state.get_chat_selected_model(&chat_id), None);
+    assert_eq!(state.get_chat_thinking_level(&chat_id), None);
+    state
+        .set_chat_selected_model(&chat_id, "gemini-4-hydrogen")
+        .expect("persist model");
+    state
+        .set_chat_thinking_level(&chat_id, "high")
+        .expect("persist variant");
+    assert_eq!(
+        state.get_chat_selected_model(&chat_id).as_deref(),
+        Some("gemini-4-hydrogen")
+    );
+    assert_eq!(state.get_chat_thinking_level(&chat_id).as_deref(), Some("high"));
+}
+

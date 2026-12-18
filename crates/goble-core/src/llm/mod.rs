@@ -26,10 +26,10 @@ pub use probe::{
     is_http_url, models_url, probe_model, DiscoveredModel, ProbeBackend, ProbeError, ProbeReport,
     PROBE_TIMEOUT,
 };
-pub use providers::{create_provider, default_model_for, provider_models};
+pub use providers::{create_provider, default_model_for, provider_models, reasoning_levels};
 pub use types::{
     CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, LlmToolCall,
-    Message, MockProvider, Role, TokenUsage, ToolDefinition,
+    Message, MessageImage, MockProvider, Role, TokenUsage, ToolDefinition,
 };
 
 /// The most provider error body ever put in one log line. A provider that

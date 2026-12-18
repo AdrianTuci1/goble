@@ -20,10 +20,28 @@ use goble_harness_types::{HarnessCatalog, HarnessCommand, HarnessModel};
 
 use super::DesktopState;
 
-/// The thinking levels the native harness runs a model at: its reasoning loop
-/// either plans the turn in explicit steps first, or answers it directly.
-fn native_thinking() -> Vec<String> {
-    vec!["off".to_string(), "on".to_string()]
+/// The thinking levels a configured/direct model declares: an explicit
+/// `[model.<slug>] thinking` list wins, otherwise the provider catalog answers
+/// from the model family. An empty list means the model is not a reasoning
+/// model, so the composer offers no Thinking effort submenu for it.
+fn thinking_levels_for(
+    config: &goble_core::config::GobleConfig,
+    provider: &str,
+    model: &str,
+) -> Vec<String> {
+    if let Some((slug, entry)) = config.model_for(model) {
+        if let Some(levels) = entry.thinking_levels() {
+            return levels;
+        }
+        let owner = entry
+            .base_url
+            .as_deref()
+            .and_then(provider_for_base_url)
+            .unwrap_or(provider);
+        let actual = entry.model_id(slug);
+        return goble_core::llm::reasoning_levels(owner, &actual);
+    }
+    goble_core::llm::reasoning_levels(provider, model)
 }
 
 /// The commands the native harness answers, in the order a composer lists them.
@@ -246,7 +264,8 @@ impl DesktopState {
                     .model_for(&model)
                     .and_then(|(slug, entry)| entry.name.clone().or_else(|| Some(slug.to_string())))
                     .unwrap_or_else(|| model.clone());
-                HarnessModel::new(model, name).with_thinking(native_thinking())
+                let levels = thinking_levels_for(&config, provider, &model);
+                HarnessModel::new(model, name).with_thinking(levels)
             })
             .collect()
     }
@@ -293,9 +312,10 @@ impl DesktopState {
                 .model_for(&model)
                 .and_then(|(slug, entry)| entry.name.clone().or_else(|| Some(slug.to_string())))
                 .unwrap_or_else(|| model.clone());
+            let levels = thinking_levels_for(&config, &owner, &model);
             push(
                 &owner,
-                HarnessModel::new(model, name).with_thinking(native_thinking()),
+                HarnessModel::new(model, name).with_thinking(levels),
             );
         }
         groups
@@ -397,4 +417,109 @@ mod tests {
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "real");
     }
+    fn config_state(config: &str) -> (tempfile::TempDir, std::sync::Arc<DesktopState>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, config).unwrap();
+        let state = DesktopState::new(
+            goble_core::store::Store::open_in_memory().unwrap(),
+            crate::thread_store::ThreadStore::new(dir.path()).unwrap(),
+        );
+        state.set_config_path(path.clone());
+        state.reload_config(&path).expect("load test config");
+        (dir, state)
+    }
+
+    #[test]
+    fn model_groups_declare_real_reasoning_levels_per_model() {
+        let (_dir, state) = config_state(
+            r#"
+[model.deepseek-chat]
+model = "deepseek-chat"
+base_url = "https://api.deepseek.com"
+api_key = "sk-test"
+
+[model.deepseek-reasoner]
+model = "deepseek-reasoner"
+base_url = "https://api.deepseek.com"
+api_key = "sk-test"
+
+[model.gpt4o]
+model = "gpt-4o"
+base_url = "https://api.openai.com/v1"
+api_key = "sk-test"
+
+[model.claude]
+model = "claude-sonnet-4-20250514"
+base_url = "https://api.anthropic.com"
+api_key = "sk-test"
+
+[model.custom]
+model = "acme-1"
+base_url = "https://api.acme.test/v1"
+api_key = "sk-test"
+thinking = ["low", "high", "max"]
+
+[model.disabled-reasoning]
+model = "deepseek-v4-disabled"
+base_url = "https://api.deepseek.com"
+api_key = "sk-test"
+thinking = []
+
+[models]
+default = "deepseek-chat"
+"#,
+        );
+        let groups = state.model_groups("deepseek");
+        let levels = |name: &str| -> Vec<String> {
+            groups
+                .iter()
+                .flat_map(|group| group.models.iter())
+                .find(|model| model.id == name)
+                .unwrap_or_else(|| panic!("model {name} in {groups:?}"))
+                .thinking
+                .clone()
+        };
+        assert!(levels("deepseek-chat").is_empty(), "a non-reasoning model declares no levels");
+        assert_eq!(levels("deepseek-reasoner"), vec!["low", "high"]);
+        assert!(levels("gpt-4o").is_empty());
+        assert_eq!(levels("claude-sonnet-4-20250514"), vec!["low", "medium", "high"]);
+        assert_eq!(
+            levels("acme-1"),
+            vec!["low", "high", "max"],
+            "the model config's declared thinking list is the source"
+        );
+        // The explicit empty list on disabled-reasoning wins over the model
+        // family fallback (this id contains v4) and suppresses Thinking effort.
+        assert!(
+            levels("deepseek-v4-disabled").is_empty(),
+            "an explicit empty thinking list disables the submenu"
+        );
+
+        let catalog = state.composer_catalog("deepseek");
+        let chat = catalog
+            .models
+            .iter()
+            .find(|model| model.id == "deepseek-chat")
+            .expect("chat model in catalog");
+        assert!(chat.thinking.is_empty());
+        let reasoner = catalog
+            .models
+            .iter()
+            .find(|model| model.id == "deepseek-reasoner")
+            .expect("reasoner in catalog");
+        assert_eq!(reasoner.thinking, vec!["low", "high"]);
+    }
+
+    #[test]
+    fn the_provider_catalog_falls_back_to_real_model_capabilities() {
+        let (_dir, state) = config_state("");
+        let models = state.model_groups("openai");
+        let flatten: Vec<_> = models.iter().flat_map(|group| group.models.iter()).collect();
+        assert!(flatten.iter().any(|model| model.id == "gpt-4o" && model.thinking.is_empty()));
+        assert!(flatten
+            .iter()
+            .any(|model| model.id == "o3-mini" && !model.thinking.is_empty()));
+    }
+
 }

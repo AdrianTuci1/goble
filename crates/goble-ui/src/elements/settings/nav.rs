@@ -74,10 +74,11 @@ type ClearCallback = Rc<RefCell<dyn FnMut()>>;
 
 /// The rail. `selected` is a flattened index over every item in every group, in
 /// draw order; the app keeps the same numbering so the keyboard and the rail
-/// cannot disagree.
+/// cannot disagree. `None` leaves every rail row unselected when another
+/// sidebar item (for example a project row) owns the selection.
 pub struct SettingsNav {
     groups: Vec<SettingsNavGroup>,
-    selected: usize,
+    selected: Option<usize>,
     /// The rail's own focus ring, when the rail holds the keyboard.
     focused: Option<usize>,
     search: String,
@@ -103,7 +104,7 @@ impl SettingsNav {
     pub fn new(groups: Vec<SettingsNavGroup>) -> Self {
         Self {
             groups,
-            selected: 0,
+            selected: Some(0),
             focused: None,
             search: String::new(),
             search_focused: false,
@@ -122,7 +123,14 @@ impl SettingsNav {
     }
 
     pub fn with_selected(mut self, index: usize) -> Self {
-        self.selected = index;
+        self.selected = Some(index);
+        self
+    }
+
+    /// Leave every row unselected: the caller's own sidebar row (a project)
+    /// currently owns the selection instead of a settings page.
+    pub fn without_selected(mut self) -> Self {
+        self.selected = None;
         self
     }
 
@@ -254,7 +262,7 @@ impl SettingsNav {
     }
 
     fn nav_row(&self, app: &AppContext, item: &SettingsNavItem, index: usize) -> Box<dyn Element> {
-        let selected = index == self.selected;
+        let selected = self.selected == Some(index);
         let label = Text::new(item.label.clone())
             .with_font_size(SETTINGS_NAV_LABEL_SIZE)
             .with_line_height(1.4)
@@ -410,11 +418,19 @@ impl Element for SettingsNav {
             ),
         );
         let content = self.root_mut(app).layout(inner, ctx, app);
-        let size = vec2f(SETTINGS_RAIL_WIDTH, constraint.max.y);
+        // A tight height (the pane's `Expanded` rail) fills that slot. Under a
+        // loose bound the rail takes only the height of its rows (plus the top
+        // padding it paints them at), so a caller can place a following section
+        // immediately after the last row instead of after a blank gap.
+        let tight_height =
+            constraint.max.y.is_finite() && (constraint.max.y - constraint.min.y).abs() < 0.5;
+        let height = if tight_height {
+            constraint.max.y
+        } else {
+            (content.y + SETTINGS_RAIL_PADDING).min(constraint.max.y)
+        };
+        let size = vec2f(SETTINGS_RAIL_WIDTH, height);
         self.size = Some(size);
-        // The content's height is what the pane may need to scroll; recorded on
-        // the child, but the rail itself fills the pane's height.
-        let _ = content;
         size
     }
 

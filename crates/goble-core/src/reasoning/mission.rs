@@ -194,6 +194,9 @@ pub(crate) fn run_mission(
         }
 
         let mut tools = harness_tool_definitions();
+        if subagents.cua.is_some() {
+            tools.push(crate::harness::computer_use_tool_definition());
+        }
         // A turn that never enters reasoning (a plain question, not a mission)
         // would otherwise have no way to ask the user anything: the panel would
         // never open and the model would write its options as prose.
@@ -1148,6 +1151,7 @@ impl TurnRequest<'_> {
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         });
         if self.stationarity_nudge {
             history.push(Message {
@@ -1157,6 +1161,7 @@ impl TurnRequest<'_> {
                 tool_call_id: None,
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             });
         }
         CompletionRequest::new(self.provider, self.model)

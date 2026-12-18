@@ -550,9 +550,10 @@ fn workspaces_header(
         .with_hovered(is_hovered(state, KEY_HEADER_NEW))
         .with_hover_cell(state.sidebar_hover_row.clone(), KEY_HEADER_NEW)
         .finish();
-    // DSH/T3's add-workspace menu: a small anchored casing with the local
-    // directory flow and the SSH host flow. The popup owns the press on the
-    // trigger, so the button itself takes no click.
+    // JX: the add-workspace menu is exactly two plain rows, New project (the
+    // local directory flow) and SSH host (the existing SSH target flow), with
+    // no submenu parents, sections or trailing chevrons. The popup owns the
+    // press on the trigger, so the button itself takes no click.
     let menu_actions = actions.clone();
     let add_menu = PopupMenu::new(
         Tooltip::new(add, "Add workspace")
@@ -651,12 +652,10 @@ fn session_row(
 
     let click_id = entry.id.clone();
     let on_select = actions.on_select_conversation.clone();
-    // The hover strip's quick actions (DSH's `rowActions`): Pin and Archive,
-    // wired to the same durable actions the tray's rows use. The pin is the
-    // store's `chats.starred` (Goble's pin), so this and the Pin session row
-    // are one action; an archived row's archive control is its restore.
-    let quick_pin = actions.on_toggle_star.clone();
-    let quick_pin_id = entry.id.clone();
+    // The hover strip's quick action is Archive (an archived row's control is
+    // its restore), wired to the same durable action the tray's row uses.
+    // Pin/Unpin lives in the ellipsis tray; the tray's trigger occupies the
+    // pin's old right-hand slot as a vertical ellipsis.
     let quick_archive = if entry.archived {
         actions.on_unarchive_conversation.clone()
     } else {
@@ -714,7 +713,6 @@ fn session_row(
         .with_drag(state.sidebar_drag.clone())
         .with_drop_handler(drop_handler)
         .with_on_click(move || (on_select.borrow_mut())(click_id.clone()))
-        .with_on_quick_pin(move || (quick_pin.borrow_mut())(quick_pin_id.clone()))
         .with_on_quick_archive(move || (quick_archive.borrow_mut())(quick_archive_id.clone()))
         // Archived rows keep the row's geometry but read as history; the app
         // blocks opening them and their menu has no Pin/Archive rows.
@@ -797,12 +795,13 @@ fn session_menu_items(
     }
     let id = entry.id.clone();
     let delete = actions.on_agent_delete.clone();
+    // Delete conversation is a normal menu row in the conversation tray: its
+    // label and icon use the usual Text/Muted ink, never the Error red.
     items.push(
         SidebarMenuItem::new("Delete conversation", "trash-02", move || {
             (delete.borrow_mut())(id.clone())
         })
-        .with_separator_before(true)
-        .with_danger(true),
+        .with_separator_before(true),
     );
     items
 }
@@ -2836,11 +2835,11 @@ mod workspace_row_tests {
         }
         *state.borrow().conversations_add_menu_open.borrow_mut() = false;
 
-        // The Workspaces header "+" uses the same picker, without the checked
-        // "No Project" row.
+        // The Workspaces header "+" has its own two-row add menu: New project
+        // and SSH host, both in normal label ink.
         *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
         let commands = render(&mut root, &app);
-        for label in ["Remote", "SSH Host", "New Project"] {
+        for label in ["New project", "SSH host"] {
             let inks = label_inks(&commands, label);
             assert!(
                 !inks.is_empty(),
@@ -2853,30 +2852,149 @@ mod workspace_row_tests {
         }
     }
 
-    /// The header's "+" opens the two-row add menu: New Project (the local
-    /// picker flow) and SSH Host… (the remote overlay). A remote workspace's
-    /// row carries the cloud badge without growing a second line.
+    /// JX: the sidebar Add workspace menu is exactly two plain rows, `New
+    /// project` then `SSH host`, with equal row heights, no Remote entry, no
+    /// section/separator and no chevrons or submenu affordances, in dark and
+    /// light. Both click flows still open their real surfaces.
     #[test]
-    fn the_add_menu_offers_project_and_ssh_and_remote_rows_wear_a_badge() {
-        let app = AppContext::default();
-        let (mut root, state, desktop, _dir) = seeded();
-        state
-            .borrow_mut()
-            .add_ssh_workspace("controlpanel", "controlpanel", Some(&desktop));
-        *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
-        let commands = render(&mut root, &app);
-        let remote = sidebar_text(&commands, "Remote");
-        let ssh = sidebar_text(&commands, "SSH Host");
-        let project = sidebar_text(&commands, "New Project");
-        assert!(
-            remote.y < ssh.y && ssh.y < project.y,
-            "the shared picker groups Remote, SSH Host, then New Project: {remote:?} / {ssh:?} / {project:?}"
-        );
-        let _badge = sidebar_icon(&commands, "environment-cloud");
+    fn the_add_menu_is_exactly_new_project_and_ssh_host_without_arrows() {
+        for theme in [
+            goble_ui::theme::Theme::dark(),
+            goble_ui::theme::Theme::light(),
+        ] {
+            let mut app = AppContext::default();
+            app.theme = theme;
+            let (mut root, state, desktop, _dir) = seeded();
+            state
+                .borrow_mut()
+                .add_ssh_workspace("controlpanel", "controlpanel", Some(&desktop));
+            *state.borrow().sidebar_add_menu_open.borrow_mut() = true;
+            let commands = render(&mut root, &app);
+            let project = sidebar_text(&commands, "New project");
+            let ssh = sidebar_text(&commands, "SSH host");
+            assert!(
+                project.y < ssh.y,
+                "the add menu lists New project then SSH host in {:?}: {project:?} / {ssh:?}",
+                app.theme.name
+            );
+            let pitch = popover::ROW_HEIGHT + popover::ROW_SPACING;
+            assert!(
+                (ssh.y - project.y - pitch).abs() < 0.5,
+                "both add-menu rows have the same plain height in {:?}: {project:?} / {ssh:?}",
+                app.theme.name
+            );
+            let texts: Vec<&str> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if origin.x < crate::ui::SIDEBAR_WIDTH =>
+                    {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for gone in ["Remote", "No Project", "Set up Remote…", "Choose SSH Host…"] {
+                assert!(
+                    !texts.contains(&gone),
+                    "the add menu has no {gone:?} entry in {:?}: {texts:?}",
+                    app.theme.name
+                );
+            }
+            let new_project_draws: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "New project" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let ssh_draws: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "SSH host" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !new_project_draws.is_empty()
+                    && new_project_draws
+                        .iter()
+                        .all(|origin| *origin == new_project_draws[0]),
+                "New project appears at one menu row in {:?}: {new_project_draws:?}",
+                app.theme.name
+            );
+            assert!(
+                !ssh_draws.is_empty() && ssh_draws.iter().all(|origin| *origin == ssh_draws[0]),
+                "SSH host appears at one menu row in {:?}: {ssh_draws:?}",
+                app.theme.name
+            );
+            let top = project.y - 32.0;
+            let bottom = ssh.y + 32.0;
+            let arrows: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if origin.x < crate::ui::SIDEBAR_WIDTH
+                            && origin.y >= top
+                            && origin.y <= bottom
+                            && (name.contains("chevron") || name.contains("arrow")) =>
+                    {
+                        Some((name.clone(), *origin))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                arrows.is_empty(),
+                "neither add-menu row draws a chevron or arrow in {:?}: {arrows:?}",
+                app.theme.name
+            );
+            // A remote workspace row still wears its cloud badge.
+            let _badge = sidebar_icon(&commands, "environment-cloud");
+        }
 
-        // The SSH row is a submenu parent; its flyout's child owns the
-        // existing SSH target flow. The shared picker rows are what this test
-        // covers; the flow itself is exercised by the SSH overlay tests.
+        // Click flows: New project opens the Create Project modal targeting the
+        // Workspaces list; SSH host opens the SSH target overlay.
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded();
+        let commands = render(&mut root, &app);
+        let plus = sidebar_icon(&commands, "project-add");
+        click(&mut root, &app, plus + vec2f(8.0, 8.0));
+        assert!(*state.borrow().sidebar_add_menu_open.borrow());
+        let commands = render(&mut root, &app);
+        let project = sidebar_text(&commands, "New project");
+        click(&mut root, &app, project + vec2f(24.0, 6.0));
+        {
+            let state = state.borrow();
+            assert!(state.new_project.open, "New project opens its modal");
+            assert_eq!(
+                state.new_project.target,
+                crate::ui::new_project::NewProjectTarget::Projects,
+                "the pick targets the workspaces list"
+            );
+            assert!(
+                !*state.sidebar_add_menu_open.borrow(),
+                "picking a row closes the add menu"
+            );
+        }
+        state.borrow_mut().new_project.open = false;
+        *state.borrow_mut().sidebar_add_menu_open.borrow_mut() = true;
+        let commands = render(&mut root, &app);
+        let ssh = sidebar_text(&commands, "SSH host");
+        click(&mut root, &app, ssh + vec2f(24.0, 6.0));
+        {
+            let state = state.borrow();
+            assert!(
+                state.ssh_target_open,
+                "SSH host opens the existing Open SSH Host surface"
+            );
+            assert!(!state.new_project.open);
+            assert!(!*state.sidebar_add_menu_open.borrow());
+        }
     }
 
     /// The Workspaces header's "+" adds a workspace    }
@@ -2903,8 +3021,8 @@ mod workspace_row_tests {
             "the plus opens the add-workspace menu"
         );
         let menu = render(&mut root, &app);
-        sidebar_text(&menu, "New Project");
-        sidebar_text(&menu, "SSH Host");
+        sidebar_text(&menu, "New project");
+        sidebar_text(&menu, "SSH host");
         assert_eq!(
             state.borrow().spaces.len(),
             before_spaces,
@@ -3026,11 +3144,12 @@ mod workspace_row_tests {
         );
     }
 
-    /// A conversation row's hover strip offers Archive and Pin next to the
-    /// tray's dots, and both are the real durable actions: Pin writes
-    /// `chats.starred`, Archive writes `chats.archived_at`.
+    /// A conversation row's hover strip offers Archive and the vertical
+    /// ellipsis tray trigger in the pin's old right-hand slot; Pin/Unpin lives
+    /// in that ellipsis tray. Both are the real durable actions: the Pin row
+    /// writes `chats.starred`, Archive writes `chats.archived_at`.
     #[test]
-    fn a_hovered_conversation_row_pins_and_archives_for_real() {
+    fn a_hovered_conversation_row_pins_from_the_menu_and_archives_for_real() {
         let app = AppContext::default();
         let (mut root, state, desktop, _dir) = seeded();
         let id = state.borrow().conversations[0].id.clone();
@@ -3038,39 +3157,43 @@ mod workspace_row_tests {
 
         *state.borrow().sidebar_hover_row.borrow_mut() = Some(format!("session:{id}"));
         let commands = render(&mut root, &app);
-        let pin = sidebar_icon(&commands, "pin-outline");
+        let ellipsis = sidebar_icon(&commands, "ellipsis-vertical");
         let archive = sidebar_icon(&commands, "archive");
         assert!(
-            pin.x > archive.x,
-            "DSH's order is dots, Archive, Pin: {archive:?} then {pin:?}"
+            ellipsis.x > archive.x,
+            "the vertical ellipsis replaces the pin in the right-hand slot: {archive:?} then {ellipsis:?}"
         );
-        // The row's own ellipsis sits at the sheet's right edge. The sidebar's
-        // Customizations row also draws the three-dot glyph on the left, so
-        // scope this lookup to the row strip.
-        let dotted = commands
-            .iter()
-            .find_map(|command| match command {
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if (name == "pin-outline" || name == "pin-fill")
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "the hover strip no longer draws a pin quick control"
+        );
+        // The old horizontal dots are not the card's menu trigger any more.
+        assert!(
+            commands.iter().all(|command| !matches!(
+                command,
                 RenderCommand::DrawIcon { name, origin, .. }
                     if name == "dots-horizontal"
                         && origin.x < crate::ui::SIDEBAR_WIDTH
                         && origin.x > 100.0
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
-                {
-                    Some(*origin)
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the hovered row draws its dots: {commands:?}"));
-        assert!(
-            archive.x > dotted.x,
-            "the tray's trigger leads the quick actions: {dotted:?}"
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            )),
+            "the conversation card uses the vertical ellipsis"
         );
 
-        // Pin: the store's starred column, and the row's own pin state.
-        click(&mut root, &app, pin + vec2f(8.0, 8.0));
+        // Pin: opens the ellipsis popover and clicks its Pin session row.
+        click(&mut root, &app, ellipsis + vec2f(8.0, 8.0));
+        let commands = render(&mut root, &app);
+        let pin_row = sidebar_text(&commands, "Pin session");
+        click(&mut root, &app, pin_row + vec2f(4.0, 4.0));
         assert!(
             desktop.chat_starred(&id).expect("the starred column"),
-            "the hover Pin writes the durable star"
+            "the menu's Pin session row writes the durable star"
         );
         assert!(
             state.borrow().starred_conversations.contains(&id),
@@ -3090,25 +3213,25 @@ mod workspace_row_tests {
             "the hover Archive writes the durable archive stamp"
         );
 
-        // The archived row's strip offers the restore, not the archive, and
-        // Pin is gone (DSH resolves the same list for an archived session). The
-        // default filter hides the row, so show archived rows first (DSH's
-        // archive action offers the same filter switch).
+        // The archived row's strip offers the restore and the vertical
+        // ellipsis trigger, and no pin quick control. The default filter hides
+        // the row, so show archived rows first.
         state
             .borrow_mut()
             .set_archived_filter(crate::ui::ArchivedFilter::Show);
         *state.borrow().sidebar_hover_row.borrow_mut() = Some(format!("session:{id}"));
         let commands = render(&mut root, &app);
         let unarchive = sidebar_icon(&commands, "unarchive");
+        let _ellipsis = sidebar_icon(&commands, "ellipsis-vertical");
         assert!(
             commands.iter().all(|command| !matches!(
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
-                    if name == "pin-outline"
+                    if (name == "pin-outline" || name == "pin-fill")
                         && origin.x < crate::ui::SIDEBAR_WIDTH
                         && origin.y > crate::ui::shell::TOPBAR_HEIGHT
             )),
-            "an archived row offers no pin control"
+            "an archived row offers no pin quick control"
         );
         click(&mut root, &app, unarchive + vec2f(8.0, 8.0));
         assert!(

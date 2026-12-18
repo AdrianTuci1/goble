@@ -54,6 +54,13 @@ thread_local! {
     static TASK_DETAIL_TASK: RefCell<Option<String>> = RefCell::new(None);
 }
 
+/// Reset the session-only task-detail scroll state (previews/tests).
+#[cfg(test)]
+pub(super) fn reset_menu_session_state() {
+    TASK_DETAIL_SCROLL.with(|scroll| scroll.borrow_mut().reset());
+    TASK_DETAIL_TASK.with(|task| *task.borrow_mut() = None);
+}
+
 /// The task detail's scroll state, reset when the selected run changes.
 fn task_detail_scroll(task_id: Option<&str>) -> Rc<RefCell<ScrollState>> {
     TASK_DETAIL_TASK.with(|open| {

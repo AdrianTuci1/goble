@@ -190,6 +190,7 @@ impl DesktopState {
                     .with_web_search(web_search)
                     .with_subagent_limits(subagent_limits)
                     .with_parallel_tool_calls(self.config().parallel_tool_calls())
+                    .with_cua_config(self.config().cua.clone(), chat_id.to_string())
                     .with_context_window(self.model_context_window(&model_name))
                     .with_runner(runner)
                     .with_id(hid.clone());

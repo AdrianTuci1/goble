@@ -148,6 +148,7 @@ async fn every_advertised_tool_reaches_a_handler() {
         foreground_wait: Duration::from_secs(5),
         max_depth: crate::subagent::SubagentLimits::default().max_depth,
         max_parallel: crate::subagent::SubagentLimits::default().max_parallel,
+        cua: None,
     };
     let turn = ToolTurnContext {
         chat_id: &chat_id,

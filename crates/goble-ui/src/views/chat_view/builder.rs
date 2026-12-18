@@ -982,6 +982,19 @@ impl ChatView {
         self
     }
 
+    /// Settings → Appearance → Chat Layout: enable the composer's context
+    /// indicator — an empty ring with a progress arc after the access-mode
+    /// control, reflecting `usage_last_call` against `usage_context_window`.
+    pub fn with_context_indicator(mut self, enabled: bool) -> Self {
+        self.context_indicator = enabled;
+        self
+    }
+
+    /// Alias matching the Appearance setting's key (`context_quota_indicator`).
+    pub fn with_context_quota_indicator(self, enabled: bool) -> Self {
+        self.with_context_indicator(enabled)
+    }
+
     /// The mode menu's app-owned open flag.
     pub fn with_composer_approval_menu_open(mut self, open: Rc<RefCell<bool>>) -> Self {
         self.composer_approval_menu_open = open;

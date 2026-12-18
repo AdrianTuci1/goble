@@ -56,6 +56,9 @@ pub(crate) struct SubAgentHost {
     pub(crate) max_depth: u32,
     /// The maximum number of live children the registry accepts.
     pub(crate) max_parallel: u32,
+    /// Shared computer-use runtime (if `[cua] enabled = true`); sub-agents use
+    /// the same helper but cannot request system input.
+    pub(crate) cua: Option<Arc<crate::harness::CuaToolRuntime>>,
 }
 
 impl SubAgentHost {

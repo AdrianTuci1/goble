@@ -22,6 +22,13 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+/// Reset the session-only Overview action/bounds cache (previews/tests).
+#[cfg(test)]
+pub(super) fn reset_menu_session_state() {
+    OVERVIEW_ACTION_SEQ.with(|seq| seq.set(0));
+    OVERVIEW_BOUND_CELLS.with(|cells| cells.borrow_mut().clear());
+}
+
 fn next_action_bounds() -> Rc<Cell<Option<RectF>>> {
     let slot = OVERVIEW_ACTION_SEQ.with(|seq| {
         let slot = seq.get();

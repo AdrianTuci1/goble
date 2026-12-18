@@ -42,6 +42,7 @@ async fn child_history(deps: &ChildDeps, child_chat_id: &str, spec: &SubAgentSpe
         tool_call_id: None,
         tool_status: None,
         reasoning_content: None,
+        images: Vec::new(),
     }];
     history.extend(stored_history(&deps.host.store, child_chat_id).await);
     history
@@ -295,6 +296,7 @@ pub(crate) fn run_child_turn<'a>(
                 tool_call_id: None,
                 tool_status: None,
                 reasoning_content: None,
+                images: Vec::new(),
             });
 
             if response.tool_calls.is_empty() {
@@ -373,6 +375,7 @@ pub(crate) fn run_child_turn<'a>(
                     tool_call_id: Some(call.id.clone()),
                     tool_status: Some(status),
                     reasoning_content: None,
+                    images: Vec::new(),
                 });
             }
         }

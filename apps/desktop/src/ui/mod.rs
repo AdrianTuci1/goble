@@ -11,6 +11,21 @@
 //! builder itself ([`build`]). Their items are re-exported here, so
 //! `crate::ui::X` keeps naming them.
 
+/// Reset the process/thread-local menu interaction cells every mounted app
+/// tree shares. Open-menu tests call this around their chain so a previous
+/// scene's menu scroll offset, hover timer, breadcrumb flag or Overview cell
+/// cannot leak into the next one.
+#[cfg(test)]
+pub(crate) fn reset_open_menu_state() {
+    goble_ui::elements::popup_menu::reset_menu_interactions();
+    // Switch rows (the model footer and Settings controls) keep a per-origin
+    // animation cell; a rebuilt app tree in the same process must not start
+    // from an earlier scene's mid-animation frame.
+    goble_ui::elements::reset_switch_animation();
+    chrome::reset_menu_session_state();
+    file_breadcrumbs::close_menus();
+}
+
 pub mod agent_dashboard;
 pub mod chat;
 pub mod chrome;

@@ -129,26 +129,6 @@ fn setup_model_tray(state: &mut UiState, model: &str, level: &str, _pane_kind: &
     *controls.model_tray_open.borrow_mut() = true;
 }
 
-fn setup_model_hover(state: &mut UiState, model: &str, level: &str, teamwork: bool) {
-    use goble_ui::elements::ModelTrayPane;
-
-    state.model_groups = model_groups();
-    state.agent_teamwork = teamwork;
-    let pane = state.active_pane_id;
-    state.selected_model = model.to_string();
-    let controls = state.pane_controls_mut(pane);
-    controls.model = model.to_string();
-    controls.thinking = level.to_string();
-    {
-        let mut tray = controls.model_tray_state.borrow_mut();
-        tray.seeded = true;
-        tray.pane = ModelTrayPane::Root;
-        tray.teamwork = teamwork;
-    }
-    *controls.model_menu_open.borrow_mut() = false;
-    *controls.model_tray_open.borrow_mut() = false;
-}
-
 fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
     match name {
         "overview" => {
@@ -157,18 +137,10 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
             state.active_side_tab = 0;
             *state.chrome_overview_open.borrow_mut() = true;
         }
-        "model-open" | "model-hover" => {
-            // The click popover lists the models first, manage/add after.
+        "model-open" => {
+            // The compact model popover lists the usable models first, with
+            // the Add model row pinned under its divider.
             setup_model_tray(state, "claude-sonnet-4", "high", "root");
-        }
-        "model-levels" => {
-            // Hovering the chip shows the reasoning hover menu beside its
-            // Agent teamwork toggle.
-            setup_model_hover(state, "claude-sonnet-4", "high", false);
-        }
-        "model-teamwork-off" | "model-teamwork-on" | "model-teamwork-toggle" => {
-            let on = name != "model-teamwork-off";
-            setup_model_hover(state, "claude-sonnet-4", "high", on);
         }
         "permissions" | "permissions-hover" => {
             let pane = state.active_pane_id;
@@ -223,16 +195,19 @@ fn apply_scenario(name: &str, state: &mut UiState, repo_path: &Path) {
     }
 }
 
-/// The topmost popover casing: the last 12pt-radius card whose width is inside
-/// the shared range. Every popover uses that casing, so this finds the one the
-/// scenario opened rather than a panel or input behind it.
+/// The topmost popover casing: the last card using the shared 12pt popover
+/// radius or the compact model popover's derived radius, whose width is inside
+/// the shared range. This finds the popover the scenario opened rather than a
+/// panel or input behind it.
 fn popover_card(commands: &[RenderCommand]) -> Option<RectF> {
+    let model_radius = goble_ui::elements::MODEL_MENU_RADIUS;
     commands.iter().rev().find_map(|command| match command {
         RenderCommand::StrokeRect {
             rect,
             corner_radius,
             ..
-        } if (*corner_radius - goble_ui::elements::popover::RADIUS).abs() < 0.01
+        } if ((*corner_radius - goble_ui::elements::popover::RADIUS).abs() < 0.01
+            || (*corner_radius - model_radius).abs() < 0.01)
             && rect.width() >= 120.0
             && rect.width() <= goble_ui::elements::popover::WIDTH + 0.5
             && rect.height() >= 40.0 =>
@@ -248,11 +223,6 @@ fn hover_label(scenario: &str) -> Option<&'static str> {
     match scenario {
         "view-options-hover" => Some("Flat list"),
         "permissions-hover" => Some("Auto"),
-        "model-hover" => Some("Claude Opus 4"),
-        "model-levels" => Some("Claude Sonnet 4"),
-        "model-teamwork-off" | "model-teamwork-on" | "model-teamwork-toggle" => {
-            Some("Claude Sonnet 4")
-        }
         _ => None,
     }
 }
@@ -363,11 +333,6 @@ fn main() -> anyhow::Result<()> {
 
     let scenarios = [
         "model-open",
-        "model-hover",
-        "model-levels",
-        "model-teamwork-off",
-        "model-teamwork-on",
-        "model-teamwork-toggle",
         "permissions",
         "permissions-hover",
         "more",

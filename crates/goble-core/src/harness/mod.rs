@@ -28,9 +28,11 @@ use anyhow::Result;
 use futures::{Stream, StreamExt};
 
 mod agents;
+mod audit;
 pub mod catalog;
 mod commands;
 mod credentials;
+pub mod cua;
 mod definitions;
 pub mod detect;
 mod dispatch;
@@ -81,11 +83,14 @@ pub use types::{
     MIN_PARALLEL_TOOL_CALLS, MIN_SHELL_OUTPUT_CAP_BYTES, MIN_SHELL_TIMEOUT_MS,
 };
 
+pub(crate) use commands::{command_candidates, run_approved_command, COMMAND_TOOL};
 pub use commands::{
     command_is_read_only, command_line, command_workdir, display_command_line,
     read_only_exit_is_success,
 };
-pub(crate) use commands::{command_candidates, run_approved_command, COMMAND_TOOL};
+pub use cua::{
+    computer_use_methods, computer_use_tool_definition, CuaToolRuntime, COMPUTER_USE_TOOL,
+};
 pub use definitions::RICH_TEXT_GUIDE;
 pub(crate) use definitions::{
     harness_system_prompt, harness_tool_definitions, SPAWN_SUBAGENT_TOOL,
@@ -146,6 +151,8 @@ pub struct Harness {
     subagent_limits: SubagentLimits,
     /// How many parallel-safe tool calls one model step may run at once.
     max_parallel_tool_calls: u32,
+    /// Computer-use runtime when `[cua] enabled = true`.
+    cua: Option<Arc<CuaToolRuntime>>,
 }
 
 impl Harness {
@@ -183,6 +190,7 @@ impl Harness {
             subagents: SubAgentRegistry::default(),
             subagent_limits: SubagentLimits::default(),
             max_parallel_tool_calls: DEFAULT_PARALLEL_TOOL_CALLS,
+            cua: None,
         }
     }
 
@@ -322,6 +330,56 @@ impl Harness {
         self
     }
 
+    /// Configure computer use from the `[cua]` config section. When disabled
+    /// the `computer_use` tool is not advertised or admitted.
+    pub fn with_cua_config(
+        mut self,
+        config: crate::config::CuaConfig,
+        session_id: impl Into<String>,
+    ) -> Self {
+        if config.enabled {
+            let policy = goble_cua::CuaPolicy {
+                enabled: true,
+                allow_system_input: config.allow_system_input,
+                consent: config.consent_mode(),
+                session_id: session_id.into(),
+                helper_path: config
+                    .helper_path
+                    .as_ref()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(PathBuf::from),
+                consent_store_path: config
+                    .consent_store
+                    .as_ref()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(PathBuf::from),
+            };
+            let mut runtime = CuaToolRuntime::new(policy, false);
+            if let Some(audit) = config
+                .audit_log
+                .as_ref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                runtime = runtime.with_audit_path(PathBuf::from(audit));
+            }
+            self.cua = Some(Arc::new(runtime));
+        } else {
+            self.cua = None;
+        }
+        self
+    }
+
+    /// Configure computer use from an explicit policy; used by integration
+    /// tests with the in-process helper transport.
+    pub fn with_cua_policy(mut self, policy: goble_cua::CuaPolicy, in_process: bool) -> Self {
+        if policy.enabled {
+            self.cua = Some(Arc::new(CuaToolRuntime::new(policy, in_process)));
+        } else {
+            self.cua = None;
+        }
+        self
+    }
+
     /// The model's context window, from the resolved model configuration. A
     /// turn whose history would fill it summarises the earlier turns before
     /// the call; the transcript itself is left intact.
@@ -377,11 +435,15 @@ impl Harness {
             foreground_wait: DEFAULT_FOREGROUND_CHILD_WAIT,
             max_depth: self.subagent_limits.max_depth,
             max_parallel: self.subagent_limits.max_parallel,
+            cua: self.cua.clone(),
         }
     }
 
     pub fn list_tools(&self) -> Vec<ToolSchema> {
         let mut tools = harness_tool_definitions();
+        if self.cua.is_some() {
+            tools.push(computer_use_tool_definition());
+        }
         if let Ok(mcp_tools) = self.mcp_manager.refresh_from_store(&self.store) {
             tools.extend(mcp_tools);
         }

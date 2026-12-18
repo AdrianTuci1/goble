@@ -334,8 +334,8 @@ fn the_normal_folder_name_keeps_the_selection_and_hover_bands() {
 }
 
 /// A resting session row draws the 10pt relative time and no action button;
-/// hovering swaps the time for the 24pt ellipsis button and paints the Hover
-/// band; the selected row paints the Selected band.
+/// hovering swaps the time for the vertical ellipsis menu trigger and paints
+/// the Hover band; the selected row paints the Selected band.
 #[test]
 fn a_session_row_swaps_its_time_for_the_action_button_on_hover() {
     let app = app();
@@ -347,7 +347,7 @@ fn a_session_row_swaps_its_time_for_the_action_button_on_hover() {
         .any(|(text, size)| text == "4min" && (*size - 10.0).abs() < 0.01));
     assert!(!icons(&resting)
         .iter()
-        .any(|name| name == SIDEBAR_ICON_ELLIPSIS));
+        .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL));
 
     let mut hovered: Box<dyn Element> =
         SidebarSessionRow::new("c1", "Redesign the sidebar", "4min")
@@ -356,7 +356,13 @@ fn a_session_row_swaps_its_time_for_the_action_button_on_hover() {
     let drawn = render_element(&mut hovered, vec2f(240.0, 32.0), &app);
     assert!(icons(&drawn)
         .iter()
-        .any(|name| name == SIDEBAR_ICON_ELLIPSIS));
+        .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL));
+    assert!(
+        !icons(&drawn)
+            .iter()
+            .any(|name| name == SIDEBAR_ICON_ELLIPSIS),
+        "the conversation card's menu trigger is the vertical ellipsis, not the horizontal dots"
+    );
     assert!(!texts(&drawn).iter().any(|(text, _)| text == "4min"));
     assert!(drawn.iter().any(|command| matches!(
         command,
@@ -801,7 +807,6 @@ fn session_row(time: &str, remote: bool, starred: bool) -> SidebarSessionRow {
     SidebarSessionRow::new("c1", "Redesign the sidebar", time)
         .with_remote(remote)
         .with_starred(starred)
-        .with_on_quick_pin(|| {})
         .with_on_quick_archive(|| {})
 }
 

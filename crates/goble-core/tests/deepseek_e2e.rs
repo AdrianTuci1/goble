@@ -100,6 +100,7 @@ async fn test_deepseek_with_conversation_history() {
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         },
         Message {
             role: Role::User,
@@ -108,6 +109,7 @@ async fn test_deepseek_with_conversation_history() {
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
+            images: Vec::new(),
         },
     ];
     let request = CompletionRequest::new("deepseek", "deepseek-v4-pro").with_messages(messages);

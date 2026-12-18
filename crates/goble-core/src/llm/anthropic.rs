@@ -5,7 +5,7 @@ use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use super::openai::provider_content;
-use crate::llm::{CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, Role};
+use crate::llm::{CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, Message, Role};
 
 // --- Anthropic provider ---
 
@@ -40,10 +40,64 @@ struct AnthropicRequest {
     stream: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct AnthropicMessage {
     role: String,
-    content: String,
+    content: AnthropicContent,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum AnthropicContent {
+    Text(String),
+    Blocks(Vec<AnthropicBlock>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicBlock {
+    Text { text: String },
+    Image { source: AnthropicImageSource },
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicImageSource {
+    #[serde(rename = "type")]
+    kind: String,
+    media_type: String,
+    data: String,
+}
+
+fn into_anthropic_messages(messages: Vec<Message>) -> Vec<AnthropicMessage> {
+    messages
+        .into_iter()
+        .filter(|m| m.role != Role::System)
+        .map(|m| {
+            let role = match m.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                _ => "user",
+            }
+            .to_string();
+            let text = provider_content(&m);
+            let content = if m.images.is_empty() {
+                AnthropicContent::Text(text)
+            } else {
+                let mut blocks = vec![AnthropicBlock::Text { text }];
+                for image in m.images {
+                    blocks.push(AnthropicBlock::Image {
+                        source: AnthropicImageSource {
+                            kind: "base64".to_string(),
+                            media_type: image.mime_type,
+                            data: image.data,
+                        },
+                    });
+                }
+                AnthropicContent::Blocks(blocks)
+            };
+            AnthropicMessage { role, content }
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,20 +167,7 @@ impl LlmProvider for AnthropicProvider {
             .iter()
             .find(|m| m.role == Role::System)
             .map(|m| m.content.clone());
-        let messages: Vec<AnthropicMessage> = request
-            .messages
-            .into_iter()
-            .filter(|m| m.role != Role::System)
-            .map(|m| AnthropicMessage {
-                role: match m.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                    _ => "user",
-                }
-                .to_string(),
-                content: provider_content(&m),
-            })
-            .collect();
+        let messages = into_anthropic_messages(request.messages);
         let body = AnthropicRequest {
             model: request.model,
             // Anthropic requires the cap; a turn keeps the long-standing 4096
@@ -219,5 +260,35 @@ impl LlmProvider for AnthropicProvider {
             yield CompletionStreamEvent::Done;
         };
         Ok(Box::pin(stream))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::MessageImage;
+
+    #[test]
+    fn anthropic_serializes_image_blocks_with_base64_source() {
+        let message = Message {
+            role: Role::Tool,
+            content: "screenshot saved".to_string(),
+            tool_calls: None,
+            images: vec![MessageImage::png("QUJD")],
+            tool_call_id: Some("call_shot".to_string()),
+            tool_status: Some(crate::harness::ToolCallStatus::Finished),
+            reasoning_content: None,
+        };
+        let wire = into_anthropic_messages(vec![message]);
+        assert_eq!(wire.len(), 1);
+        let body = serde_json::to_value(&wire).unwrap();
+        assert_eq!(body[0]["role"], "user");
+        assert_eq!(body[0]["content"][0]["type"], "text");
+        assert_eq!(body[0]["content"][0]["text"], "screenshot saved");
+        assert_eq!(body[0]["content"][1]["type"], "image");
+        assert_eq!(body[0]["content"][1]["source"]["type"], "base64");
+        assert_eq!(body[0]["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(body[0]["content"][1]["source"]["data"], "QUJD");
     }
 }

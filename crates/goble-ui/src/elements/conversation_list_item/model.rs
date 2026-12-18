@@ -331,7 +331,7 @@ pub const SIDEBAR_QUICK_SLOT: f32 = SIDEBAR_ACTION_SLOT;
 pub const SIDEBAR_QUICK_GAP: f32 = 13.0;
 /// The hit target of one hover-strip control (DSH's 24pt iconButton).
 pub const SIDEBAR_QUICK_HIT: f32 = SIDEBAR_ACTION_BUTTON;
-/// The quick actions' glyph size: DSH's Archive/Pin/NewSession buttons draw
+/// The quick actions' glyph size: DSH's Archive/NewSession buttons draw
 /// their icons at 14 (the ellipsis trigger keeps the 16pt default).
 pub const SIDEBAR_QUICK_ICON: f32 = 14.0;
 /// The hover strip's width for `buttons` controls, right-aligned in the row.
@@ -339,16 +339,12 @@ pub fn sidebar_quick_strip_width(buttons: usize) -> f32 {
     let n = buttons.max(1) as f32;
     n * SIDEBAR_QUICK_SLOT + (n - 1.0) * SIDEBAR_QUICK_GAP
 }
-/// One session row's hover strip: More, then Archive (or Unarchive), then the
-/// pin toggle. An archived row offers nothing to pin, and its archive toggle is
-/// the restore, so it carries two controls instead of three (DSH resolves the
-/// same list: `PinSessionRowButton` returns null on an archived row).
-pub fn session_quick_buttons(archived: bool) -> usize {
-    if archived {
-        2
-    } else {
-        3
-    }
+/// One session row's hover strip: Archive (or Unarchive), then the vertical
+/// ellipsis tray trigger. An archived row's archive control is the restore, so
+/// every session strip carries the same two controls; Pin/Unpin lives in the
+/// tray instead of a quick button.
+pub fn session_quick_buttons(_archived: bool) -> usize {
+    2
 }
 /// One Workspace row's hover strip: its context-menu trigger (More) and the
 /// New-session button (DSH's `ProjectRow` `rowActions`: the menu trigger, then
@@ -409,8 +405,11 @@ pub const SIDEBAR_ICON_FOLDER_CLOSE: &str = "folder-close";
 pub const SIDEBAR_ICON_FOLDER_OPEN: &str = "folder-open";
 pub const SIDEBAR_ICON_TRIANGLE_RIGHT: &str = "triangle-right-fill";
 pub const SIDEBAR_ICON_TRIANGLE_DOWN: &str = "triangle-down-fill";
-/// The row's context-menu trigger; Goble already ships the same three dots.
+/// The workspace row's context-menu trigger; Goble already ships the same
+/// three dots.
 pub const SIDEBAR_ICON_ELLIPSIS: &str = "dots-horizontal";
+/// The conversation row's tray trigger: the vertical ellipsis (three dots).
+pub const SIDEBAR_ICON_ELLIPSIS_VERTICAL: &str = "ellipsis-vertical";
 pub const SIDEBAR_ICON_PIN_FILL: &str = "pin-fill";
 pub const SIDEBAR_ICON_PIN_OUTLINE: &str = "pin-outline";
 /// The hover strip's Archive control, and its restore face on an archived row.
@@ -715,17 +714,14 @@ pub struct SidebarGroupRow {
     pub(super) state: InteractiveState,
 }
 
-/// A session row's hover-strip controls, left to right (DSH's `rowActions`:
-/// the context-menu trigger, then the registered quick actions — Archive, then
-/// Pin).
+/// A session row's hover-strip controls, left to right: Archive (or Unarchive),
+/// then the vertical-ellipsis tray trigger. Pin/Unpin lives in the tray.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SessionQuick {
-    /// The three-dot context-menu trigger.
+    /// The vertical three-dot context-menu trigger.
     More,
     /// Archive the conversation (or restore an archived one).
     Archive,
-    /// Toggle the conversation's pin.
-    Pin,
 }
 
 /// The workspace row's hover-strip controls, left to right (DSH's
@@ -821,9 +817,6 @@ pub struct SidebarSessionRow {
     pub(super) on_click: Option<Rc<RefCell<dyn FnMut()>>>,
     pub(super) on_toggle_star: Option<Rc<RefCell<dyn FnMut()>>>,
     pub(super) on_delete: Option<Rc<RefCell<dyn FnMut()>>>,
-    /// The hover strip's Pin control: toggle the conversation's pin through the
-    /// app's durable action. Absent on a row that offers no pin.
-    pub(super) on_quick_pin: Option<Rc<RefCell<dyn FnMut()>>>,
     /// The hover strip's Archive control: archive the conversation, or restore
     /// it when the row is archived. Absent on a row that offers no archive.
     pub(super) on_quick_archive: Option<Rc<RefCell<dyn FnMut()>>>,

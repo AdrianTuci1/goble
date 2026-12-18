@@ -3216,10 +3216,10 @@ fn a_background_composer_keeps_the_bands_keys_for_the_focused_one() {
     );
 }
 
-/// The model chip opens the popover directly on the model list: the current
-/// model is taken through the host's callback, the legacy reasoning stage
-/// still reports the harness level id, Escape closes, and a background
-/// composer's open popover takes none of the focused pane's keys.
+/// The model chip opens the popover directly on the model list: a model with
+/// reasoning opens its nested Thinking effort submenu, the level pick reports
+/// the harness id and closes the chain, and a background composer's open
+/// popover takes none of the focused pane's keys.
 #[test]
 fn the_model_card_reports_the_model_and_level_the_host_wires() {
     use crate::elements::{
@@ -3279,8 +3279,8 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
         &mut LayoutContext::default(),
         &app,
     );
-    // The popover opens directly on the model list; Enter takes the current
-    // model through the host's callback and closes.
+    // Enter on a reasoning model selects it and opens its nested Thinking
+    // effort submenu; the first popover stays open behind it.
     assert!(
         composer.dispatch_event(&key("Enter"), &mut ctx, &app),
         "the open popover takes Enter"
@@ -3288,22 +3288,11 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
     assert_eq!(
         chosen.borrow().as_slice(),
         &[0],
-        "Enter takes the model in force, through the host's callback"
+        "Enter takes the model in force through the host's callback"
     );
-    assert!(
-        !*open.borrow(),
-        "the model pick updates the chip and closes"
-    );
-
-    // Reopen directly on the reasoning stage. It opens on the level in force;
-    // one Down reaches Off, and Enter reports it and closes.
-    *open.borrow_mut() = true;
-    state.borrow_mut().pane = ModelTrayPane::Effort;
-    let _ = composer.layout(
-        SizeConstraint::loose(vec2f(600.0, 500.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
+    assert!(*open.borrow(), "the nested Thinking effort submenu keeps the chain open");
+    assert_eq!(*state.borrow().submenu_index.borrow(), Some(1));
+    // One Down from the checked On row reaches Off; Enter reports it and closes.
     assert!(composer.dispatch_event(&key("ArrowDown"), &mut ctx, &app));
     assert!(composer.dispatch_event(&key("Enter"), &mut ctx, &app));
     assert_eq!(
@@ -3311,11 +3300,12 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
         &["off".to_string()],
         "the level is reported by its harness id"
     );
-    assert!(!*open.borrow(), "and the level pick closes the popover");
+    assert!(!*open.borrow(), "and the level pick closes the whole chain");
 
     // Escape closes an open root popover.
     *open.borrow_mut() = true;
     state.borrow_mut().pane = ModelTrayPane::Root;
+    state.borrow_mut().seed(&harness(), "m1", "on");
     let _ = composer.layout(
         SizeConstraint::loose(vec2f(600.0, 500.0)),
         &mut LayoutContext::default(),
@@ -3326,13 +3316,11 @@ fn the_model_card_reports_the_model_and_level_the_host_wires() {
 }
 
 /// FC/FE: the standalone footer switch is gone and the model chip carries no
-/// level; the click popover lists the models first with the manage/add options
-/// after, while reasoning and Agent teamwork live in the chip's hover flyouts.
+/// level; the click popover lists the models first and the footer below a
+/// divider keeps only Add model.
 #[test]
-fn the_composer_footer_lists_models_first_and_keeps_hover_controls_off_it() {
-    use crate::elements::{
-        ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayPane, ModelTrayState,
-    };
+fn the_composer_footer_lists_models_first_and_keeps_controls_inside_the_popover() {
+    use crate::elements::{ComposerModelTray, ModelTrayHarness, ModelTrayModel, ModelTrayState};
 
     let app = AppContext::default();
     let state = Rc::new(RefCell::new(ModelTrayState {
@@ -3344,7 +3332,7 @@ fn the_composer_footer_lists_models_first_and_keeps_hover_controls_off_it() {
         vec![
             ModelTrayHarness::new("goble", "Goble").with_models(vec![
                 ModelTrayModel::new("m0", "Model Zero"),
-                ModelTrayModel::new("m1", "Model One").with_thinking(vec!["on".to_string()]),
+                ModelTrayModel::new("m1", "Model One").with_thinking(vec!["low".to_string(), "high".to_string()]),
             ]),
         ],
         state.clone(),
@@ -3369,16 +3357,16 @@ fn the_composer_footer_lists_models_first_and_keeps_hover_controls_off_it() {
         "the closed chip no longer captions the reasoning level: {closed_texts:?}"
     );
 
-    // The click popover lists the models before the manage/add actions.
+    // The click popover lists the models before the Goble footer.
     {
         let mut state = state.borrow_mut();
-        state.pane = ModelTrayPane::Root;
+        state.pane = crate::elements::ModelTrayPane::Root;
         state.teamwork = false;
     }
     *open.borrow_mut() = true;
     let (_, open_commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
     let texts = drawn_texts(&open_commands);
-    for label in ["Model Zero", "Model One", "Manage models", "Add model"] {
+    for label in ["Model Zero", "Model One", "Agent teamwork", "Add model"] {
         assert!(
             texts.iter().any(|text| text == label),
             "the model list popover draws {label:?}: {texts:?}"
@@ -3388,22 +3376,29 @@ fn the_composer_footer_lists_models_first_and_keeps_hover_controls_off_it() {
         .iter()
         .position(|text| text == "Model One")
         .expect("the model row");
-    let manage = texts
+    let teamwork = texts
         .iter()
-        .position(|text| text == "Manage models")
-        .expect("the manage row");
+        .position(|text| text == "Agent teamwork")
+        .expect("the footer's Agent teamwork row");
     let add = texts
         .iter()
         .position(|text| text == "Add model")
-        .expect("the add row");
-    assert!(model_one < manage && manage < add, "models first, extras after: {texts:?}");
+        .expect("the footer's Add model row");
+    assert!(
+        model_one < teamwork && teamwork < add,
+        "models first, then the Goble footer: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Manage models"),
+        "the footer is Agent teamwork + Add model: {texts:?}"
+    );
     assert!(
         !texts.iter().any(|text| text == "Back"),
         "the popover is no longer a drilled stage: {texts:?}"
     );
     assert!(
-        !texts.iter().any(|text| text == "Reasoning level" || text == "Teamwork"),
-        "the click popover no longer carries the hover controls: {texts:?}"
+        !texts.iter().any(|text| text == "Reasoning level"),
+        "the old detached Reasoning level wording is gone: {texts:?}"
     );
 }
 
@@ -3448,7 +3443,7 @@ fn an_unconfigured_integration_placeholder_is_not_a_model_row() {
     assert!(texts.iter().any(|drawn| drawn == "GPT-5"), "{texts:?}");
     // The provider headings that survive the usable filter stay visible.
     assert!(texts.iter().any(|text| text == "OpenAI"));
-    assert!(texts.iter().any(|text| text == "Manage models"));
+    assert!(texts.iter().any(|text| text == "Agent teamwork"));
     assert!(texts.iter().any(|text| text == "Add model"));
 }
 
@@ -3468,7 +3463,7 @@ fn the_model_chip_names_only_the_catalogue_model() {
                 "deepseek-flash",
                 "DeepSeek Flash",
             )
-            .with_thinking(vec!["off".to_string(), "high".to_string()])]),
+            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
         ],
         Rc::new(RefCell::new(ModelTrayState::default())),
         Rc::new(RefCell::new(false)),
@@ -3740,12 +3735,12 @@ fn opening_the_model_card_puts_the_slash_band_away() {
                 "m1",
                 "Model One",
             )
-            .with_thinking(vec!["off".to_string()])]),
+            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
         ],
         Rc::new(RefCell::new(ModelTrayState::default())),
         tray_open.clone(),
     )
-    .with_current("m1", "off")
+    .with_current("m1", "high")
     .with_on_select_model(|_| {})
     .with_on_select_level(|_| {});
     let mut composer = ChatComposer::new()
@@ -3803,12 +3798,12 @@ fn the_model_chip_opens_its_card_and_takes_the_keyboard() {
                 "m1",
                 "Model One",
             )
-            .with_thinking(vec!["on".to_string()])]),
+            .with_thinking(vec!["low".to_string(), "high".to_string()])]),
         ],
         Rc::new(RefCell::new(ModelTrayState::default())),
         open.clone(),
     )
-    .with_current("m1", "on")
+    .with_current("m1", "high")
     .with_on_select_model(|_| {})
     .with_on_select_level(|_| {});
     let mut composer = ChatComposer::new()
@@ -3847,12 +3842,11 @@ fn the_model_chip_opens_its_card_and_takes_the_keyboard() {
     );
 }
 
-/// Hovering the model chip shows the two separate hover flyouts — the
-/// selected model's reasoning levels with the current level checked, and the
-/// Agent teamwork toggle — painted above the composer; opening the click list
-/// suppresses them so the two never fight.
+/// The first popover lists the models; hovering a reasoning model row opens
+/// the nested Thinking effort submenu anchored inside the same popover chain,
+/// with the parent still visible, and clicking a level updates the setting.
 #[test]
-fn hovering_the_model_chip_exposes_reasoning_and_agent_teamwork_menus() {
+fn hovering_a_model_row_opens_the_nested_thinking_effort_submenu() {
     use crate::elements::{
         ComposerModelTray, EventContext, ModelTrayHarness, ModelTrayModel, ModelTrayState,
     };
@@ -3893,52 +3887,78 @@ fn hovering_the_model_chip_exposes_reasoning_and_agent_teamwork_menus() {
             _ => None,
         })
         .expect("the model chip paints");
-    let hover_point = vec2f(chip.x + 8.0, chip.y + 6.0);
-    let commands = paint_composer_with_pointer(
-        &app,
-        &mut composer,
-        vec2f(760.0, 600.0),
-        Some(hover_point),
-    );
-    let texts = drawn_texts(&commands);
-    for label in ["Reasoning level", "Low", "Medium", "High", "Agent teamwork"] {
-        assert!(
-            texts.iter().any(|text| text == label),
-            "the hover flyouts draw {label:?}: {texts:?}"
-        );
-    }
-    assert!(state.borrow().hover, "the hover state is live");
-    assert!(
-        !*open.borrow(),
-        "hovering never opens the click model list"
-    );
-    // The selected level carries the check mark.
-    assert!(commands.iter().any(|command| matches!(
-        command,
-        RenderCommand::DrawIcon { name, .. } if name == "check"
-    )));
-
-    // Clicking the chip opens the model list, which suppresses the hover menus.
+    let click_point = vec2f(chip.x + 8.0, chip.y + 6.0);
     let mut ctx = EventContext::default();
     let down = DispatchedEvent::MouseDown {
-        position: hover_point,
+        position: click_point,
         button: crate::event::BUTTON_PRIMARY,
     };
     let up = DispatchedEvent::MouseUp {
-        position: hover_point,
+        position: click_point,
         button: crate::event::BUTTON_PRIMARY,
     };
     assert!(composer.dispatch_event(&down, &mut ctx, &app));
     let _ = composer.dispatch_event(&up, &mut ctx, &app);
-    assert!(*open.borrow(), "the click opens the model list");
-    let commands = paint_composer_with_pointer(&app, &mut composer, vec2f(760.0, 600.0), Some(hover_point));
+    assert!(*open.borrow(), "the chip click opens the model list");
+    // Render the open list once so its surfaces are known, then park the
+    // pointer over the model row: the next frame opens its nested flyout.
+    let _ = paint_composer_with_pointer(&app, &mut composer, vec2f(760.0, 600.0), None);
+    let open_commands = paint_composer_with_pointer(&app, &mut composer, vec2f(760.0, 600.0), None);
+    let mut row_origins: Vec<_> = open_commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "DeepSeek Flash" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect();
+    row_origins.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let row = row_origins.first().copied().expect("the model row paints");
+    let hover_point = row + vec2f(28.0, 8.0);
+    let mut commands = Vec::new();
+    for _ in 0..3 {
+        commands = paint_composer_with_pointer(
+            &app,
+            &mut composer,
+            vec2f(760.0, 600.0),
+            Some(hover_point),
+        );
+    }
     let texts = drawn_texts(&commands);
-    assert!(texts.iter().any(|text| text == "DeepSeek Flash"));
-    assert!(texts.iter().any(|text| text == "Manage models"));
+    for label in ["Thinking effort", "Low", "Medium", "High", "Agent teamwork", "Add model"] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the parent + nested popover draw {label:?}: {texts:?}"
+        );
+    }
     assert!(
-        !texts.iter().any(|text| text == "Agent teamwork"),
-        "the hover flyout is down while the click list is open: {texts:?}"
+        *state.borrow().submenu_index.borrow() == Some(1),
+        "hovering the model row opens its nested submenu"
     );
+    assert!(*open.borrow(), "the first popover stays visible behind the nested submenu");
+
+    // The nested level row is clickable and reports its harness id.
+    let low = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "Low" => Some(*origin),
+            _ => None,
+        })
+        .expect("the nested Low row paints");
+    let low_point = vec2f(low.x + 12.0, low.y + 6.0);
+    let down = DispatchedEvent::MouseDown {
+        position: low_point,
+        button: crate::event::BUTTON_PRIMARY,
+    };
+    let up = DispatchedEvent::MouseUp {
+        position: low_point,
+        button: crate::event::BUTTON_PRIMARY,
+    };
+    let _ = composer.dispatch_event(&down, &mut ctx, &app);
+    let _ = composer.dispatch_event(&up, &mut ctx, &app);
+    assert_eq!(*chosen_level.borrow(), Some("low".to_string()));
+    assert!(!*open.borrow(), "selecting a level closes the whole chain");
 }
 
 /// The model popover is the standard 344pt casing anchored above the chip, not
@@ -3973,7 +3993,7 @@ fn the_model_popover_is_one_menu_above_the_chip() {
         .with_on_send(|_| {});
     let (size, commands) = paint_composer_in(&app, &mut composer, vec2f(900.0, 600.0));
     let texts = drawn_texts(&commands);
-    for label in ["DeepSeek Flash", "Manage models", "Add model"] {
+    for label in ["DeepSeek Flash", "Agent teamwork", "Add model"] {
         assert!(
             texts.iter().any(|text| text == label),
             "the popover draws {label:?}: {texts:?}"
@@ -4226,5 +4246,161 @@ fn the_mini_expands_on_focus_and_collapses_on_blur() {
         focus_after_send.borrow().as_slice(),
         &[false],
         "the narrow pane's submit drops focus for the extended mini"
+    );
+}
+
+/// Settings → Appearance → Chat Layout: the context indicator is an empty ring
+/// with a progress arc drawn immediately after the access-mode control, at the
+/// same small optical size and vertical centre as the surrounding controls. It
+/// carries no text (not even on hover), and when it is off the footer controls
+/// close up with no reserved gap.
+#[test]
+fn the_context_ring_follows_the_access_mode_and_closes_up_when_off() {
+    use crate::elements::{ApprovalMode, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE};
+    use crate::geometry::{RectF, Vector2F};
+    use crate::render::RenderCommand;
+    use crate::theme::SpacingToken;
+    use crate::vim::VimState;
+
+    let app = AppContext::default();
+    let composer = |progress: Option<f32>| {
+        let mut composer = ChatComposer::new()
+            .with_value("context")
+            .with_model_label("DeepSeek V4 Flash")
+            .with_approval_mode(ApprovalMode::AlwaysApprove)
+            .with_on_select_approval_mode(|_| {})
+            .with_vim(Rc::new(RefCell::new(VimState::new())))
+            .with_on_send(|_| {});
+        if let Some(progress) = progress {
+            composer = composer.with_context_indicator(progress);
+        }
+        composer
+    };
+
+    let ring_track = |commands: &[RenderCommand]| -> Option<RectF> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001
+                && (rect.width() - CONTEXT_RING_SIZE).abs() < 0.001
+                && (rect.height() - CONTEXT_RING_SIZE).abs() < 0.001 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    };
+    let ring_progress = |commands: &[RenderCommand]| -> usize {
+        commands
+            .iter()
+            .filter(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } => {
+                    (rect.width() - CONTEXT_RING_STROKE).abs() < 0.01
+                        && (rect.height() - CONTEXT_RING_STROKE).abs() < 0.01
+                        && (*corner_radius - CONTEXT_RING_STROKE / 2.0).abs() < 0.001
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let text_origin = |commands: &[RenderCommand], label: &str| -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} is drawn: {:?}", drawn_texts(commands)))
+    };
+
+    let (_, off) = paint_composer_in(&app, &mut composer(None), vec2f(700.0, 500.0));
+    let (_, empty) = paint_composer_in(&app, &mut composer(Some(0.0)), vec2f(700.0, 500.0));
+    let (_, half) = paint_composer_in(&app, &mut composer(Some(0.5)), vec2f(700.0, 500.0));
+    let (_, high) = paint_composer_in(&app, &mut composer(Some(0.9)), vec2f(700.0, 500.0));
+
+    assert!(
+        ring_track(&off).is_none() && ring_progress(&off) == 0,
+        "the disabled setting leaves no ring in the composer"
+    );
+    assert_eq!(
+        ring_progress(&empty),
+        0,
+        "an empty context ring draws the empty circle only"
+    );
+    assert!(
+        ring_progress(&half) > 0,
+        "a half-full context paints an arc"
+    );
+    assert!(
+        ring_progress(&high) > ring_progress(&half),
+        "more context fills more of the ring"
+    );
+
+    let track = ring_track(&half).expect("the enabled indicator draws its ring");
+    let icon = half
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "shield-alert" => Some((*origin, *size)),
+            _ => None,
+        })
+        .expect("the access-mode control draws its icon");
+    assert!(
+        track.min_x() > icon.0.x,
+        "the ring sits to the right of the access-mode control: {track:?} vs {icon:?}"
+    );
+    // The ring's centre shares the icon's vertical centre (both are centred in
+    // the same footer row).
+    assert!(
+        ((track.min_y() + track.height() / 2.0) - (icon.0.y + icon.1 / 2.0)).abs() < 1.0,
+        "the ring is vertically centred with the surrounding controls"
+    );
+    // Immediately after the access mode and before the modal badge that follows.
+    let badge_x = text_origin(&half, "INSERT").x;
+    assert!(
+        track.max_x() < badge_x,
+        "the ring precedes the controls after the access mode"
+    );
+
+    // With the setting off, the following control closes up by exactly the
+    // ring's diameter plus the footer's gap — no empty slot is reserved.
+    let off_badge_x = text_origin(&off, "INSERT").x;
+    let sm = app.theme.spacing_px(SpacingToken::Sm);
+    assert!(
+        ((badge_x - off_badge_x) - (CONTEXT_RING_SIZE + sm)).abs() < 0.5,
+        "off closes the row by the ring and its gap: {} vs {} (gap {sm})",
+        badge_x - off_badge_x,
+        CONTEXT_RING_SIZE
+    );
+
+    // The ring draws no percentage or label on its own, and hovering it adds
+    // no tooltip text either.
+    let texts = drawn_texts(&half);
+    assert!(
+        !texts.iter().any(|text| text.contains('%') || text == "50%"),
+        "the ring carries no percentage text: {texts:?}"
+    );
+    let hovered = paint_composer_with_pointer(
+        &app,
+        &mut composer(Some(0.5)),
+        vec2f(700.0, 500.0),
+        Some(vec2f(
+            track.min_x() + track.width() / 2.0,
+            track.min_y() + track.height() / 2.0,
+        )),
+    );
+    assert_eq!(
+        drawn_texts(&hovered),
+        texts,
+        "hovering the ring must not add text or a tooltip"
     );
 }

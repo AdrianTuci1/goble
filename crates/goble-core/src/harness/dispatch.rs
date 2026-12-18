@@ -136,6 +136,23 @@ pub(crate) async fn execute_tool_call(
         "memory_read" => text(memory_read(store, &call.arguments)),
         "load_skill" => text(load_skill(&call.arguments, turn.skills_dirs)),
         "mcp_call" => text(mcp_call(&mcp_manager, &call.arguments)),
+        "computer_use" => {
+            let runtime = turn.host.cua.clone();
+            let arguments = call.arguments.clone();
+            let depth = turn.depth;
+            let workspace_dir = workspace_dir.to_path_buf();
+            let output = tokio::task::spawn_blocking(move || {
+                crate::harness::cua::execute_computer_use(
+                    runtime.as_deref(),
+                    &arguments,
+                    depth,
+                    Some(&workspace_dir),
+                )
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("computer_use task failed: {error}"))?;
+            text(output)
+        }
         _ => {
             if mcp_manager.is_mcp_tool(&call.name) {
                 mcp_manager

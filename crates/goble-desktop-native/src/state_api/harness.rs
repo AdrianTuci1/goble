@@ -47,6 +47,7 @@ pub fn run_harness(state: &Arc<DesktopState>, req: RunHarnessRequest) -> anyhow:
         .with_web_search(state.get_web_search_setting())
         .with_subagent_limits(state.config().subagent_limits())
         .with_parallel_tool_calls(state.config().parallel_tool_calls())
+        .with_cua_config(state.config().cua.clone(), req.chat_id.clone())
         .with_deploy_sender(move |worker_id, msg| deploy_state.send_to_worker(worker_id, msg))
         .with_cancel(cancel.clone());
     let chat_id_for_cleanup = req.chat_id.clone();

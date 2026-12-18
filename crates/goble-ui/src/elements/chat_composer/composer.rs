@@ -8,7 +8,8 @@ use super::proposal::DecisionOutcome;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
-    ConstrainedBox, Container, ContextPill, CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
+    ConstrainedBox, Container, ContextPill, ContextRing, CrossAxisAlignment, DiffSummary, EdgeInsets,
+    Element,
     Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem,
@@ -360,6 +361,11 @@ pub struct ChatComposer {
     /// The mode menu's keyboard highlight, app-owned like its open flag.
     approval_menu_highlight: Rc<RefCell<Option<usize>>>,
     on_select_approval_mode: Option<Rc<RefCell<dyn FnMut(ApprovalMode) + 'static>>>,
+    /// Settings → Appearance → Chat Layout: the context-window ring drawn
+    /// immediately after the access-mode control. `Some(progress)` enables it
+    /// with the real `0..=1` usage fraction; `None` leaves the composer with no
+    /// indicator and no reserved gap.
+    context_progress: Option<f32>,
     pub(super) on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_send: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     /// Cmd/Ctrl+Enter submit: start a NEW agent conversation (warp-new). The
@@ -614,6 +620,7 @@ impl ChatComposer {
             approval_menu_open: Rc::new(RefCell::new(false)),
             approval_menu_highlight: Rc::new(RefCell::new(None)),
             on_select_approval_mode: None,
+            context_progress: None,
             root: None,
             size: None,
             origin: None,
@@ -1373,6 +1380,20 @@ impl ChatComposer {
         self
     }
 
+    /// Show the Chat Layout context indicator in the footer, immediately after
+    /// the access-mode control: an empty ring with a progress arc at `progress`
+    /// (`0..=1`), no text and no label. Not calling this leaves the control
+    /// absent, so the footer's controls close up.
+    pub fn with_context_indicator(mut self, progress: f32) -> Self {
+        self.context_progress = Some(progress.clamp(0.0, 1.0));
+        self
+    }
+
+    /// Alias matching the Appearance setting's key (`context_quota_indicator`).
+    pub fn with_context_quota_indicator(self, progress: f32) -> Self {
+        self.with_context_indicator(progress)
+    }
+
     pub fn with_on_focus_change<F: FnMut(bool) + 'static>(mut self, callback: F) -> Self {
         self.on_focus_change = Some(Rc::new(RefCell::new(callback)));
         self
@@ -1790,13 +1811,10 @@ impl ChatComposer {
     /// than a model name.
     fn model_control(&self, app: &AppContext, label: String) -> Box<dyn Element> {
         // The catalogue's own display name, with the host label as the fallback
-        // when the catalogue no longer holds the model.
+        // when the catalogue no longer holds the model. A harness-backed model
+        // also carries its selected inline variant in the chip.
         let catalogue_label = self.model_tray.as_ref().and_then(|tray| {
-            tray.harnesses
-                .iter()
-                .flat_map(|group| group.models.iter())
-                .find(|model| model.id == tray.model)
-                .map(|model| model.name.clone())
+            tray.current_label()
                 .filter(|name| !name.trim().is_empty())
         });
         let text = match catalogue_label {
@@ -2204,6 +2222,11 @@ impl ChatComposer {
             }
             if let Some(mode) = self.approval_mode {
                 children.push(self.approval_control(app, mode));
+                if let Some(progress) = self.context_progress {
+                    // Immediately after the access-mode control, centred in the
+                    // same row. Ring only: no tooltip, label or percentage.
+                    children.push(ContextRing::new(progress).finish());
+                }
             }
         }
         if let Some(badge) = badge {

@@ -12,11 +12,33 @@ pub struct LlmToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// An image attached to a model message. `data` is base64 of the raw image
+/// bytes; `mime_type` names the format (for CUA screenshots, `image/png`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageImage {
+    pub mime_type: String,
+    pub data: String,
+}
+
+impl MessageImage {
+    pub fn png(data: impl Into<String>) -> Self {
+        Self {
+            mime_type: "image/png".to_string(),
+            data: data.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
     pub tool_calls: Option<Vec<LlmToolCall>>,
+    /// Images admitted into the model transcript/tool result (for example a
+    /// CUA screenshot attachment). Empty for text-only messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<MessageImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     /// The outcome of the call a `Role::Tool` message answers. A tool row is
@@ -92,6 +114,7 @@ impl CompletionRequest {
             role: Role::System,
             content: content.into(),
             tool_calls: None,
+            images: Vec::new(),
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,
@@ -104,6 +127,7 @@ impl CompletionRequest {
             role: Role::User,
             content: content.into(),
             tool_calls: None,
+            images: Vec::new(),
             tool_call_id: None,
             tool_status: None,
             reasoning_content: None,

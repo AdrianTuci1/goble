@@ -5,8 +5,8 @@
 //! cannot drift. The pages are the DSH information architecture (the same one
 //! `goble_core::config::SettingsPage` enumerates); the rail lists ten of them:
 //!
-//! General · Appearance · Environment · Providers · Connectors · Agent ·
-//! Environments · Hosts · Shortcuts · About.
+//! General · Appearance · Environment · Providers · Integrations · Connectors ·
+//! Agent · Environments · Shortcuts · About.
 //!
 //! Updates and Advanced keep their page models and their place in the schema,
 //! so a saved settings pane or a deep link still opens them, but they are not
@@ -40,7 +40,7 @@ use super::model::{ActionModel, ControlModel, RowModel, SectionModel};
 use super::state::{SettingsAction, SettingsForm, SettingsUiState, StatusKind};
 
 pub use super::model::{ActionStyle, PageModel};
-pub use providers::{render_model_modal, render_models_section};
+pub use providers::{render_model_modal, render_models_section, render_models_section_titled};
 pub use shortcuts::REMAP_UNAVAILABLE;
 
 /// The page model for `page`, from the projection the state holds.
@@ -50,6 +50,7 @@ pub fn page_model(page: super::super::SettingsCategory, state: &SettingsUiState)
         C::General => general::page(state),
         C::Appearance => appearance::page(state),
         C::Providers => providers::page(state),
+        C::Integrations => providers::integrations_page(state),
         C::Connectors => browser::page(state),
         C::Agent => agent::page(state),
         C::Environments => environments::page(state),

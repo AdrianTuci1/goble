@@ -4172,7 +4172,10 @@ fn a_real_pty_command_round_trips_into_the_dock_grid() {
             // one and the fallback is zsh. Use the bash this machine has.
             static SHELL: Once = Once::new();
             SHELL.call_once(|| {
-                if std::path::Path::new("/bin/bash").exists() {
+                if std::path::Path::new("/bin/bash").exists()
+                    && std::env::var("SHELL").as_deref() != Ok("/bin/bash")
+                {
+                    let _env = crate::test_support::lock_process_env();
                     std::env::set_var("SHELL", "/bin/bash");
                 }
             });

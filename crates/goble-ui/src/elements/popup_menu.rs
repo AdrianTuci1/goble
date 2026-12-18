@@ -837,6 +837,10 @@ pub struct PopupMenu {
     /// The main panel row's inner content width for the current layout, used to
     /// measure a wrapped description row's height before the row is built.
     row_content_width: f32,
+    /// The scrolling body's visible height under the current cap (including
+    /// any pinned title/footer exclusion), so hit-testing a row never lands on
+    /// a row that is scrolled or clipped behind a pinned footer.
+    body_viewport_height: f32,
     /// Whether the last-built panel scrolls its rows: set when the row cap or
     /// the height cap actually bites.
     scrollable: bool,
@@ -904,6 +908,7 @@ impl PopupMenu {
             submenu_scroll: None,
             panel_limits: None,
             row_content_width: POPUP_MAX_WIDTH,
+            body_viewport_height: 0.0,
             scrollable: false,
             window_width: None,
             corner_radius: POPUP_PANEL_RADIUS,
@@ -1422,7 +1427,10 @@ impl PopupMenu {
                     FontFamily::System,
                     false,
                 );
-                let label = self.style.label_size * 1.2;
+                let mut label = self.style.label_size * 1.2;
+                if item.switch.is_some() {
+                    label = label.max(self.style.switch_height);
+                }
                 return (label + 2.0 + measured.y + self.style.content_inset_y)
                     .max(self.style.description_row_height);
             }
@@ -1509,10 +1517,21 @@ impl PopupMenu {
         }
         let top = self.item_top(index) - self.scroll_offset();
         if self.scrollable {
-            let window = (panel_size.y - padding * 2.0).max(0.0);
-            if top + height <= 0.0 || top >= window {
+            let viewport = self.body_viewport_height.max(0.0);
+            if top + height <= 0.0 || top >= viewport {
                 return None;
             }
+            let visible_top = top.max(0.0);
+            let visible_bottom = (top + height).min(viewport);
+            let visible_height = visible_bottom - visible_top;
+            if visible_height <= 0.0 {
+                return None;
+            }
+            let y = origin.y() + self.panel_origin.y + padding + visible_top;
+            return Some(RectF::new(
+                PointF::new(x, y),
+                Size2F::new(width, visible_height),
+            ));
         }
         let y = origin.y() + self.panel_origin.y + padding + top;
         Some(RectF::new(PointF::new(x, y), Size2F::new(width, height)))
@@ -2474,6 +2493,11 @@ impl PopupMenu {
         });
         let height_cap = row_cap_height.map_or(max_body, |rows| rows.min(max_body));
         self.scrollable = row_cap_height.is_some() || natural > max_body + 0.01;
+        self.body_viewport_height = if self.scrollable {
+            height_cap.min(natural)
+        } else {
+            natural
+        };
         let list: Box<dyn Element> = if self.scrollable {
             ConstrainedBox::new(
                 Scrollable::new(column.finish(), Axis::Vertical)
@@ -3511,9 +3535,20 @@ impl Element for PopupMenuItemView {
         }
         let switch_hovered = !self.disabled && ctx.hovered(hit);
         if let (Some(checked), Some(renderer)) = (self.switch, ctx.renderer.as_mut()) {
+            // A switch on a two-line row (the Agent teamwork pane) sits in the
+            // title row at the top right, not centred against the whole
+            // description paragraph.
+            let switch_y = if self.description.is_some() {
+                let title_line = (self.style.label_size * 1.2).max(self.style.switch_height);
+                origin.y
+                    + self.content_origin.y
+                    + (title_line - self.style.switch_height) / 2.0
+            } else {
+                origin.y + (size.y - self.style.switch_height) / 2.0
+            };
             let track = rectf(
                 origin.x + size.x - self.style.row_padding_x - self.style.switch_width,
-                origin.y + (size.y - self.style.switch_height) / 2.0,
+                switch_y,
                 self.style.switch_width,
                 self.style.switch_height,
             );
@@ -3538,10 +3573,16 @@ impl Element for PopupMenuItemView {
             return false;
         };
         let size = self.size.unwrap_or(Vector2F::zero());
+        let switch_y = if self.description.is_some() {
+            let title_line = (self.style.label_size * 1.2).max(self.style.switch_height);
+            origin.y() + self.content_origin.y + (title_line - self.style.switch_height) / 2.0
+        } else {
+            origin.y() + (size.y - self.style.switch_height) / 2.0
+        };
         switch_wants_animation(
             vec2f(
                 origin.x() + size.x - self.style.row_padding_x - self.style.switch_width,
-                origin.y() + (size.y - self.style.switch_height) / 2.0,
+                switch_y,
             ),
             checked,
             true,

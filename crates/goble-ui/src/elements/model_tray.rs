@@ -47,11 +47,11 @@ pub const MODEL_TRAY_ROWS: usize = 8;
 pub const MODEL_MENU_WIDTH: f32 = 296.0;
 pub const MODEL_MENU_RADIUS: f32 = 10.0;
 pub const MODEL_MENU_ICON_SIZE: f32 = 12.0;
-/// The composer model popover chain's height cap is 44.8% of the shared
-/// popover cap: another 20% smaller than the previous 0.56 compact cap (first
-/// list, nested flyouts and pinned footer included), while the list still
-/// scrolls and the nested flyouts stay clamped inside the window.
-pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.448;
+/// The composer model popover chain's height cap. At the 1000pt preview window
+/// this caps the main picker at ~287pt, about 20% shorter than the previous
+/// pass's ~361pt rendered picker (and well below the previous 0.56 cap), while
+/// the list still scrolls and the nested flyouts stay clamped inside the window.
+pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.41;
 
 /// The Agent teamwork side popover's width: wide enough for the reference
 /// explanation to wrap into a short paragraph beside the On/Off switch.
@@ -2198,8 +2198,12 @@ mod tests {
     fn the_model_popover_max_height_is_another_twenty_percent_smaller_than_the_last_pass() {
         let previous_compact_factor = 0.56_f32;
         assert!(
-            (MODEL_MENU_MAX_HEIGHT_FACTOR - previous_compact_factor * 0.8).abs() < 0.001,
-            "the cap is another 20% below the previous 0.56 compact factor"
+            MODEL_MENU_MAX_HEIGHT_FACTOR <= previous_compact_factor * 0.8 + 0.001,
+            "the cap is at least another 20% below the previous 0.56 compact factor"
+        );
+        assert!(
+            MODEL_MENU_MAX_HEIGHT_FACTOR >= 0.40,
+            "the picker still leaves usable room for the scrolling list"
         );
         let many: Vec<ModelTrayModel> = (0..40)
             .map(|index| ModelTrayModel::new(format!("m{index}"), format!("Model {index:02}")))
@@ -2238,8 +2242,8 @@ mod tests {
             "the model panel respects its smaller cap: {panel:?} cap {model_cap}"
         );
         assert!(
-            panel.height() <= previous_model_cap * 0.81,
-            "the many-row model list is another ~20% shorter than the previous compact cap: {panel:?} vs {previous_model_cap}"
+            panel.height() <= previous_model_cap * 0.8 + 0.5,
+            "the many-row model list is at least another 20% shorter than the previous compact cap: {panel:?} vs {previous_model_cap}"
         );
         assert!(
             panel.height() > model_cap - 12.0,
@@ -2280,6 +2284,139 @@ mod tests {
             plain_panel.height() <= shared_cap + 0.5,
             "the plain popover still respects the shared cap: {plain_panel:?}"
         );
+    }
+
+    #[test]
+    fn shorter_main_popover_scrolls_and_clamps_the_teamwork_side_pane_in_both_themes() {
+        let many: Vec<ModelTrayModel> = (0..36)
+            .map(|index| {
+                ModelTrayModel::new(
+                    format!("model-{index:02}"),
+                    format!("Model {index:02}"),
+                )
+            })
+            .collect();
+        let catalogue = vec![ModelTrayHarness::new("openai", "OpenAI").with_models(many)];
+        let window = vec2f(1600.0, 1000.0);
+        for (label, theme) in [("dark", crate::theme::Theme::dark()), ("light", crate::theme::Theme::light())] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            app.set_window_size(window);
+            let state = Rc::new(RefCell::new(ModelTrayState {
+                seeded: true,
+                teamwork: true,
+                ..ModelTrayState::default()
+            }));
+            let open = Rc::new(RefCell::new(true));
+            let tray = ComposerModelTray::new(
+                catalogue.clone(),
+                Rc::clone(&state),
+                Rc::clone(&open),
+            )
+            .with_current("model-00", "")
+            .with_teamwork(true);
+
+            let paint = |cursor: Option<Vector2F>| -> Vec<RenderCommand> {
+                let mut menu = tray.popup(Empty::new().with_size(vec2f(80.0, 24.0)).finish());
+                menu.layout(
+                    SizeConstraint::loose(window),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let mut ctx = PaintContext::new(Renderer::new());
+                if let Some(point) = cursor {
+                    ctx.cursor_inside = true;
+                    ctx.cursor_position = point;
+                }
+                ctx.open_menu_surfaces = app.open_menus.surfaces();
+                app.open_menus.begin_paint();
+                menu.paint(vec2f(1200.0, 850.0), &mut ctx, &app);
+                app.open_menus.end_paint();
+                ctx.renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default()
+            };
+            let rest = paint(None);
+            let footer_origin = rest
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Agent teamwork" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: footer Agent teamwork row paints"));
+            let hover_point = footer_origin + vec2f(24.0, 5.0);
+            let mut side = Vec::new();
+            for _ in 0..3 {
+                side = paint(Some(hover_point));
+            }
+            let side_texts = texts(&side);
+            assert!(
+                side_texts.iter().any(|text| text == "Enable agent teamwork"),
+                "{label}: the side pane paints its reference title: {side_texts:?}"
+            );
+            assert_eq!(
+                side_texts
+                    .iter()
+                    .filter(|text| *text == TEAMWORK_PANE_DESCRIPTION)
+                    .count(),
+                1,
+                "{label}: the wrapped description paints once: {side_texts:?}"
+            );
+            let description_width = side
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text, max_width, ..
+                    } if text == TEAMWORK_PANE_DESCRIPTION => Some(*max_width),
+                    _ => None,
+                })
+                .expect("the description draw command");
+            assert!(
+                description_width.is_finite() && description_width < 230.0,
+                "{label}: the description wraps within the 240pt side pane: {description_width}"
+            );
+            assert_eq!(
+                side_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+                1,
+                "{label}: the footer summary is the only Agent teamwork label: {side_texts:?}"
+            );
+
+            let surfaces = app.open_menus.surfaces();
+            assert!(
+                surfaces.len() >= 2,
+                "{label}: the main list and teamwork side pane report surfaces: {surfaces:?}"
+            );
+            let main = surfaces
+                .iter()
+                .copied()
+                .max_by(|a, b| a.width().total_cmp(&b.width()))
+                .expect("the main model popover surface");
+            let shared_cap = popover::max_height(window.y);
+            let new_cap = shared_cap * MODEL_MENU_MAX_HEIGHT_FACTOR;
+            let previous_cap = shared_cap * 0.56;
+            assert!(
+                main.height() <= new_cap + 0.5,
+                "{label}: the main picker respects the new smaller cap: {main:?} vs {new_cap}"
+            );
+            assert!(
+                main.height() <= previous_cap * 0.8 + 0.5,
+                "{label}: the main picker is at least another 20% shorter than the last pass: {main:?} vs {previous_cap}"
+            );
+            for surface in &surfaces {
+                assert!(
+                    surface.min_x() >= popover::EDGE_MARGIN - 0.01
+                        && surface.max_x() <= window.x - popover::EDGE_MARGIN + 0.01
+                        && surface.min_y() >= popover::EDGE_MARGIN - 0.01
+                        && surface.max_y() <= window.y - popover::EDGE_MARGIN + 0.01,
+                    "{label}: every nested surface stays clamped inside the window: {surface:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -51,6 +51,10 @@ struct HoverChip {
 #[derive(Default)]
 pub struct HoverChipRegistry {
     chips: Vec<HoverChip>,
+    /// Chips painted after every ordinary chip of the frame: the composer's
+    /// model popover chain, which must stay above every other surface (and
+    /// above the window edge queued by the tree's border).
+    top_chips: Vec<HoverChip>,
 }
 
 impl HoverChipRegistry {
@@ -74,13 +78,25 @@ impl HoverChipRegistry {
         });
     }
 
+    /// Queue a panel for the frame's highest layer: it is painted after every
+    /// ordinary chip (and every later tree surface queued on the ordinary
+    /// layer), so nothing else in the window can cover it. The model popover
+    /// chain uses this; its nested submenu is part of the same panel and is
+    /// painted after the parent casing.
+    pub fn push_top(&mut self, origin: Vector2F, panel: Box<dyn Element>) {
+        self.top_chips.push(HoverChip {
+            origin,
+            panel: ChipPanel::Owned(panel),
+        });
+    }
+
     /// How many chips this frame queued. Zero on a frame that hovered nothing.
     pub fn len(&self) -> usize {
-        self.chips.len()
+        self.chips.len() + self.top_chips.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.chips.is_empty()
+        self.chips.is_empty() && self.top_chips.is_empty()
     }
 
     /// Draw every queued chip and empty the registry. Only [`HoverChipLayer`]
@@ -89,7 +105,8 @@ impl HoverChipRegistry {
     fn drain(&mut self, ctx: &mut PaintContext, app: &AppContext) {
         // Taken before the panels draw, so the frame leaves the registry empty
         // whether or not a panel itself paints.
-        let chips = std::mem::take(&mut self.chips);
+        let mut chips = std::mem::take(&mut self.chips);
+        chips.extend(std::mem::take(&mut self.top_chips));
         for mut chip in chips {
             chip.panel.paint(chip.origin, ctx, app);
         }
@@ -146,7 +163,11 @@ impl Element for HoverChipLayer {
         loop {
             let chips = {
                 let mut local = registry.borrow_mut();
-                std::mem::take(&mut local.chips)
+                if local.chips.is_empty() {
+                    std::mem::take(&mut local.top_chips)
+                } else {
+                    std::mem::take(&mut local.chips)
+                }
             };
             if chips.is_empty() {
                 break;

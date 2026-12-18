@@ -921,6 +921,7 @@ pub fn build_agent_chat(
                 controls.model_tray_open.clone(),
             )
             .with_current(controls.model.clone(), controls.thinking.clone())
+            .with_last_layer(true)
             .with_credential_source(state.llm_credential_source.clone())
             .with_teamwork(state.agent_teamwork)
             .with_on_toggle_teamwork(move |enabled| {

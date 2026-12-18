@@ -242,7 +242,7 @@ impl Element for RootView {
         // The open menu has the window's pointer and Escape before any element
         // behind it does: a press outside it is the one dismiss path for every
         // menu, and a move over its surface is not a move over what it covers.
-        if self.guard_open_menu(event, app) {
+        if self.guard_open_menu(event, ctx, app) {
             return true;
         }
         // Overlay Escape is structural: the topmost surface closes and the
@@ -686,9 +686,29 @@ impl RootView {
     ///   and is not passed on, so nothing behind it updates hover from the
     ///   event stream. Menus that move their own highlight from pointer events
     ///   (the composer's model card, the slash card) still receive them.
-    fn guard_open_menu(&mut self, event: &DispatchedEvent, app: &AppContext) -> bool {
+    fn guard_open_menu(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
         if !app.open_menus.is_open() {
             return false;
+        }
+        // A top-layer menu that overlaps other interactive surfaces (the
+        // model popover over the queued card, side panel or another popover)
+        // receives presses on its own surface directly, before the tree can
+        // hand them to the element painted underneath it.
+        if let DispatchedEvent::Scroll {
+            position: Some(position),
+            ..
+        } = event
+        {
+            if app.open_menus.pointer_on_surface(*position) {
+                if let Some(target) = app.open_menus.pointer_target() {
+                    return target.borrow_mut().dispatch_event(event, ctx, app);
+                }
+            }
         }
         match event {
             DispatchedEvent::KeyDown { key, modifiers } => {
@@ -715,9 +735,14 @@ impl RootView {
                 if *button != BUTTON_PRIMARY {
                     return false;
                 }
-                if app.open_menus.pointer_on_surface(*position)
-                    || app.open_menus.pointer_on_anchor(*position)
-                {
+                if app.open_menus.pointer_on_surface(*position) {
+                    if let Some(target) = app.open_menus.pointer_target() {
+                        let _ = target.borrow_mut().dispatch_event(event, ctx, app);
+                        return true;
+                    }
+                    return false;
+                }
+                if app.open_menus.pointer_on_anchor(*position) {
                     return false;
                 }
                 app.open_menus.close();

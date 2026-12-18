@@ -819,12 +819,6 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "composer-effort-open",
-                vec2f(1600.0, 1000.0),
-                false,
-                SettingsCategory::General,
-            ),
-            (
                 "composer-model-first",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -849,14 +843,26 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "composer-model-hover",
+                "composer-model-nested",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
             ),
             (
-                "composer-model-teamwork",
+                "composer-model-footer-teamwork",
                 vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-add-overlay",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-zorder",
+                vec2f(1200.0, 900.0),
                 false,
                 SettingsCategory::General,
             ),
@@ -1797,9 +1803,10 @@ fn main() -> anyhow::Result<()> {
                 if name == "composer-model-open"
                     || name == "composer-model-first"
                     || name == "composer-model-chip"
-                    || name == "composer-model-hover"
-                    || name == "composer-model-teamwork"
-                    || name == "composer-effort-open"
+                    || name == "composer-model-nested"
+                    || name == "composer-model-footer-teamwork"
+                    || name == "composer-model-add-overlay"
+                    || name == "composer-model-zorder"
                 {
                     use goble_desktop_service::ModelGroup;
                     use goble_harness_types::HarnessModel;
@@ -1880,7 +1887,7 @@ fn main() -> anyhow::Result<()> {
                     s.llm_credential_source = Some("environment".to_string());
                     let pane = s.active_pane_id;
                     s.selected_model = "claude-sonnet-4".to_string();
-                    let teammate_on = name == "composer-model-teamwork";
+                    let teammate_on = name == "composer-model-footer-teamwork";
                     s.agent_teamwork = teammate_on;
                     let controls = s.pane_controls_mut(pane);
                     controls.model = "claude-sonnet-4".to_string();
@@ -1892,10 +1899,23 @@ fn main() -> anyhow::Result<()> {
                         tray.row = 1;
                         tray.teamwork = teammate_on;
                     }
-                    let click_open =
-                        name == "composer-model-open" || name == "composer-model-first";
+                    let click_open = name != "composer-model-chip";
                     *controls.model_menu_open.borrow_mut() = click_open;
                     *controls.model_tray_open.borrow_mut() = click_open;
+                }
+                if name == "composer-model-zorder" {
+                    // Overlap the model chain with the sidebar, a wide side
+                    // panel and the queued-messages card: the popover and its
+                    // nested submenu must still draw above all of them.
+                    s.right_sidebar_open = true;
+                    s.side_split_ratio = 0.30;
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Overview];
+                    s.active_side_tab = 0;
+                    let pane = s.active_pane_id;
+                    s.pane_runtime.entry(pane).or_default().queued_prompts = vec![
+                        "Follow up after this turn".to_string(),
+                        "Check the nested Thinking effort menu".to_string(),
+                    ];
                 }
                 if name == "composer-permissions-open" {
                     let pane = s.active_pane_id;
@@ -2819,31 +2839,69 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             }
-            if name == "composer-model-hover"
-                || name == "composer-model-teamwork"
-                || name == "composer-effort-open"
-            {
-                // Hovering the model chip reveals the separate reasoning and
-                // Agent teamwork flyouts; park the pointer on the chip label.
+            if name == "composer-model-nested" || name == "composer-model-zorder" {
+                // Hover the current reasoning model row so its nested Thinking
+                // effort flyout opens anchored right of the row. Each call is
+                // one frame: the hover opens the submenu on the first pass and
+                // the next layout/paint places and paints it beside its parent.
+                let commands = raster::render_commands(&mut root, size, &app);
+                let mut rows: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, origin, .. }
+                            if text == "Claude Sonnet 4" =>
+                        {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+                if let Some(origin) = rows.first().copied() {
+                    let pointer = origin + vec2f(28.0, 8.0);
+                    for _ in 0..3 {
+                        let _ = raster::render_element_to_png_at(
+                            &assets,
+                            &app,
+                            &mut root,
+                            size.x,
+                            size.y,
+                            2.0,
+                            pointer,
+                            None,
+                            &path,
+                        );
+                    }
+                }
+            }
+            if name == "composer-model-add-overlay" {
+                // Open the model popover, then click its footer's Add model row:
+                // the Add model overlay opens directly (same overlay as
+                // Settings/Add model) with no anchor block in the way.
                 let commands = raster::render_commands(&mut root, size, &app);
                 if let Some(origin) = commands.iter().find_map(|command| match command {
-                    RenderCommand::DrawText { text, origin, .. }
-                        if text == "Claude Sonnet 4" =>
-                    {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Add model" => {
                         Some(*origin)
                     }
                     _ => None,
                 }) {
-                    let _ = raster::render_element_to_png_at(
-                        &assets,
+                    let point = origin + vec2f(20.0, 8.0);
+                    let mut ctx = EventContext;
+                    let _ = root.dispatch_event(
+                        &DispatchedEvent::MouseDown {
+                            position: point,
+                            button: 0,
+                        },
+                        &mut ctx,
                         &app,
-                        &mut root,
-                        size.x,
-                        size.y,
-                        2.0,
-                        origin + vec2f(18.0, 6.0),
-                        None,
-                        &path,
+                    );
+                    let _ = root.dispatch_event(
+                        &DispatchedEvent::MouseUp {
+                            position: point,
+                            button: 0,
+                        },
+                        &mut ctx,
+                        &app,
                     );
                 }
             }
@@ -3217,9 +3275,8 @@ fn main() -> anyhow::Result<()> {
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"
                 && name != "overview-menu-hover"
-                && name != "composer-model-hover"
-                && name != "composer-model-teamwork"
-                && name != "composer-effort-open"
+                && name != "composer-model-nested"
+                && name != "composer-model-zorder"
             {
                 // The hover shot already carries its pointer; a final
                 // pointer-free pass would overwrite the revealed X.

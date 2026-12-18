@@ -15,7 +15,7 @@ use crate::elements::{
 };
 use crate::event::{DispatchedEvent, BUTTON_PRIMARY};
 use crate::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
-use crate::platform::text_atlas::{advance_width, FontWeight};
+use crate::platform::text_atlas::{advance_width, measure_text_family, FontWeight};
 use crate::render::{RenderCommand, Renderer};
 use crate::theme::{ColorToken, FontFamily};
 
@@ -244,26 +244,29 @@ impl PopupMenuStyle {
     /// The composer MODEL popover chain's compact scale: text and icon sizes
     /// are 2pt smaller than the popover scale (14→12, 12→10, 14→12) and the
     /// card's row heights, padding, gaps, separators, width and radii derive
-    /// from the same shrink. Only the model tray asks for this; every other
-    /// menu keeps the shared popover/default scale unchanged.
+    /// from the same shrink. The rows, headers, casing inset and spacing are
+    /// also tightened so the picker paints about 30% shorter than the earlier
+    /// 26pt-row compact card (even with the two-row Agent teamwork/Add model
+    /// footer). Only the model tray asks for this; every other menu keeps the
+    /// shared popover/default scale unchanged.
     pub fn compact_model() -> Self {
         let base = Self::popover();
         Self {
             label_size: 12.0,
             description_size: 10.0,
-            row_height: Some(26.0),
-            row_radius: Some(7.0),
-            description_row_height: 38.0,
-            submenu_width: Some(186.0),
-            panel_padding: 7.0,
-            item_spacing: 1.5,
-            separator_height: 8.0,
-            separator_padding_y: 3.0,
+            row_height: Some(18.0),
+            row_radius: Some(6.0),
+            description_row_height: 28.0,
+            submenu_width: Some(168.0),
+            panel_padding: 4.0,
+            item_spacing: 1.0,
+            separator_height: 5.0,
+            separator_padding_y: 2.0,
             row_padding_x: 5.0,
             content_gap: 7.0,
-            content_inset_y: 6.0,
-            header_height: 23.0,
-            header_with_icon_height: 29.0,
+            content_inset_y: 2.0,
+            header_height: 17.0,
+            header_with_icon_height: 19.0,
             switch_width: 28.0,
             switch_height: 16.0,
             indicator_size: 12.0,
@@ -393,6 +396,9 @@ pub struct PopupMenuItem {
     /// "Not connected"). Unlike `shortcut` it keeps the menu's system face and
     /// label size, so it reads as a state beside the label.
     pub trailing: Option<String>,
+    /// Draw the description as a wrapped paragraph under the label instead of
+    /// cutting it to one ellipsized line (the Agent teamwork side popover).
+    pub description_wrap: bool,
     /// Draw the shared switch at the row's trailing edge, checked or not. The
     /// whole row remains the control: a press or Enter toggles it instead of
     /// opening a submenu. `None` keeps the row switchless.
@@ -412,6 +418,10 @@ pub struct PopupMenuItem {
     /// drawn as a flyout beside the row: right normally, flipped left when the
     /// window edge leaves no room. An empty list makes this an ordinary row.
     pub children: Vec<PopupMenuItem>,
+    /// Width override for this row's submenu flyout; `None` keeps the menu's
+    /// style width. The Agent teamwork pane asks for a wide enough card to wrap
+    /// its description while Thinking effort keeps the compact flyout.
+    pub submenu_width: Option<f32>,
     /// A group heading / project header: drawn as a label, never hovered,
     /// never selected and skipped by the keyboard. A header with an icon is a
     /// stronger project heading; one without is a quiet section heading.
@@ -437,9 +447,11 @@ impl std::fmt::Debug for PopupMenuItem {
             .field("disabled", &self.disabled)
             .field("shortcut", &self.shortcut)
             .field("trailing", &self.trailing)
+            .field("description_wrap", &self.description_wrap)
             .field("switch", &self.switch)
             .field("chevron", &self.chevron)
             .field("children", &self.children.len())
+            .field("submenu_width", &self.submenu_width)
             .finish()
     }
 }
@@ -453,6 +465,7 @@ impl PopupMenuItem {
             disabled: false,
             diff: None,
             description: None,
+            description_wrap: false,
             shortcut: None,
             trailing: None,
             switch: None,
@@ -460,6 +473,7 @@ impl PopupMenuItem {
             keep_open: false,
             separator_before: false,
             children: Vec::new(),
+            submenu_width: None,
             header: false,
             search: None,
             on_select: None,
@@ -506,9 +520,20 @@ impl PopupMenuItem {
         self
     }
 
-    /// A muted second line under the label saying what the item does.
+    /// A muted second line under the label saying what the item does. Long
+    /// text is cut to one line with an ellipsis unless [`Self::with_wrapped_description`]
+    /// asks it to wrap.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// A muted paragraph under the label that wraps to the row's width instead
+    /// of being ellipsized, sizing the row to the wrapped lines (the Agent
+    /// teamwork side pane's explanation).
+    pub fn with_wrapped_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self.description_wrap = true;
         self
     }
 
@@ -543,6 +568,13 @@ impl PopupMenuItem {
     /// takes no action.
     pub fn with_children(mut self, children: Vec<PopupMenuItem>) -> Self {
         self.children = children;
+        self
+    }
+
+    /// Give this row's submenu flyout an explicit width instead of the menu's
+    /// style width.
+    pub fn with_submenu_width(mut self, width: f32) -> Self {
+        self.submenu_width = Some(width.max(0.0));
         self
     }
 
@@ -802,6 +834,13 @@ pub struct PopupMenu {
     /// resize changes them and retires the old panel so its rows re-wrap and
     /// its viewport re-windows.
     panel_limits: Option<(f32, f32)>,
+    /// The main panel row's inner content width for the current layout, used to
+    /// measure a wrapped description row's height before the row is built.
+    row_content_width: f32,
+    /// The scrolling body's visible height under the current cap (including
+    /// any pinned title/footer exclusion), so hit-testing a row never lands on
+    /// a row that is scrolled or clipped behind a pinned footer.
+    body_viewport_height: f32,
     /// Whether the last-built panel scrolls its rows: set when the row cap or
     /// the height cap actually bites.
     scrollable: bool,
@@ -868,6 +907,8 @@ impl PopupMenu {
             submenu_row_heights: Vec::new(),
             submenu_scroll: None,
             panel_limits: None,
+            row_content_width: POPUP_MAX_WIDTH,
+            body_viewport_height: 0.0,
             scrollable: false,
             window_width: None,
             corner_radius: POPUP_PANEL_RADIUS,
@@ -1353,14 +1394,46 @@ impl PopupMenu {
     }
 
     /// One row's height under this menu's scale: a heading's compact line, a
-    /// described row's two lines, or a plain row.
+    /// described row's lines, or a plain row.
     fn height_for(&self, item: &PopupMenuItem) -> f32 {
+        self.height_for_width(item, self.row_content_width)
+    }
+
+    /// Like [`Self::height_for`] but measured against an explicit row content
+    /// width, so a wrapped description knows how many lines it takes in a
+    /// submenu flyout of a different width.
+    fn height_for_width(&self, item: &PopupMenuItem, content_width: f32) -> f32 {
         if item.header {
             return if item.icon.is_some() {
                 self.style.header_with_icon_height
             } else {
                 self.style.header_height
             };
+        }
+        if item.description_wrap {
+            if let Some(description) = item.description.as_deref() {
+                let indent = if item.icon.is_some() {
+                    self.icon_size + self.style.content_gap
+                } else {
+                    0.0
+                };
+                let available = (content_width - indent).max(1.0);
+                let measured = measure_text_family(
+                    description,
+                    self.style.description_size,
+                    1.2,
+                    available,
+                    FontWeight::Regular,
+                    FontFamily::System,
+                    false,
+                );
+                let mut label = self.style.label_size * 1.2;
+                if item.switch.is_some() {
+                    label = label.max(self.style.switch_height);
+                }
+                return (label + 2.0 + measured.y + self.style.content_inset_y)
+                    .max(self.style.description_row_height);
+            }
         }
         if let Some(padding) = self.style.row_padding_y {
             // The row's content is the label line plus, when present, the
@@ -1444,10 +1517,21 @@ impl PopupMenu {
         }
         let top = self.item_top(index) - self.scroll_offset();
         if self.scrollable {
-            let window = (panel_size.y - padding * 2.0).max(0.0);
-            if top + height <= 0.0 || top >= window {
+            let viewport = self.body_viewport_height.max(0.0);
+            if top + height <= 0.0 || top >= viewport {
                 return None;
             }
+            let visible_top = top.max(0.0);
+            let visible_bottom = (top + height).min(viewport);
+            let visible_height = visible_bottom - visible_top;
+            if visible_height <= 0.0 {
+                return None;
+            }
+            let y = origin.y() + self.panel_origin.y + padding + visible_top;
+            return Some(RectF::new(
+                PointF::new(x, y),
+                Size2F::new(width, visible_height),
+            ));
         }
         let y = origin.y() + self.panel_origin.y + padding + top;
         Some(RectF::new(PointF::new(x, y), Size2F::new(width, height)))
@@ -1483,10 +1567,11 @@ impl PopupMenu {
             else {
                 return;
             };
-            (
-                self.build_submenu(index, &item, ctx, app),
-                self.style.submenu_width.unwrap_or(POPUP_MAX_WIDTH * 0.8),
-            )
+            let tray_width = item
+                .submenu_width
+                .or(self.style.submenu_width)
+                .unwrap_or(POPUP_MAX_WIDTH * 0.8);
+            (self.build_submenu(index, &item, ctx, app), tray_width)
         } else {
             let (Some(index), Some(hover_tray)) =
                 (*self.hover_index.borrow(), self.hover_tray.as_ref())
@@ -1503,11 +1588,28 @@ impl PopupMenu {
         };
         // Menu-relative, like `panel_origin`: the tray hangs from the hovered
         // row's top edge and sits just past the panel's trailing edge. Rows
-        // start one casing padding inside the panel's top edge.
-        let row_top = self.panel_origin.y
-            + self.style.panel_padding
-            + self.item_top(submenu.or_else(|| *self.hover_index.borrow()).unwrap_or(0))
-            - self.scroll_offset();
+        // start one casing padding inside the panel's top edge; a pinned
+        // footer row (Agent teamwork) hangs from the footer block at the
+        // panel's bottom instead of the scrolling list's flow.
+        let anchor_index = submenu
+            .or_else(|| *self.hover_index.borrow())
+            .unwrap_or(0);
+        let row_top = if let Some(start) = self.footer_start {
+            if anchor_index >= start {
+                self.panel_origin.y + panel_size.y
+                    - self.style.panel_padding
+                    - self.footer_items_height
+                    + self.footer_row_offset(anchor_index).unwrap_or(0.0)
+            } else {
+                self.panel_origin.y + self.style.panel_padding
+                    + self.item_top(anchor_index)
+                    - self.scroll_offset()
+            }
+        } else {
+            self.panel_origin.y + self.style.panel_padding
+                + self.item_top(anchor_index)
+                - self.scroll_offset()
+        };
         let panel_right = self.panel_origin.x + panel_size.x;
 
         let max_height = if constraint.max.y.is_finite() {
@@ -1575,9 +1677,12 @@ impl PopupMenu {
                 .with_background(self.style.panel_fill)
                 .finish()
         });
-        let inner_width = (self.style.submenu_width.unwrap_or(POPUP_MAX_WIDTH * 0.8)
-            - self.style.panel_padding * 2.0)
-            .max(0.0);
+        let submenu_width = item
+            .submenu_width
+            .or(self.style.submenu_width)
+            .unwrap_or(POPUP_MAX_WIDTH * 0.8);
+        let inner_width = (submenu_width - self.style.panel_padding * 2.0).max(0.0);
+        let child_content_width = (inner_width - self.style.row_padding_x * 2.0).max(0.0);
         let search_height = search
             .as_mut()
             .map(|field| {
@@ -1610,9 +1715,10 @@ impl PopupMenu {
                 );
                 natural += self.style.separator_height + self.style.item_spacing;
             }
+            let child_height = self.height_for_width(child, child_content_width);
             self.submenu_row_tops.push(natural);
-            self.submenu_row_heights.push(self.height_for(child));
-            natural += self.height_for(child) + self.style.item_spacing;
+            self.submenu_row_heights.push(child_height);
+            natural += child_height + self.style.item_spacing;
             let action = child.on_select.clone();
             let is_open = open.clone();
             let disabled = child.disabled;
@@ -1626,6 +1732,7 @@ impl PopupMenu {
                 disabled,
                 child.diff,
                 child.description.clone(),
+                child.description_wrap,
                 child.shortcut.clone(),
                 child.trailing.clone(),
                 child.switch,
@@ -1636,12 +1743,13 @@ impl PopupMenu {
                 self.selected_color.unwrap_or(ColorToken::Accent),
                 self.max_width,
                 row_radius,
-                self.height_for(child),
+                child_height,
                 self.style.label_size,
                 self.style.description_size,
                 self.style.hover_fill,
                 self.icon_size,
                 self.style,
+                None,
                 move || {
                     if disabled {
                         return;
@@ -2246,6 +2354,7 @@ impl PopupMenu {
         let own_action = item.on_select.clone();
         let diff = item.diff;
         let description = item.description.clone();
+        let description_wrap = item.description_wrap;
         let shortcut = item.shortcut.clone();
         let trailing = item.trailing.clone();
         let switch = item.switch;
@@ -2267,6 +2376,7 @@ impl PopupMenu {
             disabled,
             diff,
             description,
+            description_wrap,
             shortcut,
             trailing,
             switch,
@@ -2283,6 +2393,7 @@ impl PopupMenu {
             self.style.hover_fill,
             self.icon_size,
             self.style,
+            Some(submenu_index.clone()),
             move || {
                 if disabled {
                     return;
@@ -2382,6 +2493,11 @@ impl PopupMenu {
         });
         let height_cap = row_cap_height.map_or(max_body, |rows| rows.min(max_body));
         self.scrollable = row_cap_height.is_some() || natural > max_body + 0.01;
+        self.body_viewport_height = if self.scrollable {
+            height_cap.min(natural)
+        } else {
+            natural
+        };
         let list: Box<dyn Element> = if self.scrollable {
             ConstrainedBox::new(
                 Scrollable::new(column.finish(), Axis::Vertical)
@@ -2584,6 +2700,11 @@ impl Element for PopupMenu {
         }
         available_width = available_width.min(self.max_width).max(0.0);
         self.panel_max_height = panel_max_height;
+        let panel_width = available_width.min(self.max_width);
+        self.row_content_width = (panel_width
+            - self.style.panel_padding * 2.0
+            - self.style.row_padding_x * 2.0)
+            .max(0.0);
 
         // The pinned rows are measured before the panel is built, so the body's
         // cap can be the panel cap less what the pinned rows will occupy.
@@ -2891,6 +3012,77 @@ impl PanelInside for PopupMenu {
     }
 }
 
+/// The one trailing slot shared by a row's selected check and disclosure
+/// chevron. Both glyphs are the same size and paint at the same origin, so the
+/// slot never shifts when a selected row swaps its check for the chevron on
+/// hover (or while its submenu stays open).
+struct TrailingIndicator {
+    selected: bool,
+    disabled: bool,
+    has_chevron: bool,
+    /// Whether the row is currently hovered, highlighted or has its submenu
+    /// open. Set by the row's paint pass before the content paints.
+    active: Rc<Cell<bool>>,
+    size: f32,
+    check: Box<dyn Element>,
+    chevron: Box<dyn Element>,
+    layout_size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl TrailingIndicator {
+    fn shows_chevron(&self) -> bool {
+        if !self.has_chevron {
+            return false;
+        }
+        if self.selected && !self.disabled {
+            self.active.get()
+        } else {
+            true
+        }
+    }
+
+    fn shows_check(&self) -> bool {
+        self.selected && !self.disabled && !self.shows_chevron()
+    }
+}
+
+impl Element for TrailingIndicator {
+    fn layout(
+        &mut self,
+        _constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let slot = vec2f(self.size, self.size);
+        let _ = self
+            .check
+            .layout(SizeConstraint::loose(slot), ctx, app);
+        let _ = self
+            .chevron
+            .layout(SizeConstraint::loose(slot), ctx, app);
+        self.layout_size = Some(slot);
+        slot
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        if self.shows_chevron() {
+            self.chevron.paint(origin, ctx, app);
+        } else if self.shows_check() {
+            self.check.paint(origin, ctx, app);
+        }
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.layout_size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+}
+
 /// A single clickable row inside the popup panel.
 struct PopupMenuItemView {
     index: usize,
@@ -2906,6 +3098,10 @@ struct PopupMenuItemView {
     diff: Option<PopupMenuDiff>,
     /// A muted second line under the label, when the item has one.
     description: Option<String>,
+    /// Draw the description wrapped as a paragraph instead of ellipsizing it.
+    description_wrap: bool,
+    /// Shared hover/active cell for the trailing check/chevron slot.
+    active: Rc<Cell<bool>>,
     shortcut: Option<String>,
     trailing: Option<String>,
     /// The shared switch at the trailing edge, when the row carries one.
@@ -2930,6 +3126,9 @@ struct PopupMenuItemView {
     /// The menu's compact/card scale, so row padding, gaps, switches and
     /// indicators shrink with the casing.
     style: PopupMenuStyle,
+    /// The menu's shared open-submenu cell, for rows that can open a flyout.
+    /// `None` on rows inside a flyout (whose index is local to that flyout).
+    submenu_index: Option<Rc<RefCell<Option<usize>>>>,
     state: InteractiveState,
     on_select: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     content: Option<Box<dyn Element>>,
@@ -2952,6 +3151,7 @@ impl PopupMenuItemView {
         disabled: bool,
         diff: Option<PopupMenuDiff>,
         description: Option<String>,
+        description_wrap: bool,
         shortcut: Option<String>,
         trailing: Option<String>,
         switch: Option<bool>,
@@ -2968,6 +3168,7 @@ impl PopupMenuItemView {
         hover_fill: Option<ColorToken>,
         icon_size: f32,
         style: PopupMenuStyle,
+        submenu_index: Option<Rc<RefCell<Option<usize>>>>,
         on_select: impl FnMut() + 'static,
     ) -> Self {
         Self {
@@ -2979,6 +3180,8 @@ impl PopupMenuItemView {
             disabled,
             diff,
             description,
+            description_wrap,
+            active: Rc::new(Cell::new(false)),
             shortcut,
             trailing,
             switch,
@@ -2994,6 +3197,7 @@ impl PopupMenuItemView {
             hover_fill,
             icon_size,
             style,
+            submenu_index,
             state: InteractiveState::default(),
             on_select: Some(Rc::new(RefCell::new(on_select))),
             content: None,
@@ -3125,45 +3329,42 @@ impl PopupMenuItemView {
                     .finish(),
             );
         }
-        // A submenu row says it opens a flyout with the disclosure chevron at
-        // the trailing edge, where the reference puts it. A stage chevron says
-        // the same thing but keeps the action in this panel.
-        if self.submenu || self.chevron {
-            line = line.with_child(
-                Icon::new("chevron-right")
+        // The trailing slot holds at most one glyph: a submenu/stage row's
+        // disclosure chevron or the item-in-force check. For a selected row
+        // that owns a chevron the check is the default and the chevron takes
+        // exactly the same slot while the row is hovered/active (including
+        // while its submenu is open), so the row never shows both and never
+        // shifts. Non-selected rows keep their chevron.
+        let has_chevron = self.submenu || self.chevron;
+        if has_chevron || (self.selected && !self.disabled) {
+            let indicator = TrailingIndicator {
+                selected: self.selected,
+                disabled: self.disabled,
+                has_chevron,
+                active: Rc::clone(&self.active),
+                size: self.style.indicator_size,
+                check: Icon::new("check")
+                    .with_size(self.style.indicator_size)
+                    .with_theme_color(ColorToken::Text, app)
+                    .finish(),
+                chevron: Icon::new("chevron-right")
                     .with_size(self.style.indicator_size)
                     .with_theme_color(ColorToken::Muted, app)
                     .finish(),
-            );
-        }
-        // The item in force is marked with the reference's trailing check: the
-        // label keeps its own colour and the check is the value's stamp. A
-        // changed-file row still gets it — the counts sit before it — so the
-        // file selector can show which file the comparison is for.
-        if self.selected && !self.disabled {
-            let check = Icon::new("check")
-                .with_size(self.style.indicator_size)
-                .with_theme_color(ColorToken::Text, app)
-                .finish();
-            let check = if self.description.is_some() {
-                crate::elements::Padding::new(
-                    check,
-                    crate::elements::EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
-                )
-                .finish()
-            } else {
-                check
+                layout_size: None,
+                origin: None,
             };
-            line = line.with_child(check);
+            line = line.with_child(indicator.finish());
         }
         let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0)
             .with_child(line.finish());
         if let Some(description) = self.description.clone() {
-            // One line, cut with an ellipsis at the row's own width: the menu
-            // casing is a fixed panel, so a long description must not fold into
-            // the row above it (the reference menu shows `…`).
+            // A plain row description is one line cut with an ellipsis at the
+            // row's own width (the reference menu shows `…`). A wrapped
+            // description (the Agent teamwork pane) keeps the full paragraph
+            // and folds across as many lines as the card's width needs.
             // The description starts on the label's pen: past the icon and
             // its gap, not at the row's own left padding.
             let indent = if self.icon.is_some() {
@@ -3171,20 +3372,25 @@ impl PopupMenuItemView {
             } else {
                 0.0
             };
-            let description = Text::new(ellipsize(
-                &description,
-                self.description_size,
-                FontWeight::Regular,
-                FontFamily::System,
-                (width - indent).max(0.0),
-            ))
+            let mut description = Text::new(if self.description_wrap {
+                description
+            } else {
+                ellipsize(
+                    &description,
+                    self.description_size,
+                    FontWeight::Regular,
+                    FontFamily::System,
+                    (width - indent).max(0.0),
+                )
+            })
             .with_theme_color(ColorToken::Muted, app)
-            .with_font_size(self.description_size)
-            .with_max_lines(1)
-            .finish();
+            .with_font_size(self.description_size);
+            if !self.description_wrap {
+                description = description.with_max_lines(1);
+            }
             content = content.with_child(
                 crate::elements::Padding::new(
-                    description,
+                    description.finish(),
                     crate::elements::EdgeInsets::new(indent, 0.0, 0.0, 0.0),
                 )
                 .finish(),
@@ -3304,6 +3510,12 @@ impl Element for PopupMenuItemView {
         // above the casing, not a full selection step — so the band stays a
         // quiet tint under the label and the trailing check.
         let highlighted = *self.highlight.borrow() == Some(self.index);
+        let submenu_open = self
+            .submenu_index
+            .as_ref()
+            .is_some_and(|cell| *cell.borrow() == Some(self.index));
+        self.active
+            .set(highlighted || ctx.hovered(hit) || submenu_open);
         let bg = if !self.header && (highlighted || ctx.hovered(hit)) && !self.disabled {
             Some(match self.hover_fill {
                 Some(token) => app.theme.color(token),
@@ -3323,9 +3535,20 @@ impl Element for PopupMenuItemView {
         }
         let switch_hovered = !self.disabled && ctx.hovered(hit);
         if let (Some(checked), Some(renderer)) = (self.switch, ctx.renderer.as_mut()) {
+            // A switch on a two-line row (the Agent teamwork pane) sits in the
+            // title row at the top right, not centred against the whole
+            // description paragraph.
+            let switch_y = if self.description.is_some() {
+                let title_line = (self.style.label_size * 1.2).max(self.style.switch_height);
+                origin.y
+                    + self.content_origin.y
+                    + (title_line - self.style.switch_height) / 2.0
+            } else {
+                origin.y + (size.y - self.style.switch_height) / 2.0
+            };
             let track = rectf(
                 origin.x + size.x - self.style.row_padding_x - self.style.switch_width,
-                origin.y + (size.y - self.style.switch_height) / 2.0,
+                switch_y,
                 self.style.switch_width,
                 self.style.switch_height,
             );
@@ -3350,10 +3573,16 @@ impl Element for PopupMenuItemView {
             return false;
         };
         let size = self.size.unwrap_or(Vector2F::zero());
+        let switch_y = if self.description.is_some() {
+            let title_line = (self.style.label_size * 1.2).max(self.style.switch_height);
+            origin.y() + self.content_origin.y + (title_line - self.style.switch_height) / 2.0
+        } else {
+            origin.y() + (size.y - self.style.switch_height) / 2.0
+        };
         switch_wants_animation(
             vec2f(
                 origin.x() + size.x - self.style.row_padding_x - self.style.switch_width,
-                origin.y() + (size.y - self.style.switch_height) / 2.0,
+                switch_y,
             ),
             checked,
             true,

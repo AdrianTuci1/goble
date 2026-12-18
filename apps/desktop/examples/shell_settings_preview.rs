@@ -380,14 +380,17 @@ fn seed_overview_showcase(state: &mut UiState, include_workflows: bool, include_
     );
 }
 
-/// The model row a model-popover preview hovers to open its nested flyout.
-/// Non-reasoning/teamwork-less rows return None (they must show no submenu).
+/// The row a model-popover preview hovers to open its nested flyout.
+/// `composer-model-teamwork` hovers the footer's Agent teamwork row so its
+/// side popover (with the On/Off switch) opens above Add model; the model-row
+/// scenes hover a reasoning model for its Thinking effort flyout. Non-reasoning
+/// rows return None (they must show no submenu).
 fn composer_model_hover_row(name: &str) -> Option<&'static str> {
     match name {
+        "composer-model-teamwork" | "composer-model-teamwork-off" => Some("Agent teamwork"),
         "composer-model-nested"
         | "composer-model-zorder"
-        | "composer-model-anthropic"
-        | "composer-model-teamwork" => Some("Claude Sonnet 4"),
+        | "composer-model-anthropic" => Some("Claude Sonnet 4"),
         "composer-model-deepseek" => Some("DeepSeek Reasoner"),
         "composer-model-non-reasoning" => Some("Gemini 2.5 Pro"),
         _ => None,
@@ -882,6 +885,12 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "composer-model-teamwork",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-teamwork-off",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -2908,11 +2917,12 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             if let Some(row_label) = composer_model_hover_row(name) {
-                // Hover the target model row so its nested Thinking effort /
-                // Agent teamwork flyout opens anchored right of the row. Each
-                // call is one frame: the hover opens the submenu on the first
-                // pass and the next layout/paint places and paints it beside
-                // its parent.
+                // Hover the target row (a reasoning model for its nested
+                // Thinking effort flyout, or the footer Agent teamwork row for
+                // its side popover) so the flyout opens anchored right of the
+                // row. Each call is one frame: the hover opens the submenu on
+                // the first pass and the next layout/paint places and paints it
+                // beside its parent.
                 let commands = raster::render_commands(&mut root, size, &app);
                 let mut rows: Vec<_> = commands
                     .iter()
@@ -2925,7 +2935,7 @@ fn main() -> anyhow::Result<()> {
                     .collect();
                 rows.sort_by(|a, b| a.y.total_cmp(&b.y));
                 if let Some(origin) = rows.first().copied() {
-                    let pointer = origin + vec2f(28.0, 8.0);
+                    let pointer = origin + vec2f(24.0, 5.0);
                     for _ in 0..3 {
                         let _ = raster::render_element_to_png_at(
                             &assets,

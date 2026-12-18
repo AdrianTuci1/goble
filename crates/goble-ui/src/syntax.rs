@@ -258,8 +258,18 @@ pub fn spans_to_lines(spans: &HighlightedSpans) -> Vec<HighlightedLine> {
 /// carry extra comma- or space-separated words (`rust,ignore`); a path is looked
 /// up by its extension.
 fn language_token(language: &str) -> Option<&str> {
+    let language = language.trim();
+    // A path can contain spaces (e.g. a project folder like `Acme Storefront`):
+    // take its extension before splitting a comma/space language list.
+    if language.contains('/') || language.contains('.') {
+        if let Some(extension) = std::path::Path::new(language)
+            .extension()
+            .and_then(|e| e.to_str())
+        {
+            return Some(extension);
+        }
+    }
     let token = language
-        .trim()
         .split(|c: char| c.is_whitespace() || c == ',')
         .next()
         .unwrap_or("");
@@ -315,6 +325,18 @@ mod tests {
         assert!(
             colours.len() > 1,
             "a shell command must be more than one colour, got {colours:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_path_with_spaces_resolves_by_its_extension() {
+        let path = "/tmp/Acme Storefront/src/checkout/order-totals.ts";
+        let lines = highlight("export function orderTotal(items: LineItem[]) {\n  const base = subtotal(items);\n}", path)
+            .expect("a project path containing spaces still resolves by extension");
+        let colours = colours(&lines);
+        assert!(
+            colours.len() > 1,
+            "the diff text is multi-coloured, got {colours:?}"
         );
     }
 

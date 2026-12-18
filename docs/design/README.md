@@ -274,22 +274,35 @@ chrome ink as the approval label beside it) and its one list-first model popover
 (every configured usable model first, provider rows with the real DeepSeek
 logo at the same size/alignment as Anthropic/OpenAI/Google, direct API models
 with their declared real `Thinking effort` levels in a nested flyout anchored
-right of the hovered model row, and the Agent teamwork toggle in that same
-nested flyout only when the model/harness supports it; external harness models
+right of the hovered model row (no Agent teamwork duplicate there); external harness models
 such as Antigravity list each thinking variant inline in the same list with
 their icon and variant label and no extra Thinking effort submenu, selected
-like a model and reflected in the composer; the footer below a divider keeps
-only `Add model`, opening the Add model overlay directly — no `Manage models` /
-View Usage / Agent teamwork footer row; the whole model chain is the compact
-popover scale only: label/description/icon type 2 pt smaller, derived row
-heights, paddings, gaps, separators, width/radius/footer and a 20%-smaller max
-height with internal scrolling; the chain paints on the window's highest layer
+like a model and reflected in the composer; the selected model row's trailing
+check and disclosure chevron share one slot — the check shows at rest, hovering
+the row (or keeping its nested submenu open) swaps that same slot to the
+chevron with no shift and never both, while non-selected reasoning rows keep
+their chevron; the footer below a divider keeps
+`Agent teamwork` above `Add model` — the Agent teamwork row opens a nested side
+popover matching the reference, with a title row `Enable agent teamwork` and
+the On/Off switch at the top right above the wrapped explanation `Coordinate
+work and progress across agents with a shared task board for better results on
+complex tasks, with correspondingly higher token costs.`; toggling persists
+the setting immediately and stays open, with no extra title or duplicate, and
+Agent teamwork is never duplicated in the per-model Thinking effort submenus,
+while `Add model` stays the last row and opens the Add model overlay directly —
+no `Manage models` / View Usage row; the whole model chain is the compact
+popover scale only: label/description/icon type 2 pt smaller, tightened
+row/header/padding geometry (about 30% shorter than the earlier compact card),
+and the MAIN model popover is capped another ~20% shorter than the previous
+pass (~287pt at the 1000pt preview window vs ~361pt) with internal list
+scrolling and nested flyouts/side panes still clamped inside the window; the chain
+paints on the window's highest layer
 above the sidebar, side panel, composer overlays, queued card and other
 popovers/toasts: `composer-model-chip-*`, `composer-model-open-*`,
 `composer-model-first-*`, `composer-model-nested-*`,
 `composer-model-deepseek-*`, `composer-model-anthropic-*`,
 `composer-model-non-reasoning-*`, `composer-model-teamwork-*`,
-`composer-model-harness-*`, `composer-model-compact-normal-*`,
+`composer-model-teamwork-off-*`, `composer-model-harness-*`, `composer-model-compact-normal-*`,
 `composer-model-compact-narrow-*`, `composer-model-many-*`,
 `composer-model-add-overlay-*`, `composer-model-zorder-*`,
 `popover-scale-model-*`) — and the permission tray, Settings

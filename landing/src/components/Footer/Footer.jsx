@@ -6,7 +6,7 @@ const Footer = () => {
       <div className="footer-container">
         <div className="footer-brand">
           <div className="footer-logo">
-            <img src="/icon.svg" alt="Octomus Logo" className="footer-logo-icon" />
+            <img src="/icon.png" alt="Octomus Logo" className="footer-logo-icon" />
             <span>octomus</span>
           </div>
           <p className="footer-tagline">Terminal-native coding with intelligent agents</p>

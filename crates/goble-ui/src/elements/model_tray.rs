@@ -10,9 +10,11 @@
 //! submenu is open.
 //!
 //! Under the list, below a divider, sits the Goble-specific footer: the
-//! **Agent teamwork** switch (showing and updating the app-owned mode in place)
-//! and **Add model**, which opens the Add model overlay directly. The footer is
-//! part of the same first popover and never replaces or covers the model list.
+//! **Agent teamwork** row (showing the current state and opening a nested
+//! side popover whose title row pairs `Enable agent teamwork` with the On/Off
+//! switch above the reference description paragraph) above **Add model**,
+//! which opens the Add model overlay directly. The footer is part of the same
+//! first popover and never replaces or covers the model list.
 //!
 //! The tree is rebuilt every frame, so the open flag, the keyboard highlight
 //! and the nested submenu cells live in the app-owned [`ModelTrayState`]. A
@@ -45,9 +47,18 @@ pub const MODEL_TRAY_ROWS: usize = 8;
 pub const MODEL_MENU_WIDTH: f32 = 296.0;
 pub const MODEL_MENU_RADIUS: f32 = 10.0;
 pub const MODEL_MENU_ICON_SIZE: f32 = 12.0;
-/// The composer model popover chain's height cap is 20% smaller than the
-/// shared popover cap (first list, nested flyouts and pinned footer included).
-pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.8;
+/// The composer model popover chain's height cap. At the 1000pt preview window
+/// this caps the main picker at ~287pt, about 20% shorter than the previous
+/// pass's ~361pt rendered picker (and well below the previous 0.56 cap), while
+/// the list still scrolls and the nested flyouts stay clamped inside the window.
+pub const MODEL_MENU_MAX_HEIGHT_FACTOR: f32 = 0.41;
+
+/// The Agent teamwork side popover's width: wide enough for the reference
+/// explanation to wrap into a short paragraph beside the On/Off switch.
+pub const TEAMWORK_PANE_WIDTH: f32 = 240.0;
+
+/// The reference copy under the Agent teamwork switch.
+pub const TEAMWORK_PANE_DESCRIPTION: &str = "Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.";
 
 /// One provider a pane can run, as the popover recognises it: the name its
 /// section heading shows and the models that provider runs.
@@ -387,7 +398,6 @@ struct FlatModel {
     /// model row.
     variant: Option<String>,
     harness_backed: bool,
-    teamwork: bool,
     icon: &'static str,
 }
 
@@ -418,7 +428,6 @@ fn model_rows_for_group(group: &ModelTrayHarness, model: &ModelTrayModel) -> Vec
         label: group.label.clone(),
         variant,
         harness_backed,
-        teamwork: model.teamwork && !harness_backed,
         icon,
     };
     if harness_backed && !model.thinking.is_empty() {
@@ -642,9 +651,9 @@ impl TrayActions {
 /// Build the first popover's rows and their actions from the catalogue.
 /// The two vectors share an index, so the standard menu's row index maps
 /// straight to the action the app wired. A direct reasoning model carries a
-/// nested `Thinking effort` flyout (plus the Agent teamwork toggle when the
-/// model supports it); a harness model lists its variants inline. The footer
-/// below a divider carries only Add model.
+/// nested `Thinking effort` flyout; a harness model lists its variants inline.
+/// The footer below a divider carries Agent teamwork (a row that opens its
+/// On/Off switch flyout) above Add model.
 fn popover_rows(
     harnesses: &[ModelTrayHarness],
     current_model: &str,
@@ -664,11 +673,12 @@ fn popover_rows(
 /// The click popover's list: every configured usable model first, grouped
 /// under its provider heading, the model in force checked. A direct API model
 /// whose provider configuration exposes runtime reasoning levels owns a nested
-/// Thinking effort flyout anchored to its row; a model/harness that supports
-/// Agent teamwork also carries that toggle in the same nested flyout. A model
-/// imported from an external harness lists each thinking variant as its own
-/// row in the same list, with no separate Thinking effort submenu. Below the
-/// list and a divider sits the Goble footer: only Add model.
+/// Thinking effort flyout anchored to its row; Agent teamwork is never
+/// duplicated in a model row's submenu. A model imported from an external
+/// harness lists each thinking variant as its own row in the same list, with
+/// no separate Thinking effort submenu. Below the list and a divider sits the
+/// Goble footer: Agent teamwork (whose own nested popover carries the On/Off
+/// switch) above Add model, which stays the last row.
 fn selector_rows(
     harnesses: &[ModelTrayHarness],
     current_model: &str,
@@ -728,20 +738,6 @@ fn selector_rows(
                         );
                     }
                 }
-                if flat.teamwork {
-                    let teamwork_tray = tray.clone();
-                    let mut row = PopupMenuItem::new("Agent teamwork")
-                        .with_trailing(if teamwork { "On" } else { "Off" })
-                        .with_switch(teamwork)
-                        .with_keep_open();
-                    if !children.is_empty() {
-                        row = row.with_separator_before();
-                    }
-                    row = row.with_on_select(move || {
-                        teamwork_tray.take(Some(&RowAction::Teamwork));
-                    });
-                    children.push(row);
-                }
                 if !children.is_empty() {
                     let parent_tray = tray.clone();
                     item = item.with_children(children).with_on_select(move || {
@@ -754,14 +750,30 @@ fn selector_rows(
             }
         }
     }
-    // Footer under the model list, below a divider: only Add model, which
-    // opens the Add model overlay directly. Agent teamwork lives in the
-    // model-row nested flyout, not the footer.
-    items.push(
-        PopupMenuItem::new("Add model")
-            .with_icon("plus")
-            .with_separator_before(),
-    );
+    // Footer under the model list, below a divider: Agent teamwork above
+    // Add model. The Agent teamwork row opens a nested side popover matching
+    // the reference: a title row `Enable agent teamwork` with the On/Off
+    // switch at the top right and the wrapped explanation below it. There is
+    // no extra title or duplicate row. Add model stays the last row and opens
+    // the overlay directly; Agent teamwork is a global setting, never a
+    // per-model submenu row.
+    let state_label = if teamwork { "On" } else { "Off" };
+    let switch_tray = tray.clone();
+    let switch_row = PopupMenuItem::new("Enable agent teamwork")
+        .with_wrapped_description(TEAMWORK_PANE_DESCRIPTION)
+        .with_switch(teamwork)
+        .with_keep_open()
+        .with_on_select(move || {
+            switch_tray.take(Some(&RowAction::Teamwork));
+        });
+    let teamwork_row = PopupMenuItem::new("Agent teamwork")
+        .with_trailing(state_label)
+        .with_separator_before()
+        .with_submenu_width(TEAMWORK_PANE_WIDTH)
+        .with_children(vec![switch_row]);
+    items.push(teamwork_row);
+    actions.push(None);
+    items.push(PopupMenuItem::new("Add model").with_icon("plus"));
     actions.push(Some(RowAction::AddModel));
     (items, actions)
 }
@@ -1253,7 +1265,7 @@ impl ComposerModelTray {
     }
 
     /// Cap the popover at the host window's Overview max height; the model
-    /// chain then applies its own 20%-smaller cap (`MODEL_MENU_MAX_HEIGHT_FACTOR`).
+    /// chain then applies its own smaller cap (`MODEL_MENU_MAX_HEIGHT_FACTOR`).
     pub fn with_max_height(mut self, height: f32) -> Self {
         self.max_height = height.max(popover::MIN_MAX_HEIGHT);
         self
@@ -1321,12 +1333,12 @@ impl ComposerModelTray {
         let tray = self.actions();
         let (items, actions) =
             popover_rows(&self.harnesses, &self.model, &self.level, pane, teamwork, &tray);
-        // The Goble footer (Add model only) is pinned below the scrolling
-        // model list, under its divider, so a long catalogue never pushes it
-        // out of the first popover.
+        // The Goble footer (Agent teamwork above Add model) is pinned below
+        // the scrolling model list, under its divider, so a long catalogue
+        // never pushes it out of the first popover.
         let footer_start = match pane {
-            ModelTrayPane::Root | ModelTrayPane::Model if !items.is_empty() => {
-                Some(items.len() - 1)
+            ModelTrayPane::Root | ModelTrayPane::Model if items.len() >= 2 => {
+                Some(items.len() - 2)
             }
             _ => None,
         };
@@ -1556,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_popover_lists_real_reasoning_levels_and_only_add_model_in_the_footer() {
+    fn opening_the_popover_lists_real_reasoning_levels_and_footer_teamwork_above_add_model() {
         let state = Rc::new(RefCell::new(ModelTrayState {
             seeded: true,
             teamwork: false,
@@ -1577,11 +1589,11 @@ mod tests {
                 "DeepSeek Pro",
                 "Anthropic",
                 "Claude Sonnet",
+                "Agent teamwork",
                 "Add model",
             ],
-            "the model list is followed only by the Add model footer"
+            "the model list is followed by the Agent teamwork row and then Add model"
         );
-        assert!(!labels.contains(&"Agent teamwork"), "teamwork is not in the footer");
         assert!(!labels.contains(&"Back"));
         assert!(!labels.contains(&"Manage models"));
         let flash = item(&items, "DeepSeek Flash");
@@ -1589,21 +1601,49 @@ mod tests {
         assert_eq!(actions_vec[1], Some(RowAction::Model(0)));
         assert_eq!(actions_vec[2], Some(RowAction::Model(1)));
         assert_eq!(actions_vec[4], Some(RowAction::Model(2)));
-        assert_eq!(actions_vec[5], Some(RowAction::AddModel));
+        assert_eq!(actions_vec[5], None);
+        assert_eq!(actions_vec[6], Some(RowAction::AddModel));
+        let teamwork = item(&items, "Agent teamwork");
+        assert!(teamwork.separator_before, "the footer sits below a divider");
+        assert_eq!(teamwork.trailing.as_deref(), Some("Off"));
+        assert_eq!(
+            teamwork.submenu_width,
+            Some(TEAMWORK_PANE_WIDTH),
+            "the teamwork side pane is wide enough to wrap the explanation"
+        );
+        assert_eq!(teamwork.children.len(), 1, "the footer row opens its side popover");
+        let switch = &teamwork.children[0];
+        assert_eq!(switch.label, "Enable agent teamwork");
+        assert_eq!(switch.switch, Some(false));
+        assert_eq!(switch.trailing, None, "the switch is the only state control, no duplicate On/Off text");
+        assert!(switch.description_wrap, "the explanation wraps below the title row");
+        assert_eq!(
+            switch.description.as_deref(),
+            Some(TEAMWORK_PANE_DESCRIPTION)
+        );
+        assert!(switch.keep_open, "the switch stays open when toggled");
         let add = item(&items, "Add model");
-        assert!(add.separator_before, "the footer sits below a divider");
+        assert!(
+            !add.separator_before,
+            "Add model is the last footer row under Agent teamwork"
+        );
+        assert!(
+            labels.iter().position(|label| *label == "Agent teamwork")
+                < labels.iter().position(|label| *label == "Add model"),
+            "Agent teamwork sits above Add model"
+        );
 
         let flash_children: Vec<&str> = flash.children.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             flash_children,
-            vec!["Thinking effort", "Low", "High", "Agent teamwork"],
-            "DeepSeek's declared levels appear, not a generic off/on list"
+            vec!["Thinking effort", "Low", "High"],
+            "DeepSeek's declared levels appear, not a generic off/on list, and no teamwork duplication"
         );
         assert!(flash.children[2].selected, "High is in force");
         assert!(!flash.children[1].selected);
         assert!(
             item(&items, "DeepSeek Pro").children.is_empty(),
-            "a non-reasoning model without teamwork support has no submenu"
+            "a non-reasoning model has no submenu"
         );
         assert_eq!(
             item(&items, "Claude Sonnet")
@@ -1611,7 +1651,7 @@ mod tests {
                 .iter()
                 .map(|r| r.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Thinking effort", "Low", "Medium", "High", "Agent teamwork"]
+            vec!["Thinking effort", "Low", "Medium", "High"]
         );
         assert!(
             !item(&items, "Claude Sonnet")
@@ -1619,6 +1659,10 @@ mod tests {
                 .iter()
                 .any(|child| child.label == "Off" || child.label == "On"),
             "no hardcoded demo level list is shown"
+        );
+        assert!(
+            !labels.contains(&"Back"),
+            "no legacy drilled stage row is shown"
         );
     }
 
@@ -1671,6 +1715,7 @@ mod tests {
                 "Gemini 4 Hydrogen",
                 "Gemini 4 Hydrogen",
                 "Claude Sonnet 4.5",
+                "Agent teamwork",
                 "Add model",
             ],
             "harness variants are separate rows in the same model list"
@@ -1743,7 +1788,7 @@ mod tests {
     }
 
     #[test]
-    fn teamwork_toggle_lives_in_the_model_row_submenu_and_only_when_supported() {
+    fn teamwork_lives_in_the_footer_side_popover_and_never_in_model_submenus() {
         let catalogue = vec![
             ModelTrayHarness::new("anthropic", "Anthropic").with_models(vec![
                 ModelTrayModel::new("claude-supported", "Claude Supported")
@@ -1774,31 +1819,60 @@ mod tests {
             .with_on_toggle_teamwork(move |on| *toggle_log.borrow_mut() = Some(on));
         let actions = tray.actions();
         let (items, _) = selector_rows(&catalogue, "claude-supported", "high", true, &actions);
-        let supported = item(&items, "Claude Supported");
-        let teamwork = item(&supported.children, "Agent teamwork");
-        assert!(teamwork.separator_before, "teamwork sits under the thinking levels");
-        assert_eq!(teamwork.switch, Some(true));
-        assert_eq!(teamwork.trailing.as_deref(), Some("On"));
-        assert!(teamwork.keep_open, "the toggle stays open in the flyout");
-        (teamwork.on_select.as_ref().unwrap().borrow_mut())();
+
+        // The footer row opens a side popover whose title row pairs the
+        // reference label with one On/Off switch above the wrapped explanation.
+        let footer = item(&items, "Agent teamwork");
+        assert_eq!(footer.trailing.as_deref(), Some("On"));
+        assert_eq!(footer.children.len(), 1);
+        let switch = &footer.children[0];
+        assert_eq!(switch.label, "Enable agent teamwork");
+        assert_eq!(switch.switch, Some(true));
+        assert_eq!(switch.trailing, None);
+        assert!(switch.description_wrap);
+        assert_eq!(
+            switch.description.as_deref(),
+            Some(TEAMWORK_PANE_DESCRIPTION)
+        );
+        assert!(switch.keep_open, "the toggle stays open in the flyout");
+        (switch.on_select.as_ref().unwrap().borrow_mut())();
         assert_eq!(*toggled.borrow(), Some(false));
         assert!(!state.borrow().teamwork);
         assert!(*open.borrow(), "toggling teamwork keeps the popover chain open");
 
-        let no_team = item(&items, "Claude No Team");
-        assert!(no_team.children.is_empty(), "unsupported model has no teamwork submenu");
-        let team_only = item(&items, "Claude Team Only");
+        // Model rows only carry Thinking effort; Agent teamwork is not
+        // duplicated in any model submenu (supported, unsupported or harness).
+        for label in ["Claude Supported", "Claude No Team", "Claude Team Only"] {
+            let row = item(&items, label);
+            assert!(
+                !row.children.iter().any(|child| child.label == "Agent teamwork"),
+                "{label} must not duplicate the footer teamwork row in its submenu"
+            );
+        }
+        let supported = item(&items, "Claude Supported");
         assert_eq!(
-            team_only
+            supported
                 .children
                 .iter()
                 .map(|child| child.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Agent teamwork"],
-            "teamwork-only model gets the toggle submenu without thinking levels"
+            vec!["Thinking effort", "Low", "High"]
         );
+        let no_team = item(&items, "Claude No Team");
+        assert!(no_team.children.is_empty(), "unsupported model has no submenu");
+        let team_only = item(&items, "Claude Team Only");
+        assert!(team_only.children.is_empty(), "teamwork alone no longer adds a model submenu");
         let gemini = item(&items, "Gemini 4 Hydrogen");
         assert!(gemini.children.is_empty(), "harness rows do not get Goble teamwork");
+
+        // The footer switch is global and present even when no model supports it.
+        let only_no_team = vec![ModelTrayHarness::new("anthropic", "Anthropic").with_models(
+            vec![ModelTrayModel::new("claude-no-team", "Claude No Team").with_teamwork(false)],
+        )];
+        let (items, _) = selector_rows(&only_no_team, "claude-no-team", "", false, &actions);
+        let footer = item(&items, "Agent teamwork");
+        assert_eq!(footer.trailing.as_deref(), Some("Off"));
+        assert_eq!(footer.children[0].switch, Some(false));
     }
 
     #[test]
@@ -1895,7 +1969,7 @@ mod tests {
         let (items, _) = selector_rows(&harnesses(), "deepseek-flash", "high", false, &actions);
         let flash = item(&items, "DeepSeek Flash");
         let labels: Vec<&str> = flash.children.iter().map(|row| row.label.as_str()).collect();
-        assert_eq!(labels, vec!["Thinking effort", "Low", "High", "Agent teamwork"]);
+        assert_eq!(labels, vec!["Thinking effort", "Low", "High"]);
         assert!(flash.children[2].selected, "the level in force is checked");
         assert!(!flash.children[1].selected);
         let claude = item(&items, "Claude Sonnet");
@@ -1905,7 +1979,7 @@ mod tests {
                 .iter()
                 .map(|r| r.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Thinking effort", "Low", "Medium", "High", "Agent teamwork"]
+            vec!["Thinking effort", "Low", "Medium", "High"]
         );
     }
 
@@ -1976,7 +2050,10 @@ mod tests {
             "check/disclosure icons shrink by 2pt too"
         );
         assert_eq!(MODEL_MENU_ICON_SIZE, 14.0 - 2.0);
-        assert_eq!(compact.row_height, Some(26.0));
+        assert_eq!(compact.row_height, Some(18.0));
+        assert!(compact.row_height.unwrap() < 20.0, "rows are tightened for the shorter picker");
+        assert!(compact.header_with_icon_height < 23.0);
+        assert!(compact.header_height < 20.0);
         assert!(compact.description_row_height < popover.description_row_height);
         assert!(compact.panel_padding < popover.panel_padding);
         assert!(compact.item_spacing < popover.item_spacing);
@@ -2118,8 +2195,16 @@ mod tests {
         );
     }
     #[test]
-    fn the_model_popover_max_height_is_twenty_percent_smaller() {
-        assert!((MODEL_MENU_MAX_HEIGHT_FACTOR - 0.8).abs() < 0.0001);
+    fn the_model_popover_max_height_is_another_twenty_percent_smaller_than_the_last_pass() {
+        let previous_compact_factor = 0.56_f32;
+        assert!(
+            MODEL_MENU_MAX_HEIGHT_FACTOR <= previous_compact_factor * 0.8 + 0.001,
+            "the cap is at least another 20% below the previous 0.56 compact factor"
+        );
+        assert!(
+            MODEL_MENU_MAX_HEIGHT_FACTOR >= 0.40,
+            "the picker still leaves usable room for the scrolling list"
+        );
         let many: Vec<ModelTrayModel> = (0..40)
             .map(|index| ModelTrayModel::new(format!("m{index}"), format!("Model {index:02}")))
             .collect();
@@ -2150,10 +2235,15 @@ mod tests {
         app.open_menus.end_paint();
         let panel = app.open_menus.surfaces()[0];
         let shared_cap = popover::max_height(900.0);
-        let model_cap = shared_cap * 0.8;
+        let previous_model_cap = shared_cap * previous_compact_factor;
+        let model_cap = shared_cap * MODEL_MENU_MAX_HEIGHT_FACTOR;
         assert!(
             panel.height() <= model_cap + 0.5,
-            "the model panel respects its 20%-smaller cap: {panel:?} cap {model_cap}"
+            "the model panel respects its smaller cap: {panel:?} cap {model_cap}"
+        );
+        assert!(
+            panel.height() <= previous_model_cap * 0.8 + 0.5,
+            "the many-row model list is at least another 20% shorter than the previous compact cap: {panel:?} vs {previous_model_cap}"
         );
         assert!(
             panel.height() > model_cap - 12.0,
@@ -2196,4 +2286,211 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shorter_main_popover_scrolls_and_clamps_the_teamwork_side_pane_in_both_themes() {
+        let many: Vec<ModelTrayModel> = (0..36)
+            .map(|index| {
+                ModelTrayModel::new(
+                    format!("model-{index:02}"),
+                    format!("Model {index:02}"),
+                )
+            })
+            .collect();
+        let catalogue = vec![ModelTrayHarness::new("openai", "OpenAI").with_models(many)];
+        let window = vec2f(1600.0, 1000.0);
+        for (label, theme) in [("dark", crate::theme::Theme::dark()), ("light", crate::theme::Theme::light())] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            app.set_window_size(window);
+            let state = Rc::new(RefCell::new(ModelTrayState {
+                seeded: true,
+                teamwork: true,
+                ..ModelTrayState::default()
+            }));
+            let open = Rc::new(RefCell::new(true));
+            let tray = ComposerModelTray::new(
+                catalogue.clone(),
+                Rc::clone(&state),
+                Rc::clone(&open),
+            )
+            .with_current("model-00", "")
+            .with_teamwork(true);
+
+            let paint = |cursor: Option<Vector2F>| -> Vec<RenderCommand> {
+                let mut menu = tray.popup(Empty::new().with_size(vec2f(80.0, 24.0)).finish());
+                menu.layout(
+                    SizeConstraint::loose(window),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let mut ctx = PaintContext::new(Renderer::new());
+                if let Some(point) = cursor {
+                    ctx.cursor_inside = true;
+                    ctx.cursor_position = point;
+                }
+                ctx.open_menu_surfaces = app.open_menus.surfaces();
+                app.open_menus.begin_paint();
+                menu.paint(vec2f(1200.0, 850.0), &mut ctx, &app);
+                app.open_menus.end_paint();
+                ctx.renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default()
+            };
+            let rest = paint(None);
+            let footer_origin = rest
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Agent teamwork" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: footer Agent teamwork row paints"));
+            let hover_point = footer_origin + vec2f(24.0, 5.0);
+            let mut side = Vec::new();
+            for _ in 0..3 {
+                side = paint(Some(hover_point));
+            }
+            let side_texts = texts(&side);
+            assert!(
+                side_texts.iter().any(|text| text == "Enable agent teamwork"),
+                "{label}: the side pane paints its reference title: {side_texts:?}"
+            );
+            assert_eq!(
+                side_texts
+                    .iter()
+                    .filter(|text| *text == TEAMWORK_PANE_DESCRIPTION)
+                    .count(),
+                1,
+                "{label}: the wrapped description paints once: {side_texts:?}"
+            );
+            let description_width = side
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text, max_width, ..
+                    } if text == TEAMWORK_PANE_DESCRIPTION => Some(*max_width),
+                    _ => None,
+                })
+                .expect("the description draw command");
+            assert!(
+                description_width.is_finite() && description_width < 230.0,
+                "{label}: the description wraps within the 240pt side pane: {description_width}"
+            );
+            assert_eq!(
+                side_texts.iter().filter(|text| *text == "Agent teamwork").count(),
+                1,
+                "{label}: the footer summary is the only Agent teamwork label: {side_texts:?}"
+            );
+
+            let surfaces = app.open_menus.surfaces();
+            assert!(
+                surfaces.len() >= 2,
+                "{label}: the main list and teamwork side pane report surfaces: {surfaces:?}"
+            );
+            let main = surfaces
+                .iter()
+                .copied()
+                .max_by(|a, b| a.width().total_cmp(&b.width()))
+                .expect("the main model popover surface");
+            let shared_cap = popover::max_height(window.y);
+            let new_cap = shared_cap * MODEL_MENU_MAX_HEIGHT_FACTOR;
+            let previous_cap = shared_cap * 0.56;
+            assert!(
+                main.height() <= new_cap + 0.5,
+                "{label}: the main picker respects the new smaller cap: {main:?} vs {new_cap}"
+            );
+            assert!(
+                main.height() <= previous_cap * 0.8 + 0.5,
+                "{label}: the main picker is at least another 20% shorter than the last pass: {main:?} vs {previous_cap}"
+            );
+            for surface in &surfaces {
+                assert!(
+                    surface.min_x() >= popover::EDGE_MARGIN - 0.01
+                        && surface.max_x() <= window.x - popover::EDGE_MARGIN + 0.01
+                        && surface.min_y() >= popover::EDGE_MARGIN - 0.01
+                        && surface.max_y() <= window.y - popover::EDGE_MARGIN + 0.01,
+                    "{label}: every nested surface stays clamped inside the window: {surface:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_geometry_paints_the_picker_about_thirty_percent_shorter() {
+        let catalogue = harnesses();
+        let app = AppContext::default();
+        app.set_window_size(vec2f(900.0, 900.0));
+        let model_style = PopupMenuStyle::compact_model();
+        let old_style = PopupMenuStyle {
+            row_height: Some(26.0),
+            row_radius: Some(7.0),
+            description_row_height: 38.0,
+            submenu_width: Some(186.0),
+            panel_padding: 7.0,
+            item_spacing: 1.5,
+            separator_height: 8.0,
+            separator_padding_y: 3.0,
+            content_inset_y: 6.0,
+            header_height: 23.0,
+            header_with_icon_height: 29.0,
+            ..model_style
+        };
+        let measure = |style: PopupMenuStyle| -> f32 {
+            let state = Rc::new(RefCell::new(ModelTrayState {
+                seeded: true,
+                ..ModelTrayState::default()
+            }));
+            let tray = ComposerModelTray::new(
+                catalogue.clone(),
+                state,
+                Rc::new(RefCell::new(true)),
+            )
+            .with_current("deepseek-flash", "high")
+            .with_teamwork(false);
+            let actions = tray.actions();
+            let (items, _) = selector_rows(
+                &catalogue,
+                "deepseek-flash",
+                "high",
+                false,
+                &actions,
+            );
+            let mut menu = PopupMenu::new(
+                Empty::new().with_size(vec2f(80.0, 24.0)).finish(),
+                items,
+            )
+            .with_style(style)
+            .with_icon_size(MODEL_MENU_ICON_SIZE)
+            .with_corner_radius(MODEL_MENU_RADIUS)
+            .with_position(PopupMenuPosition::AboveEnd)
+            .with_max_width(MODEL_MENU_WIDTH)
+            .with_scaled_max_height(popover::max_height(900.0) * MODEL_MENU_MAX_HEIGHT_FACTOR)
+            .with_open(Rc::new(RefCell::new(true)));
+            let _ = menu.layout(
+                SizeConstraint::loose(vec2f(900.0, 900.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let mut ctx = PaintContext::new(Renderer::new());
+            ctx.open_menu_surfaces = app.open_menus.surfaces();
+            app.open_menus.begin_paint();
+            menu.paint(vec2f(420.0, 700.0), &mut ctx, &app);
+            app.open_menus.end_paint();
+            app.open_menus.surfaces()[0].height()
+        };
+        let old_panel = measure(old_style);
+        let new_panel = measure(model_style);
+        assert!(
+            new_panel <= old_panel * 0.75,
+            "the picker is visibly ~30% shorter than the previous compact geometry: new {new_panel}, old {old_panel}"
+        );
+        assert!(
+            new_panel >= old_panel * 0.62,
+            "the picker stays legible instead of collapsing: new {new_panel}, old {old_panel}"
+        );
+    }
 }

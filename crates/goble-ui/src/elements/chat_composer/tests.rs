@@ -3932,6 +3932,11 @@ fn hovering_a_model_row_opens_the_nested_thinking_effort_submenu() {
             "the parent + nested popover draw {label:?}: {texts:?}"
         );
     }
+    assert_eq!(
+        texts.iter().filter(|text| *text == "Agent teamwork").count(),
+        1,
+        "Agent teamwork stays the single footer row, never a model-row submenu entry: {texts:?}"
+    );
     assert!(
         *state.borrow().submenu_index.borrow() == Some(1),
         "hovering the model row opens its nested submenu"
@@ -4007,17 +4012,17 @@ fn the_model_popover_is_one_menu_above_the_chip() {
                 color,
                 corner_radius,
             } if *color == app.theme.color(ColorToken::Surface)
-                && (*corner_radius - crate::elements::popover::RADIUS).abs() < 0.01
+                && (*corner_radius - crate::elements::MODEL_MENU_RADIUS).abs() < 0.01
                 && rect.min_y() < 0.0 =>
             {
                 Some(*rect)
             }
             _ => None,
         })
-        .expect("the model list paints its popover casing above the chip");
+        .expect("the model list paints its compact popover casing above the chip");
     assert!(
-        card.width() <= crate::elements::popover::WIDTH + 0.5,
-        "the popover keeps the shared width cap: {card:?}"
+        card.width() <= crate::elements::MODEL_MENU_WIDTH + 0.5,
+        "the popover keeps the compact model width: {card:?}"
     );
     assert!(
         card.width() < size.x,

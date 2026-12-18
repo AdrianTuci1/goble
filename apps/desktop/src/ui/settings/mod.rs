@@ -262,6 +262,33 @@ pub fn settings_key_with_close(
             _ => return false,
         }
     }
+    // The agent-CLI configuration overlay is the same centred modal: Escape
+    // returns to the list, Enter saves, and Tab cycles its fields.
+    if matches!(
+        state.form,
+        Some(crate::ui::settings::state::SettingsForm::Harness(_))
+    ) {
+        match key {
+            "Escape" => {
+                dispatch_action(dispatch, SettingsAction::RequestCloseHarness);
+                return true;
+            }
+            "Enter" => {
+                dispatch_action(dispatch, SettingsAction::SaveHarnessForm);
+                return true;
+            }
+            "Tab" => {
+                dispatch_action(
+                    dispatch,
+                    SettingsAction::HarnessFocusStep {
+                        backwards: modifiers.shift,
+                    },
+                );
+                return true;
+            }
+            _ => return false,
+        }
+    }
     // The individual project page owns the page's Escape/rename keys.
     if state.open_project.is_some() && state.form.is_none() {
         if state.project_name_editing {

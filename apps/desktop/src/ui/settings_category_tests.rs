@@ -1930,63 +1930,141 @@ fn models_page_has_no_accounts_section() {
     );
 }
 
-/// The agent-CLI list folds per CLI: the heading carries the detection summary,
-/// the body is hidden while closed (and out of the focus order), and the open
-/// state persists in `SettingsUiState::folds` across page builds.
+/// The agent-CLI list uses the same clickable-list interaction as Models:
+/// rows carry the CLI icon and running/configured state, no row action buttons,
+/// and a row click opens the configuration overlay (not the side sheet).
 #[test]
-fn the_agent_cli_groups_collapse_and_expand_in_ui_state() {
+fn the_agent_cli_list_rows_open_the_configuration_overlay() {
+    use crate::ui::settings::state::SettingsAction as A;
     let fixture = Fixture::new(SEEDED_CONFIG);
+    let app = AppContext::default();
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.harnesses = vec![goble_core::harness::HarnessStatus {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            installed: true,
+            path: Some("/usr/local/bin/codex".to_string()),
+            version: Some("codex 1.0".to_string()),
+            command: "codex".to_string(),
+            args: vec!["--acp".to_string()],
+            enabled: true,
+            configured: true,
+            error: None,
+        }];
+    }
     let model = fixture.model(SettingsCategory::Providers);
-    let Some(fold_id) = model
+    let harnesses = model
         .sections
         .iter()
-        .find(|section| section.fold.is_some() && section.id != "harnesses.more")
-        .map(|section| section.id.clone())
-    else {
-        // On a machine with no installed CLI every catalog entry lives under
-        // the persisted "More integrations" fold: opening it expands sections.
-        let before = model.sections.len();
-        fixture.dispatch(SettingsAction::ToggleFold("harnesses.more".to_string()));
-        let model = fixture.model(SettingsCategory::Providers);
-        assert!(model.sections.len() > before, "More integrations expands");
-        fixture.dispatch(SettingsAction::ToggleFold("harnesses.more".to_string()));
-        return;
-    };
-    let closed = model
-        .sections
+        .find(|section| section.id == "harnesses")
+        .expect("the Agent CLIs section");
+    assert!(
+        harnesses.rows.iter().any(|row| row.id == "harness.codex"),
+        "the CLI row is in the page model: {:?}",
+        harnesses.rows.iter().map(|row| &row.id).collect::<Vec<_>>()
+    );
+    let actions = fixture.actions();
+    let settings = fixture.state.borrow().settings.clone();
+    let mut section =
+        pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+    let commands = render_element(&mut section, vec2f(900.0, 700.0), &app);
+    let texts: Vec<String> = commands
         .iter()
-        .find(|section| section.id == fold_id)
-        .expect("the fold");
-    assert!(!closed.is_open());
-    assert!(closed.rows.is_empty(), "a closed fold draws no rows");
-    assert!(
-        !closed.description.is_empty(),
-        "the heading carries the summary"
-    );
-    let before = model.interactive_rows().len();
-    fixture.dispatch(SettingsAction::ToggleFold(fold_id.clone()));
-    assert!(fixture.state.borrow().settings.folds.contains(&fold_id));
-    let model = fixture.model(SettingsCategory::Providers);
-    let open = model
-        .sections
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text == "Codex"), "{texts:?}");
+    let detail = texts
         .iter()
-        .find(|section| section.id == fold_id)
-        .expect("the fold");
-    assert!(open.is_open());
-    assert!(!open.rows.is_empty());
+        .find(|text| text.contains("configured"))
+        .expect("the row shows its configured state");
+    assert!(detail.contains("running"), "the row shows its running state: {detail}");
+    let icons: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
     assert!(
-        open.rows.iter().any(|row| row.label == "Launch command"),
-        "the open CLI shows its launch command"
+        icons.iter().any(|name| name == "harness-codex"),
+        "the CLI icon matches the Models list glyphs: {icons:?}"
     );
-    assert!(
-        model.interactive_rows().len() > before,
-        "the open fold's rows join the focus order"
+    for action_label in ["Configure", "Test", "Open config.toml"] {
+        assert!(
+            !texts.iter().any(|text| text == action_label),
+            "no per-row action button {action_label:?}: {texts:?}"
+        );
+    }
+    // Click the row's title: the same dispatch path the rendered HoverRow uses.
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, origin, .. } if text == "Codex" => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the Codex row title");
+    let at = origin + vec2f(24.0, 6.0);
+    let mut ctx = goble_ui::elements::EventContext::default();
+    section.dispatch_event(
+        &goble_ui::event::DispatchedEvent::MouseDown {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        &app,
     );
-    // The rendered page now draws the open body; closing it takes the body out.
-    let drawn = fixture.drawn_text(SettingsCategory::Providers);
-    assert!(drawn.iter().any(|text| text == "Launch command"));
-    fixture.dispatch(SettingsAction::ToggleFold(fold_id.clone()));
-    assert!(!fixture.state.borrow().settings.folds.contains(&fold_id));
+    section.dispatch_event(
+        &goble_ui::event::DispatchedEvent::MouseUp {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        &app,
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(
+            matches!(state.settings.form, Some(SettingsForm::Harness(_))),
+            "clicking the row opens the config form"
+        );
+        assert_eq!(state.settings.region, SettingsRegion::Sheet);
+        assert!(
+            pages::side_sheet_section(&state.settings).is_none(),
+            "agent CLI config is an overlay, never a side sheet"
+        );
+    }
+    let actions = fixture.actions();
+    {
+        let state = fixture.state.borrow();
+        let mut modal = pages::render_harness_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(560.0, 760.0), &app);
+        let modal_texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["Configure Codex", "Launch command", "Arguments", "Enabled", "Cancel", "Save"] {
+            assert!(
+                modal_texts.iter().any(|text| text == needle),
+                "the agent CLI overlay draws {needle:?}: {modal_texts:?}"
+            );
+        }
+    }
+    // Cancel returns to the same Providers list.
+    (actions.dispatch.borrow_mut())(A::RequestCloseHarness);
+    let state = fixture.state.borrow();
+    assert!(state.settings.form.is_none());
+    assert_eq!(state.settings.region, SettingsRegion::Page);
+    assert_eq!(state.settings.page, SettingsCategory::Providers);
 }
 
 /// Add/Edit host is a centred modal over the settings sheet (not the right
@@ -4243,6 +4321,104 @@ fn settings_selector_triggers_are_pills_across_pages_and_themes() {
 }
 
 /// KV: the selector triggers inside the Environment secret modal and the
+/// The host and agent-CLI overlays share Add model's design system in both
+/// themes: Surface casing with a Border, 16pt casing radius, pill inputs
+/// (16pt radius on the 32px controls) and the same label/error ink tokens.
+#[test]
+fn host_and_agent_overlays_use_pill_inputs_and_shared_tokens_in_both_themes() {
+    use goble_ui::elements::SETTINGS_SELECT_RADIUS;
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::{ColorToken, Theme};
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        // Settings -> Hosts Add/Edit overlay.
+        let fixture = Fixture::new(SEEDED_CONFIG);
+        fixture.dispatch(SettingsAction::NewHost);
+        {
+            let state = fixture.state.borrow();
+            let actions = fixture.actions();
+            let mut modal = pages::hosts::render_host_modal(&app, &state.settings, &actions);
+            let commands = render_element(&mut modal, vec2f(560.0, 760.0), &app);
+            let pills = commands
+                .iter()
+                .filter(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { rect, width, corner_radius, .. }
+                        if (*width - 1.0).abs() < 0.01
+                            && (*corner_radius - SETTINGS_SELECT_RADIUS).abs() < 0.01
+                            && (rect.height() - 32.0).abs() < 0.5
+                            && rect.width() > 200.0
+                ))
+                .count();
+            assert_eq!(pills, 5, "all five host inputs are pills in {}", theme.name);
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, corner_radius, .. }
+                        if *color == app.theme.color(ColorToken::Surface)
+                            && (*corner_radius - 16.0).abs() < 0.01
+                )),
+                "host sheet uses the Surface token in {}",
+                theme.name
+            );
+        }
+        // Models -> Agent CLI configuration overlay.
+        let fixture = Fixture::new(SEEDED_CONFIG);
+        {
+            let mut state = fixture.state.borrow_mut();
+            state.settings.harnesses = vec![goble_core::harness::HarnessStatus {
+                id: "codex".to_string(),
+                name: "Codex".to_string(),
+                installed: true,
+                path: None,
+                version: None,
+                command: "codex".to_string(),
+                args: Vec::new(),
+                enabled: true,
+                configured: false,
+                error: None,
+            }];
+        }
+        fixture.dispatch(SettingsAction::EditHarness("codex".to_string()));
+        {
+            let state = fixture.state.borrow();
+            let actions = fixture.actions();
+            let mut modal = pages::render_harness_modal(&app, &state.settings, &actions);
+            let commands = render_element(&mut modal, vec2f(560.0, 760.0), &app);
+            let pills = commands
+                .iter()
+                .filter(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { rect, width, corner_radius, .. }
+                        if (*width - 1.0).abs() < 0.01
+                            && (*corner_radius - SETTINGS_SELECT_RADIUS).abs() < 0.01
+                            && (rect.height() - 32.0).abs() < 0.5
+                            && rect.width() > 200.0
+                ))
+                .count();
+            assert_eq!(pills, 2, "the command and args fields are pills in {}", theme.name);
+            let texts: Vec<String> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            for needle in ["Configure Codex", "Launch command", "Arguments", "Cancel", "Save"] {
+                assert!(
+                    texts.iter().any(|text| text == needle),
+                    "agent overlay draws {needle:?} in {}: {texts:?}",
+                    theme.name
+                );
+            }
+        }
+    }
+}
+
 /// Models/Integrations provider overlay (provider and API protocol selects)
 /// are pills in dark and light.
 #[test]

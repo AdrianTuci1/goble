@@ -1385,6 +1385,42 @@ pub struct HarnessForm {
     pub command: String,
     pub args: String,
     pub enabled: bool,
+    /// Field-keyed validation messages, drawn under the field they name.
+    pub errors: BTreeMap<String, String>,
+    /// The form-level sentence (a save failure).
+    pub status: Option<(StatusKind, String)>,
+    /// Whether an editable value changed since the overlay opened.
+    pub dirty: bool,
+}
+
+impl HarnessForm {
+    /// The overlay's focus order, in the order the fields are drawn.
+    pub fn focus_fields(&self) -> Vec<String> {
+        [HarnessFormField::Command, HarnessFormField::Args]
+            .into_iter()
+            .map(|field| field.id().to_string())
+            .collect()
+    }
+
+    pub fn first_focus_field(&self) -> Option<String> {
+        self.focus_fields().into_iter().next()
+    }
+
+    /// The next field in the overlay's focus cycle, wrapping at both ends.
+    pub fn cycle_focus(&self, current: Option<&str>, backwards: bool) -> Option<String> {
+        let fields = self.focus_fields();
+        if fields.is_empty() {
+            return None;
+        }
+        let current = current.and_then(|id| fields.iter().position(|field| field == id));
+        let next = match current {
+            Some(index) if backwards => (index + fields.len() - 1) % fields.len(),
+            Some(index) => (index + 1) % fields.len(),
+            None if backwards => fields.len() - 1,
+            None => 0,
+        };
+        fields.get(next).cloned()
+    }
 }
 
 /// The built-in browser's live history and autocomplete suggestions. The app
@@ -2472,14 +2508,19 @@ pub enum SettingsAction {
     },
     ProjectDelete(String),
 
-    // ---- harnesses (side sheet) ----------------------------------------
+    // ---- agent CLIs (centred overlay) ----------------------------------
     EditHarness(String),
     HarnessFormText {
         field: HarnessFormField,
         value: String,
     },
+    HarnessFormFocus(Option<HarnessFormField>),
+    HarnessFocusStep {
+        backwards: bool,
+    },
     HarnessFormEnabled(bool),
     SaveHarnessForm,
+    RequestCloseHarness,
 
     // ---- environments ---------------------------------------------------
     EnvNewGroup(String),
@@ -2631,6 +2672,16 @@ pub enum ModelFormToggle {
 pub enum HarnessFormField {
     Command,
     Args,
+}
+
+impl HarnessFormField {
+    /// The draft/focus id the agent-CLI overlay fields use.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Command => "harness-form.command",
+            Self::Args => "harness-form.args",
+        }
+    }
 }
 
 /// The connector form's text fields.

@@ -29,6 +29,7 @@ pub mod environment;
 mod environments;
 mod general;
 pub mod hosts;
+pub(crate) mod overlay_kit;
 pub mod project;
 mod providers;
 mod shortcuts;
@@ -40,7 +41,10 @@ use super::model::{ActionModel, ControlModel, RowModel, SectionModel};
 use super::state::{SettingsAction, SettingsForm, SettingsUiState, StatusKind};
 
 pub use super::model::{ActionStyle, PageModel};
-pub use providers::{render_model_modal, render_models_section, render_models_section_titled};
+pub use providers::{
+    render_agent_clis_section, render_harness_modal, render_model_modal, render_models_section,
+    render_models_section_titled,
+};
 pub use shortcuts::REMAP_UNAVAILABLE;
 
 /// The page model for `page`, from the projection the state holds.
@@ -276,7 +280,9 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
 /// The form rendered as a docked side sheet. The model form is deliberately
 /// absent: it is a centred modal over the settings sheet, not a right sidebar.
 pub fn side_sheet_section(state: &SettingsUiState) -> Option<SectionModel> {
-    form_section(state).filter(|section| section.id != "model-form" && section.id != "host-form")
+    form_section(state).filter(|section| {
+        section.id != "model-form" && section.id != "host-form" && section.id != "harness-form"
+    })
 }
 
 /// The individual project page for `project`, drawn in the settings content

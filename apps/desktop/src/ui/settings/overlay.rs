@@ -134,6 +134,61 @@ pub fn build_host_dialog(
         .finish()
 }
 
+/// Build the agent-CLI configuration overlay: the same centred modal pattern
+/// as Add model/host (scrim, rounded sheet, outside-click/Esc, focus trap,
+/// Cancel/Save) over the settings sheet, returning to the same list.
+pub fn build_harness_dialog(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+) -> Box<dyn Element> {
+    let panel = if state.settings_overlay_open {
+        match state.settings.form.as_ref() {
+            Some(super::SettingsForm::Harness(_)) => Some(pages::render_harness_modal(
+                app,
+                &state.settings,
+                &actions.settings,
+            )),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let Some(panel) = panel else {
+        return Dialog::new(goble_ui::elements::Empty::new().finish())
+            .with_open(false)
+            .finish();
+    };
+    let focus_dispatch = actions.settings.dispatch.clone();
+    let panel = KeyHandler::new(panel, move |key, modifiers| {
+        if key != "Tab" {
+            return false;
+        }
+        (focus_dispatch.borrow_mut())(SettingsAction::HarnessFocusStep {
+            backwards: modifiers.shift,
+        });
+        true
+    })
+    .finish();
+    let dispatch = actions.settings.dispatch.clone();
+    let window_width = if state.window_size.x > 0.0 {
+        state.window_size.x
+    } else {
+        1280.0
+    };
+    let width = (window_width - MODEL_DIALOG_MARGIN * 2.0)
+        .max(320.0)
+        .min(560.0);
+    Dialog::new(panel)
+        .with_open(true)
+        .with_width(width)
+        .with_height_fraction(0.74)
+        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_close_on_escape(true)
+        .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseHarness))
+        .finish()
+}
+
 /// Build the settings overlay. A closed overlay is a zero-size inert dialog.
 /// Build the Models add/edit modal. It is the standard centred app overlay
 /// (scrim + rounded sheet + Cancel/Add) over the settings sheet, never a

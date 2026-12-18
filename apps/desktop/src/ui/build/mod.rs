@@ -339,6 +339,8 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     let model_dialog = settings::overlay::build_model_dialog(app, state, actions);
     // Conversations -> Add/Edit host is the same centred modal over the sheet.
     let host_dialog = settings::overlay::build_host_dialog(app, state, actions);
+    // Agent CLIs -> Configure is the same centred modal over the sheet.
+    let harness_dialog = settings::overlay::build_harness_dialog(app, state, actions);
     // Create Project: one window-level modal for the composer pill, the
     // Conversations "+" and the Workspaces "+". It is inert while closed and
     // takes the window's pointer and keyboard while open.
@@ -394,6 +396,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         chrome::TopLayer::new(environment_dialog).finish(),
         chrome::TopLayer::new(model_dialog).finish(),
         chrome::TopLayer::new(host_dialog).finish(),
+        chrome::TopLayer::new(harness_dialog).finish(),
         // Create Project sits above the workspace and the sheets, below the
         // spotlight and the window edge.
         chrome::TopLayer::new(new_project_dialog).finish(),

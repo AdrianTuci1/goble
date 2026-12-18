@@ -383,6 +383,34 @@ fn a_text_field_draws_its_value_inside_a_bordered_control() {
         ),
         "the field is an 8px-radius 1px control"
     );
+    // An overlay's fields opt into the 100% pill register; both the fill and
+    // the focus stroke use half the 32px control height.
+    for app in [dark(), light()] {
+        let mut field: Box<dyn Element> = Box::new(
+            SettingsTextField::new()
+                .with_value("deepseek")
+                .with_focused(true)
+                .with_pill()
+                .with_width(240.0),
+        );
+        let commands = layout_and_paint(&mut field, &app, vec2f(300.0, 40.0));
+        let border = strokes(&commands)
+            .into_iter()
+            .find(|(_, _, width, _)| (*width - 1.0).abs() < 0.01)
+            .expect("the pill field stroke");
+        assert!(
+            (border.3 - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+            "the overlay field is a full pill in {}: {}",
+            app.theme.name,
+            border.3
+        );
+        assert_eq!(
+            border.1,
+            app.theme.color(ColorToken::Focus),
+            "the focused pill keeps the focus-ring token in {}",
+            app.theme.name
+        );
+    }
 }
 
 /// The select opens an anchored menu on a press: every option draws, the

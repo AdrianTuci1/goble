@@ -342,6 +342,7 @@ pub fn render_host_modal(
             .with_value(value)
             .with_placeholder(placeholder)
             .with_focused(focused)
+            .with_pill()
             .with_on_change(move |value| {
                 (change_dispatch.borrow_mut())(SettingsAction::HostFormText { field, value });
             })

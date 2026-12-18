@@ -60,6 +60,9 @@ pub struct SettingsTextField {
     disabled: bool,
     write_only: bool,
     width: Option<f32>,
+    /// The field's own corner radius. Inputs keep the 8px settings radius
+    /// unless an overlay asks for the shared pill register (`with_pill`).
+    corner_radius: Option<f32>,
     /// A leading control drawn inside the field's casing (the colour swatch),
     /// with the text starting after it.
     leading: Option<Box<dyn Element>>,
@@ -82,6 +85,7 @@ impl SettingsTextField {
             disabled: false,
             write_only: false,
             width: None,
+            corner_radius: None,
             leading: None,
             leading_width: 0.0,
             leading_size: None,
@@ -126,6 +130,20 @@ impl SettingsTextField {
     /// the control minimum.
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = Some(width.max(SETTINGS_CONTROL_MIN_WIDTH));
+        self
+    }
+
+    /// Draw the field as a full pill (height / 2 radius), matching the
+    /// shared overlay design system's controls and the composer pills.
+    pub fn with_pill(mut self) -> Self {
+        self.corner_radius = Some(SETTINGS_SELECT_RADIUS);
+        self
+    }
+
+    /// Override the field's corner radius. Passing a full-pill value reaches
+    /// the same result as [`Self::with_pill`].
+    pub fn with_corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radius = Some(radius.max(0.0));
         self
     }
 
@@ -250,10 +268,11 @@ impl Element for SettingsTextField {
         } else {
             control_fill(app)
         };
+        let radius = self.corner_radius.unwrap_or(SETTINGS_CONTROL_RADIUS);
         if let Some(renderer) = ctx.renderer.as_mut() {
             let rect = rectf(origin.x, origin.y, size.x, size.y);
-            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
-            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(rect, fill, radius);
+            renderer.stroke_rect(rect, border, 1.0, radius);
         }
         // The field's text is vertically centred in the 32px control; a
         // leading control (the colour swatch) sits inside the casing at that

@@ -313,6 +313,19 @@ impl Element for RootView {
                         self.redraw_requested = true;
                         return true;
                     }
+                    if matches!(
+                        state.settings.form.as_ref(),
+                        Some(crate::ui::settings::SettingsForm::Harness(_))
+                    ) {
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(
+                                crate::ui::settings::state::SettingsAction::RequestCloseHarness,
+                            );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
                     // The individual project page steps Back before the
                     // settings sheet itself closes; an active rename cancels
                     // first.

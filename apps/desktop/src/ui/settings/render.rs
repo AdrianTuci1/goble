@@ -349,6 +349,18 @@ pub fn render_page_content_with(
                 .iter()
                 .filter(|row| !row.disabled && row.control.is_interactive())
                 .count();
+        } else if model.body == PageBody::Models && section.id == "harnesses" {
+            children.push(super::pages::render_agent_clis_section(
+                app,
+                settings,
+                actions,
+                &section.title,
+            ));
+            slot += section
+                .rows
+                .iter()
+                .filter(|row| !row.disabled && row.control.is_interactive())
+                .count();
         } else {
             children.push(render_section(app, section, settings, actions, &mut slot));
         }

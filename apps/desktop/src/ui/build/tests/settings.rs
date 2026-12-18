@@ -874,6 +874,41 @@ fn the_add_host_overlay_is_a_centered_modal_and_leaves_the_sidebar_exactly() {
     ] {
         assert!(texts.iter().any(|text| text == needle), "host modal draws {needle:?}: {texts:?}");
     }
+    // The host overlay shares Add model's design system: Surface casing with
+    // a 1px Border, a 16px radius, and every input a full pill (16px radius on
+    // the 32px control) inside it.
+    let surface_fill = commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::FillRect { rect, color, corner_radius }
+            if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - 16.0).abs() < 0.01
+                && (*rect == card)
+    ));
+    assert!(surface_fill, "the host sheet uses the Surface token and 16pt radius: {card:?}");
+    let pill_fields: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                color,
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && (rect.height() - 32.0).abs() < 0.5
+                && rect.width() > 200.0
+                && *color != app.theme.color(ColorToken::Border) =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pill_fields.len(),
+        5,
+        "all five host inputs are 100% pill fields: {pill_fields:?}"
+    );
 
     // Validation error stays open and paints inline errors.
     (actions.dispatch.borrow_mut())(SettingsAction::SaveHostForm);
@@ -1152,4 +1187,205 @@ fn settings_rail_projects_list_opens_the_project_page_and_no_longer_has_a_projec
         "the project page is swapped out for the General page: {general_page:?}"
     );
     assert!(state.borrow().settings_overlay_open);
+}
+
+
+/// The agent-CLI configuration menu is a centered overlay over the same
+/// Providers list: row click opens it, focus traps Tab, Escape returns to the
+/// list, and Save writes the override and returns to the same list.
+#[test]
+fn the_agent_cli_overlay_traps_focus_escapes_and_returns_to_the_same_list() {
+    use crate::ui::settings::state::{HarnessFormField, SettingsAction, SettingsForm, SettingsRegion};
+    let app = AppContext::default();
+    let (mut root, state, _dir, desktop) = app_root_for_with_desktop(&app);
+    let size = vec2f(1600.0, 1000.0);
+    {
+        let mut s = state.borrow_mut();
+        s.open_settings_tab(None);
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings_set_page(crate::ui::SettingsCategory::Providers);
+        s.settings.harnesses = vec![goble_core::harness::HarnessStatus {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            installed: true,
+            path: Some("/usr/local/bin/codex".to_string()),
+            version: Some("codex 1.0".to_string()),
+            command: "codex".to_string(),
+            args: vec!["--acp".to_string()],
+            enabled: true,
+            configured: true,
+            error: None,
+        }];
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let title = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Codex" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Codex row in the list");
+    click(&mut root, &app, title + vec2f(30.0, 8.0));
+    {
+        let s = state.borrow();
+        assert!(matches!(s.settings.form, Some(SettingsForm::Harness(_))));
+        assert_eq!(s.settings.region, SettingsRegion::Sheet);
+        assert_eq!(s.settings.focused_field.as_deref(), Some("harness-form.command"));
+        assert_eq!(s.settings.page, crate::ui::SettingsCategory::Providers);
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for needle in ["Configure Codex", "Launch command", "Arguments", "Enabled", "Cancel", "Save"] {
+        assert!(texts.iter().any(|text| text == needle), "agent overlay draws {needle:?}: {texts:?}");
+    }
+    // The 560pt overlay casing with 16pt radius; two pill text fields.
+    let _ = host_card(&commands);
+    let pill_fields = commands
+        .iter()
+        .filter(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { rect, width, corner_radius, .. }
+                if (*width - 1.0).abs() < 0.1
+                    && (*corner_radius - 16.0).abs() < 0.1
+                    && (rect.height() - 32.0).abs() < 0.5
+                    && rect.width() > 200.0
+        ))
+        .count();
+    assert_eq!(pill_fields, 2, "command and args fields are pills");
+    // Focus trap: Tab/Shift+Tab cycle the overlay's fields.
+    press_key(&mut root, &app, "Tab", false);
+    assert_eq!(state.borrow().settings.focused_field.as_deref(), Some("harness-form.args"));
+    press_key(&mut root, &app, "Tab", false);
+    assert_eq!(state.borrow().settings.focused_field.as_deref(), Some("harness-form.command"));
+    press_key(&mut root, &app, "Tab", true);
+    assert_eq!(state.borrow().settings.focused_field.as_deref(), Some("harness-form.args"));
+    let _ = render_element(&mut root, size, &app);
+    // Escape returns to the same Providers list without closing Settings.
+    press_key(&mut root, &app, "Escape", false);
+    {
+        let s = state.borrow();
+        assert!(s.settings.form.is_none(), "Escape closes the agent CLI overlay");
+        assert!(s.settings_overlay_open, "Settings stays open underneath");
+        assert_eq!(s.settings.page, crate::ui::SettingsCategory::Providers);
+    }
+    let commands = render_element(&mut root, size, &app);
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawText { text, .. } if text == "Codex"
+    )), "the same list is shown after closing the overlay");
+
+    // Reopen through the row and save an override: the overlay closes and the
+    // list stays on Providers with the updated row.
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        Rc::clone(&state),
+        Some(Arc::clone(&desktop)),
+        Rc::new(RefCell::new(crate::media::MediaState::mock())),
+    );
+    (actions.dispatch.borrow_mut())(SettingsAction::EditHarness("codex".to_string()));
+    (actions.dispatch.borrow_mut())(SettingsAction::HarnessFormText {
+        field: HarnessFormField::Command,
+        value: "/opt/bin/codex".to_string(),
+    });
+    (actions.dispatch.borrow_mut())(SettingsAction::HarnessFormText {
+        field: HarnessFormField::Args,
+        value: "--acp --verbose".to_string(),
+    });
+    (actions.dispatch.borrow_mut())(SettingsAction::SaveHarnessForm);
+    {
+        let s = state.borrow();
+        assert!(s.settings.form.is_none(), "Save closes the agent CLI overlay");
+        assert!(s.settings_overlay_open);
+        assert_eq!(s.settings.page, crate::ui::SettingsCategory::Providers);
+    }
+    let config = std::fs::read_to_string(desktop.config_path().expect("config path")).expect("saved config.toml");
+    assert!(config.contains("[harness.codex]"), "{config}");
+    assert!(config.contains("/opt/bin/codex"), "{config}");
+}
+
+/// The Workspaces "Open SSH Host" overlay uses the shared design system: a
+/// Surface 1px-border 16pt-radius sheet, 24pt padding, pill field, Cancel +
+/// primary Connect, and the shared inline validation error style.
+#[test]
+fn the_ssh_host_overlay_matches_the_overlay_design_system() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root_for(&app);
+    let size = vec2f(1200.0, 900.0);
+    {
+        let mut s = state.borrow_mut();
+        s.ssh_target_open = true;
+        s.ssh_target_focused = true;
+        s.ssh_target_draft = "deploy@example.com:0".to_string();
+        assert!(s.connect_ssh_target(None).is_none());
+        assert!(s.ssh_target_error.as_deref().unwrap_or_default().contains("port"));
+    }
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for needle in ["Open SSH Host", "Host", "Cancel", "Connect"] {
+        assert!(texts.iter().any(|text| text == needle), "SSH overlay draws {needle:?}: {texts:?}");
+    }
+    assert!(
+        texts.iter().any(|text| text.contains("port must be between")),
+        "the inline validation error is drawn: {texts:?}"
+    );
+    let card = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                color,
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && *color == app.theme.color(ColorToken::Border)
+                && rect.width() > 400.0
+                && rect.height() > 200.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+        .expect("the SSH overlay sheet casing");
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::FillRect { rect, color, corner_radius }
+            if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - 16.0).abs() < 0.01
+                && *rect == card
+    )), "the SSH Host sheet uses the Surface token and 16pt radius");
+    // The target input is a full pill inside the card.
+    let field = commands.iter().find_map(|command| match command {
+        RenderCommand::StrokeRect { rect, width, corner_radius, .. }
+            if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && (rect.height() - 32.0).abs() < 0.5
+                && rect.width() > 300.0
+                && rect.min_x() > card.min_x()
+                && rect.max_x() < card.max_x() =>
+        {
+            Some(*rect)
+        }
+        _ => None,
+    });
+    assert!(field.is_some(), "the SSH Host target input is a 100% pill field");
+    // Escape closes the overlay.
+    press_key(&mut root, &app, "Escape", false);
+    assert!(!state.borrow().ssh_target_open);
 }

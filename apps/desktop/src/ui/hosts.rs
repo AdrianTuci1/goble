@@ -9,11 +9,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use goble_ui::color::ColorU;
+use goble_ui::elements::settings::SettingsTextField;
 use goble_ui::elements::{
-    AppContext, Axis, Button, ButtonVariant, Container, CrossAxisAlignment, Divider, EdgeInsets,
-    Element, EventContext, Expanded, Fill, Flex, LayoutContext, MainAxisSize, PaintContext, Point,
-    Scrollable, SizeConstraint, Spacer, Text,
+    AppContext, Axis, Border, Button, ButtonVariant, Container, CrossAxisAlignment, Divider,
+    EdgeInsets, Element, EventContext, Expanded, Fill, Flex, LayoutContext, MainAxisSize,
+    PaintContext, Point, Scrollable, SizeConstraint, Spacer, Text,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::Vector2F;
@@ -21,22 +21,19 @@ use goble_ui::theme::{ColorToken, SpacingToken};
 use goble_ui::Dialog;
 
 use super::actions::UiActions;
+use super::settings::pages::overlay_kit;
 use super::snapshot::UiSnapshot;
 
 /// Width of the saved-host picker.
 pub const HOST_PICKER_WIDTH: f32 = 520.0;
 
-/// The compact "Open SSH Host" dialog's width, inner padding and corner radius.
-const SSH_TARGET_WIDTH: f32 = 540.0;
-const SSH_TARGET_PADDING: f32 = 22.0;
-const SSH_TARGET_RADIUS: f32 = 14.0;
+/// The "Open SSH Host" overlay's width; its sheet casing, padding, fields and
+/// buttons come from the shared overlay design system (same as Add model).
+const SSH_TARGET_WIDTH: f32 = 560.0;
 /// Parsed config hosts shown before the static "more hosts" line. The dialog
 /// has no persisted expansion flag in `UiSnapshot`, so the remainder stays an
 /// honest count instead of a row that would forget it was open next frame.
 const SSH_CONFIG_VISIBLE_HOSTS: usize = 8;
-/// The reference's primary-action violet. The app's default accent is neutral,
-/// so the Connect control carries this fill itself.
-const SSH_CONNECT_PURPLE: ColorU = ColorU::hex(0x8b5cf6);
 
 /// Build the Cmd+Shift+N saved-host picker. When it is closed the dialog
 /// occupies no space and ignores events.
@@ -359,11 +356,10 @@ impl Element for EscapeToClose {
     }
 }
 
-/// The Workspaces "+" menu's "SSH Host…" overlay, in the owner's compact
-/// anatomy: title, description, target field + Connect, the recent hosts (only
-/// when the snapshot can honestly list any), the config path with its chooser,
-/// and the parsed concrete hosts of that config. Every host row is a real
-/// `Host` block; wildcard/match rules are already excluded by the parser.
+/// The Workspaces "+" menu's "SSH Host…" overlay. It follows the shared
+/// centered-overlay design system used by Add model: Surface sheet, 1px
+/// Border, 16px radius, 24px padding, 18/600 title, 13/600 labels, pill fields,
+/// Cancel + primary Connect, and the same inline error/focus treatment.
 pub fn build_ssh_target_overlay(
     app: &AppContext,
     state: &UiSnapshot,
@@ -384,109 +380,41 @@ fn ssh_target_content(
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
-    use goble_ui::elements::{HoverRow, Icon, TextInput};
+    use goble_ui::elements::{HoverRow, Icon};
 
-    let sm = app.theme.spacing_px(SpacingToken::Sm);
-    let lg = app.theme.spacing_px(SpacingToken::Lg);
     let close = actions.on_close_ssh_target.clone();
-    let title = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(
-            Text::new("Open SSH Host")
-                .with_font_size(24.0)
-                .with_line_height(30.0 / 24.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_child(Spacer::new().finish())
-        .with_child(
-            HoverRow::new(
-                Icon::new("x")
-                    .with_size(14.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_padding(EdgeInsets::uniform(6.0))
-            .with_corner_radius(8.0)
-            .with_on_click(move || (close.borrow_mut())())
-            .finish(),
-        )
-        .finish();
-
-    let description = Text::new(
-        "Enter [user@]host[:port], or pick a host from your SSH config. Then create the project in its window.",
-    )
-    .with_font_size(13.0)
-    .with_line_height(20.0 / 13.0)
-    .with_theme_color(ColorToken::Muted, app)
-    .finish();
+    let mut children: Vec<Box<dyn Element>> = vec![
+        overlay_kit::modal_title(app, "Open SSH Host", move || {
+            (close.borrow_mut())();
+        }),
+        overlay_kit::gap(10.0),
+        overlay_kit::hint_line(
+            app,
+            "Enter [user@]host[:port], or pick a host from your SSH config. Then create the project in its window.",
+        ),
+        overlay_kit::gap(18.0),
+    ];
 
     let on_change = actions.on_ssh_target_change.clone();
     let on_focus = actions.on_ssh_target_focus.clone();
     let on_submit = actions.on_ssh_target_connect.clone();
-    let field = TextInput::new()
+    let field = SettingsTextField::new()
         .with_value(state.ssh_target_draft.clone())
         .with_placeholder("user@host:port")
         .with_focused(state.ssh_target_focused)
-        .with_full_width(true)
+        .with_pill()
         .with_on_change(move |text| (on_change.borrow_mut())(text))
         .with_on_focus_change(move |focused| (on_focus.borrow_mut())(focused))
         .with_on_submit(move || (on_submit.borrow_mut())())
         .finish();
-    let can_connect = !state.ssh_target_draft.trim().is_empty();
-    let on_connect = actions.on_ssh_target_connect.clone();
-    // The Button's no-fill Outline variant carries the real click/disabled
-    // behavior over the reference's violet plate; its outline is the same
-    // colour as the plate, so only the fill reads.
-    let connect = Container::new(
-        Button::new(
-            Text::new("Connect")
-                .with_font_size(14.0)
-                .with_color(ColorU::hex(0xffffff))
-                .finish(),
-        )
-        .with_variant(ButtonVariant::Outline)
-        .with_corner_radius(10.0)
-        .with_border_color(SSH_CONNECT_PURPLE)
-        .with_disabled(!can_connect)
-        .with_on_click(move || (on_connect.borrow_mut())())
-        .finish(),
-    )
-    .with_background(Fill::Solid(SSH_CONNECT_PURPLE))
-    .with_corner_radius(10.0)
-    .finish();
-    let input_row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(sm)
-        .with_child(Expanded::new(field).finish())
-        .with_child(connect)
-        .finish();
-    let error = state.ssh_target_error.clone().map(|error| {
-        Text::new(error)
-            .with_font_size(12.0)
-            .with_theme_color(ColorToken::Error, app)
-            .finish()
-    });
-
-    let heading = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(6.0)
-        .with_child(title)
-        .with_child(description)
-        .finish();
-
-    let mut form = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(sm)
-        .with_child(input_row);
-    if let Some(error) = error {
-        form = form.with_child(error);
-    }
-    let form = form.finish();
+    children.push(overlay_kit::field_block(
+        app,
+        "Host",
+        field,
+        None,
+        state.ssh_target_error.clone(),
+    ));
+    children.push(overlay_kit::gap(18.0));
 
     // `UiSnapshot` has no recent-host field, so there is nothing honest to
     // list. Show the section with an empty line rather than inventing rows or
@@ -495,19 +423,11 @@ fn ssh_target_content(
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0)
-        .with_child(
-            Text::new("Recent")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
-        .with_child(
-            Text::new("No recent hosts yet.")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(overlay_kit::field_label(app, "Recent"))
+        .with_child(overlay_kit::hint_line(app, "No recent hosts yet."))
         .finish();
+    children.push(recent);
+    children.push(overlay_kit::gap(14.0));
 
     let config_label = if state.ssh_config_path.ends_with("/.ssh/config") {
         format!("{} (default)", display_tilde(&state.ssh_config_path))
@@ -538,18 +458,18 @@ fn ssh_target_content(
             .finish(),
         )
         .finish();
+    children.push(config_row);
+    children.push(overlay_kit::gap(12.0));
 
     let mut list = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(2.0);
     if state.ssh_config_hosts.is_empty() {
-        list = list.with_child(
-            Text::new("No concrete hosts in this config.")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        );
+        list = list.with_child(overlay_kit::hint_line(
+            app,
+            "No concrete hosts in this config.",
+        ));
     } else {
         for (index, host) in state
             .ssh_config_hosts
@@ -575,8 +495,7 @@ fn ssh_target_content(
                             )
                             .with_padding(EdgeInsets::new(3.0, 2.0, 3.0, 2.0))
                             .with_border(
-                                goble_ui::elements::Border::all(1.0)
-                                    .with_border_color(app.theme.color(ColorToken::Muted)),
+                                Border::all(1.0).with_border_color(app.theme.color(ColorToken::Muted)),
                             )
                             .with_corner_radius(4.0)
                             .finish(),
@@ -604,48 +523,51 @@ fn ssh_target_content(
             let plural = if hidden == 1 { "host" } else { "hosts" };
             list = list.with_child(
                 Container::new(
-                    Text::new(format!("… {hidden} more {plural} in this file"))
-                        .with_font_size(12.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
+                    overlay_kit::hint_line(app, &format!("… {hidden} more {plural} in this file")),
                 )
                 .with_padding(EdgeInsets::new(8.0, 4.0, 8.0, 4.0))
                 .finish(),
             );
         }
     }
-
     let config_section = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0)
-        .with_child(
-            Text::new("SSH Config")
-                .with_font_size(12.0)
-                .with_theme_color(ColorToken::Text, app)
-                .finish(),
-        )
+        .with_child(overlay_kit::field_label(app, "SSH Config"))
         .with_child(list.finish())
         .finish();
+    children.push(config_section);
+    children.push(overlay_kit::gap(18.0));
+
+    let can_connect = !state.ssh_target_draft.trim().is_empty();
+    let close_dispatch = actions.on_close_ssh_target.clone();
+    let cancel = overlay_kit::cancel_button("Cancel", move || (close_dispatch.borrow_mut())());
+    let on_connect = actions.on_ssh_target_connect.clone();
+    let connect = overlay_kit::primary_button_state(app, "Connect", !can_connect, move || {
+        (on_connect.borrow_mut())()
+    });
+    children.push(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(goble_ui::elements::MainAxisAlignment::End)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.0)
+            .with_child(cancel)
+            .with_child(connect)
+            .finish(),
+    );
 
     let content = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(lg)
-        .with_child(heading)
-        .with_child(form)
-        .with_child(config_row)
-        .with_child(recent)
-        .with_child(config_section)
+        .with_children(children)
         .finish();
     Container::new(content)
-        .with_padding(EdgeInsets::uniform(SSH_TARGET_PADDING))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-        .with_border(
-            goble_ui::elements::Border::all(1.0)
-                .with_border_color(app.theme.color(ColorToken::Border)),
-        )
-        .with_corner_radius(SSH_TARGET_RADIUS)
+        .with_padding(EdgeInsets::uniform(overlay_kit::MODAL_PADDING))
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(overlay_kit::MODAL_RADIUS)
         .finish()
 }
 

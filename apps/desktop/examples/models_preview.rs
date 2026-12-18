@@ -20,6 +20,7 @@ use goble_app::ui::settings::state::{
     SettingsForm, StatusKind,
 };
 use goble_app::ui::SettingsCategory;
+use goble_core::harness::HarnessStatus;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
@@ -130,6 +131,47 @@ fn render_scene(
     raster::render_element_to_png(&assets, &app, &mut root, size.x, size.y, SCALE, None, &out)?;
     println!("{scene} · {theme} · {texts} text runs · {}", out.display());
     Ok(())
+}
+
+fn seed_agent_clis(state: &mut UiState) {
+    state.settings.harnesses = vec![
+        HarnessStatus {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            installed: true,
+            path: Some("/usr/local/bin/codex".to_string()),
+            version: Some("codex-cli 0.42.0".to_string()),
+            command: "codex".to_string(),
+            args: vec!["--acp".to_string()],
+            enabled: true,
+            configured: true,
+            error: None,
+        },
+        HarnessStatus {
+            id: "claude".to_string(),
+            name: "Claude Code".to_string(),
+            installed: true,
+            path: Some("/usr/local/bin/claude".to_string()),
+            version: Some("2.1.0".to_string()),
+            command: "claude".to_string(),
+            args: Vec::new(),
+            enabled: true,
+            configured: false,
+            error: None,
+        },
+        HarnessStatus {
+            id: "aider".to_string(),
+            name: "Aider".to_string(),
+            installed: false,
+            path: None,
+            version: None,
+            command: "aider".to_string(),
+            args: Vec::new(),
+            enabled: true,
+            configured: false,
+            error: None,
+        },
+    ];
 }
 
 fn main() -> anyhow::Result<()> {
@@ -538,6 +580,70 @@ fn main() -> anyhow::Result<()> {
             "add-closed",
             dark,
             |_| {},
+        )?;
+        // Agent CLIs: the same clickable card list as Models, with icons and
+        // running/configured state, scrolled into view.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-clis-list",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+            },
+        )?;
+        // Clicking an agent CLI row opens its configuration overlay over the
+        // same list (scrim, centred sheet, pill fields, Cancel/Save).
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-cli-overlay",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+                s.settings.form = Some(SettingsForm::Harness(Box::new(
+                    goble_app::ui::settings::state::HarnessForm {
+                        editing: Some("codex".to_string()),
+                        name: "Codex".to_string(),
+                        command: "codex".to_string(),
+                        args: "--acp".to_string(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                )));
+                s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
+                s.settings.focused_field = Some("harness-form.command".to_string());
+            },
+        )?;
+        // Cancel/Save returns to the same Agent CLIs list, overlay closed.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-cli-return",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+                s.settings.form = None;
+                s.settings.region = goble_app::ui::settings::SettingsRegion::Page;
+            },
         )?;
     }
 

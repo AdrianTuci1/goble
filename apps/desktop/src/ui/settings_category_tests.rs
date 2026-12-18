@@ -1064,9 +1064,14 @@ order = 0\n"
             state.settings.form = None;
         }
         {
+            let settings = {
+                let state = fixture.state.borrow();
+                let mut settings = state.settings.clone();
+                settings.page = page;
+                settings
+            };
             let actions = fixture.actions();
-            let state = fixture.state.borrow();
-            let mut section = pages::render_models_section(&app, &state.settings, &actions);
+            let mut section = pages::render_models_section(&app, &settings, &actions);
             let commands = render_element(&mut section, vec2f(900.0, 1200.0), &app);
             let origin = commands
                 .iter()

@@ -121,13 +121,22 @@ MIT-licensed DSH Swift helper:
 
 - **Wayland portal ScreenCast + RemoteDesktop**: not implemented; only portal
   presence detection and clear capability reporting plus AT-SPI observation.
-- **Windows backend (TODO JT3)**: declared behind the same protocol/trait;
-  reports `PLATFORM_PENDING`; UIA/Win32 helper reuse is next phase.
 - **macOS desktop end-to-end qualification**: real AX/capture/input behavior
   requires granting Accessibility + Screen Recording to the built helper app in
   a logged-in macOS desktop session and running `scripts/verify-macos-cua.sh`
   plus targeted desktop fixtures; release signing/notarization is deferred to
   the release pipeline.
+- **Windows backend (TODO JT3)**: implemented via the separately packaged,
+  MIT-DSH-derived `.NET`/UIA helper `goble-cua-windows.exe` (source under
+  `native/windows/`, attribution in `native/windows/NOTICE.md` and
+  `THIRD-PARTY-NOTICES.md`). Rust `src/backend/windows.rs` is
+  `cfg(target_os = "windows")` only and is a client over the helper speaking
+  the same Goble JSONL protocol; `goble-cua-helper` remains the one tool/runtime
+  surface. See `docs/computer-use.md` for discovery/AUMID identities, UIA,
+  WGC screenshots, background window-message input, explicit SendInput system
+  input, held input release, input gaps, session lock, limitations and the
+  Windows CI/local VM plan. Linux builds compile only the common crate and do
+  not compile UIA.
 - **AT-SPI text offsets** use byte offsets from `GetText`; some toolkits may
   report character offsets — verify on target desktops.
 - **Clipboard HTML** is exposed as a target but treated as text payload for

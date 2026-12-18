@@ -321,11 +321,11 @@ pub struct ElementActionSchema {
 
 /// Parameter shapes. Optional fields default to `None`; missing required
 /// fields are rejected during deserialization with `INVALID_REQUEST`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmptyParams {}
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FindAppsParams {
     pub query: String,
@@ -333,19 +333,19 @@ pub struct FindAppsParams {
     pub max_app_matches: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectorParams {
     pub selector: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppParams {
     pub app_handle: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShowParams {
     pub app_handle: String,
@@ -353,7 +353,7 @@ pub struct ShowParams {
     pub window_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetStateParams {
     pub app_handle: String,
@@ -363,7 +363,7 @@ pub struct GetStateParams {
     pub traversal: TraversalParams,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotParams {
     pub app_handle: String,
@@ -373,7 +373,7 @@ pub struct SnapshotParams {
     pub element_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionSchemaParams {
     #[serde(default)]
@@ -386,7 +386,7 @@ pub struct ActionSchemaParams {
     pub element_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PerformActionParams {
     pub app_handle: String,
@@ -399,7 +399,7 @@ pub struct PerformActionParams {
     pub argument: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetValueParams {
     pub app_handle: String,
@@ -410,7 +410,7 @@ pub struct SetValueParams {
     pub value: Value,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectTextParams {
     pub app_handle: String,
@@ -427,7 +427,7 @@ pub struct SelectTextParams {
     pub selection_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToggleMouseParams {
     pub app_handle: String,
@@ -444,7 +444,7 @@ fn default_button() -> String {
     "left".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MouseMoveParams {
     pub app_handle: String,
@@ -464,7 +464,7 @@ pub struct MouseMoveParams {
     pub use_system_pointer: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClickParams {
     pub app_handle: String,
@@ -492,7 +492,7 @@ pub struct ClickParams {
     pub use_system_pointer: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DragParams {
     pub app_handle: String,
@@ -522,7 +522,7 @@ pub struct DragParams {
     pub use_system_pointer: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrollParams {
     pub app_handle: String,
@@ -540,9 +540,11 @@ pub struct ScrollParams {
     pub delta_lines_x: i32,
     #[serde(default)]
     pub delta_lines_y: i32,
+    #[serde(default)]
+    pub use_system_pointer: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeTextParams {
     pub app_handle: String,
@@ -553,7 +555,7 @@ pub struct TypeTextParams {
     pub use_system_input: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasteParams {
     pub app_handle: String,
@@ -562,6 +564,8 @@ pub struct PasteParams {
     pub text: String,
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub use_system_input: Option<bool>,
     #[serde(default)]
     pub max_clipboard_bytes: Option<usize>,
     #[serde(default)]
@@ -572,7 +576,7 @@ pub struct PasteParams {
     pub max_depth: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PressKeyParams {
     pub app_handle: String,
@@ -585,7 +589,7 @@ pub struct PressKeyParams {
     pub use_system_input: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendKeyEventParams {
     pub app_handle: String,
@@ -599,21 +603,21 @@ pub struct SendKeyEventParams {
     pub use_system_input: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenshotParams {
     pub app_handle: String,
     pub window_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionParams {
     #[serde(default)]
     pub permission: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IconsParams {
     pub paths: Vec<String>,

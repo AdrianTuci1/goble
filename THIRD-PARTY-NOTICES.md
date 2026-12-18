@@ -71,6 +71,29 @@ MIT-licensed CUA driver sources it adapts.
   `useSystemInput` HID opt-in, packaging/resources) are listed in
   `crates/goble-cua/native/macos/ATTRIBUTION.md`.
 
+### DSH Windows CUA helper (goble-cua-windows.exe)
+
+- Upstream: DeepSeek Harness (DSH) `@deepseek-ai/dsh-cua-windows`
+  `packages/experimental/cua-windows/native` (source commit
+  `2e39e70496aa02986ca6a820c5d497e816b69d7e`, version `0.2.2-rc.5`)
+- License: MIT, Copyright (c) 2026 DeepSeek — full text in
+  `crates/goble-cua/native/windows/LICENSE-DSH-MIT`
+- Location: `crates/goble-cua/native/windows/` (source, attribution and build
+  project), compiled as the separate `.NET` helper `goble-cua-windows.exe`
+- Used by: `crates/goble-cua` Windows backend on `cfg(target_os = "windows")`
+- Attribution/modifications: `crates/goble-cua/native/windows/NOTICE.md`
+
+The vendored source is the DSH Windows `.NET`/Win32/UI Automation/Windows
+Graphics Capture helper. Goble renames the output assembly to
+`goble-cua-windows.exe`, maps application authorization to Goble's AUMID and
+executable identity hashes, and adds the Goble protocol adapter
+(`GobleServer.cs`, `GobleOperations.cs`), background window-message input with
+held-input tracking and input gaps (`GobleInput.cs`), and the matching Win32
+interop declarations. Host policy, consent, protocol, and the single
+`computer_use` tool remain Goble's Rust code; no DSH JavaScript runtime is
+vendored. The helper is MIT-licensed and is not part of any release in this
+phase.
+
 ## Harness marks
 
 `crates/goble-ui/assets/icons/harness-claude.svg`, `harness-codex.svg`,

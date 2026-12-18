@@ -1,0 +1,112 @@
+name: Computer Use Windows
+
+# Builds the MIT-DSH-derived Windows CUA helper, verifies the portable helper
+# protocol, and runs the Rust Windows backend/helper process tests. This is a
+# verification workflow only: it never signs or publishes a release.
+on:
+  push:
+    paths:
+      - 'crates/goble-cua/**'
+      - 'crates/goble-core/src/harness/cua.rs'
+      - 'crates/goble-core/src/harness/tests/cua.rs'
+      - 'scripts/cua-windows-build.ps1'
+      - '.github/workflows/cua-windows.yml'
+  pull_request:
+    paths:
+      - 'crates/goble-cua/**'
+      - 'crates/goble-core/src/harness/cua.rs'
+      - 'crates/goble-core/src/harness/tests/cua.rs'
+      - 'scripts/cua-windows-build.ps1'
+      - '.github/workflows/cua-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-cua:
+    name: windows / helper + goble-cua
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vendored terminal dependency
+        if: ${{ !hashFiles('vendor/alacritty_terminal/Cargo.toml') }}
+        run: bash ./scripts/fetch-alacritty-terminal.sh --install
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Restore locked Windows helper
+        working-directory: crates/goble-cua/native/windows
+        run: |
+          dotnet restore cua-windows.slnx --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run portable Windows helper protocol tests
+        working-directory: crates/goble-cua/native/windows
+        run: |
+          dotnet run --project tests/Protocol.Tests.csproj --configuration Release --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish goble-cua-windows.exe beside the Rust helper
+        working-directory: crates/goble-cua/native/windows
+        run: |
+          dotnet publish entry/CuaWindows.csproj --configuration Release `
+            --runtime win-x64 --self-contained true --no-restore `
+            --output "$env:GITHUB_WORKSPACE/target/debug"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish desktop-tests/DesktopFixture.csproj --configuration Release `
+            --runtime win-x64 --self-contained true --no-restore `
+            --output "$env:GITHUB_WORKSPACE/target/debug"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test goble-cua on Windows
+        # windows_smoke is opt-in against an unlocked interactive desktop; the
+        # helper process and common contract tests run unconditionally here.
+        run: cargo test -p goble-cua
+
+  linux-cua-common:
+    name: linux / common goble-cua
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vendored terminal dependency
+        if: ${{ !hashFiles('vendor/alacritty_terminal/Cargo.toml') }}
+        run: ./scripts/fetch-alacritty-terminal.sh --install
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Run common protocol and consent tests on Linux
+        # Linux compiles the common protocol/consent/policy/Linux backend; UIA
+        # is Windows-only and is verified by the windows-cua job above.
+        run: |
+          cargo test -p goble-cua
+          cargo test -p goble-core --lib harness::tests::cua

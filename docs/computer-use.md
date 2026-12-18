@@ -5,7 +5,8 @@ helper binary `goble-cua-helper`. One JSON protocol (`method`/`params`
 requests, `result`/`error` responses) is shared by every platform backend, and
 one trait (`CuaBackend`) drives the helper dispatch. The codebase compiles one
 native backend per OS with `cfg(target_os)`; there is no duplicated per-OS
-helper.
+helper. The host still exposes exactly one `computer_use` tool and one policy/
+consent surface on every platform.
 
 ## Status
 
@@ -14,7 +15,7 @@ helper.
 | Linux X11 | Implemented: EWMH app/window discovery, AT-SPI AX tree, XGetImage screenshots, background window-directed input, opt-in XTEST system input, clipboard/paste, scroll/drag, consent/policy gating, locks, snapshots, held-input release. |
 | Linux Wayland | Partial: AT-SPI observation + xdg-desktop-portal presence reported; ScreenCast/RemoteDesktop capture/input session not implemented and reported unsupported (`UNSUPPORTED_ON_WAYLAND`). |
 | macOS | Implemented: Rust provider over the bundled signed MIT-licensed DSH Swift helper app (`goble-cua-helper.app`); native AX/CoreGraphics/ScreenCaptureKit/AppKit helper with TCC identity, permission prompts/status, app icons, window Space flags, screenshots with coordinate metadata, window-directed background input, opt-in system pointer/keyboard input, held-input release, session lock, stale/window-changed checks. Build/verify on macOS with `scripts/verify-macos-cua.sh`. |
-| Windows | Declared in the same protocol/trait (`PLATFORM_PENDING`); UIA/Win32 helper phase (JT3) pending. |
+| Windows | Implemented: MIT DSH-derived `.NET`/UIA helper (`goble-cua-windows.exe`) behind the same Goble protocol/helper surface; AppsFolder/AUMID discovery, running windows, HWND window IDs, UIA tree/actions/value/text, Windows Graphics Capture screenshots, background window-message input (no cursor), explicit SendInput system input, held-input release, input gaps, session lock, consent/policy gating. |
 
 ## Configuration (`~/.goble/config.toml`)
 
@@ -40,6 +41,11 @@ Settings → Plugins (Customizations) → **Computer use** has a save/reset surf
 for `enabled`, `allow_system_input` and consent mode. The Plugins page also
 shows the current policy summary.
 
+On Windows the outer `goble-cua-helper.exe` locates the packaged
+`goble-cua-windows.exe` beside itself (or through `GOBLE_CUA_WINDOWS_HELPER`).
+The optional `GOBLE_CUA_INPUT_GAP_MS` environment variable overrides the
+helper's default 4 ms gap between synthetic background events.
+
 ## Tool integration
 
 When `enabled = true`, `goble-core` advertises one `computer_use` tool in the
@@ -52,13 +58,19 @@ definitions) and dispatches it through `execute_tool_call`. Arguments are
 `mouseMove`, `click`, `drag`, `scroll`, `pressKey`, `sendKeyEvent`,
 `typeText`, `paste`, `screenshot`, and native-only `permissionStatus`,
 `requestPermission`, `openPermissionSettings`, `getHeldInputs`,
-`releaseHeldInputs`.
+`releaseHeldInputs` (plus the DSH cleanup aliases `releaseHeldKeys` and
+`releaseSystemButton`) and `applicationIcons`.
 
 Application access is checked against the per-app consent store before any
 app-scoped observation, capture, activation or input. `getApp` returns an
-authorization identity (executable path/desktop id/AT-SPI name hash); `ask`
-requires a saved grant, `always` records one, `deny` refuses all. Revocation
-invalidates old handles (`APP_ACCESS_REVOKED`).
+authorization identity (`linux:desktop`/`linux:exe`/`linux:wmclass`,
+`windows:aumid`/`windows:exe`, etc.); `ask` requires a saved grant, `always`
+records one (`grant_always` when persistable, otherwise `grant_session`), and
+revocation invalidates old handles (`APP_ACCESS_REVOKED`). On Windows an AUMID
+application is identified by `app_identity_id("windows:aumid", AUMID)` and an
+exact executable selection by `app_identity_id("windows:exe", canonical_path)`,
+matching the helper's 64-hex authorization `id`; the host consent store handles
+remembered/session grants and revocation identically to Linux.
 
 ## Disruption levels
 
@@ -127,6 +139,215 @@ invalidates old handles (`APP_ACCESS_REVOKED`).
   On Linux the pure-Rust macOS adapter is compiled and tested against a fake
   JSONL helper (`tests/macos_adapter.rs`).
 
+## Windows backend details (TODO JT3)
+
+### Reused MIT helper and attribution
+
+The Windows engine is a separate `.NET` executable derived from the
+MIT-licensed DeepSeek Harness Windows helper source
+(`@deepseek-ai/dsh-cua-windows` `native/`), vendored with attribution under
+`crates/goble-cua/native/windows/`:
+
+- `LICENSE-DSH-MIT` — upstream MIT license (Copyright (c) 2026 DeepSeek).
+- `NOTICE.md` — exact upstream location/commit and the list of Goble
+  modifications.
+- `entry/` — UIA/Win32/WGC helper source (renamed output
+  `goble-cua-windows.exe`), with Goble additions in `GobleInput.cs`,
+  `GobleOperations.cs` and `GobleServer.cs`.
+- `protocol/`, `tests/`, `desktop-tests/` — upstream protocol helpers, portable
+  checks, and the private WinForms desktop fixture.
+- `THIRD-PARTY-NOTICES.md` at the repository root records the vendored source.
+
+On Windows, Rust `crates/goble-cua/src/backend/windows.rs` implements the
+`CuaBackend` trait over a child-process client (`--goble-stdio`) of that
+helper. `goble-cua-helper.exe` still speaks the one Goble JSONL protocol to the
+host; `goble-cua-windows.exe` is an internal native engine, not a second tool
+surface. The upstream DSH `--serve`/`--shared-server`/`--bridge` modes remain in
+the copied source for upstream compatibility but Goble uses the direct
+stdio mode.
+
+### Discovery, identities and selection
+
+- `listApps` / `findApps` enumerate the current user's Shell AppsFolder catalog
+  (the `Get-StartApps` scope) merged with accessible running top-level
+  windows, matching DSH semantics. App IDs are AUMIDs; an executable path is
+  the fallback identity when Windows supplies no AUMID. Running state means an
+  associated accessible window was found.
+- `getApp` accepts an exact AUMID from `listApps` or an existing absolute
+  `.exe` path. It returns the authorization identity used by the host consent
+  store (`windows:aumid` or `windows:exe` hash, `executablePath` when known,
+  `persistable: true`); it selects but does not launch or activate.
+- `launchApp` dispatches through the Explorer Shell (without foregrounding),
+  waits for new windows, and reports `dispatched`; `activate` is level 2
+  (`FOREGROUND_DENIED` when Windows refuses foreground); `show` is level 3
+  (`ShowWindowAsync(SW_SHOW)` without activation, `WINDOW_NOT_FOUND` /
+  `AMBIGUOUS_WINDOW` for absent/ambiguous defaults).
+- Window IDs are opaque decimal HWND strings. Each operation revalidates that
+  the window still exists, belongs to the selected AUMID/exe, and that the
+  owning process/start time is unchanged; stale windows return `WINDOW_CHANGED`
+  and remove their snapshots.
+
+### UIA tree, snapshots, actions and text
+
+- `getState` reads a window-scoped UI Automation tree (ControlView) with
+  opaque slash-separated RuntimeId element IDs (`"12/345/6"`), defaults
+  2000 nodes / depth 25 (per-read `maxElements` 1–10000, `maxDepth` 1–100,
+  `includeMenus`, `details`), and `truncated` when limits cut the tree.
+  Windows has no app-level accessibility (`appLevelAccessibility: false`).
+- Snapshots are scoped to the selected window and invalidated by a new read or
+  window change; old snapshot/element IDs return `STALE_SNAPSHOT` /
+  `INVALID_ELEMENT`. Element IDs are retained UIA references only for that
+  snapshot.
+- `listActions` returns case-sensitive `Pattern.Action` names
+  (`Invoke.Invoke`, `Value.SetValue`, `Toggle.Toggle`, `SelectionItem.Select`,
+  `ExpandCollapse.Expand`, `RangeValue.SetValue`, `ScrollPattern.*`,
+  `Transform.*`, `Window.*`, …). `performAction` dispatches the exact action
+  with a validated argument; `invoke` picks the default pattern;
+  `setValue` uses Value/RangeValue; `selectText` uses TextPattern literal
+  matching with prefix/suffix context and `text`/`cursor_before`/`cursor_after`
+  modes; `getActionSchema` exposes descriptors and the four disruption levels.
+
+### Screenshots
+
+- `screenshot` uses Windows Graphics Capture for the explicit window, excludes
+  the cursor, encodes PNG, and returns `pixelWidth`/`pixelHeight`, window
+  `bounds`, `windowId` and coordinate metadata (`window-pixels` in the native
+  result). Capture fails honestly when WGC is unsupported; a size/DPI change
+  during capture returns `WINDOW_CHANGED`. `permissionStatus` reports
+  `captureAvailable`, `sessionLocked`, `elevated`, `systemInputAllowed` and
+  helper diagnostics. `requestPermission`/`openPermissionSettings` return
+  structured "no per-permission Windows pane" responses rather than pretending
+  a macOS-style toggle exists.
+
+### Background-first input, system input, held release and gaps
+
+- Default input is **window-message background input** (`PostMessage` to the
+  target window/child control at the mapped point) with no cursor movement and
+  no foreground requirement: `mouseMove` (hover route uses the shared
+  non-system `accessibility` value), `click` (element or screenshot-pixel/
+  relative coordinates, double click, modifiers, hold), `drag`, `scroll`,
+  `toggleMouse`, `pressKey` (key chords), `sendKeyEvent` (down/up),
+  `typeText` (`WM_CHAR`), and `paste` (system clipboard set on the STA thread,
+  then `WM_PASTE` for edit controls or background Ctrl+V messages).
+- Explicit **system input** (`useSystemPointer: true` on pointer operations,
+  including `scroll`, or `useSystemInput: true` on keyboard/paste operations)
+  uses the retained DSH `SendInput` paths, requires the target/foreground/hit
+  checks, requires
+  `[cua] allow_system_input = true` on the host and `--allow-system-input` on
+  both helpers, and returns `SYSTEM_INPUT_DISABLED` otherwise; sub-agents are
+  refused by host policy.
+- Held input: background `sendKeyEvent`/`toggleMouse` downs and system
+  `SendInput` downs are tracked; `getHeldInputs` lists `keys`/`buttons`/`count`;
+  `releaseHeldInputs` (and aliases) posts the matching up messages or releases
+  SendInput state; helper EOF/exit cleanup releases anything left held.
+- Input gaps: a configurable delay between synthetic events
+  (`--input-gap-ms`, default 4 ms, override with `GOBLE_CUA_INPUT_GAP_MS`) and
+  drag `durationMs`/`steps` pacing plus `--text-event-interval-ms` keep
+  window-message input from arriving in an unprocessable burst.
+- Session lock: WTS session state + input desktop detection reports
+  `sessionLocked` in `getCapabilities`/`permissionStatus` and refuses
+  observation/input with `SESSION_LOCKED` while locked/disconnected.
+  Operations share a per-session desktop lock file
+  (`goble-cua-windows-desktop-<session>.lock`, `DESKTOP_BUSY` after 5 s), and
+  each request is serialized with a 60 s timeout and cleanup grace.
+
+### Windows limitations
+
+- Window-message input is best-effort by nature: some UWP/store, DirectInput,
+  game, elevated, or protected applications only accept real system input and
+  may ignore `WM_*` messages. Escape hatches are explicit level-1 system input
+  with the target foreground (and the host approval flags), or AX patterns.
+- Background clicks do not perform the topmost/obscured pointer hit test that
+  the system-pointer path does; they direct messages inside the selected
+  window tree. System pointer clicks/drags still require foreground and hit
+  testing, and drag checks only the start point like DSH.
+- `findApps` is implemented as a sorted, case-insensitive match over the
+  AppsFolder/running-window catalog; Windows selector matching in `getApp` is
+  exact AUMID or exact absolute `.exe`, as in DSH.
+- Background paste chooses `WM_PASTE` for classic edit/RichEdit controls and
+  Ctrl+V key messages otherwise; observe the result before continuing.
+- Windows helper packaging is not part of any release in this phase. The
+  helper requires Windows 10 build 19041+ and an unlocked interactive desktop;
+  WGC capture also needs graphics support.
+
+## Build and test plan for Windows
+
+Remote Linux cannot execute UIA/Win32; it verifies the common Rust crate and
+protocol, can cross-check the Rust Windows backend compile, and can compile the
+C# helper with `EnableWindowsTargeting=true`. Real UIA/window/capture/input
+behavior is verified on Windows CI and/or a local interactive Windows VM.
+No release is produced by this phase.
+
+### 1. Linux/common (this phase, required gate)
+
+```sh
+cargo test -p goble-cua
+cargo check -p goble-cua --target x86_64-pc-windows-gnu   # Rust cfg(windows) check
+cargo test -p goble-core --lib cua                       # host tool/policy/consent
+```
+
+With a .NET 10 SDK on Linux (optional compile check):
+`dotnet restore crates/goble-cua/native/windows/cua-windows.slnx --locked-mode -p:EnableWindowsTargeting=true`,
+`dotnet build crates/goble-cua/native/windows/entry/CuaWindows.csproj -p:EnableWindowsTargeting=true`,
+and `dotnet run --project crates/goble-cua/native/windows/tests/Protocol.Tests.csproj`.
+
+Covered without a Windows desktop: protocol/error envelopes, four disruption
+levels, system-input gating (host + helper server), Windows AUMID/executable
+identity hashes, session/persistent consent grants and revocation, helper
+result/parameter wire shapes, and Linux/Xvfb backend smoke.
+
+### 2. Windows CI (`.github/workflows/cua-windows.yml`)
+
+- `windows-latest` job: checkout; restore vendored terminal dependency;
+  install Rust stable + .NET 10; restore locked C# solution; run
+  `Protocol.Tests` (portable admission/framing/text/HTML checks);
+  `dotnet publish entry/CuaWindows.csproj --runtime win-x64 --self-contained true`
+  into `target/debug` (and optionally `win-arm64`); build Rust
+  `goble-cua-helper.exe`; run `cargo test -p goble-cua` so the helper process
+  test exercises the packaged `.NET` helper on Windows and the opt-in live
+  desktop smoke is available when a runner has an interactive desktop. The CI
+  workflow also runs the common Linux tests for `goble-cua` and `goble-core`.
+- Builds are unsigned test artifacts; the workflow does not release or sign.
+
+### 3. Local Windows VM verification (interactive desktop)
+
+1. Sign in to an unlocked interactive Windows 10 19041+/11 desktop session
+   (not a service session; WGC capture needs a desktop/GPU).
+2. From the repo root:
+   ```powershell
+   ./scripts/cua-windows-build.ps1 -TargetRelease
+   cd crates\goble-cua\native\windows
+   dotnet run --project tests\Protocol.Tests.csproj --configuration Release
+   ```
+   The build script restores/tests the C# helper, publishes
+   `target\release\goble-cua-windows.exe`, and builds
+   `target\release\goble-cua-helper.exe`.
+3. Run the automated desktop fixture/contract checks:
+   ```powershell
+   cd <repo root>
+   cargo test -p goble-cua --release
+   $env:GOBLE_CUA_WINDOWS_DESKTOP_TEST = '1'
+   $env:GOBLE_CUA_WINDOWS_FIXTURE = '<repo>\target\release\goble-cua-desktop-fixture.exe'
+   cargo test -p goble-cua --release --test windows_smoke -- --nocapture
+   ```
+   (The fixture is published from
+   `crates/goble-cua/native/windows/desktop-tests/DesktopFixture.csproj`.)
+   The opt-in smoke checks helper capabilities/permission status, AppsFolder
+   discovery, exact AUMID/exe selection, window enumeration/HWND identity,
+   UIA `getState`/element snapshot, screenshot capture, background click/type/
+   key/scroll/drag without moving the cursor, held-input release, and the
+   system-input gate (disabled unless explicitly enabled).
+4. Manual/real-application spot checks: select a visible app with `listApps` +
+   `getApp` (`consent = "always"` for the test profile), exercise
+   `listWindows`/`getState`/`screenshot`, then background input while the app is
+   behind another window and confirm the cursor/foreground do not change;
+   verify `activate` changes foreground, `show` restores minimized windows,
+   `getHeldInputs`/`releaseHeldInputs` clear held keys/buttons, locked-session
+   refusal, and WGC capability reporting on a headless/unsupported session.
+5. Run the same matrix on arm64 if available (`-Arch arm64` and
+   `--runtime win-arm64`), and record results in the PR/issue; do not publish a
+   release.
+
 ## Tests
 
 - `goble-cua`: protocol roundtrip/validation, vocabulary + four levels,
@@ -134,7 +355,11 @@ invalidates old handles (`APP_ACCESS_REVOKED`).
   D-Bus marshal roundtrip, helper process JSONL roundtrip, macOS adapter tests
   (coordinate conversion, stale snapshots, held inputs, relaunch, permission
   payloads, error mapping) and conditional Xvfb smoke test (window discovery,
-  screenshot, background click, relative hover, system-input rejection).
+  screenshot, background click, relative hover, system-input rejection),
+  Windows identity/consent/wire-shape contract tests (`windows_contract.rs`).
+- Windows helper (`.NET`): `Protocol.Tests` portable admission/framing/selection/
+  keyboard/HTML checks plus the private WinForms fixture for live desktop
+  verification.
 - `goble-core`: `[cua]` config parse/defaults, tool discovery admission,
   in-process policy/consent gating, audit log, and `computer_use` dispatch
   through `execute_tool_call`.

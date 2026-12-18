@@ -311,6 +311,13 @@ fn response_dispatch_roundtrips_through_local_transport() {
         },
     );
     let mut client = CuaClient::from_transport(Box::new(transport));
+    let expected_platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
     let caps = client.get_capabilities().unwrap();
     assert_eq!(caps["platform"], expected_platform());
     assert!(caps["disruptionLevels"].is_array());

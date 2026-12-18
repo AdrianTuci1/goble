@@ -110,7 +110,14 @@ fn computer_use_execution_is_policy_gated_in_process() {
         .execute(&json!({"method": "getCapabilities", "params": {}}), 0)
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(parsed["platform"], "linux");
+    let expected_platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    assert_eq!(parsed["platform"], expected_platform);
     assert_eq!(parsed["policy"]["enabled"], true);
     assert_eq!(parsed["policy"]["allowSystemInput"], false);
     assert_eq!(parsed["disruptionLevels"].as_array().unwrap().len(), 4);

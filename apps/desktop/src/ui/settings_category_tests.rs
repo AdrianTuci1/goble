@@ -4035,3 +4035,66 @@ fn individual_project_actions_are_wired() {
             .all(|workspace| workspace.path != "/tmp/alpha"));
     }
 }
+
+/// KG (TODO 2149-2151): the Chat Layout toggle controls the composer ring, and
+/// the ring's context window comes from the real configured model, not a
+/// placeholder. The pane snapshot carries the latest call's input plus the
+/// configured window, which is what the ChatView composer turns into progress.
+#[test]
+fn context_indicator_toggle_wires_real_context_window_to_the_composer_snapshot() {
+    let config = r#"[app]
+friendly_name = "Ada"
+telemetry = false
+
+[model.seeded]
+model = "seeded-model"
+name = "Seeded Model"
+base_url = "https://seeded.example.invalid"
+api_key = "sk-seeded"
+context_window = 128000
+"#;
+    let fixture = Fixture::new(config);
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.context_quota_indicator".to_string(),
+        value: true,
+    });
+    {
+        let mut state = fixture.state.borrow_mut();
+        assert!(state.context_quota_indicator);
+        assert_eq!(
+            state.model_context_windows.get("seeded-model").copied(),
+            Some(128_000),
+            "the configured window is indexed by the model id"
+        );
+        state.selected_model = "seeded-model".to_string();
+        state.pane_controls_mut(1).model = "seeded-model".to_string();
+        state.apply_token_usage(&crate::state::TokenUsagePayload {
+            chat_id: "c1".to_string(),
+            usage: goble_desktop_service::TokenUsageEvent {
+                input: 64_000,
+                cached: Some(16_000),
+                output: 200,
+            },
+        });
+    }
+    let snapshot = fixture.state.borrow().pane_chat_snapshot();
+    let pane = snapshot.get(&1).expect("pane 1 snapshot");
+    assert_eq!(
+        pane.usage_last_call.map(|usage| usage.input),
+        Some(64_000),
+        "the latest reported call is the context in use"
+    );
+    assert_eq!(
+        pane.usage_context_window,
+        Some(128_000),
+        "the model's configured context window reaches the composer"
+    );
+
+    // Off is the absence state: toggling off clears the state the app hands
+    // the composer, so the next frame draws no indicator.
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.context_quota_indicator".to_string(),
+        value: false,
+    });
+    assert!(!fixture.state.borrow().context_quota_indicator);
+}

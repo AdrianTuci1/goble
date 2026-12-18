@@ -192,6 +192,7 @@ impl UiState {
             conversation_usage: HashMap::new(),
             conversation_last_usage: HashMap::new(),
             conversation_usage_calls: HashMap::new(),
+            model_context_windows: HashMap::new(),
             theme_primary: None,
             theme_secondary: None,
             theme_accent: None,

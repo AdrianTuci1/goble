@@ -300,6 +300,10 @@ pub struct ChatView {
     /// The approval-mode menu's app-owned keyboard highlight.
     composer_approval_menu_highlight: Rc<RefCell<Option<usize>>>,
     on_select_approval_mode: Option<Rc<RefCell<dyn FnMut(ApprovalMode) + 'static>>>,
+    /// Settings → Appearance → Chat Layout: draw the context-usage ring in the
+    /// composer immediately after the access-mode control. Off by default; when
+    /// off the composer draws no ring and reserves no space for one.
+    context_indicator: bool,
     composer_dir_items: Vec<PopupMenuItem>,
     /// The folder chip's label: the working directory's display name.
     composer_dir_label: Option<String>,
@@ -548,6 +552,7 @@ impl ChatView {
             composer_approval_menu_open: Rc::new(RefCell::new(false)),
             composer_approval_menu_highlight: Rc::new(RefCell::new(None)),
             on_select_approval_mode: None,
+            context_indicator: false,
             composer_dir_items: Vec::new(),
             composer_dir_label: None,
             composer_dir_menu_open: Rc::new(RefCell::new(false)),

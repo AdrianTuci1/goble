@@ -871,6 +871,7 @@ impl RootView {
                 review_commit_open: s.review_commit_open.clone(),
                 composer_catalog: s.composer_catalog.clone(),
                 mention_paths,
+                context_quota_indicator: s.context_quota_indicator,
                 selected_model: s.selected_model.clone(),
                 harnesses: s.harnesses.clone(),
                 selected_harness: s.selected_harness.clone(),

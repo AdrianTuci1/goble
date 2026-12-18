@@ -68,6 +68,9 @@ pub use content_lane::{
     CONTENT_LANE_PASSIVE_MIN_WIDTH, CONTENT_LANE_PASSIVE_RATIO,
 };
 pub use context_pill::{ContextPill, PillTraySide, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE};
+pub use context_ring::{
+    context_usage_fraction, ContextRing, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE,
+};
 pub use conversation_card::{ConversationCard, ConversationCardStatus, CARD_RAIL_WIDTH};
 pub use credential_card::{
     CredentialAction, CredentialActionCallback, CredentialCard, CredentialEnvironment,
@@ -862,6 +865,7 @@ pub mod constrained_box;
 pub mod container;
 pub mod content_lane;
 pub mod context_pill;
+pub mod context_ring;
 pub mod conversation_card;
 pub mod conversation_list_item;
 pub mod conversation_sidebar;

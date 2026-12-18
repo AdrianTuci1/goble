@@ -20,13 +20,17 @@ use std::time::Duration;
 
 use goble_app::root_view::RootView;
 use goble_app::state::{Artifact, ArtifactSource, BackgroundTaskRecord, SideTabKind, UiState};
+use goble_app::ui::{PaneKind, SplitDir};
 use goble_app::terminal::TerminalSession;
 use goble_core::harness::ToolCallStatus;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{
-    AppContext, Element, LayoutContext, PaintContext, SizeConstraint, ToolCall,
+    AppContext, Element, EventContext, LayoutContext, PaintContext, SizeConstraint, ToolCall,
 };
+use goble_ui::event::DispatchedEvent;
+use goble_ui::platform::text_atlas::{advance_width, FontWeight};
+use goble_ui::theme::FontFamily;
 use goble_ui::geometry::{vec2f, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::theme::Theme;
@@ -43,16 +47,24 @@ enum Scene {
     TaskDetailEmpty,
     TaskDetailLong,
     Empty,
+    CloseOneHover,
+    CloseOneAfter,
+    CloseTwoHover,
+    CloseTwoAfter,
 }
 
 impl Scene {
-    fn all() -> [Self; 5] {
+    fn all() -> [Self; 9] {
         [
             Self::Tasks,
             Self::TaskDetailOutput,
             Self::TaskDetailEmpty,
             Self::TaskDetailLong,
             Self::Empty,
+            Self::CloseOneHover,
+            Self::CloseOneAfter,
+            Self::CloseTwoHover,
+            Self::CloseTwoAfter,
         ]
     }
 
@@ -63,6 +75,10 @@ impl Scene {
             Self::TaskDetailEmpty => "task-detail-empty",
             Self::TaskDetailLong => "task-detail-long",
             Self::Empty => "terminal-side-empty",
+            Self::CloseOneHover => "terminal-tab-close-one-hover",
+            Self::CloseOneAfter => "terminal-tab-close-one-after",
+            Self::CloseTwoHover => "terminal-tab-close-two-hover",
+            Self::CloseTwoAfter => "terminal-tab-close-two-after",
         }
     }
 
@@ -77,6 +93,17 @@ impl Scene {
             self,
             Self::TaskDetailOutput | Self::TaskDetailEmpty | Self::TaskDetailLong
         )
+    }
+
+    fn closes_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::CloseOneHover | Self::CloseOneAfter | Self::CloseTwoHover | Self::CloseTwoAfter
+        )
+    }
+
+    fn hovers_close(self) -> bool {
+        matches!(self, Self::CloseOneHover | Self::CloseTwoHover)
     }
 }
 
@@ -129,18 +156,56 @@ fn build_scene(
         // The one terminal session the panel attaches to, live in the side
         // panel whose topbar carries the Terminal chip.
         s.pane_sessions.entry(pane).or_default().path = root_path;
-        if scene.opens_terminal() {
+        let mut close_second = None;
+        if scene.closes_terminal() {
+            s.terminal.borrow_mut().sessions.clear();
+            s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Terminal];
+            s.active_side_tab = 1;
+            if matches!(scene, Scene::CloseTwoHover | Scene::CloseTwoAfter) {
+                let chat = s.active_pane_id;
+                let mut next = s.next_pane_id;
+                let first = s.spaces[0]
+                    .split_with_kind(chat, SplitDir::Vertical, &mut next, PaneKind::Terminal)
+                    .expect("first terminal leaf");
+                let second = s.spaces[0]
+                    .split_with_kind(chat, SplitDir::Vertical, &mut next, PaneKind::Terminal)
+                    .expect("second terminal leaf");
+                s.next_pane_id = next;
+                for id in [first, second] {
+                    s.pane_sessions.entry(id).or_default();
+                }
+                s.terminal.borrow_mut().sessions.insert(
+                    first,
+                    TerminalSession::preview_screen("first terminal"),
+                );
+                s.terminal.borrow_mut().sessions.insert(
+                    second,
+                    TerminalSession::preview_screen("second terminal"),
+                );
+                s.active_pane_id = second;
+                s.side_terminal_pane = Some(second);
+                close_second = Some(second);
+            } else {
+                s.terminal
+                    .borrow_mut()
+                    .sessions
+                    .insert(pane, TerminalSession::preview_screen(terminal_screen()));
+            }
+        } else if scene.opens_terminal() {
             s.terminal
                 .borrow_mut()
                 .sessions
                 .insert(pane, TerminalSession::preview_screen(terminal_screen()));
         }
-        s.side_tabs = if scene.opens_detail() {
-            vec![SideTabKind::Terminal, SideTabKind::TaskOutput]
-        } else {
-            vec![SideTabKind::Terminal]
-        };
-        s.active_side_tab = s.side_tabs.len() - 1;
+        if !scene.closes_terminal() {
+            s.side_tabs = if scene.opens_detail() {
+                vec![SideTabKind::Terminal, SideTabKind::TaskOutput]
+            } else {
+                vec![SideTabKind::Terminal]
+            };
+            s.active_side_tab = s.side_tabs.len() - 1;
+        }
+        let _ = close_second;
         s.side_rail_open = true;
         s.side_task_output = match scene {
             Scene::TaskDetailOutput => Some("task-done".to_string()),
@@ -258,6 +323,61 @@ fn render_frame(app: &AppContext, root: &mut Box<dyn Element>) -> Vec<RenderComm
         .unwrap_or_default()
 }
 
+fn render_frame_at(app: &AppContext, root: &mut Box<dyn Element>, at: Vector2F) -> Vec<RenderCommand> {
+    let size = window();
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    ctx.cursor_position = at;
+    ctx.cursor_inside = true;
+    root.paint(Vector2F::zero(), &mut ctx, app);
+    ctx.renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+fn click(root: &mut Box<dyn Element>, app: &AppContext, at: Vector2F) {
+    let mut ctx = EventContext;
+    for event in [
+        DispatchedEvent::MouseDown { position: at, button: 0 },
+        DispatchedEvent::MouseUp { position: at, button: 0 },
+    ] {
+        root.dispatch_event(&event, &mut ctx, app);
+    }
+}
+
+/// Hover the side-panel Terminal chip, return the hover frame and the close
+/// X's centre.
+fn hover_terminal_close(
+    app: &AppContext,
+    root: &mut Box<dyn Element>,
+) -> Option<(Vec<RenderCommand>, Vector2F)> {
+    let commands = render_frame(app, root);
+    let origin = commands.iter().find_map(|command| match command {
+        RenderCommand::DrawText { text, origin, .. }
+            if text == "Terminal" && origin.y < goble_app::ui::chrome::CHROME_HEIGHT =>
+        {
+            Some(*origin)
+        }
+        _ => None,
+    })?;
+    let width = advance_width("Terminal", 12.5, FontWeight::Medium, FontFamily::System, false);
+    let hover = render_frame_at(app, root, origin + vec2f(width / 2.0, 7.0));
+    let close = hover.iter().find_map(|command| match command {
+        RenderCommand::DrawIcon { name, origin, size, .. }
+            if name == "x-close" && origin.y < goble_app::ui::chrome::CHROME_HEIGHT =>
+        {
+            Some(*origin + vec2f(*size / 2.0, *size / 2.0))
+        }
+        _ => None,
+    })?;
+    Some((hover, close))
+}
+
 fn main() -> anyhow::Result<()> {
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -283,6 +403,16 @@ fn main() -> anyhow::Result<()> {
                 // is painted like a wheel scrolled it under the pinned header.
                 goble_app::ui::chrome::preview_scroll_task_detail_to(0.4);
                 commands = render_frame(&app, &mut root);
+            }
+            if scene.closes_terminal() {
+                if let Some((hover, close)) = hover_terminal_close(&app, &mut root) {
+                    if scene.hovers_close() {
+                        commands = hover;
+                    } else {
+                        click(&mut root, &app, close);
+                        commands = render_frame(&app, &mut root);
+                    }
+                }
             }
             let out = out_dir.join(format!("{}-{theme_name}.png", scene.name()));
             raster::rasterize_to_png(&assets, &app, &commands, window(), SCALE, None, &out)?;

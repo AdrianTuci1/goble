@@ -315,8 +315,8 @@ fn the_side_panel_content_follows_the_selected_tab() {
         s.right_sidebar_open = true;
         s.side_tabs = vec![SideTabKind::Overview, SideTabKind::TaskOutput];
         s.active_side_tab = 1;
-        // A live tool call is the pane's real work: the Task output tab
-        // reads it through `pane_live_work`, not from a fixture list.
+        // A live background shell is the pane's real work: the Task output
+        // tab reads it through the background-task classifier, not a fixture list.
         let pane_id = s.active_pane_id;
         let runtime = s
             .pane_runtime
@@ -326,8 +326,8 @@ fn the_side_panel_content_follows_the_selected_tab() {
             "call-read".to_string(),
             goble_ui::ToolCall {
                 id: "call-read".to_string(),
-                name: "read_file".to_string(),
-                arguments: r#"{"path":"README.md"}"#.to_string(),
+                name: "Shell".to_string(),
+                arguments: r#"{"command":"cargo test --lib","description":"Run the suite","run_in_background":true}"#.to_string(),
                 status: ToolCallStatus::Running,
                 result: None,
                 diff: None,
@@ -344,7 +344,7 @@ fn the_side_panel_content_follows_the_selected_tab() {
         })
         .collect();
     assert!(
-        texts.iter().any(|text| *text == "Read README.md"),
+        texts.iter().any(|text| *text == "Run cargo test --lib"),
         "Task output lists the pane's real work: {texts:?}"
     );
     assert!(

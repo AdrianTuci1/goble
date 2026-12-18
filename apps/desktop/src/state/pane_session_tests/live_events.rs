@@ -34,14 +34,14 @@ fn live_tool_event_fills_and_clears_the_pane_in_flight_map() {
         id: "t2".into(),
         name: "run_command".into(),
         ..running.clone()
-    });
+        });
     assert_eq!(state.live_work().tool_calls.len(), 2);
 
     let finished = goble_desktop_service::ToolCallEvent {
         status: ToolCallStatus::Finished,
         result: Some("ok".into()),
         ..running.clone()
-    };
+        };
     state.apply_tool_event(&finished);
     assert_eq!(
         state.live_work().tool_calls.len(),
@@ -91,7 +91,7 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         status: ToolCallStatus::Finished,
         result: Some("test result: ok. 24 passed".into()),
         ..running.clone()
-    });
+        });
     let tasks = state.pane_background_tasks(1);
     assert_eq!(tasks.len(), 1, "the finished task stays one row");
     assert_eq!(
@@ -124,7 +124,7 @@ fn finished_tool_calls_stay_in_the_background_task_history() {
         status: ToolCallStatus::Running,
         result: None,
         ..running
-    });
+        });
     let tasks = state.pane_background_tasks(1);
     assert_eq!(tasks.len(), 1);
     assert!(tasks[0].is_running());
@@ -201,6 +201,7 @@ fn foreground_shell_timer_and_plan_calls_are_not_background_tasks() {
             arguments: arguments.clone(),
             status: ToolCallStatus::Running,
             result: None,
+            auto_approved_sensitive: false,
         });
     }
     // A foreground command may run for a long time; duration alone never
@@ -230,6 +231,7 @@ fn foreground_shell_timer_and_plan_calls_are_not_background_tasks() {
             arguments: arguments.clone(),
             status: ToolCallStatus::Finished,
             result: Some("ok".into()),
+            auto_approved_sensitive: false,
         });
     }
     assert!(
@@ -274,6 +276,7 @@ fn true_background_tasks_are_recognized_with_dsh_criteria() {
             arguments: arguments.clone(),
             status: ToolCallStatus::Running,
             result: None,
+            auto_approved_sensitive: false,
         });
     }
     let tasks = state.pane_background_tasks(1);
@@ -293,7 +296,8 @@ fn true_background_tasks_are_recognized_with_dsh_criteria() {
         arguments: serde_json::json!({"command": "echo x", "description": "Bad", "run_in_background": "yes"}),
         status: ToolCallStatus::Running,
         result: None,
-    });
+            auto_approved_sensitive: false,
+        });
     assert!(
         state
             .pane_background_tasks(1)
@@ -310,7 +314,8 @@ fn true_background_tasks_are_recognized_with_dsh_criteria() {
         arguments: serde_json::json!({"command": "sleep 60", "description": "Wait", "run_in_background": true}),
         status: ToolCallStatus::Finished,
         result: Some("started background job bash-1".into()),
-    });
+            auto_approved_sensitive: false,
+        });
     let tasks = state.pane_background_tasks(1);
     assert!(tasks.iter().any(|task| task.id == "bg-shell"
         && task.status == ToolCallStatus::Finished
@@ -324,7 +329,8 @@ fn true_background_tasks_are_recognized_with_dsh_criteria() {
         arguments: serde_json::json!({"command": "sleep 120", "description": "Long foreground"}),
         status: ToolCallStatus::Running,
         result: None,
-    });
+            auto_approved_sensitive: false,
+        });
     state.apply_tool_event(&goble_desktop_service::ToolCallEvent {
         chat_id: "c1".into(),
         id: "promoted".into(),
@@ -332,7 +338,8 @@ fn true_background_tasks_are_recognized_with_dsh_criteria() {
         arguments: serde_json::json!({"command": "sleep 120", "description": "Long foreground"}),
         status: ToolCallStatus::Finished,
         result: Some("output\n[still running after 60000ms; moved to background job bash-2]".into()),
-    });
+            auto_approved_sensitive: false,
+        });
     assert!(
         state
             .pane_background_tasks(1)
@@ -1588,7 +1595,7 @@ fn live_tool_event_carries_the_sensitive_auto_run_flag() {
         status: ToolCallStatus::Finished,
         result: Some("up-to-date".into()),
         ..running
-    });
+        });
     let settled = state.pane_runtime[&1]
         .messages
         .iter()

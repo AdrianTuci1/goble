@@ -1141,9 +1141,12 @@ fn handle(
         SettingsAction::SaveConnectorForm => save_connector_form(state, desktop),
         // ---- hosts -----------------------------------------------------
         SettingsAction::NewHost => {
-            state.settings.form = Some(SettingsForm::Host(Box::new(HostForm::default())));
+            let form = HostForm::default();
+            let first = form.first_focus_field();
+            state.settings.form = Some(SettingsForm::Host(Box::new(form)));
             clear_form_drafts(state, "host-form.");
             open_sheet(state);
+            state.settings.focused_field = first;
         }
         SettingsAction::EditHost(name) => {
             if let Some(host) = state
@@ -1153,16 +1156,20 @@ fn handle(
                 .find(|host| host.name == name)
                 .cloned()
             {
-                state.settings.form = Some(SettingsForm::Host(Box::new(HostForm {
+                let form = HostForm {
                     editing: Some(host.name.clone()),
                     name: host.name.clone(),
                     host: host.host.clone(),
                     user: host.user.clone().unwrap_or_default(),
                     port: host.port.map(|port| port.to_string()).unwrap_or_default(),
                     identity: host.identity.clone().unwrap_or_default(),
-                })));
+                    ..HostForm::default()
+                };
+                let first = form.first_focus_field();
+                state.settings.form = Some(SettingsForm::Host(Box::new(form)));
                 clear_form_drafts(state, "host-form.");
                 open_sheet(state);
+                state.settings.focused_field = first;
             }
         }
         SettingsAction::DeleteHost(name) => {
@@ -1202,6 +1209,9 @@ fn handle(
             let id = host_form_id(field).to_string();
             state.settings.set_draft(&id, value.clone());
             if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
+                form.errors.remove(&id);
+                form.status = None;
+                form.dirty = true;
                 match field {
                     crate::ui::settings::state::HostFormField::Name => form.name = value,
                     crate::ui::settings::state::HostFormField::Host => form.host = value,
@@ -1210,6 +1220,18 @@ fn handle(
                     crate::ui::settings::state::HostFormField::Identity => form.identity = value,
                 }
             }
+        }
+        SettingsAction::HostFormFocus(field) => {
+            state.settings.focused_field = field.map(|field| field.id().to_string());
+        }
+        SettingsAction::HostFocusStep { backwards } => {
+            let next = match state.settings.form.as_ref() {
+                Some(SettingsForm::Host(form)) => {
+                    form.cycle_focus(state.settings.focused_field.as_deref(), backwards)
+                }
+                _ => None,
+            };
+            state.settings.focused_field = next;
         }
         SettingsAction::SaveHostForm => save_host_form(state, desktop),
         SettingsAction::RequestCloseHost => close_sheet(state),
@@ -3213,12 +3235,38 @@ fn save_host_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
         return;
     };
     let field = |id: &str, fallback: &str| state.settings.draft(id, fallback).trim().to_string();
+    let mut checked = form.clone();
+    checked.name = field("host-form.name", &form.name);
+    checked.host = field("host-form.host", &form.host);
+    checked.user = field("host-form.user", &form.user);
+    checked.port = field("host-form.port", &form.port);
+    checked.identity = field("host-form.identity", &form.identity);
+    let existing: Vec<String> = state
+        .settings
+        .saved_hosts()
+        .iter()
+        .map(|host| host.name.clone())
+        .collect();
+    let errors = checked.validate(&existing);
+    if !errors.is_empty() {
+        if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
+            form.errors = errors;
+            form.status = Some((
+                StatusKind::Error,
+                "Check the highlighted fields before adding the host.".to_string(),
+            ));
+        }
+        state
+            .settings
+            .set_status(StatusKind::Error, "Host was not saved.");
+        return;
+    }
     let draft = HostDraft {
-        name: field("host-form.name", &form.name),
-        host: field("host-form.host", &form.host),
-        user: non_empty(&field("host-form.user", &form.user)),
-        port: parse_optional::<u16>(&field("host-form.port", &form.port)),
-        identity: non_empty(&field("host-form.identity", &form.identity)),
+        name: checked.name,
+        host: checked.host,
+        user: non_empty(&checked.user),
+        port: parse_optional::<u16>(&checked.port),
+        identity: non_empty(&checked.identity),
     };
     let expected = state.settings.revision(ConfigFile::Hosts);
     match desktop.upsert_host(form.editing.as_deref(), &draft, expected.as_ref()) {
@@ -3230,7 +3278,54 @@ fn save_host_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
                 .set_status(StatusKind::Success, format!("Saved host {}.", draft.name));
             state.refresh_settings_all(desktop);
         }
-        Err(error) => write_error(state, desktop, error),
+        Err(error) => {
+            if let Some(SettingsForm::Host(form)) = state.settings.form.as_mut() {
+                form.status = Some((StatusKind::Error, error.notice()));
+            }
+            write_error(state, desktop, error);
+        }
+    }
+}
+
+fn commit_project_rename(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
+    let Some(project) = state.settings.open_project.clone() else {
+        return;
+    };
+    let name = state.settings.project_name_draft.trim().to_string();
+    let desktop_state = desktop.map(|desktop| &**desktop);
+    match state.rename_project(&project, &name, desktop_state) {
+        Ok(()) => {
+            state.settings.project_name_editing = false;
+            state.settings.project_name_focused = false;
+            state.settings.project_name_draft.clear();
+            state
+                .settings
+                .set_status(StatusKind::Success, format!("Renamed project to {name}."));
+        }
+        Err(error) => {
+            state.settings.set_status(StatusKind::Error, error);
+        }
+    }
+}
+
+fn add_folder_to_open_project(
+    state: &mut UiState,
+    desktop: Option<&Arc<DesktopState>>,
+    path: &str,
+) {
+    let Some(project) = state.settings.open_project.clone() else {
+        return;
+    };
+    let desktop_state = desktop.map(|desktop| &**desktop);
+    if state.add_project_folder(&project, path, desktop_state) {
+        state
+            .settings
+            .set_status(StatusKind::Success, format!("Added folder {path}."));
+    } else if !path.trim().is_empty() {
+        state.settings.set_status(
+            StatusKind::Warning,
+            "That folder is already part of this project.",
+        );
     }
 }
 

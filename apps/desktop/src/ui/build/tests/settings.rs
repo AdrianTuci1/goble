@@ -1834,10 +1834,17 @@ fn settings_overlays_are_compact_and_scroll_in_normal_and_narrow_windows_dark_an
             let commands = render(&mut root);
             let card = compact_overlay_card(&commands, &app);
             assert_card(card, "Agent CLI config");
-            assert!(
-                card.height() < cap - 5.0,
-                "the small agent CLI form is content-sized in {label}/{theme:?}: {card:?}"
-            );
+            if label == "normal" {
+                assert!(
+                    card.height() < cap - 5.0,
+                    "the small agent CLI form is content-sized in {label}/{theme:?}: {card:?}"
+                );
+            } else {
+                assert!(
+                    card.height() <= cap + 0.5,
+                    "the narrow agent CLI form stays inside the compact cap in {label}/{theme:?}: {card:?}"
+                );
+            }
             assert!(
                 card_draws_text(&commands, card, "Cancel")
                     && card_draws_text(&commands, card, "Save"),

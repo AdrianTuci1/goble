@@ -817,7 +817,7 @@ pub fn render_harness_modal(
         children.push(overlay_kit::gap(8.0));
         children.push(overlay_kit::hint_line(app, &summary));
     }
-    children.push(overlay_kit::gap(18.0));
+    children.push(overlay_kit::gap(10.0));
 
     let command_id = super::super::state::HarnessFormField::Command.id();
     let command_value = settings.draft(command_id, &form.command).to_string();
@@ -854,7 +854,7 @@ pub fn render_harness_modal(
         Some("Empty restores the catalog command.".to_string()),
         form.errors.get(command_id).cloned(),
     ));
-    children.push(overlay_kit::gap(14.0));
+    children.push(overlay_kit::gap(12.0));
 
     let args_id = super::super::state::HarnessFormField::Args.id();
     let args_value = settings.draft(args_id, &form.args).to_string();
@@ -891,7 +891,7 @@ pub fn render_harness_modal(
         Some("Space-separated arguments; empty uses the catalog arguments.".to_string()),
         form.errors.get(args_id).cloned(),
     ));
-    children.push(overlay_kit::gap(14.0));
+    children.push(overlay_kit::gap(12.0));
 
     let toggle_dispatch = actions.dispatch.clone();
     let enabled = form.enabled;

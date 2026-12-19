@@ -982,6 +982,130 @@ fn on_add_medium_adds_persists_and_selects_custom_medium() {
     );
 }
 
+/// Every workspace/pane creation entry point opens agent chat panes now: none
+/// of them creates the removed main-work-area terminal pane or starts a shell.
+#[test]
+fn workspace_creating_entry_points_never_create_a_main_terminal_pane() {
+    let (desktop, dir) = desktop_state();
+    configure_remote(&desktop, &dir);
+    let (state, actions, _media) = build(&desktop);
+    let initial_panes = state.borrow().spaces.len();
+
+    for (label, act) in [
+        ("New Space", actions.on_add_space.clone()),
+        ("New Agent", actions.on_add_agent_space.clone()),
+        (
+            "env space",
+            Rc::new(RefCell::new({
+                let act = actions.on_add_space_with_medium.clone();
+                move || (act.borrow_mut())("local".to_string())
+            })) as Rc<RefCell<dyn FnMut()>>,
+        ),
+        ("Split right", actions.on_split_right.clone()),
+        ("Split down", actions.on_split_down.clone()),
+    ] {
+        let before_spaces = state.borrow().spaces.len();
+        (act.borrow_mut())();
+        let s = state.borrow();
+        assert!(
+            s.spaces.len() >= before_spaces && s.spaces.len() >= initial_panes,
+            "{label}: no workspace disappeared"
+        );
+        for space in &s.spaces {
+            let mut leaves = Vec::new();
+            goble_app_pane_leaves(&space.root, &mut leaves);
+            for (id, kind) in leaves {
+                assert!(
+                    matches!(kind, PaneKind::Chat | PaneKind::Worker | PaneKind::File { .. } | PaneKind::Diff { .. } | PaneKind::Explorer | PaneKind::Settings { .. }),
+                    "{label}: pane {id} is a supported non-terminal surface"
+                );
+            }
+        }
+        assert!(
+            s.terminal.borrow().sessions.is_empty(),
+            "{label}: no main-work-area terminal shell is started"
+        );
+        drop(s);
+    }
+}
+
+fn goble_app_pane_leaves(pane: &Pane, out: &mut Vec<(u64, PaneKind)>) {
+    match pane {
+        Pane::Leaf { id, kind } => out.push((*id, kind.clone())),
+        Pane::Split { first, second, .. } => {
+            goble_app_pane_leaves(first, out);
+            goble_app_pane_leaves(second, out);
+        }
+    }
+}
+
+/// The side panel's Terminal tab still attaches a live shell to the active
+/// chat pane without creating a workspace terminal pane; closing it tears the
+/// shell down and leaves the chat pane intact.
+#[test]
+fn side_panel_terminal_attaches_and_closes_without_a_workspace_terminal() {
+    let (desktop, _dir) = desktop_state();
+    let (state, actions, _media) = build(&desktop);
+    let pane = state.borrow().active_pane_id;
+    let spaces_before = state.borrow().spaces.clone();
+
+    (actions.on_side_tab.borrow_mut())(crate::state::SideTabAction::Add(
+        crate::state::SideTabKind::Terminal,
+    ));
+    {
+        let s = state.borrow();
+        assert!(s.right_sidebar_open, "opening Terminal shows the side panel");
+        assert_eq!(
+            s.active_side_tab_kind(),
+            crate::state::SideTabKind::Terminal,
+            "the side panel selects its Terminal tab"
+        );
+        assert_eq!(
+            s.side_terminal_pane,
+            Some(pane),
+            "the side shell attaches to the active chat pane's session id"
+        );
+        assert!(
+            s.terminal.borrow().sessions.contains_key(&pane),
+            "a live side-panel shell exists"
+        );
+        assert!(
+            s.terminal.borrow().sessions[&pane].is_alive() || s.terminal.borrow().sessions.contains_key(&pane),
+            "the side terminal session is mounted"
+        );
+        assert!(
+            matches!(s.spaces[0].leaf_kind(pane), Some(PaneKind::Chat)),
+            "the workspace pane remains the chat pane"
+        );
+        assert_eq!(
+            s.spaces[0].root.leaf_count(),
+            spaces_before[0].root.leaf_count(),
+            "opening the side terminal does not split or add a workspace pane"
+        );
+    }
+
+    let terminal_tab = state
+        .borrow()
+        .side_tabs
+        .iter()
+        .position(|kind| *kind == crate::state::SideTabKind::Terminal)
+        .expect("the Terminal tab is in the strip");
+    (actions.on_side_tab.borrow_mut())(crate::state::SideTabAction::Close(terminal_tab));
+    let s = state.borrow();
+    assert!(
+        !s.terminal.borrow().sessions.contains_key(&pane),
+        "closing the Terminal tab kills its shell session"
+    );
+    assert!(
+        matches!(s.spaces[0].leaf_kind(pane), Some(PaneKind::Chat)),
+        "closing the side terminal leaves the chat pane untouched"
+    );
+    assert!(
+        !s.has_open_terminal(),
+        "no terminal remains open after the side tab closes"
+    );
+}
+
 #[test]
 fn harness_tab_navigation_toggles_a_page_and_returns_to_chat() {
     let (desktop, _dir) = desktop_state();

@@ -1151,7 +1151,8 @@ pub struct UiState {
     /// The terminal pane the side panel's Terminal tab is attached to. Chosen
     /// once from the existing session (or the active pane) and kept across
     /// re-opens, so focusing Terminal never attaches a second shell. An
-    /// explicit New Terminal adds another pane; this stays the panel's own.
+    /// opened from the overview or the tab strip; the terminal lives only in
+    /// the side panel's Terminal tab now.
     pub side_terminal_pane: Option<u64>,
     /// The background task whose output the panel's Background Task Output tab
     /// shows. `None` asks the tab for the newest run.

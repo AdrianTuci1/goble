@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use goble_app::root_view::RootView;
 use goble_app::state::{Artifact, ArtifactSource, BackgroundTaskRecord, SideTabKind, UiState};
-use goble_app::ui::{PaneKind, SplitDir};
 use goble_app::terminal::TerminalSession;
 use goble_core::harness::ToolCallStatus;
 use goble_core::store::Store;
@@ -49,12 +48,10 @@ enum Scene {
     Empty,
     CloseOneHover,
     CloseOneAfter,
-    CloseTwoHover,
-    CloseTwoAfter,
 }
 
 impl Scene {
-    fn all() -> [Self; 9] {
+    fn all() -> [Self; 7] {
         [
             Self::Tasks,
             Self::TaskDetailOutput,
@@ -63,8 +60,6 @@ impl Scene {
             Self::Empty,
             Self::CloseOneHover,
             Self::CloseOneAfter,
-            Self::CloseTwoHover,
-            Self::CloseTwoAfter,
         ]
     }
 
@@ -77,8 +72,6 @@ impl Scene {
             Self::Empty => "terminal-side-empty",
             Self::CloseOneHover => "terminal-tab-close-one-hover",
             Self::CloseOneAfter => "terminal-tab-close-one-after",
-            Self::CloseTwoHover => "terminal-tab-close-two-hover",
-            Self::CloseTwoAfter => "terminal-tab-close-two-after",
         }
     }
 
@@ -96,14 +89,11 @@ impl Scene {
     }
 
     fn closes_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::CloseOneHover | Self::CloseOneAfter | Self::CloseTwoHover | Self::CloseTwoAfter
-        )
+        matches!(self, Self::CloseOneHover | Self::CloseOneAfter)
     }
 
     fn hovers_close(self) -> bool {
-        matches!(self, Self::CloseOneHover | Self::CloseTwoHover)
+        matches!(self, Self::CloseOneHover)
     }
 }
 
@@ -156,41 +146,14 @@ fn build_scene(
         // The one terminal session the panel attaches to, live in the side
         // panel whose topbar carries the Terminal chip.
         s.pane_sessions.entry(pane).or_default().path = root_path;
-        let mut close_second = None;
         if scene.closes_terminal() {
             s.terminal.borrow_mut().sessions.clear();
             s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Terminal];
             s.active_side_tab = 1;
-            if matches!(scene, Scene::CloseTwoHover | Scene::CloseTwoAfter) {
-                let chat = s.active_pane_id;
-                let mut next = s.next_pane_id;
-                let first = s.spaces[0]
-                    .split_with_kind(chat, SplitDir::Vertical, &mut next, PaneKind::Terminal)
-                    .expect("first terminal leaf");
-                let second = s.spaces[0]
-                    .split_with_kind(chat, SplitDir::Vertical, &mut next, PaneKind::Terminal)
-                    .expect("second terminal leaf");
-                s.next_pane_id = next;
-                for id in [first, second] {
-                    s.pane_sessions.entry(id).or_default();
-                }
-                s.terminal.borrow_mut().sessions.insert(
-                    first,
-                    TerminalSession::preview_screen("first terminal"),
-                );
-                s.terminal.borrow_mut().sessions.insert(
-                    second,
-                    TerminalSession::preview_screen("second terminal"),
-                );
-                s.active_pane_id = second;
-                s.side_terminal_pane = Some(second);
-                close_second = Some(second);
-            } else {
-                s.terminal
-                    .borrow_mut()
-                    .sessions
-                    .insert(pane, TerminalSession::preview_screen(terminal_screen()));
-            }
+            s.terminal
+                .borrow_mut()
+                .sessions
+                .insert(pane, TerminalSession::preview_screen(terminal_screen()));
         } else if scene.opens_terminal() {
             s.terminal
                 .borrow_mut()
@@ -205,7 +168,6 @@ fn build_scene(
             };
             s.active_side_tab = s.side_tabs.len() - 1;
         }
-        let _ = close_second;
         s.side_rail_open = true;
         s.side_task_output = match scene {
             Scene::TaskDetailOutput => Some("task-done".to_string()),

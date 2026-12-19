@@ -636,3 +636,183 @@ impl UiState {
         titles
     }
 }
+
+
+#[cfg(test)]
+mod restore_migration_tests {
+    use super::*;
+    use goble_core::store::Store;
+    use goble_desktop_service::{DesktopState, ThreadStore};
+    use std::sync::Arc;
+
+    fn desktop() -> (Arc<DesktopState>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        );
+        (desktop, dir)
+    }
+
+    /// A layout saved before the main terminal pane was removed: a space whose
+    /// only pane is `"Terminal"`, plus a normal chat workspace beside it.
+    fn legacy_panes_json(legacy_chat: &str, kept_chat: &str) -> String {
+        serde_json::json!({
+            "spaces": [
+                {
+                    "name": "Kept workspace",
+                    "named": true,
+                    "root": {
+                        "Leaf": { "id": 2, "kind": "Chat" }
+                    },
+                    "medium": "local",
+                    "color": null,
+                    "layout": "bsp",
+                    "floating": []
+                },
+                {
+                    "name": "",
+                    "named": false,
+                    "root": {
+                        "Leaf": { "id": 1, "kind": "Terminal" }
+                    },
+                    "medium": "local",
+                    "color": null,
+                    "layout": "bsp",
+                    "floating": []
+                }
+            ],
+            "active_space": 1,
+            "active_pane_id": 1,
+            "pane_sessions": {
+                "1": {
+                    "conversation_id": legacy_chat,
+                    "draft": "",
+                    "path": "/home/preview",
+                    "daemon_session_id": ""
+                },
+                "2": {
+                    "conversation_id": kept_chat,
+                    "draft": "",
+                    "path": "/home/preview/kept",
+                    "daemon_session_id": ""
+                }
+            },
+            "pane_ssh": {},
+            "side_split_ratio": 0.5
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_legacy_terminal_only_pane_restores_as_an_agent_view_and_keeps_the_rest() {
+        let (desktop, _dir) = desktop();
+        let legacy = desktop
+            .create_chat("Legacy terminal conversation", None, None)
+            .expect("create legacy chat");
+        desktop
+            .add_chat_message(&legacy, "user", "Keep this thread alive")
+            .expect("seed user row");
+        desktop
+            .add_chat_message(&legacy, "assistant", "It survives the migration.")
+            .expect("seed assistant row");
+        let kept = desktop
+            .create_chat("Kept workspace conversation", None, None)
+            .expect("create kept chat");
+        desktop
+            .add_chat_message(&kept, "assistant", "Untouched.")
+            .expect("seed kept row");
+        desktop
+            .set_ui_panes(&legacy_panes_json(&legacy, &kept))
+            .expect("persist legacy layout");
+
+        let state = UiState::from_desktop(&desktop);
+        assert_eq!(state.spaces.len(), 2, "the rest of the workspace stays");
+        assert_eq!(
+            state.spaces[0].leaf_kind(2),
+            Some(&PaneKind::Chat),
+            "the normal chat pane is untouched"
+        );
+        assert_eq!(
+            state.spaces[1].leaf_kind(1),
+            Some(&PaneKind::Chat),
+            "the removed terminal leaf migrates to the agent chat view"
+        );
+        assert_eq!(state.active_space, 1);
+        assert_eq!(state.active_pane_id, 1);
+        assert_eq!(
+            state.pane_conversation_id(1).as_deref(),
+            Some(legacy.as_str()),
+            "the migrated pane keeps its conversation"
+        );
+        assert_eq!(
+            state
+                .pane_runtime
+                .get(&1)
+                .map(|runtime| runtime.messages.len())
+                .unwrap_or(0),
+            2,
+            "its transcript opens instead of an empty pane"
+        );
+        assert_eq!(
+            state.pane_conversation_id(2).as_deref(),
+            Some(kept.as_str()),
+            "the rest of the workspace keeps its conversation"
+        );
+        assert!(
+            !state.has_open_terminal(),
+            "no main-work-area terminal session is resurrected"
+        );
+    }
+
+    #[test]
+    fn a_legacy_terminal_pane_with_no_conversation_gets_the_home_agent_view() {
+        let (desktop, _dir) = desktop();
+        let json = serde_json::json!({
+            "spaces": [{
+                "name": "",
+                "named": false,
+                "root": { "Leaf": { "id": 1, "kind": "Terminal" } },
+                "medium": "local",
+                "color": null,
+                "layout": "bsp",
+                "floating": []
+            }],
+            "active_space": 0,
+            "active_pane_id": 1,
+            "pane_sessions": {
+                "1": {
+                    "conversation_id": "",
+                    "draft": "",
+                    "path": "",
+                    "daemon_session_id": ""
+                }
+            },
+            "pane_ssh": {},
+            "side_split_ratio": 0.5
+        })
+        .to_string();
+        desktop.set_ui_panes(&json).expect("persist legacy layout");
+
+        let state = UiState::from_desktop(&desktop);
+        assert_eq!(state.spaces.len(), 1);
+        assert_eq!(
+            state.spaces[0].leaf_kind(1),
+            Some(&PaneKind::Chat),
+            "the persisted terminal-only space opens as chat, not a terminal"
+        );
+        let conversation = state
+            .pane_conversation_id(1)
+            .expect("the restored pane has a conversation");
+        assert!(!conversation.is_empty(), "a fresh conversation is bound");
+        assert_eq!(
+            state.pane_sessions.get(&1).map(|s| s.path.as_str()),
+            Some(home_workspace_path().as_str()),
+            "an empty path falls back to the home workspace"
+        );
+        assert!(
+            !state.has_open_terminal(),
+            "no main terminal session is started for the migrated pane"
+        );
+    }
+}

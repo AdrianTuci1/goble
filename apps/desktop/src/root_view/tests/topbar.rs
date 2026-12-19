@@ -159,6 +159,49 @@ fn a_modifier_transition_asks_the_window_for_one_frame() {
     );
 }
 
+/// Cmd/Ctrl+Shift+T was the removed New Terminal chord. It must no longer
+/// create a workspace pane or start a main-area terminal shell.
+#[test]
+fn cmd_shift_t_no_longer_creates_a_terminal_pane() {
+    let (view, _bus, _dir) = root_with_bus();
+    let state = view.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.right_sidebar_open = false;
+        s.crons_open = false;
+    }
+    let before_spaces = state.borrow().spaces.len();
+    let before_leaves = state.borrow().spaces[0].root.leaf_count();
+    let app = AppContext::default();
+    let mut root: Box<dyn Element> = Box::new(view);
+    let _ = frame(&mut root, &app);
+    let mut modifiers = chord_modifier(true);
+    modifiers.shift = true;
+    let mut ctx = EventContext;
+    let _ = root.dispatch_event(
+        &DispatchedEvent::KeyDown {
+            key: "t".to_string(),
+            modifiers,
+        },
+        &mut ctx,
+        &app,
+    );
+    let s = state.borrow();
+    assert_eq!(s.spaces.len(), before_spaces, "no new space opened");
+    assert_eq!(
+        s.spaces[0].root.leaf_count(),
+        before_leaves,
+        "no terminal pane split was created"
+    );
+    assert!(
+        s.terminal.borrow().sessions.is_empty(),
+        "no main-area terminal shell was started"
+    );
+}
+
 /// Cmd/Ctrl+Shift+3 selects the third workspace — the tab whose hint says `⇧3`
 /// — and a digit the strip has no tab for does nothing at all. Plain
 /// Cmd/Ctrl+3 belongs to the sidebar's conversation cards, not workspace tabs.

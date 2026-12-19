@@ -8,8 +8,9 @@
 //!   folder (the root row reads `~`), with the composer context resolving home.
 //! * `home-workspace-breadcrumbs` — a file under home in the side panel: the
 //!   breadcrumb root is `~` and the tree's sticky root row is `~`.
-//! * `home-workspace-terminal` — a terminal pane with no project: its header
-//!   and prompt cwd read `~`, the directory its shell is spawned in.
+//! * `home-workspace-terminal` — the side-panel terminal with no project: its
+//!   prompt cwd reads `~`, the directory its shell is spawned in. The main
+//!   terminal pane was removed; the terminal lives only in the side panel.
 //! * `home-workspace-project` — the same surfaces after choosing a project:
 //!   root, breadcrumbs and cwd name the project, overriding home.
 //!
@@ -27,7 +28,6 @@ use std::sync::Arc;
 use goble_app::root_view::RootView;
 use goble_app::state::{PaneKind, SideTabKind, UiState};
 use goble_app::terminal::TerminalSession;
-use goble_app::ui::SidebarView;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element};
@@ -231,12 +231,9 @@ fn seed(state: &mut UiState, scene: Scene, home: &Path, project: &Path) {
             ]);
         }
         Scene::Terminal => {
-            state.right_sidebar_open = false;
             state.sidebar_visible = false;
-            let active_space = state.active_space;
-            if let Some(space) = state.spaces.get_mut(active_space) {
-                let _ = space.set_leaf_kind(pane, PaneKind::Terminal);
-            }
+            state.right_sidebar_open = true;
+            state.side_split_ratio = 0.52;
             let home_text = home.to_string_lossy().to_string();
             state.set_active_pane_path(home_text.clone());
             let screen = format!(
@@ -251,6 +248,10 @@ fn seed(state: &mut UiState, scene: Scene, home: &Path, project: &Path) {
                 .borrow_mut()
                 .sessions
                 .insert(pane, TerminalSession::preview_screen(&screen));
+            state.side_terminal_pane = Some(pane);
+            state.side_tabs = vec![SideTabKind::Terminal];
+            state.active_side_tab = 0;
+            state.side_rail_open = true;
             state.pane_terminal_scroll.remove(&pane);
             state.composer_focused = false;
         }

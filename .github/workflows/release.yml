@@ -149,9 +149,9 @@ jobs:
             label: macOS aarch64
             platform: macos
             arch: arm64
-          # macos-26 is the current GA arm64 image; the x86_64 slice is
-          # cross-built on it as before (macos-26-intel also exists).
-          - os: macos-26
+          # macos-26 is arm64; macos-26-intel is the native Intel image, so
+          # each macOS release target builds on its own architecture.
+          - os: macos-26-intel
             target: x86_64-apple-darwin
             label: macOS x86_64
             platform: macos

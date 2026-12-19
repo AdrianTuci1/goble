@@ -49,7 +49,7 @@ mod workspace_rows;
 pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
 pub use file_spotlight::{is_markdown_file, is_skill_document};
-pub use inbox::{InboxItem, InboxKind};
+pub use inbox::{AnnouncementEntry, InboxItem, InboxKind};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
 pub use preview::{
@@ -842,10 +842,14 @@ pub struct UiState {
     pub sidebar_group_ui: Rc<RefCell<HashMap<String, Rc<RefCell<SidebarGroupUi>>>>>,
     /// The open stop-and-archive confirmation, if any.
     pub archive_confirm: Option<ArchiveConfirm>,
-    /// The transient notice at the top of the window, if one is up.
+    /// The transient notice in the bottom-right stack, if one is up.
     pub toast: Option<ToastNotice>,
     /// When the notice above stops being drawn on its own.
     pub toast_until: Option<std::time::Instant>,
+    /// Whether the bottom-right toast stack is focused/expanded independently
+    /// of pointer hover (clicking it focuses it; clicking away or leaving it
+    /// blurs back to the collapsed staircase).
+    pub toast_stack_focused: Rc<RefCell<bool>>,
     /// Monotonic id source for the toasts, so the surface can tell one from the
     /// next.
     pub next_toast_seq: u64,
@@ -1325,12 +1329,11 @@ pub struct UiState {
     /// itself. The panel is a window-level popover hung from that rect, one
     /// frame behind it — the same seam the settings model menu uses.
     pub inbox_anchor: Rc<RefCell<Option<goble_ui::RectF>>>,
-    /// The id of the inbox item being announced at the top of the window, and
-    /// when that banner stops being drawn on its own. Set where the item is
-    /// raised, so it names a report this run produced and never one read back
-    /// from the store at startup.
-    pub announcement: Option<String>,
-    pub announcement_until: Option<std::time::Instant>,
+    /// The live announcements in the bottom-right stack, newest first. Each
+    /// entry names an inbox item and carries its own deadline; set where the
+    /// item is raised, so every card names a report this run produced and
+    /// never one read back from the store at startup.
+    pub announcements: Vec<AnnouncementEntry>,
     /// Monotonic id source for event-derived inbox items.
     pub next_inbox_id: u64,
     /// The agent-management panel (the topbar's dashboard): whether it is up,

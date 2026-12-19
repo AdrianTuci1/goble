@@ -160,9 +160,9 @@ impl Element for RootView {
         if state.side_panel_animating() || state.sidebar_animating() {
             return true;
         }
-        // A finished turn's banner is put away by its own deadline, which is
-        // only reached on a frame: keep the clock running until it has gone.
-        if state.announcement.is_some() {
+        // Announcement cards are put away by their own deadlines, which are
+        // only reached on a frame: keep the clock running while any remain.
+        if !state.announcements.is_empty() {
             return true;
         }
         // The session menu's toast is put away by its own deadline the same

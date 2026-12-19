@@ -294,6 +294,14 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         on_toggle_side_panel_maximized: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_side_panel_maximized.borrow_mut();
             state.side_panel_maximized = !state.side_panel_maximized;
+            // Restoring the split hides the floating side composer (when the
+            // panel is not on the Side Question tab); release its focus so the
+            // main pane's keyboard is not left locked out.
+            if !state.side_panel_maximized
+                && state.active_side_tab_kind() != crate::state::SideTabKind::Agent
+            {
+                state.side_composer_focused = false;
+            }
         })),
         // The side panel's tab strip. Selecting, closing, adding and the
         // horizontal swipe all land here; the state machine keeps the strip
@@ -481,6 +489,10 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
             // opens on, whichever tab was showing when it was collapsed.
             if state.right_sidebar_open {
                 state.open_side_panel();
+            } else {
+                // Closing the panel hides its composer: it must not keep the
+                // keyboard captured from the main panes.
+                state.side_composer_focused = false;
             }
             state.start_side_panel_animation();
         })),
@@ -730,6 +742,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                 state.right_sidebar_open = false;
                 state.side_panel_maximized = false;
                 state.side_panel_anim = None;
+                state.side_composer_focused = false;
             }
             // The new pane is an agent *and* a terminal: a terminal leaf whose
             // harness is open. A chat leaf has no shell to return to, so the

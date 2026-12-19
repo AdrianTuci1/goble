@@ -886,3 +886,280 @@ fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_
         );
     }
 }
+
+/// LJ: the side-question composer is a real text input. Every printable
+/// character the main composer accepts lands in the side draft in order —
+/// including the lowercase `e` the main transcript's fold shortcut used to
+/// steal, shifted symbols, punctuation, spaces, Unicode, composed dead-key
+/// text, an IME commit run and a paste — and the shared caret keeps its
+/// position across frames. Root global shortcuts still fire while it is
+/// focused.
+#[test]
+fn the_side_question_agent_composer_accepts_every_printable_character() {
+    use goble_ui::event::ModifiersState;
+    fn key(key: &str, modifiers: ModifiersState) -> DispatchedEvent {
+        DispatchedEvent::KeyDown {
+            key: key.to_string(),
+            modifiers,
+        }
+    }
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root();
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.crons_open = false;
+        s.side_tabs = vec![crate::state::SideTabKind::Agent];
+        s.active_side_tab = 0;
+    }
+    let size = vec2f(1600.0, 1000.0);
+    let commands = render_element(&mut root, size, &app);
+    let placeholder = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "Ask anything..." && origin.x > size.x * 0.55 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the Side Question composer placeholder");
+    click(&mut root, &app, placeholder + vec2f(40.0, -4.0));
+    let _ = render_element(&mut root, size, &app);
+    {
+        let s = state.borrow();
+        assert!(
+            s.side_composer_focused && !s.composer_focused,
+            "the click puts the side composer on the keyboard and releases the main one"
+        );
+    }
+
+    let sample = "The quick brown fox jumps over the lazy dog! \
+                  ABCXYZ abcdefghijklmnopqrstuvwxyz 0123456789 \
+                  ~`!@#$%^&*()_+-=[]{}|;':\",./<>? \
+                  éüñç 中文 😀 ´e";
+    let mut expected = String::new();
+    for ch in sample.chars() {
+        let modifiers = ModifiersState {
+            shift: ch.is_uppercase()
+                || matches!(
+                    ch,
+                    '~' | '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(' | ')' | '_'
+                        | '+' | '{' | '}' | '|' | ':' | '"' | '<' | '>' | '?'
+                ),
+            ..Default::default()
+        };
+        root.dispatch_event(&key(&ch.to_string(), modifiers), &mut EventContext, &app);
+        let _ = render_element(&mut root, size, &app);
+        expected.push(ch);
+        assert_eq!(
+            state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+            expected,
+            "typing {ch:?} keeps every earlier character in order"
+        );
+    }
+    // A composed run and an IME commit arrive as multi-character key text.
+    for run in ["´e", "你好"] {
+        root.dispatch_event(&key(run, ModifiersState::none()), &mut EventContext, &app);
+        let _ = render_element(&mut root, size, &app);
+        expected.push_str(run);
+    }
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        expected
+    );
+
+    // Paste uses the same system clipboard channel as the main composer.
+    crate::clipboard::copy_text("pasted ✓ text");
+    root.dispatch_event(
+        &key(
+            "v",
+            ModifiersState {
+                command: true,
+                ..Default::default()
+            },
+        ),
+        &mut EventContext,
+        &app,
+    );
+    let _ = render_element(&mut root, size, &app);
+    expected.push_str("pasted ✓ text");
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        expected,
+        "Cmd/Ctrl+V pastes into the side draft"
+    );
+
+    // The caret is the shared one: an arrow moves it and the next keystroke
+    // lands where it sits rather than at the end.
+    {
+        let mut s = state.borrow_mut();
+        s.pane_sessions
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default()
+            .draft
+            .clear();
+        *s.pane_controls_mut(crate::state::SIDE_AGENT_PANE_ID)
+            .caret
+            .borrow_mut() = 0;
+    }
+    let _ = render_element(&mut root, size, &app);
+    for ch in ["a", "b", "c"] {
+        root.dispatch_event(&key(ch, ModifiersState::none()), &mut EventContext, &app);
+        let _ = render_element(&mut root, size, &app);
+    }
+    root.dispatch_event(
+        &key("ArrowLeft", ModifiersState::none()),
+        &mut EventContext,
+        &app,
+    );
+    let _ = render_element(&mut root, size, &app);
+    root.dispatch_event(&key("X", ModifiersState::none()), &mut EventContext, &app);
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        "abXc",
+        "ArrowLeft moves the side composer caret; X lands before c"
+    );
+
+    // Fast typing: several key presses between frames all land in order.
+    {
+        let mut s = state.borrow_mut();
+        s.pane_sessions
+            .entry(crate::state::SIDE_AGENT_PANE_ID)
+            .or_default()
+            .draft
+            .clear();
+        *s.pane_controls_mut(crate::state::SIDE_AGENT_PANE_ID)
+            .caret
+            .borrow_mut() = 0;
+    }
+    let _ = render_element(&mut root, size, &app);
+    for ch in "fast e typing!".chars() {
+        root.dispatch_event(
+            &key(&ch.to_string(), ModifiersState::none()),
+            &mut EventContext,
+            &app,
+        );
+    }
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        "fast e typing!",
+        "no keystroke is dropped when a frame does not run between them"
+    );
+
+    // Global shortcuts are handled before the tree and still fire while the
+    // side composer owns the keyboard.
+    let before = state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID]
+        .draft
+        .clone();
+    root.dispatch_event(
+        &key(
+            "k",
+            ModifiersState {
+                command: true,
+                ..Default::default()
+            },
+        ),
+        &mut EventContext,
+        &app,
+    );
+    let _ = render_element(&mut root, size, &app);
+    assert!(
+        state.borrow().shortcuts_help_open,
+        "Cmd/Ctrl+K still opens the shortcuts panel"
+    );
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        before,
+        "the shortcut does not leak its key into the side draft"
+    );
+}
+
+/// LJ: the fullscreen panel's floating side composer shares the main
+/// composer's caret/clipboard path. Previously every frame reset its local
+/// caret to zero, so typed text came out reversed; Unicode and paste were
+/// dropped too. This pins the exact representative text and caret behavior.
+#[test]
+fn the_fullscreen_side_composer_accepts_every_printable_character_in_order() {
+    use goble_ui::event::ModifiersState;
+    fn key(key: &str, modifiers: ModifiersState) -> DispatchedEvent {
+        DispatchedEvent::KeyDown {
+            key: key.to_string(),
+            modifiers,
+        }
+    }
+    let app = AppContext::default();
+    let (mut root, state, dir) = app_root();
+    let workspace = checkout_workspace(&dir);
+    seed_fullscreen_panel(&state, &workspace, Vec::new(), true);
+    let size = vec2f(1280.0, 800.0);
+    let _ = render_element(&mut root, size, &app);
+    assert!(state.borrow().side_composer_focused);
+
+    let sample = "e abcdefghijklmnopqrstuvwxyz E shift!@#$%^&*() ~ éñ 中文 😀";
+    let mut expected = String::new();
+    for ch in sample.chars() {
+        let modifiers = ModifiersState {
+            shift: ch.is_uppercase(),
+            ..Default::default()
+        };
+        root.dispatch_event(&key(&ch.to_string(), modifiers), &mut EventContext, &app);
+        let _ = render_element(&mut root, size, &app);
+        expected.push(ch);
+        assert_eq!(
+            state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+            expected,
+            "the floating composer inserts {ch:?} at the shared caret"
+        );
+    }
+    root.dispatch_event(
+        &key("´e", ModifiersState::none()),
+        &mut EventContext,
+        &app,
+    );
+    let _ = render_element(&mut root, size, &app);
+    expected.push_str("´e");
+    root.dispatch_event(
+        &key("你好", ModifiersState::none()),
+        &mut EventContext,
+        &app,
+    );
+    let _ = render_element(&mut root, size, &app);
+    expected.push_str("你好");
+
+    crate::clipboard::copy_text("pasted ✓");
+    root.dispatch_event(
+        &key(
+            "v",
+            ModifiersState {
+                command: true,
+                ..Default::default()
+            },
+        ),
+        &mut EventContext,
+        &app,
+    );
+    let _ = render_element(&mut root, size, &app);
+    expected.push_str("pasted ✓");
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        expected,
+        "the floating composer keeps every character in order, including paste"
+    );
+
+    // Arrow + insertion uses the shared caret rather than resetting to zero.
+    root.dispatch_event(&key("Home", ModifiersState::none()), &mut EventContext, &app);
+    let _ = render_element(&mut root, size, &app);
+    root.dispatch_event(&key(">", ModifiersState::none()), &mut EventContext, &app);
+    let _ = render_element(&mut root, size, &app);
+    assert_eq!(
+        state.borrow().pane_sessions[&crate::state::SIDE_AGENT_PANE_ID].draft,
+        format!(">{expected}"),
+        "Home puts the beam at zero and typing lands there"
+    );
+}

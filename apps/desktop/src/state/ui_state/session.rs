@@ -1108,10 +1108,11 @@ impl UiState {
                     composer_draft: session.draft.clone(),
                     composer_path: session.path.clone(),
                     composer_focused: if *pane_id == super::SIDE_AGENT_PANE_ID {
-                        // The Side Question is the panel's active surface while
-                        // its tab is up; starting focused makes click/caret/typing
-                        // work even though the reserved pane is not a leaf.
-                        true
+                        // The side panel's Agent tab and its floating composer
+                        // share the one side-composer focus flag: clicking or
+                        // opening the tab focuses it, and focusing the main
+                        // composer (or switching tabs) releases it.
+                        self.side_composer_focused
                     } else {
                         self.composer_focused && self.active_pane_id == *pane_id
                     },

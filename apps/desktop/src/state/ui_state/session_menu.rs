@@ -6,7 +6,7 @@
 //! (`starred`, `archived_at`, `title`); the methods here keep the in-memory list
 //! the frame is built from in step and raise the notices the surfaces draw.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -129,6 +129,9 @@ impl ToastKind {
 pub struct ToastNotice {
     pub kind: ToastKind,
     pub seq: u64,
+    /// When the notice was raised; orders it with the announcements in the
+    /// shared bottom-right stack (oldest first, newest last/front).
+    pub shown_at: Instant,
 }
 
 /// The "Rename conversation" dialog's state: the conversation it names, the
@@ -187,21 +190,24 @@ impl UiState {
 
     // -- toast --------------------------------------------------------------
 
-    /// Raise a transient notice at the top of the window.
+    /// Raise a transient notice in the bottom-right stack.
     pub fn show_toast(&mut self, kind: ToastKind) {
         let hold = kind.hold();
+        let now = Instant::now();
         self.next_toast_seq += 1;
         self.toast = Some(ToastNotice {
             kind,
             seq: self.next_toast_seq,
+            shown_at: now,
         });
-        self.toast_until = Some(std::time::Instant::now() + hold);
+        self.toast_until = Some(now + hold);
     }
 
     /// Put the notice away by hand.
     pub fn dismiss_toast(&mut self) {
         self.toast = None;
         self.toast_until = None;
+        self.clear_toast_stack_focus_if_empty();
     }
 
     /// Honour the notice's deadline. Called once per frame before the snapshot

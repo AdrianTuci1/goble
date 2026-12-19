@@ -966,6 +966,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-question-typing",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-question-floating-typing",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-origin",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -2044,6 +2056,10 @@ fn main() -> anyhow::Result<()> {
                     ];
                     s.active_side_tab = 1;
                     s.ensure_pane_controls();
+                    // The Side Question composer owns the keyboard while its
+                    // tab is open; keep that focused frame in the previews.
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
                     if name != "side-question-empty" {
                         s.pane_sessions
                             .entry(goble_app::state::SIDE_AGENT_PANE_ID)
@@ -2101,6 +2117,66 @@ fn main() -> anyhow::Result<()> {
                             );
                         }
                     }
+                }
+                if name == "side-question-typing" {
+                    // LJ: the Side Question composer with the representative
+                    // string from the dropped-key regression: the previously
+                    // missing `e`, shifted symbols, punctuation, spaces and
+                    // Unicode all land in the focused draft.
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![
+                        goble_app::state::SideTabKind::Overview,
+                        goble_app::state::SideTabKind::Agent,
+                        goble_app::state::SideTabKind::Terminal,
+                    ];
+                    s.active_side_tab = 1;
+                    s.ensure_pane_controls();
+                    let draft = "e abcdefghijklmnopqrstuvwxyz ABC! @#$%^&*() ~ éñç 中文 ✓ ´e";
+                    s.pane_sessions
+                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .or_default()
+                        .draft = draft.to_string();
+                    *s.pane_controls_mut(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .caret
+                        .borrow_mut() = draft.chars().count();
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
+                    s.pane_runtime
+                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .or_default()
+                        .messages = vec![
+                        ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text("What changed in the diff panel?")],
+                        ),
+                        ChatMessage::from_markdown(
+                            ChatRole::Assistant,
+                            "The wrapped runs now come from source prefixes, so the \
+                             highlighted rows concatenate back to the source exactly.",
+                        ),
+                    ];
+                }
+                if name == "side-question-floating-typing" {
+                    // LJ: the fullscreen panel's floating side composer over a
+                    // real file, focused with the same representative text and
+                    // its shared caret at the end (not reset to zero).
+                    s.right_sidebar_open = true;
+                    s.side_panel_maximized = true;
+                    s.set_active_pane_path(file_root.to_string_lossy().to_string());
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Files];
+                    s.active_side_tab = 0;
+                    s.side_file = Some(file_root.join("src/main.rs").to_string_lossy().to_string());
+                    s.ensure_pane_controls();
+                    let draft = "e abc ABC! @#$%^&*() ~ éñç 中文 ✓ ´e";
+                    s.pane_sessions
+                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .or_default()
+                        .draft = draft.to_string();
+                    *s.pane_controls_mut(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .caret
+                        .borrow_mut() = draft.chars().count();
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
                 }
                 if name == "side-terminal" {
                     s.right_sidebar_open = true;

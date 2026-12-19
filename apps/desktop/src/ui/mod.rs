@@ -66,6 +66,7 @@ pub mod space_bar;
 pub mod spotlight;
 pub mod tab_menu;
 pub mod terminal;
+pub mod toast_stack;
 pub mod vault;
 pub mod worker;
 
@@ -78,7 +79,6 @@ pub mod settings;
 mod shortcut_hints;
 mod split_segment;
 mod snapshot;
-mod top_overlay;
 mod types;
 
 pub use actions::{

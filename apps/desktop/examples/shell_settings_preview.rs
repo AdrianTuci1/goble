@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use goble_app::root_view::RootView;
 use goble_app::state::UiState;
+use goble_app::ui::chrome;
 use goble_app::ui::SettingsCategory;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
@@ -21,6 +22,7 @@ use goble_ui::elements::chat_content::{
 };
 use goble_ui::elements::{AppContext, Element, EventContext};
 use goble_ui::event::DispatchedEvent;
+use goble_ui::geometry::{rectf, RectF};
 use goble_ui::render::RenderCommand;
 use goble_ui::theme::Theme;
 use goble_ui::ConversationEntry;
@@ -593,6 +595,50 @@ fn harness_preview_setup(state: &mut UiState, id: &str, scene: &str) {
     }
 }
 
+/// Find the topbar side-tab chip carrying the label that starts with `prefix`.
+/// The chip paints its label inside a clip rect that starts at the label and
+/// ends one `TAB_PADDING_X` inside the chip's trailing edge, so the chip's pill
+/// bounds can be reconstructed from that clip without duplicating the chip's
+/// layout math in the preview.
+fn topbar_tab_chip_rect(commands: &[RenderCommand], prefix: &str) -> Option<RectF> {
+    let (label_index, _) =
+        commands
+            .iter()
+            .enumerate()
+            .find_map(|(index, command)| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    font_size,
+                    ..
+                } if text.starts_with(prefix)
+                    && origin.y < 44.0
+                    && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01 =>
+                {
+                    Some((index, *origin))
+                }
+                _ => None,
+            })?;
+    let clip = commands[..label_index]
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            RenderCommand::ClipRect(rect) => Some(*rect),
+            _ => None,
+        })?;
+    let leading = chrome::TAB_PADDING_X + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+    let chip_left = clip.min_x() - leading;
+    let chip_right = clip.max_x() + chrome::TAB_PADDING_X;
+    let centre_y = clip.min_y() + clip.height() / 2.0;
+    let chip_top = centre_y - chrome::TAB_CHIP_HEIGHT / 2.0;
+    Some(rectf(
+        chip_left,
+        chip_top,
+        chip_right - chip_left,
+        chrome::TAB_CHIP_HEIGHT,
+    ))
+}
+
 fn main() -> anyhow::Result<()> {
     // A private output root keeps another lane's concurrent preview run from
     // overwriting this one's PNGs in the shared /tmp/goble-work/out.
@@ -880,6 +926,30 @@ fn main() -> anyhow::Result<()> {
             (
                 "side-tabs-narrow-hover",
                 vec2f(900.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-closeup-selected-long",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-closeup-hover-long",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-closeup-normal",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-closeup-short",
+                vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
             ),
@@ -2009,6 +2079,9 @@ fn main() -> anyhow::Result<()> {
                         | "side-tabs-long-right-hover"
                         | "side-tabs-narrow"
                         | "side-tabs-narrow-hover"
+                        | "side-tabs-closeup-selected-long"
+                        | "side-tabs-closeup-hover-long"
+                        | "side-tabs-closeup-normal"
                 ) {
                     s.right_sidebar_open = true;
                     s.browser_meta.borrow_mut().title =
@@ -2042,6 +2115,17 @@ fn main() -> anyhow::Result<()> {
                         ];
                         s.active_side_tab = 0;
                     }
+                }
+                if name == "side-tabs-closeup-short" {
+                    s.right_sidebar_open = true;
+                    s.browser_meta.borrow_mut().title = "Plan".to_string();
+                    *s.browser_url.borrow_mut() = "https://example.com/plan".to_string();
+                    s.side_tabs = vec![
+                        goble_app::state::SideTabKind::Browser,
+                        goble_app::state::SideTabKind::Agent,
+                        goble_app::state::SideTabKind::Files,
+                    ];
+                    s.active_side_tab = 0;
                 }
                 if name == "side-tabs-reordered" {
                     s.right_sidebar_open = true;
@@ -3726,6 +3810,47 @@ fn main() -> anyhow::Result<()> {
             }
             if matches!(
                 name,
+                "side-tabs-closeup-selected-long"
+                    | "side-tabs-closeup-hover-long"
+                    | "side-tabs-closeup-normal"
+                    | "side-tabs-closeup-short"
+            ) {
+                // Tight, high-scale close-ups of one tab pill so the radial
+                // close-X dissolve can be judged directly: selected long title
+                // (fade under X), hovered long title, normal resting pill and a
+                // short title, in both themes.
+                let commands = raster::render_commands(&mut root, size, &app);
+                let prefix = match name {
+                    "side-tabs-closeup-selected-long" => "Quarterly",
+                    "side-tabs-closeup-hover-long" => "very_long_component",
+                    "side-tabs-closeup-normal" => "Side Question",
+                    _ => "Plan",
+                };
+                let chip = topbar_tab_chip_rect(&commands, prefix)
+                    .unwrap_or_else(|| panic!("{name}: topbar chip for {prefix:?}"));
+                let hovered = matches!(
+                    name,
+                    "side-tabs-closeup-selected-long" | "side-tabs-closeup-hover-long"
+                );
+                let cursor = hovered.then(|| {
+                    vec2f(
+                        chip.max_x() - chrome::TAB_PADDING_X - chrome::TAB_CLOSE_SIZE / 2.0,
+                        chip.min_y() + chrome::TAB_CHIP_HEIGHT / 2.0,
+                    )
+                });
+                let margin = 6.0;
+                let crop = rectf(
+                    (chip.min_x() - margin).max(0.0),
+                    (chip.min_y() - margin).max(0.0),
+                    chip.width() + margin * 2.0,
+                    chip.height() + margin * 2.0,
+                );
+                raster::render_element_region_to_png(
+                    &assets, &app, &mut root, size.x, size.y, 6.0, cursor, crop, None, &path,
+                )?;
+            }
+            if matches!(
+                name,
                 "side-tabs-long-hover"
                     | "side-tabs-long-right-hover"
                     | "side-tabs-narrow-hover"
@@ -3840,6 +3965,7 @@ fn main() -> anyhow::Result<()> {
                 && name != "side-tabs-long-hover"
                 && name != "side-tabs-long-right-hover"
                 && name != "side-tabs-narrow-hover"
+                && !name.starts_with("side-tabs-closeup-")
                 && name != "conversation-title-hover"
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"

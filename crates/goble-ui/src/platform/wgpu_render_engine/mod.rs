@@ -63,6 +63,8 @@ struct RectInstance {
     /// 1 at the top edge -> 0 at the bottom edge, 4 = the vertical mirror,
     /// 5 = radial dissolve opaque at the centre and transparent at the edge.
     gradient: u32,
+    /// Radius of the solid inner core of a radial dissolve (#5).
+    solid_radius: f32,
 }
 
 impl RectInstance {
@@ -76,6 +78,7 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 0,
+            solid_radius: 0.0,
         }
     }
 
@@ -89,6 +92,7 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 1,
+            solid_radius: 0.0,
         }
     }
 
@@ -102,6 +106,7 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 2,
+            solid_radius: 0.0,
         }
     }
 
@@ -115,6 +120,7 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 3,
+            solid_radius: 0.0,
         }
     }
 
@@ -128,10 +134,16 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 4,
+            solid_radius: 0.0,
         }
     }
 
-    fn new_radial(rect: crate::geometry::RectF, color: ColorU, radius: f32) -> Self {
+    fn new_radial(
+        rect: crate::geometry::RectF,
+        color: ColorU,
+        radius: f32,
+        solid_radius: f32,
+    ) -> Self {
         Self {
             origin: [rect.origin.x, rect.origin.y],
             size: [rect.size.width, rect.size.height],
@@ -141,6 +153,7 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 5,
+            solid_radius,
         }
     }
 
@@ -154,6 +167,7 @@ impl RectInstance {
             stroke_width: width,
             is_stroke: 1,
             gradient: 0,
+            solid_radius: 0.0,
         }
     }
 }

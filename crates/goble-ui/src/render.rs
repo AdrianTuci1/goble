@@ -42,15 +42,18 @@ pub enum RenderCommand {
         color: ColorU,
         corner_radius: f32,
     },
-    /// A radial fill: opaque at the centre of `rect`, solid through the inner
-    /// half of the radius, then easing to transparent at half the shorter side
-    /// with the same curve as the edge fades. A square `rect` is a circular
-    /// dissolve; used for the close-X patch on a tab chip so the label
-    /// disappears into the chip under the button instead of a streaky band.
+    /// A radial fill: opaque at the centre of `rect`, solid through
+    /// `solid_radius`, then easing to transparent at half the shorter side of
+    /// `rect` with the same curve as the edge fades. A square `rect` is a
+    /// circular dissolve; used for the close-X patch on a tab chip so the label
+    /// dissolves into the chip under the button instead of a streaky band. The
+    /// solid core can be sized to an overlay circle so the fade starts at that
+    /// circle's edge rather than leaving a flat gap.
     FillRectRadial {
         rect: crate::geometry::RectF,
         color: ColorU,
         corner_radius: f32,
+        solid_radius: f32,
     },
     StrokeRect {
         rect: crate::geometry::RectF,
@@ -208,19 +211,22 @@ impl Renderer {
         });
     }
 
-    /// Fills a rect with a radial dissolve: opaque at its centre, fading to
-    /// transparent at half its shorter side. The mirror of the edge fades for
-    /// a circular patch behind an overlay button.
+    /// Fills a rect with a radial dissolve: opaque at its centre and through
+    /// `solid_radius`, then fading to transparent at half its shorter side with
+    /// the shared edge-fade curve. `solid_radius` is in the same units as
+    /// `rect` (logical points); pass `0.0` to fade from the centre.
     pub fn fill_rect_radial(
         &mut self,
         rect: crate::geometry::RectF,
         color: ColorU,
         corner_radius: f32,
+        solid_radius: f32,
     ) {
         self.commands.push(RenderCommand::FillRectRadial {
             rect,
             color,
             corner_radius,
+            solid_radius,
         });
     }
 

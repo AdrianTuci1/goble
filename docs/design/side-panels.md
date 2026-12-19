@@ -49,6 +49,10 @@ Run: `cargo run -p goble-app --example breadcrumbs_preview`
 | Scene | Dark | Light |
 | --- | --- | --- |
 | General topbar chips (selected, hover, agent, `+`) all 28 pt and centred | [`side-tabs-aligned-dark.png`](previews/side-tabs-aligned-dark.png) | [`side-tabs-aligned-light.png`](previews/side-tabs-aligned-light.png) |
+| Close-up: selected pill, long title, radial fade under X | [`side-tabs-closeup-selected-long-dark.png`](previews/side-tabs-closeup-selected-long-dark.png) | [`side-tabs-closeup-selected-long-light.png`](previews/side-tabs-closeup-selected-long-light.png) |
+| Close-up: hovered pill, long title, radial fade under X | [`side-tabs-closeup-hover-long-dark.png`](previews/side-tabs-closeup-hover-long-dark.png) | [`side-tabs-closeup-hover-long-light.png`](previews/side-tabs-closeup-hover-long-light.png) |
+| Close-up: normal resting pill | [`side-tabs-closeup-normal-dark.png`](previews/side-tabs-closeup-normal-dark.png) | [`side-tabs-closeup-normal-light.png`](previews/side-tabs-closeup-normal-light.png) |
+| Close-up: short-title pill | [`side-tabs-closeup-short-dark.png`](previews/side-tabs-closeup-short-dark.png) | [`side-tabs-closeup-short-light.png`](previews/side-tabs-closeup-short-light.png) |
 | File topbar breadcrumbs with the `src` sibling popover open | [`file-breadcrumbs-popover-dark.png`](previews/file-breadcrumbs-popover-dark.png) | [`file-breadcrumbs-popover-light.png`](previews/file-breadcrumbs-popover-light.png) |
 | File topbar actions and its one non-muted sidebar toggle | [`file-topbar-buttons-dark.png`](previews/file-topbar-buttons-dark.png) | [`file-topbar-buttons-light.png`](previews/file-topbar-buttons-light.png) |
 
@@ -203,7 +207,7 @@ is **25 pt** (the sheet prints the measured 25).
 | Icon → label gap (`TAB_GAP`) | **6** |
 | Gap between chips (`TAB_STRIP_SPACING`) | **4** |
 | Close `×` (`TAB_CLOSE_SIZE`) | **14** (overlays the trailing label, adds no width) |
-| Close radial dissolve (`TAB_CLOSE_RADIAL`) | **28** diameter (chip height; solid inner half, transparent outer half) |
+| Close radial dissolve (`TAB_CLOSE_RADIAL`) | **44** outer diameter; solid core **14** matching the close circle, fading over the trailing label, clipped to the label box inside the pill |
 | Chip height (`TAB_CHIP_HEIGHT`) | **28** |
 | Chip radius | height / 2 = **14** |
 | Add `+` | **28 × 28**, radius **7**, glyph **14** |

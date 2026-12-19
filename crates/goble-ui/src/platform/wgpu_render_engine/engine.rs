@@ -110,6 +110,11 @@ impl WgpuRenderEngine {
                             shader_location: 7,
                             format: wgpu::VertexFormat::Uint32,
                         },
+                        wgpu::VertexAttribute {
+                            offset: 64,
+                            shader_location: 8,
+                            format: wgpu::VertexFormat::Float32,
+                        },
                     ],
                 }],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),

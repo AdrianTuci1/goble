@@ -159,11 +159,13 @@ impl WgpuRenderEngine {
                     rect,
                     color,
                     corner_radius,
+                    solid_radius,
                 } => {
                     rect_instances.push(RectInstance::new_radial(
                         rect.scale(scale, scale),
                         *color,
                         *corner_radius * scale,
+                        *solid_radius * scale,
                     ));
                 }
                 RenderCommand::StrokeRect {

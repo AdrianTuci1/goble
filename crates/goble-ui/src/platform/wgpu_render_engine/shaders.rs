@@ -9,6 +9,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) stroke_width: f32,
     @location(6) @interpolate(flat) is_stroke: u32,
     @location(7) @interpolate(flat) gradient: u32,
+    @location(8) @interpolate(flat) solid_radius: f32,
 };
 
 @group(0) @binding(0)
@@ -25,6 +26,7 @@ fn vs_main(
     @location(5) stroke_width: f32,
     @location(6) is_stroke: u32,
     @location(7) gradient: u32,
+    @location(8) solid_radius: f32,
 ) -> VertexOutput {
     let corners = array<vec2<f32>, 4>(
         vec2<f32>(0.0, 0.0),
@@ -49,6 +51,7 @@ fn vs_main(
     out.stroke_width = stroke_width;
     out.is_stroke = is_stroke;
     out.gradient = gradient;
+    out.solid_radius = solid_radius;
     return out;
 }
 
@@ -83,12 +86,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let alpha = 1.0 - smoothstep(0.0, softness, dist);
         var a = in.color.a * alpha;
         if in.gradient == 5u {
-            // Radial dissolve: opaque at the centre and through the inner half
-            // of the radius, then the shared edge curve fades to transparent at
-            // half the shorter side (a circle for a square rect).
-            let d = length(in.local - in.size * 0.5)
-                / max(min(in.size.x, in.size.y) * 0.5, 0.001);
-            let t = clamp((d - 0.5) * 2.0, 0.0, 1.0);
+            // Radial dissolve: opaque through `solid_radius`, then the shared
+            // edge curve fades to transparent at half the shorter side (a circle
+            // for a square rect). `solid_radius` lets the caller match an
+            // overlay circle so the fade starts at the circle's edge.
+            let outer = max(min(in.size.x, in.size.y) * 0.5, 0.001);
+            let solid = clamp(in.solid_radius, 0.0, outer);
+            let d = length(in.local - in.size * 0.5);
+            let t = clamp((d - solid) / max(outer - solid, 0.001), 0.0, 1.0);
             a *= edge_fade_alpha(t);
         } else if in.gradient != 0u {
             // Horizontal fades ramp along x, vertical fades along y. Every

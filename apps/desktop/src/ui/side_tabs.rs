@@ -49,11 +49,13 @@ pub const TAB_STRIP_SPACING: f32 = 4.0;
 /// exactly as wide with or without a close control. The hit test is clipped at
 /// the chip's midpoint, so a click on the chip centre always selects.
 pub const TAB_CLOSE_SIZE: f32 = 14.0;
-/// The diameter of the radial dissolve centred directly under the close X.
-/// It matches the chip's own height so the label dissolves into the chip under
-/// a patch as tall as the chip, not a rectangular band: the inner half (the
-/// close circle) is solid and the outer half eases to transparent.
-pub const TAB_CLOSE_RADIAL: f32 = TAB_CHIP_HEIGHT;
+/// The outer diameter of the radial dissolve centred directly under the close
+/// X. The solid core matches the close circle (`TAB_CLOSE_SIZE`), so the fade
+/// starts exactly at the button edge and eases to transparent over the trailing
+/// label, dissolving it into the chip's own fill instead of hard-clipping it at
+/// the X. The paint stays clipped to the label box inside the pill, so the
+/// circle never spills past the pill or leaves a seam on a selected chip.
+pub const TAB_CLOSE_RADIAL: f32 = 44.0;
 
 /// Cut `text` to one line that fits `max_width` in the face the chip draws
 /// (Medium), ending in an ellipsis when anything had to go. Measuring with the
@@ -523,6 +525,32 @@ impl Element for SideTabChip {
                 renderer.clip_rect(label_clip);
             }
             self.label.paint(label_origin, ctx, app);
+            if hovered {
+                if let Some(close) = self.close_bounds() {
+                    if let Some(renderer) = ctx.renderer.as_mut() {
+                        // 747/2395/2400: the close surface overlays the trailing
+                        // label. A radial dissolve centred directly under the X
+                        // masks the label into the chip's own fill: solid
+                        // through the close circle, then easing to transparent
+                        // over the trailing label (TAB_CLOSE_RADIAL diameter).
+                        // The patch is drawn inside the label clip, which sits
+                        // well inside the pill, so it dissolves the glyphs
+                        // without touching the pill edge, the leading icon or a
+                        // neighbouring chip, and it cannot leave a seam on a
+                        // selected pill. Unlike the old linear band it has no
+                        // leading edge to streak across a short or long chip.
+                        let chip_fill = app.theme.color(background.unwrap_or(ColorToken::Surface));
+                        let radial_diameter = TAB_CLOSE_RADIAL.max(close.height());
+                        let radial = rectf(
+                            close.min_x() + (close.width() - radial_diameter) / 2.0,
+                            close.min_y() + (close.height() - radial_diameter) / 2.0,
+                            radial_diameter,
+                            radial_diameter,
+                        );
+                        renderer.fill_rect_radial(radial, chip_fill, 0.0, TAB_CLOSE_SIZE / 2.0);
+                    }
+                }
+            }
             if let Some(renderer) = ctx.renderer.as_mut() {
                 renderer.pop_clip();
             }
@@ -533,25 +561,10 @@ impl Element for SideTabChip {
         if hovered {
             if let Some(close) = self.close_bounds() {
                 if let Some(renderer) = ctx.renderer.as_mut() {
-                    // 747/2395: the close surface overlays the trailing label.
-                    // A radial dissolve centred directly under the X masks the
-                    // label into the chip's own fill: opaque under the button
-                    // and through the close circle, easing to transparent at a
-                    // diameter equal to the chip height. Unlike the old linear
-                    // band it has no leading edge to streak across a short or
-                    // long chip. It stays inside the chip bounds.
-                    let chip_fill = app.theme.color(background.unwrap_or(ColorToken::Surface));
-                    let radial_diameter = TAB_CLOSE_RADIAL.max(close.height());
-                    let radial = rectf(
-                        close.min_x() + (close.width() - radial_diameter) / 2.0,
-                        origin.y + (size.y - radial_diameter) / 2.0,
-                        radial_diameter,
-                        radial_diameter,
-                    );
-                    renderer.fill_rect_radial(radial, chip_fill, 0.0);
                     // The circle is an ink overlay on the chip's own fill, not
                     // `SurfaceRaised`: that token equals `Hover` in the light
                     // theme and is invisible on an unselected hovered chip.
+                    let chip_fill = app.theme.color(background.unwrap_or(ColorToken::Surface));
                     let circle = chip_fill.mix(&app.theme.color(ColorToken::Text), 0.16);
                     renderer.fill_rounded_rect(close, circle, close.height() / 2.0);
                 }
@@ -1176,8 +1189,13 @@ mod tests {
             .iter()
             .position(|command| matches!(command, RenderCommand::FillRectRadial { .. }))
             .expect("the hovered radial close patch");
-        let (radial, radial_color) = match &hover[radial_index] {
-            RenderCommand::FillRectRadial { rect, color, .. } => (*rect, *color),
+        let (radial, radial_color, solid_radius) = match &hover[radial_index] {
+            RenderCommand::FillRectRadial {
+                rect,
+                color,
+                solid_radius,
+                ..
+            } => (*rect, *color, *solid_radius),
             _ => unreachable!(),
         };
         let close_centre = vec2f(
@@ -1194,15 +1212,34 @@ mod tests {
             "the radial patch is centred directly under the X: radial {radial_centre:?}, close {close_centre:?}"
         );
         assert!(
-            (radial.width() - size.y).abs() < 0.01 && (radial.height() - size.y).abs() < 0.01,
-            "the radial patch is a circle as tall as the chip: radial {radial:?}, chip {size:?}"
+            (radial.width() - TAB_CLOSE_RADIAL).abs() < 0.01
+                && (radial.height() - TAB_CLOSE_RADIAL).abs() < 0.01,
+            "the radial patch spans TAB_CLOSE_RADIAL: radial {radial:?}"
         );
         assert!(
-            radial.min_x() >= 0.0
-                && radial.max_x() <= size.x + 0.01
-                && radial.min_y() >= -0.01
-                && radial.max_y() <= size.y + 0.01,
-            "the radial patch stays inside the chip: radial {radial:?}, chip {size:?}"
+            (solid_radius - TAB_CLOSE_SIZE / 2.0).abs() < 0.01,
+            "the radial solid core matches the close circle: solid radius {solid_radius}, close radius {}",
+            TAB_CLOSE_SIZE / 2.0
+        );
+        let radial_clip_index = hover[..radial_index]
+            .iter()
+            .rposition(|command| matches!(command, RenderCommand::ClipRect(_)))
+            .expect("the radial patch is clipped");
+        let radial_clip = match &hover[radial_clip_index] {
+            RenderCommand::ClipRect(rect) => *rect,
+            _ => unreachable!(),
+        };
+        let radial_pop_index = hover[radial_index..]
+            .iter()
+            .position(|command| matches!(command, RenderCommand::PopClip))
+            .map(|offset| radial_index + offset)
+            .expect("the radial clip is popped");
+        assert!(
+            radial_clip.min_x() > 0.0
+                && radial_clip.max_x() <= size.x - TAB_PADDING_X + 0.01
+                && radial_clip.min_y() >= 0.0
+                && radial_clip.max_y() <= size.y + 0.01,
+            "the radial patch stays inside the label box inside the pill: clip {radial_clip:?}, chip {size:?}"
         );
         assert_eq!(
             radial_color,
@@ -1248,8 +1285,11 @@ mod tests {
             .position(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "x-close"))
             .expect("the hovered chip draws its x");
         assert!(
-            radial_index < circle_index && circle_index < x_index,
-            "paint order is radial patch, then close circle, then x: radial {radial_index}, circle {circle_index}, x {x_index}"
+            radial_clip_index < radial_index
+                && radial_index < radial_pop_index
+                && radial_pop_index < circle_index
+                && circle_index < x_index,
+            "paint order is label clip, radial patch, pop clip, close circle, x: clip {radial_clip_index}, radial {radial_index}, pop {radial_pop_index}, circle {circle_index}, x {x_index}"
         );
         // The label is bracketed by a clip command so even a long title cannot
         // paint past the chip.
@@ -1316,10 +1356,14 @@ mod tests {
                 let close_centre =
                     vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
                 let commands = paint_chip(&mut chip, &app, Some(close_centre));
-                let radial_color = commands
+                let (radial_color, solid_radius) = commands
                     .iter()
                     .find_map(|command| match command {
-                        RenderCommand::FillRectRadial { color, .. } => Some(*color),
+                        RenderCommand::FillRectRadial {
+                            color,
+                            solid_radius,
+                            ..
+                        } => Some((*color, *solid_radius)),
                         _ => None,
                     })
                     .unwrap_or_else(|| panic!("{theme_name}/{selected}: the hover radial patch"));
@@ -1334,11 +1378,214 @@ mod tests {
                     "{theme_name}/selected={selected}: radial patch wears the chip fill"
                 );
                 assert!(
+                    (solid_radius - TAB_CLOSE_SIZE / 2.0).abs() < 0.01,
+                    "{theme_name}/selected={selected}: radial fade starts at the close circle edge"
+                );
+                assert!(
                     !commands
                         .iter()
                         .any(|command| matches!(command, RenderCommand::FillRectFadeLeft { .. })),
                     "{theme_name}/selected={selected}: no linear fade remains"
                 );
+            }
+        }
+    }
+
+    /// 2400-2402: selected, hovered and normal pills each wear the correct
+    /// radial close-X fade in dark and light. The selected pill's patch uses
+    /// `Selected`, the hovered pill's uses `Hover`, and a normal resting pill
+    /// paints no patch at all. Every patch is clipped to the label box inside
+    /// the pill so the selected fill cannot leave a hard seam on the pill edge,
+    /// and the solid core matches the close circle so the dissolve reaches the
+    /// X instead of hard-clipping before it.
+    #[test]
+    fn selected_hover_and_normal_fade_match_each_pill_state_in_dark_and_light() {
+        let long =
+            "Quarterly reliability review and failover rehearsal notes for the desktop redesign";
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for (state, selected, label, hovered) in [
+                ("selected-long-hover", true, long, true),
+                ("hover-long", false, long, true),
+                ("normal-rest", false, "Side Question", false),
+                ("selected-rest", true, "Side Question", false),
+                ("short-selected-hover", true, "Files", true),
+            ] {
+                let mut chip = SideTabChip::new(
+                    &app,
+                    SideTabKind::Browser,
+                    Some(label.to_string()),
+                    Some(browser_favicon()),
+                    selected,
+                    true,
+                    || {},
+                    || {},
+                );
+                let size = chip.layout(
+                    SizeConstraint::loose(vec2f(300.0, 40.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let close_centre =
+                    vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
+                let cursor = hovered.then_some(close_centre);
+                let commands = paint_chip(&mut chip, &app, cursor);
+
+                let pill = chip_pill(&commands, size);
+                let radial = commands
+                    .iter()
+                    .position(|command| matches!(command, RenderCommand::FillRectRadial { .. }));
+                let label_index = commands
+                    .iter()
+                    .position(|command| {
+                        matches!(command, RenderCommand::DrawText { font_size, .. } if (*font_size - TAB_FONT_SIZE).abs() < 0.01)
+                    })
+                    .unwrap_or_else(|| panic!("{theme_name}/{state}: label drawn"));
+                assert!(
+                    commands
+                        .iter()
+                        .any(|command| matches!(command, RenderCommand::FillRectFadeLeft { .. }))
+                        == false,
+                    "{theme_name}/{state}: the old linear fade is gone"
+                );
+
+                // Label clip stays inside the chip in every state.
+                let label_clip = commands[..label_index]
+                    .iter()
+                    .rposition(|command| matches!(command, RenderCommand::ClipRect(_)))
+                    .and_then(|index| match &commands[index] {
+                        RenderCommand::ClipRect(rect) => Some(*rect),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{theme_name}/{state}: label clip"));
+                assert!(
+                    label_clip.min_x() > 0.0
+                        && label_clip.max_x() <= size.x - TAB_PADDING_X + 0.01
+                        && label_clip.min_y() > 0.0
+                        && label_clip.max_y() < size.y - 0.01,
+                    "{theme_name}/{state}: label clip inside the pill: {label_clip:?}, chip {size:?}"
+                );
+
+                let expected_fill = if selected {
+                    Some(ColorToken::Selected)
+                } else if hovered {
+                    Some(ColorToken::Hover)
+                } else {
+                    None
+                };
+                match expected_fill {
+                    Some(token) => {
+                        let (pill_rect, radius) =
+                            pill.unwrap_or_else(|| panic!("{theme_name}/{state}: pill fill"));
+                        assert!(
+                            (radius - size.y / 2.0).abs() < 0.01,
+                            "{theme_name}/{state}: pill radius"
+                        );
+                        assert_eq!(pill_rect.width(), size.x);
+                        assert_eq!(pill_rect.height(), size.y);
+                        assert!(
+                            commands.iter().any(|command| matches!(
+                                command,
+                                RenderCommand::FillRect { color, .. }
+                                    if *color == app.theme.color(token)
+                            )),
+                            "{theme_name}/{state}: pill wears {token:?}"
+                        );
+                    }
+                    None => assert!(
+                        pill.is_none(),
+                        "{theme_name}/{state}: a normal resting pill has no fill"
+                    ),
+                }
+
+                match (hovered, expected_fill) {
+                    (true, Some(token)) => {
+                        let radial_index =
+                            radial.unwrap_or_else(|| panic!("{theme_name}/{state}: radial patch"));
+                        let (rect, color, solid) = match &commands[radial_index] {
+                            RenderCommand::FillRectRadial {
+                                rect,
+                                color,
+                                solid_radius,
+                                ..
+                            } => (*rect, *color, *solid_radius),
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(
+                            color,
+                            app.theme.color(token),
+                            "{theme_name}/{state}: radial patch matches its pill fill"
+                        );
+                        assert!(
+                            (solid - TAB_CLOSE_SIZE / 2.0).abs() < 0.01,
+                            "{theme_name}/{state}: radial solid core matches close circle"
+                        );
+                        assert!(
+                            (rect.width() - TAB_CLOSE_RADIAL).abs() < 0.01
+                                && (rect.height() - TAB_CLOSE_RADIAL).abs() < 0.01,
+                            "{theme_name}/{state}: radial bounds: {rect:?}"
+                        );
+                        let centre = vec2f(
+                            rect.min_x() + rect.width() / 2.0,
+                            rect.min_y() + rect.height() / 2.0,
+                        );
+                        assert!(
+                            (centre.x - close_centre.x).abs() < 0.01
+                                && (centre.y - close_centre.y).abs() < 0.01,
+                            "{theme_name}/{state}: radial centred under X: {centre:?} vs {close_centre:?}"
+                        );
+                        // The radial patch is painted inside the label clip,
+                        // which is inset from every pill edge: no seam.
+                        let clip_index = commands[..radial_index]
+                            .iter()
+                            .rposition(|command| matches!(command, RenderCommand::ClipRect(_)))
+                            .expect("radial clip");
+                        let pop_index = commands[radial_index..]
+                            .iter()
+                            .position(|command| matches!(command, RenderCommand::PopClip))
+                            .map(|offset| radial_index + offset)
+                            .expect("radial clip popped");
+                        assert!(
+                            clip_index < radial_index && radial_index < pop_index,
+                            "{theme_name}/{state}: radial is clipped to the label box"
+                        );
+                        let clip = match &commands[clip_index] {
+                            RenderCommand::ClipRect(rect) => *rect,
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(
+                            clip, label_clip,
+                            "{theme_name}/{state}: radial clip is the label box"
+                        );
+                        assert!(
+                            commands.iter().any(|command| matches!(
+                                command,
+                                RenderCommand::DrawIcon { name, .. } if *name == "x-close"
+                            )),
+                            "{theme_name}/{state}: the close X is painted"
+                        );
+                    }
+                    (false, _) => {
+                        assert!(
+                            radial.is_none(),
+                            "{theme_name}/{state}: no radial patch without hover"
+                        );
+                        assert!(
+                            !commands.iter().any(|command| matches!(
+                                command,
+                                RenderCommand::DrawIcon { name, .. } if *name == "x-close"
+                            )),
+                            "{theme_name}/{state}: no close X at rest"
+                        );
+                    }
+                    _ => unreachable!(),
+                }
             }
         }
     }

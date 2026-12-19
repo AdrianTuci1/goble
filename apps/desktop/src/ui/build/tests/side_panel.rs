@@ -3042,29 +3042,53 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
             ("unselected-right", file_origin, ColorToken::Hover),
         ] {
             let hovered = render_at(&mut root, &app, size, origin + vec2f(8.0, 7.0));
-            let radial = hovered
+            let (radial_index, radial_rect, radial_color, radial_solid) = hovered
                 .iter()
-                .find_map(|command| match command {
-                    RenderCommand::FillRectRadial { rect, color, .. }
-                        if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
-                    {
-                        Some((*rect, *color))
+                .enumerate()
+                .find_map(|(index, command)| match command {
+                    RenderCommand::FillRectRadial {
+                        rect,
+                        color,
+                        solid_radius,
+                        ..
+                    } if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 => {
+                        Some((index, *rect, *color, *solid_radius))
                     }
                     _ => None,
                 })
                 .unwrap_or_else(|| {
                     panic!("{theme_name}/{chip_name}: hover paints a radial close patch")
                 });
-            let (radial_rect, radial_color) = radial;
             assert_eq!(
                 radial_color,
                 app.theme.color(expected_token),
                 "{theme_name}/{chip_name}: radial patch matches the chip fill"
             );
             assert!(
-                (radial_rect.width() - chrome::TAB_CHIP_HEIGHT).abs() < 0.01
-                    && (radial_rect.height() - chrome::TAB_CHIP_HEIGHT).abs() < 0.01,
-                "{theme_name}/{chip_name}: radial circle matches chip height: {radial_rect:?}"
+                (radial_rect.width() - chrome::TAB_CLOSE_RADIAL).abs() < 0.01
+                    && (radial_rect.height() - chrome::TAB_CLOSE_RADIAL).abs() < 0.01,
+                "{theme_name}/{chip_name}: radial dissolve spans TAB_CLOSE_RADIAL: {radial_rect:?}"
+            );
+            assert!(
+                (radial_solid - chrome::TAB_CLOSE_SIZE / 2.0).abs() < 0.01,
+                "{theme_name}/{chip_name}: radial solid core matches the close circle: {radial_solid}"
+            );
+            let radial_clip = hovered[..radial_index]
+                .iter()
+                .rposition(|command| matches!(command, RenderCommand::ClipRect(_)))
+                .and_then(|index| match &hovered[index] {
+                    RenderCommand::ClipRect(rect) => Some((index, *rect)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{theme_name}/{chip_name}: radial patch is clipped"));
+            let radial_pop = hovered[radial_index..]
+                .iter()
+                .position(|command| matches!(command, RenderCommand::PopClip))
+                .map(|offset| radial_index + offset)
+                .unwrap_or_else(|| panic!("{theme_name}/{chip_name}: radial clip is popped"));
+            assert!(
+                radial_clip.0 < radial_index && radial_index < radial_pop,
+                "{theme_name}/{chip_name}: radial patch is painted inside its clip"
             );
             let close_circle = hovered
                 .iter()
@@ -3106,7 +3130,9 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                 )),
                 "{theme_name}/{chip_name}: the hovered chip draws its close X"
             );
-            // The radial patch sits inside the hovered chip's pill.
+            // The radial patch is clipped to the label box inside the
+            // hovered chip's pill, so it dissolves the label without touching
+            // the pill edge (no hard seam on the selected fill).
             let pill = hovered
                 .iter()
                 .find_map(|command| match command {
@@ -3124,12 +3150,13 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{theme_name}/{chip_name}: hovered chip pill"));
+            let clip = radial_clip.1;
             assert!(
-                radial_rect.min_x() >= pill.min_x() - 0.01
-                    && radial_rect.max_x() <= pill.max_x() + 0.01
-                    && radial_rect.min_y() >= pill.min_y() - 0.01
-                    && radial_rect.max_y() <= pill.max_y() + 0.01,
-                "{theme_name}/{chip_name}: radial patch stays inside the chip pill: radial {radial_rect:?}, pill {pill:?}"
+                clip.min_x() >= pill.min_x() + 1.0
+                    && clip.max_x() <= pill.max_x() - 1.0
+                    && clip.min_y() >= pill.min_y() + 1.0
+                    && clip.max_y() <= pill.max_y() - 1.0,
+                "{theme_name}/{chip_name}: radial clip stays inset inside the chip pill: clip {clip:?}, pill {pill:?}"
             );
         }
 

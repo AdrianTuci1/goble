@@ -447,6 +447,84 @@ pub fn render_element_to_png_at(
     )
 }
 
+/// Render one element with the pointer at `cursor` (window coordinates), then
+/// crop the painted commands tightly to `crop` (window coordinates) and
+/// rasterize that region at `scale`, so a close-up costs only the crop's
+/// pixels instead of the full window at high scale.
+#[allow(clippy::too_many_arguments)]
+pub fn render_element_region_to_png(
+    assets: &PreviewAssets,
+    app: &AppContext,
+    element: &mut Box<dyn Element>,
+    width: f32,
+    height: f32,
+    scale: f32,
+    cursor: Option<Vector2F>,
+    crop: RectF,
+    background: Option<ColorU>,
+    out: &Path,
+) -> anyhow::Result<()> {
+    app.set_render_scale(scale);
+    let _ = layout_size(element, vec2f(width, height), app);
+    let renderer = Renderer::new();
+    let mut paint_ctx = PaintContext::new(renderer);
+    if let Some(cursor) = cursor {
+        paint_ctx.cursor_position = cursor;
+        paint_ctx.cursor_inside = true;
+    }
+    element.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
+    let commands = paint_ctx
+        .renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default();
+    let shifted = offset_commands(&commands, vec2f(-crop.origin.x, -crop.origin.y));
+    rasterize_to_png(
+        assets,
+        app,
+        &shifted,
+        vec2f(crop.width(), crop.height()),
+        scale,
+        background,
+        out,
+    )
+}
+
+fn offset_commands(commands: &[RenderCommand], offset: Vector2F) -> Vec<RenderCommand> {
+    commands
+        .iter()
+        .map(|command| {
+            let mut command = command.clone();
+            if offset != Vector2F::zero() {
+                match &mut command {
+                    RenderCommand::FillRect { rect, .. }
+                    | RenderCommand::FillRectFadeRight { rect, .. }
+                    | RenderCommand::FillRectFadeLeft { rect, .. }
+                    | RenderCommand::FillRectFadeTop { rect, .. }
+                    | RenderCommand::FillRectFadeBottom { rect, .. }
+                    | RenderCommand::FillRectRadial { rect, .. }
+                    | RenderCommand::StrokeRect { rect, .. }
+                    | RenderCommand::DrawImage { rect, .. } => {
+                        rect.origin.x += offset.x;
+                        rect.origin.y += offset.y;
+                    }
+                    RenderCommand::ClipRect(rect) => {
+                        rect.origin.x += offset.x;
+                        rect.origin.y += offset.y;
+                    }
+                    RenderCommand::DrawText { origin, .. }
+                    | RenderCommand::DrawIcon { origin, .. } => {
+                        origin.x += offset.x;
+                        origin.y += offset.y;
+                    }
+                    RenderCommand::PopClip => {}
+                }
+            }
+            command
+        })
+        .collect()
+}
+
 /// Renders a scene whose open popovers paint above the element's origin, like
 /// the composer's menus: `build` is called with the vertical headroom the
 /// element should leave for what paints above it.
@@ -592,32 +670,33 @@ impl<'a> Rasterizer<'a> {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, 0),
+                } => self.fill_rect(*rect, *color, *corner_radius, 0, 0.0),
                 RenderCommand::FillRectFadeRight {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, 1),
+                } => self.fill_rect(*rect, *color, *corner_radius, 1, 0.0),
                 RenderCommand::FillRectFadeLeft {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, 2),
+                } => self.fill_rect(*rect, *color, *corner_radius, 2, 0.0),
                 RenderCommand::FillRectFadeTop {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, 3),
+                } => self.fill_rect(*rect, *color, *corner_radius, 3, 0.0),
                 RenderCommand::FillRectFadeBottom {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, 4),
+                } => self.fill_rect(*rect, *color, *corner_radius, 4, 0.0),
                 RenderCommand::FillRectRadial {
                     rect,
                     color,
                     corner_radius,
-                } => self.fill_rect(*rect, *color, *corner_radius, 5),
+                    solid_radius,
+                } => self.fill_rect(*rect, *color, *corner_radius, 5, *solid_radius),
                 RenderCommand::StrokeRect {
                     rect,
                     color,
@@ -681,9 +760,10 @@ impl<'a> Rasterizer<'a> {
         bounds
     }
 
-    fn fill_rect(&mut self, rect: RectF, color: ColorU, radius: f32, fade: i32) {
+    fn fill_rect(&mut self, rect: RectF, color: ColorU, radius: f32, fade: i32, solid_radius: f32) {
         let rect = scale_rect(rect, self.scale);
         let radius = radius * self.scale;
+        let solid_radius = solid_radius * self.scale;
         let clip = self.clip_px();
         let (x0, y0, x1, y1) = self.pixel_bounds(rect, clip);
         for py in y0..y1 {
@@ -702,14 +782,15 @@ impl<'a> Rasterizer<'a> {
                     continue;
                 }
                 if fade == 5 {
-                    // Radial dissolve: opaque at the centre and through the
-                    // inner half of the radius, fading to transparent at half
-                    // the shorter side with the shared edge curve.
+                    // Radial dissolve: opaque through `solid_radius`, fading to
+                    // transparent at half the shorter side with the shared edge
+                    // curve. Mirrors the WGSL rect shader.
                     let dx = cx - (rect.min_x() + rect.width() * 0.5);
                     let dy = cy - (rect.min_y() + rect.height() * 0.5);
-                    let radius = rect.width().min(rect.height()) * 0.5;
-                    let d = ((dx * dx + dy * dy).sqrt() / radius.max(0.001)).clamp(0.0, 1.0);
-                    let t = ((d - 0.5) * 2.0).clamp(0.0, 1.0);
+                    let outer = rect.width().min(rect.height()) * 0.5;
+                    let solid = solid_radius.clamp(0.0, outer);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let t = ((d - solid) / (outer - solid).max(0.001)).clamp(0.0, 1.0);
                     coverage *= edge_fade_alpha(t);
                 } else if fade != 0 {
                     let t = match fade {

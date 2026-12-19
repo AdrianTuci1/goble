@@ -16,7 +16,8 @@ use std::sync::Arc;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ModelGroup, ThreadStore};
 use goble_ui::elements::{
-    AppContext, ApprovalMode, Element, EventContext, LayoutContext, PaintContext, SizeConstraint,
+    popup_menu::SUBMENU_GRACE, AppContext, ApprovalMode, Element, EventContext, LayoutContext,
+    PaintContext, SizeConstraint,
 };
 use goble_ui::event::{DispatchedEvent, ModifiersState};
 use goble_ui::geometry::{vec2f, Vector2F};
@@ -24,7 +25,7 @@ use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::theme::{ColorToken, Theme};
 
 use crate::root_view::RootView;
-use crate::state::{SpaceMenu, UiState};
+use crate::state::{SpaceMenu, SideTabKind, UiState, SIDE_AGENT_PANE_ID};
 
 fn window() -> Vector2F {
     vec2f(1024.0, 768.0)
@@ -186,6 +187,18 @@ fn key(root: &mut Box<dyn Element>, app: &AppContext, name: &str) {
             modifiers: ModifiersState::none(),
         },
     );
+}
+
+
+/// Every drawn text run in a frame.
+fn drawn_text(commands: &[RenderCommand]) -> Vec<String> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The centre of a drawn glyph, when the frame drew one with that name.
@@ -2014,5 +2027,511 @@ fn antigravity_error_state_is_clear_in_the_transcript() {
             !texts.iter().any(|text| text == "No API key configured"),
             "an Antigravity failure is not misreported as a missing API key: {texts:?}"
         );
+    });
+}
+
+
+/// Build the model catalogue the new type/padding and hover checks use: a
+/// direct reasoning provider plus inline Antigravity harness variants.
+fn model_hover_catalog() -> Vec<ModelGroup> {
+    use goble_harness_types::HarnessModel;
+    vec![
+        ModelGroup {
+            harness: "anthropic".to_string(),
+            label: "Anthropic".to_string(),
+            models: vec![
+                HarnessModel::new("claude-opus-4", "Claude Opus 4").with_thinking(vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ]),
+                HarnessModel::new("claude-sonnet-4", "Claude Sonnet 4").with_thinking(vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ]),
+            ],
+        },
+        ModelGroup {
+            harness: "antigravity".to_string(),
+            label: "Antigravity".to_string(),
+            models: vec![
+                HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                    .with_thinking(vec!["medium".to_string(), "high".to_string()])
+                    .with_harness_backed(true)
+                    .with_teamwork(false),
+                HarnessModel::new("claude-sonnet-4-5", "Claude Sonnet 4.5")
+                    .with_harness_backed(true)
+                    .with_teamwork(false),
+            ],
+        },
+    ]
+}
+
+/// Put the window in main-composer or side-panel-Agent mode with one open
+/// model tray on the current model and return the pane id that owns it.
+fn open_model_tray_case(
+    state: &Rc<RefCell<UiState>>,
+    side_panel: bool,
+) -> u64 {
+    let main_pane = state.borrow().active_pane_id;
+    let pane_id = if side_panel { SIDE_AGENT_PANE_ID } else { main_pane };
+    {
+        let mut s = state.borrow_mut();
+        s.model_groups = model_hover_catalog();
+        s.integrations.clear();
+        s.agent_teamwork = false;
+        s.selected_model = "claude-sonnet-4".to_string();
+        if side_panel {
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.36;
+            s.side_tabs = vec![SideTabKind::Agent];
+            s.active_side_tab = 0;
+            s.ensure_pane_controls();
+            s.side_composer_focused = true;
+            s.composer_focused = false;
+        } else {
+            s.right_sidebar_open = false;
+            s.composer_focused = true;
+            s.side_composer_focused = false;
+        }
+        let controls = s.pane_controls_mut(pane_id);
+        controls.model = "claude-sonnet-4".to_string();
+        controls.thinking = "high".to_string();
+        let mut tray = controls.model_tray_state.borrow_mut();
+        tray.seeded = false;
+        *controls.model_tray_open.borrow_mut() = true;
+    }
+    pane_id
+}
+
+/// LR (TODO 2331-2332): the model picker's type is one step up from the old
+/// compact sizing (13pt labels, 11pt descriptions) for provider headings,
+/// model rows, nested options and footer rows alike, main and side panel both
+/// render single-line rows, and narrow windows keep the chain inside the
+/// window.
+#[test]
+fn model_popover_uses_one_step_larger_type_in_main_and_side_panel() {
+    in_isolated_menu_thread(|| {
+        for (theme_label, theme) in [
+            ("dark", Theme::dark()),
+            ("light", Theme::light()),
+        ] {
+            for (context, side_panel, size) in [
+                ("main", false, window()),
+                ("side", true, window()),
+                ("side-narrow", true, vec2f(820.0, 800.0)),
+            ] {
+                let app = AppContext {
+                    theme: theme.clone(),
+                    ..AppContext::default()
+                };
+                let (mut root, state, _desktop, _dir) = seeded(&app);
+                let _ = frame_at(&mut root, &app, size, None);
+                let pane_id = open_model_tray_case(&state, side_panel);
+                let _ = frame_at(&mut root, &app, size, None);
+                let commands = frame_at(&mut root, &app, size, None);
+                let font_of = |text: &str| -> Option<f32> {
+                    commands.iter().find_map(|command| match command {
+                        RenderCommand::DrawText {
+                            text: drawn,
+                            font_size,
+                            ..
+                        } if drawn == text => Some(*font_size),
+                        _ => None,
+                    })
+                };
+                for label in [
+                    "Anthropic",
+                    "Claude Opus 4",
+                    "Claude Sonnet 4",
+                    "Agent teamwork",
+                    "Add model",
+                ] {
+                    assert_eq!(
+                        font_of(label),
+                        Some(13.0),
+                        "{theme_label}/{context}: {label:?} uses the 13pt label size: {:?}",
+                        drawn_text(&commands)
+                    );
+                }
+                let card = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::FillRect {
+                            rect,
+                            color,
+                            corner_radius,
+                        } if *color == app.theme.color(ColorToken::Surface)
+                            && (*corner_radius - goble_ui::elements::MODEL_MENU_RADIUS).abs() < 0.01 =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("the model picker card paints");
+                assert!(
+                    card.width() <= goble_ui::elements::MODEL_MENU_WIDTH + 0.5,
+                    "{theme_label}/{context}: card stays compact: {card:?}"
+                );
+                assert!(
+                    card.min_x() >= 0.0
+                        && card.min_y() >= 0.0
+                        && card.max_x() <= size.x + 0.01
+                        && card.max_y() <= size.y + 0.01,
+                    "{theme_label}/{context}: card stays inside the window: {card:?} in {size:?}"
+                );
+
+                // Hover the reasoning row so the nested Thinking effort flyout
+                // is drawn with the same 13pt labels (11pt descriptions).
+                let row = top_text_origin(&commands, "Claude Opus 4")
+                    .or_else(|| {
+                        commands.iter().find_map(|command| match command {
+                            RenderCommand::DrawText { origin, text, .. }
+                                if text == "Claude Opus 4" =>
+                            {
+                                Some(*origin)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .expect("the reasoning model row paints");
+                let hover_point = row + vec2f(28.0, 7.0);
+                let mut hovered = Vec::new();
+                for _ in 0..3 {
+                    hovered = frame_at(&mut root, &app, size, Some(hover_point));
+                }
+                let nested_font = |text: &str| -> Option<f32> {
+                    hovered.iter().find_map(|command| match command {
+                        RenderCommand::DrawText {
+                            text: drawn,
+                            font_size,
+                            ..
+                        } if drawn == text => Some(*font_size),
+                        _ => None,
+                    })
+                };
+                for label in ["Thinking effort", "Low", "Medium", "High"] {
+                    assert_eq!(
+                        nested_font(label),
+                        Some(13.0),
+                        "{theme_label}/{context}: nested {label:?} uses 13pt: {:?}",
+                        drawn_text(&hovered)
+                    );
+                }
+                assert!(
+                    state
+                        .borrow()
+                        .pane_controls(pane_id)
+                        .model_tray_state
+                        .borrow()
+                        .submenu_index
+                        .borrow()
+                        .is_some(),
+                    "{theme_label}/{context}: hovering the reasoning row opens its flyout"
+                );
+                for surface in app.open_menus.surfaces() {
+                    assert!(
+                        surface.min_x() >= 0.0
+                            && surface.min_y() >= 0.0
+                            && surface.max_x() <= size.x + 0.01
+                            && surface.max_y() <= size.y + 0.01,
+                        "{theme_label}/{context}: nested surface clamps inside the window: {surface:?} in {size:?}"
+                    );
+                }
+                // The footer rows remain single-line and distinct.
+                let footer_texts = drawn_text(&hovered);
+                assert!(
+                    footer_texts.iter().any(|text| text == "Agent teamwork")
+                        && footer_texts.iter().any(|text| text == "Add model"),
+                    "{theme_label}/{context}: footer stays intact: {footer_texts:?}"
+                );
+            }
+        }
+    });
+}
+
+/// LS (TODO 2335-2336): hovering a reasoning model row opens Thinking effort
+/// beside it without a click or prior selection; moving the pointer straight
+/// into the flyout survives the hover-grace window; leaving closes it; picking
+/// a level updates the selected model/level immediately; harness variants stay
+/// inline and update the composer chip label; works in main and side panel.
+#[test]
+fn hovering_model_rows_opens_thinking_effort_and_survives_grace_in_main_and_side_panel() {
+    in_isolated_menu_thread(|| {
+        for (theme_label, theme) in [
+            ("dark", Theme::dark()),
+            ("light", Theme::light()),
+        ] {
+            for (context, side_panel, size) in [
+                ("main", false, vec2f(1280.0, 900.0)),
+                ("side", true, vec2f(1280.0, 900.0)),
+            ] {
+                let app = AppContext {
+                    theme: theme.clone(),
+                    ..AppContext::default()
+                };
+                let (mut root, state, _desktop, _dir) = seeded(&app);
+                let _ = frame_at(&mut root, &app, size, None);
+                let pane_id = open_model_tray_case(&state, side_panel);
+                let _ = frame_at(&mut root, &app, size, None);
+                let commands = frame_at(&mut root, &app, size, None);
+                let card = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::FillRect {
+                            rect,
+                            color,
+                            corner_radius,
+                        } if *color == app.theme.color(ColorToken::Surface)
+                            && (*corner_radius - goble_ui::elements::MODEL_MENU_RADIUS).abs() < 0.01 =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("model picker card paints");
+                let selected_text = top_text_origin(&commands, "Claude Sonnet 4")
+                    .expect("the selected model row paints");
+                let selected_y = selected_text.y + 6.0;
+                let icon_near = |commands: &[RenderCommand], name: &str, near_y: f32| {
+                    commands.iter().find_map(|command| match command {
+                        RenderCommand::DrawIcon {
+                            name: drawn,
+                            origin,
+                            size,
+                            ..
+                        } if drawn == name => {
+                            let center = *origin + vec2f(*size / 2.0, *size / 2.0);
+                            ((center.y - near_y).abs() < 12.0).then_some(center)
+                        }
+                        _ => None,
+                    })
+                };
+                let rest_check = icon_near(&commands, "check", selected_y)
+                    .expect("the selected row shows a check at rest");
+                assert!(
+                    icon_near(&commands, "chevron-right", selected_y).is_none(),
+                    "{theme_label}/{context}: the selected row shows only its check at rest"
+                );
+
+                // One hover frame opens the submenu without selecting the model
+                // or needing a click; the pointer can move straight into the
+                // side popover on the very next frame.
+                let hover_point = selected_text + vec2f(28.0, 7.0);
+                let first_hover =
+                    frame_at(&mut root, &app, size, Some(hover_point));
+                let model_after_hover = state.borrow().pane_controls(pane_id).model.clone();
+                let thinking_after_hover = state.borrow().pane_controls(pane_id).thinking.clone();
+                assert_eq!(model_after_hover, "claude-sonnet-4");
+                assert_eq!(thinking_after_hover, "high");
+                assert!(
+                    state
+                        .borrow()
+                        .pane_controls(pane_id)
+                        .model_tray_state
+                        .borrow()
+                        .submenu_index
+                        .borrow()
+                        .is_some(),
+                    "{theme_label}/{context}: hovering opens the Thinking effort flyout without click/selection"
+                );
+                let hover_chevron = icon_near(&first_hover, "chevron-right", selected_y)
+                    .expect("hovering the selected row swaps its check for a chevron");
+                assert!(
+                    icon_near(&first_hover, "check", selected_y).is_none(),
+                    "{theme_label}/{context}: the hovered selected row shows no check beside the chevron"
+                );
+                assert!(
+                    (hover_chevron.x - rest_check.x).abs() < 0.01
+                        && (hover_chevron.y - rest_check.y).abs() < 0.01,
+                    "{theme_label}/{context}: the chevron shares the check's exact slot"
+                );
+
+                // Move the pointer immediately into the side popover's area
+                // (beside the parent panel, level with the row).
+                let into_side = vec2f(card.max_x() + 20.0, selected_text.y + 7.0);
+                let entered = frame_at(&mut root, &app, size, Some(into_side));
+                let entered_texts = drawn_text(&entered);
+                for label in ["Thinking effort", "Low", "Medium", "High"] {
+                    assert!(
+                        entered_texts.iter().any(|text| text == label),
+                        "{theme_label}/{context}: pointer entering the flyout keeps it open ({label:?}): {entered_texts:?}"
+                    );
+                }
+                assert!(
+                    state
+                        .borrow()
+                        .pane_controls(pane_id)
+                        .model_tray_state
+                        .borrow()
+                        .submenu_index
+                        .borrow()
+                        .is_some(),
+                    "{theme_label}/{context}: entering the side popover does not let hover grace close it"
+                );
+                std::thread::sleep(SUBMENU_GRACE * 2);
+                let settled = frame_at(&mut root, &app, size, Some(into_side));
+                assert!(
+                    state
+                        .borrow()
+                        .pane_controls(pane_id)
+                        .model_tray_state
+                        .borrow()
+                        .submenu_index
+                        .borrow()
+                        .is_some()
+                        && drawn_text(&settled)
+                            .iter()
+                            .any(|text| text == "Thinking effort"),
+                    "{theme_label}/{context}: the flyout stays after the grace window while hovered"
+                );
+                let selected_after = top_text_origin(&settled, "Claude Sonnet 4")
+                    .expect("selected row still paints");
+                assert!(
+                    icon_near(&settled, "chevron-right", selected_after.y + 6.0).is_some()
+                        && icon_near(&settled, "check", selected_after.y + 6.0).is_none(),
+                    "{theme_label}/{context}: selected row keeps its chevron while the flyout is open"
+                );
+
+                // Leaving both menus closes the flyout after the grace window.
+                let outside = vec2f(24.0, size.y * 0.5);
+                let _ = frame_at(&mut root, &app, size, Some(outside));
+                std::thread::sleep(SUBMENU_GRACE * 2);
+                let left = frame_at(&mut root, &app, size, Some(outside));
+                let debug_state = {
+                    let s = state.borrow();
+                    let c = s.pane_controls(pane_id);
+                    let t = c.model_tray_state.borrow();
+                    format!(
+                        "sub={:?} keyboard={} hover={:?} open_menu={:?} tray_open={} surfaces={:?} grace={} left_has_flyout={}",
+                        *t.submenu_index.borrow(),
+                        t.submenu_keyboard.get(),
+                        *t.hover_index.borrow(),
+                        s.open_menu,
+                        *c.model_tray_open.borrow(),
+                        app.open_menus.surfaces(),
+                        goble_ui::elements::popup_menu::hover_grace_pending(),
+                        drawn_text(&left).iter().any(|text| text == "Thinking effort"),
+                    )
+                };
+                assert!(
+                    state
+                        .borrow()
+                        .pane_controls(pane_id)
+                        .model_tray_state
+                        .borrow()
+                        .submenu_index
+                        .borrow()
+                        .is_none(),
+                    "{theme_label}/{context}: leaving closes the nested flyout ({debug_state})"
+                );
+                assert!(
+                    !drawn_text(&left).iter().any(|text| text == "Thinking effort"),
+                    "{theme_label}/{context}: the closed flyout stops painting"
+                );
+
+                // Hover a different reasoning model row and pick a level from
+                // its flyout: both model and level update immediately.
+                let commands = frame_at(&mut root, &app, size, None);
+                let opus = top_text_origin(&commands, "Claude Opus 4")
+                    .expect("Claude Opus 4 row paints");
+                let opus_point = opus + vec2f(28.0, 7.0);
+                let mut opus_hover = Vec::new();
+                for _ in 0..2 {
+                    opus_hover = frame_at(&mut root, &app, size, Some(opus_point));
+                }
+                assert!(
+                    drawn_text(&opus_hover)
+                        .iter()
+                        .any(|text| text == "Thinking effort"),
+                    "{theme_label}/{context}: hovering another reasoning row opens its flyout"
+                );
+                let medium = top_text_origin(&opus_hover, "Medium")
+                    .expect("the nested Medium option paints");
+                click(&mut root, &app, medium + vec2f(6.0, 6.0));
+                let after_pick = frame_at(&mut root, &app, size, None);
+                {
+                    let s = state.borrow();
+                    let controls = s.pane_controls(pane_id);
+                    assert_eq!(
+                        controls.model, "claude-opus-4",
+                        "{theme_label}/{context}: picking a level from a hovered row selects its model"
+                    );
+                    assert_eq!(
+                        controls.thinking, "medium",
+                        "{theme_label}/{context}: picking a level updates the current variant immediately"
+                    );
+                    assert!(
+                        !*controls.model_tray_open.borrow(),
+                        "{theme_label}/{context}: the pick closes the popover"
+                    );
+                }
+                assert!(
+                    drawn_text(&after_pick)
+                        .iter()
+                        .any(|text| text == "Claude Opus 4"),
+                    "{theme_label}/{context}: the composer label updates immediately: {:?}",
+                    drawn_text(&after_pick)
+                );
+
+                // Reopen, hover an Antigravity inline variant: no extra
+                // Thinking effort submenu, and picking High updates the chip
+                // variant label immediately.
+                {
+                    let mut s = state.borrow_mut();
+                    let controls = s.pane_controls_mut(pane_id);
+                    controls.model = "gemini-4-hydrogen".to_string();
+                    controls.thinking = "medium".to_string();
+                    *controls.model_tray_open.borrow_mut() = true;
+                }
+                let reopened = frame_at(&mut root, &app, size, None);
+                let mut gemini_rows: Vec<_> = reopened
+                    .iter()
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { origin, text, .. }
+                            if text == "Gemini 4 Hydrogen" =>
+                        {
+                            Some(*origin)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                gemini_rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+                let variant_row = *gemini_rows.first().expect("harness variant row paints");
+                let mut harness_hover = Vec::new();
+                for _ in 0..3 {
+                    harness_hover = frame_at(
+                        &mut root,
+                        &app,
+                        size,
+                        Some(variant_row + vec2f(28.0, 7.0)),
+                    );
+                }
+                let harness_texts = drawn_text(&harness_hover);
+                assert!(
+                    !harness_texts.iter().any(|text| text == "Thinking effort"),
+                    "{theme_label}/{context}: harness variant rows never open a Thinking effort submenu: {harness_texts:?}"
+                );
+                let high = top_text_origin(&harness_hover, "High")
+                    .expect("the High harness variant paints");
+                click(&mut root, &app, high + vec2f(5.0, 6.0));
+                let after_variant = frame_at(&mut root, &app, size, None);
+                {
+                    let s = state.borrow();
+                    let controls = s.pane_controls(pane_id);
+                    assert_eq!(controls.model, "gemini-4-hydrogen");
+                    assert_eq!(controls.thinking, "high");
+                    assert!(!*controls.model_tray_open.borrow());
+                }
+                assert!(
+                    drawn_text(&after_variant)
+                        .iter()
+                        .any(|text| text == "Gemini 4 Hydrogen · High"),
+                    "{theme_label}/{context}: selecting a harness variant updates the current variant label immediately: {:?}",
+                    drawn_text(&after_variant)
+                );
+            }
+        }
     });
 }

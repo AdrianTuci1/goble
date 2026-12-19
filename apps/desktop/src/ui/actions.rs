@@ -714,6 +714,11 @@ pub struct UiActions {
     pub on_ssh_reconnect: Rc<RefCell<dyn FnMut()>>,
     /// Dismiss the reconnect offer.
     pub on_ssh_reconnect_dismiss: Rc<RefCell<dyn FnMut()>>,
+    /// The remote window selector's "This Computer" row: switch this window
+    /// back to the local This Computer environment and stop the remote server.
+    pub on_ssh_switch_to_this_computer: Rc<RefCell<dyn FnMut()>>,
+    /// The remote window selector's "Stop SSH Server..." row.
+    pub on_ssh_stop_server: Rc<RefCell<dyn FnMut()>>,
     /// Close the active pane, focusing the surviving sibling. A file view with
     /// unsaved edits asks first unless auto-save on close is on.
     pub on_close_pane: Rc<RefCell<dyn FnMut()>>,

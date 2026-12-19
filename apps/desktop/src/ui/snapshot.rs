@@ -278,6 +278,22 @@ pub struct ComposerContext {
     pub diff_menu_scroll: PanelScroll,
 }
 
+
+/// The remote SSH window's selector/connection state, as one frame sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshWindowSnapshot {
+    /// The host label (`SSH: <host>`, `Connected to <host>`).
+    pub host: String,
+    /// The concrete destination (`user@host:port`) the session connects to.
+    pub address: String,
+    /// The live connection lifecycle state.
+    pub state: crate::ssh_remote::SshConnectionState,
+    /// The one-line connection state the sidebar status row shows.
+    pub status_label: String,
+    /// Whether the remote harness is ready and the server is running.
+    pub connected: bool,
+}
+
 /// Plain snapshot of the main UI state used to build the tree. Owned by the
 /// host app; rendered from scratch every frame so state changes show up live.
 #[derive(Clone, Debug)]
@@ -830,6 +846,12 @@ pub struct UiSnapshot {
     pub ssh_config_path: String,
     pub ssh_config_hosts: Vec<goble_core::ssh_hosts::SshHost>,
     pub ssh_target_error: Option<String>,
+    /// The remote SSH window's host and live connection state, when this
+    /// window is an SSH workspace. `None` in a local This Computer window, so
+    /// only the remote window draws the SSH workspace selector and tint.
+    pub ssh_window: Option<SshWindowSnapshot>,
+    /// The remote window's workspace selector popover open flag.
+    pub ssh_selector_menu_open: Rc<RefCell<bool>>,
     /// A saved host whose session ended, with the pane it ran in.
     pub ssh_reconnect_prompt: Option<(u64, String)>,
     /// The focused leaf pane (target for splits/closes, highlighted).

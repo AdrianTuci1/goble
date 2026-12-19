@@ -188,7 +188,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             panel
         };
-        shell::build_workspace_surface(app, panel, sidebar_left_inset)
+        shell::build_workspace_surface(app, state, panel, sidebar_left_inset)
     } else {
         let row: Box<dyn Element> = if side_split {
             let panel = chrome::build_side_panel(app, state, actions);
@@ -205,7 +205,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             main
         };
-        shell::build_workspace_surface(app, row, sidebar_left_inset)
+        shell::build_workspace_surface(app, state, row, sidebar_left_inset)
     };
     // 682-685: Automations replaces the workspace + side panel as a full
     // content page; the sidebar stays visible and usable. Customizations is

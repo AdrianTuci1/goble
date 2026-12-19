@@ -147,6 +147,9 @@ pub fn build_chrome_row(
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
+    // Remote SSH windows tint only the sidebar/topbar chrome; content surfaces
+    // keep the plain content tokens.
+    let chrome_surface = crate::ui::remote_tint::chrome_surface(app, state);
     // The body's first column is the sidebar when it is shown; the strip's first
     // section takes exactly that width so the rule falls on the same boundary.
     // With the sidebar retracted the section shrinks to its controls, and the
@@ -772,7 +775,7 @@ pub fn build_chrome_row(
         // the page's own background, so the content reads as owning the area.
         let sidebar_bar = ConstrainedBox::new(
             Container::new(strip.finish())
-                .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+                .with_background(Fill::Solid(chrome_surface))
                 .finish(),
         )
         .with_width(sidebar_width)
@@ -786,14 +789,14 @@ pub fn build_chrome_row(
                     // The band stays the general topbar's Surface; only the
                     // title and its trailing controls are absent.
                     Container::new(Empty::new().finish())
-                        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+                        .with_background(Fill::Solid(chrome_surface))
                         .finish(),
                 )
                 .finish(),
             )
             .finish();
         let row = Container::new(row)
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+            .with_background(Fill::Solid(chrome_surface))
             .with_border(Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)))
             .finish();
         return ConstrainedBox::new(row).with_height(CHROME_HEIGHT).finish();
@@ -991,7 +994,7 @@ pub fn build_chrome_row(
         .with_height(CHROME_HEIGHT)
         .finish();
     let row = Container::new(strip)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_background(Fill::Solid(chrome_surface))
         .finish();
 
     // The Overview panel is a real anchored popover, not a menu bolted onto the

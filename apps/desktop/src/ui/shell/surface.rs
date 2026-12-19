@@ -44,15 +44,16 @@ struct WorkspaceSurface {
 }
 
 impl WorkspaceSurface {
-    fn new(child: Box<dyn Element>, app: &AppContext) -> Self {
+    fn new(child: Box<dyn Element>, app: &AppContext, state: &crate::ui::UiSnapshot) -> Self {
         // The sheet is the content material (the black pane surface in the dark
         // theme, white in the light one). The free right/bottom margin and the
-        // corner spandrels are the shell's grey `Surface`, the same material as
-        // the topbar and the sidebar.
+        // corner spandrels are the shell's chrome surface — the same material
+        // as the topbar and the sidebar, tinted in a remote SSH window while
+        // the content sheet itself stays the local token.
         Self {
             child,
             fill: app.theme.secondary.unwrap_or_else(|| app.theme.color(ColorToken::Surface)),
-            backdrop: app.theme.color(ColorToken::Surface),
+            backdrop: crate::ui::remote_tint::chrome_surface(app, state),
             radius: WORKSPACE_RADIUS,
             size: None,
             origin: None,
@@ -141,10 +142,11 @@ impl Element for WorkspaceSurface {
 /// [`WORKSPACE_MARGIN`] strip on the right/bottom and in the rounded corners.
 pub fn build_workspace_surface(
     app: &AppContext,
+    state: &crate::ui::UiSnapshot,
     content: Box<dyn Element>,
     sidebar_left_inset: f32,
 ) -> Box<dyn Element> {
-    let sheet = WorkspaceSurface::new(content, app).finish();
+    let sheet = WorkspaceSurface::new(content, app, state).finish();
     Container::new(sheet)
         .with_padding(EdgeInsets::new(
             sidebar_left_inset,
@@ -153,7 +155,7 @@ pub fn build_workspace_surface(
             WORKSPACE_MARGIN,
         ))
         .with_background(goble_ui::elements::Fill::Solid(
-            app.theme.color(ColorToken::Surface),
+            crate::ui::remote_tint::chrome_surface(app, state),
         ))
         .finish()
 }

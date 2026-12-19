@@ -105,16 +105,31 @@ fn fresh_root(
         let pane = s.active_pane_id;
         s.pane_sessions.entry(pane).or_default().conversation_id = CHAT_ID.to_string();
         s.pane_sessions.entry(pane).or_default().path = workspace.to_string_lossy().into_owned();
-        s.pane_runtime.entry(pane).or_default().messages = vec![
-            ChatMessage::new(
-                ChatRole::User,
-                vec![ChatFragment::text("Summarize what changed in the composer.")],
-            ),
-            ChatMessage::from_markdown(
-                ChatRole::Assistant,
+        let store = desktop.store_clone();
+        store
+            .insert_chat(CHAT_ID, "Context usage", None, None, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+            .expect("seed chat");
+        store
+            .insert_chat_message(
+                "context-user",
+                CHAT_ID,
+                "user",
+                "Summarize what changed in the composer.",
+                None,
+                "2026-01-01T00:00:00Z",
+            )
+            .expect("seed user");
+        store
+            .insert_chat_message(
+                "context-assistant",
+                CHAT_ID,
+                "assistant",
                 "The composer now keeps its controls in one footer row. The context indicator is a small ring after the access-mode control, with no label or percentage.",
-            ),
-        ];
+                None,
+                "2026-01-01T00:00:01Z",
+            )
+            .expect("seed assistant");
+        s.refresh_messages(&desktop);
         s.selected_model = MODEL.to_string();
         s.pane_controls_mut(pane).model = MODEL.to_string();
         s.pane_controls_mut(pane).approval_mode = ApprovalMode::AlwaysApprove;
@@ -229,6 +244,7 @@ fn open_main_context_popover(state: &Rc<RefCell<UiState>>) {
 
 fn seed_panel_popover(
     state: &Rc<RefCell<UiState>>,
+    desktop: &DesktopState,
     workspace: &Path,
     input: u64,
     breakdown: ContextBreakdown,
@@ -247,16 +263,31 @@ fn seed_panel_popover(
         let side = s.pane_sessions.entry(SIDE_AGENT_PANE_ID).or_default();
         side.conversation_id = SIDE_CHAT_ID.to_string();
         side.path = workspace.to_string_lossy().into_owned();
-        s.pane_runtime.entry(SIDE_AGENT_PANE_ID).or_default().messages = vec![
-            ChatMessage::new(
-                ChatRole::User,
-                vec![ChatFragment::text("Summarize the composer context usage.")],
-            ),
-            ChatMessage::from_markdown(
-                ChatRole::Assistant,
+        let store = desktop.store_clone();
+        store
+            .insert_chat(SIDE_CHAT_ID, "Side context usage", None, None, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+            .expect("seed side chat");
+        store
+            .insert_chat_message(
+                "side-context-user",
+                SIDE_CHAT_ID,
+                "user",
+                "Summarize the composer context usage.",
+                None,
+                "2026-01-01T00:00:00Z",
+            )
+            .expect("seed side user");
+        store
+            .insert_chat_message(
+                "side-context-assistant",
+                SIDE_CHAT_ID,
+                "assistant",
                 "The context ring reflects the latest provider-reported prompt against the model's window, and clicking it lists the request composition.",
-            ),
-        ];
+                None,
+                "2026-01-01T00:00:01Z",
+            )
+            .expect("seed side assistant");
+        s.refresh_messages(desktop);
         s.selected_model = MODEL.to_string();
         s.pane_controls_mut(active).model = MODEL.to_string();
         s.pane_controls_mut(active).approval_mode = ApprovalMode::AlwaysApprove;
@@ -369,9 +400,9 @@ fn main() -> anyhow::Result<()> {
 
     // The same popover in the fullscreen panel's floating composer.
     for (label, theme) in [("dark", "dark"), ("light", "light")] {
-        let (app_context, mut root, state, _desktop, _temp) =
+        let (app_context, mut root, state, desktop, _temp) =
             fresh_root(&workspace, theme, true, 1_048_576)?;
-        seed_panel_popover(&state, &workspace, 718_000, sample_breakdown);
+        seed_panel_popover(&state, &desktop, &workspace, 718_000, sample_breakdown);
         let app = settle(&mut root, &app_context, window);
         let path = out.join(format!("context-popover-panel-{label}.png"));
         raster::render_element_to_png(
@@ -423,9 +454,9 @@ fn main() -> anyhow::Result<()> {
         )?;
         println!("wrote {}", path.display());
 
-        let (app_context, mut root, state, _desktop, _temp) =
+        let (app_context, mut root, state, desktop, _temp) =
             fresh_root(&workspace, theme, true, 1_048_576)?;
-        seed_panel_popover(&state, &workspace, 718_000, sample_breakdown);
+        seed_panel_popover(&state, &desktop, &workspace, 718_000, sample_breakdown);
         {
             let mut s = state.borrow_mut();
             s.pane_runtime
@@ -471,9 +502,9 @@ fn main() -> anyhow::Result<()> {
         )?;
         println!("wrote {}", path.display());
 
-        let (app_context, mut root, state, _desktop, _temp) =
+        let (app_context, mut root, state, desktop, _temp) =
             fresh_root(&workspace, theme, true, 1_048_576)?;
-        seed_panel_popover(&state, &workspace, 718_000, sample_breakdown);
+        seed_panel_popover(&state, &desktop, &workspace, 718_000, sample_breakdown);
         {
             let mut s = state.borrow_mut();
             s.pane_context_open

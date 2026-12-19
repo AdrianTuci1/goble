@@ -790,40 +790,38 @@ fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_
             ..AppContext::default()
         };
 
-        // Main composer.
-        let (mut root, state, dir) = app_root_for(&app);
+        // Main composer, over a real persisted conversation so a refresh
+        // never empties the transcript between the press and the next frame.
+        let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
         let workspace = checkout_workspace(&dir);
+        let chat_id = desktop
+            .create_chat("Context usage", None, None)
+            .expect("create chat");
+        desktop
+            .add_chat_message(&chat_id, "user", "Show the context usage.")
+            .expect("user message");
+        desktop
+            .add_chat_message(&chat_id, "assistant", "The ring reads the latest call.")
+            .expect("assistant message");
         {
             let mut s = state.borrow_mut();
             s.context_quota_indicator = true;
             s.composer_focused = true;
             let active = s.active_pane_id;
-            s.pane_sessions.entry(active).or_default().path =
-                workspace.to_string_lossy().to_string();
-            let conversation = s
-                .pane_sessions
-                .get(&active)
-                .map(|session| session.conversation_id.clone())
-                .unwrap_or_default();
+            let session = s.pane_sessions.entry(active).or_default();
+            session.path = workspace.to_string_lossy().to_string();
+            session.conversation_id = chat_id.clone();
+            s.selected_id = Some(chat_id.clone());
             s.model_context_windows
                 .insert("Claude Sonnet 4.5".to_string(), 1_048_576);
             s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
             s.conversation_context_input
-                .insert(conversation.clone(), 718_000);
+                .insert(chat_id.clone(), 718_000);
             s.conversation_context_breakdown
-                .insert(conversation, breakdown);
-            s.pane_runtime.entry(active).or_default().messages = vec![
-                ChatMessage::new(
-                    ChatRole::User,
-                    vec![ChatFragment::text("Show the context usage.")],
-                ),
-                ChatMessage::new(
-                    ChatRole::Assistant,
-                    vec![ChatFragment::text("The ring reads the latest call.")],
-                ),
-            ];
+                .insert(chat_id, breakdown);
             s.pane_context_open
                 .insert(active, Rc::new(RefCell::new(false)));
+            s.refresh_messages(&desktop);
         }
         let closed = render_element(&mut root, size, &app);
         let ring = ring_rect(&closed)

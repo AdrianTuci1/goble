@@ -679,3 +679,210 @@ fn the_main_chat_composer_rests_compact_until_it_is_focused() {
         "the full card stays put after blur"
     );
 }
+
+/// LF (TODO 2288-2290): the composer context ring is clickable in both the
+/// main and fullscreen-panel composers, in dark and light themes. Clicking it
+/// opens the usage popover above the ring with the reference header, figures
+/// and breakdown rows; the popover paints on the top layer, and Escape closes
+/// it. When closed the composer stays ring-only (no percentage text).
+#[test]
+fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_light() {
+    use goble_ui::elements::popover;
+    use goble_ui::elements::{
+        COMPOSER_CARD_RADIUS, CONTEXT_PANEL_WIDTH, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE,
+    };
+    use goble_ui::ContextBreakdown;
+
+    let size = vec2f(1280.0, 800.0);
+    let breakdown = ContextBreakdown {
+        system_tokens: 6_100,
+        tools_tokens: 9_300,
+        message_tokens: 515_000,
+    };
+    let ring_rect = |commands: &[RenderCommand]| -> Option<RectF> {
+        commands.iter().find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001
+                && (rect.width() - CONTEXT_RING_SIZE).abs() < 0.01
+                && (rect.height() - CONTEXT_RING_SIZE).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    };
+    let drawn_texts = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let assert_popover = |commands: &[RenderCommand], app: &AppContext, where_: &str| {
+        let drawn = drawn_texts(commands);
+        for expected in [
+            "68% of context used",
+            "~718K / 1M",
+            "System prompt",
+            "Tool definitions",
+            "Messages",
+            "~6.1K",
+            "~9.3K",
+            "~515K",
+        ] {
+            assert!(
+                drawn.iter().any(|text| text == expected),
+                "{where_}: expected {expected:?} in the context popover: {drawn:?}"
+            );
+        }
+        let panel_index = commands
+            .iter()
+            .rposition(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } => {
+                    *color == app.theme.color(ColorToken::SurfaceRaised)
+                        && (*corner_radius - popover::RADIUS).abs() < 0.01
+                        && (rect.width() - CONTEXT_PANEL_WIDTH).abs() < 0.05
+                }
+                _ => false,
+            })
+            .unwrap_or_else(|| panic!("{where_}: the popover casing is painted on the top layer"));
+        let composer_index = composer_fill_index(commands, app, COMPOSER_CARD_RADIUS)
+            .unwrap_or_else(|| panic!("{where_}: the composer card is painted"));
+        assert!(
+            panel_index > composer_index,
+            "{where_}: the context popover paints above the composer"
+        );
+    };
+
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+
+        // Main composer.
+        let (mut root, state, dir) = app_root_for(&app);
+        let workspace = checkout_workspace(&dir);
+        {
+            let mut s = state.borrow_mut();
+            s.context_quota_indicator = true;
+            s.composer_focused = true;
+            let active = s.active_pane_id;
+            s.pane_sessions.entry(active).or_default().path =
+                workspace.to_string_lossy().to_string();
+            let conversation = s
+                .pane_sessions
+                .get(&active)
+                .map(|session| session.conversation_id.clone())
+                .unwrap_or_default();
+            s.model_context_windows
+                .insert("Claude Sonnet 4.5".to_string(), 1_048_576);
+            s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
+            s.conversation_context_input
+                .insert(conversation.clone(), 718_000);
+            s.conversation_context_breakdown
+                .insert(conversation, breakdown);
+        }
+        let closed = render_element(&mut root, size, &app);
+        let ring = ring_rect(&closed)
+            .unwrap_or_else(|| panic!("main composer ring is drawn in {}", theme.name));
+        assert!(
+            !drawn_texts(&closed)
+                .iter()
+                .any(|text| text.contains("of context used")),
+            "main composer is ring-only while the popover is closed ({})",
+            theme.name
+        );
+        let center = vec2f(ring.min_x() + ring.width() / 2.0, ring.min_y() + ring.height() / 2.0);
+        click(&mut root, &app, center);
+        let opened = render_element(&mut root, size, &app);
+        assert_popover(
+            &opened,
+            &app,
+            &format!("main composer ({})", theme.name),
+        );
+        let mut ctx = EventContext;
+        root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "Escape".to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        );
+        let closed_again = render_element(&mut root, size, &app);
+        assert!(
+            !drawn_texts(&closed_again)
+                .iter()
+                .any(|text| text.contains("of context used")),
+            "Escape closes the main composer popover ({})",
+            theme.name
+        );
+
+        // Fullscreen panel composer.
+        let (mut root, state, dir) = app_root_for(&app);
+        let workspace = checkout_workspace(&dir);
+        seed_fullscreen_panel(&state, &workspace, side_turn(), true);
+        {
+            let mut s = state.borrow_mut();
+            s.context_quota_indicator = true;
+            s.side_composer_focused = true;
+            s.ensure_pane_controls();
+            let active = s.active_pane_id;
+            let side_conversation = s
+                .pane_sessions
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default()
+                .conversation_id
+                .clone();
+            let active_conversation = s
+                .pane_sessions
+                .entry(active)
+                .or_default()
+                .conversation_id
+                .clone();
+            s.model_context_windows
+                .insert("Claude Sonnet 4.5".to_string(), 1_048_576);
+            s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
+            s.pane_controls_mut(crate::state::SIDE_AGENT_PANE_ID)
+                .model = "Claude Sonnet 4.5".to_string();
+            for conversation in [side_conversation, active_conversation] {
+                s.conversation_context_input
+                    .insert(conversation.clone(), 718_000);
+                s.conversation_context_breakdown
+                    .insert(conversation, breakdown);
+            }
+            s.pane_context_open.insert(
+                crate::state::SIDE_AGENT_PANE_ID,
+                Rc::new(RefCell::new(false)),
+            );
+            s.pane_context_open
+                .insert(active, Rc::new(RefCell::new(false)));
+        }
+        let closed = render_element(&mut root, size, &app);
+        let ring = ring_rect(&closed)
+            .unwrap_or_else(|| panic!("panel composer ring is drawn in {}", theme.name));
+        let center = vec2f(ring.min_x() + ring.width() / 2.0, ring.min_y() + ring.height() / 2.0);
+        click(&mut root, &app, center);
+        let opened = render_element(&mut root, size, &app);
+        assert_popover(
+            &opened,
+            &app,
+            &format!("panel composer ({})", theme.name),
+        );
+    }
+}

@@ -304,9 +304,19 @@ fn the_model_overlay_is_smaller_than_the_settings_sheet_behind_it() {
         .expect("the Settings sheet casing");
     let model = casings
         .iter()
-        .find(|(rect, _)| rect.width() > 600.0 && rect.width() < 800.0 && rect.height() > 300.0)
+        .find(|(rect, _)| {
+            rect.width() > 400.0 && rect.width() <= 480.0 && rect.height() > 300.0
+        })
         .map(|(rect, _)| *rect)
         .expect("the Add model casing");
+    assert!(
+        (420.0..=480.0).contains(&model.width()),
+        "the model card is compact (~420-480pt): {model:?}"
+    );
+    assert!(
+        model.height() <= 560.0 + 0.5,
+        "the model card keeps the shorter height cap: {model:?}"
+    );
     assert!(
         model.width() < sheet.width(),
         "the model card is narrower: model {model:?}, sheet {sheet:?}"
@@ -486,8 +496,8 @@ fn model_card(commands: &[RenderCommand]) -> RectF {
                 ..
             } if (*width - 1.0).abs() < 0.1
                 && (*corner_radius - 16.0).abs() < 0.1
-                && rect.width() > 600.0
-                && rect.width() < 800.0
+                && rect.width() > 400.0
+                && rect.width() <= 480.0
                 && rect.height() > 240.0 =>
             {
                 Some(*rect)
@@ -564,13 +574,14 @@ fn a_press_inside_the_model_sheet_is_consumed_and_keeps_the_sheet_open() {
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
     let card = model_card(&commands);
-    let appearance = rail_appearance(&commands);
-    // The card's left padding overlaps the Settings rail horizontally; a press
-    // here is inside the model sheet but on no model control.
-    let target = vec2f(card.min_x() + 5.0, appearance.y + 6.0);
+    let _ = rail_appearance(&commands);
+    // The compact card's 24pt left padding holds no control: a press there is
+    // inside the modal and still belongs to it. (The narrower card no longer
+    // overlaps the Settings rail, so the press also has no rail row beneath.)
+    let target = vec2f(card.min_x() + 5.0, card.min_y() + card.height() * 0.5);
     assert!(
-        target.x < card.min_x() + 24.0,
-        "the press is in the padding"
+        target.x < card.min_x() + 24.0 && target.y > card.min_y() && target.y < card.max_y(),
+        "the press is in the card's padding: {card:?} / {target:?}"
     );
 
     mouse_down(&mut root, &app, target);
@@ -788,9 +799,9 @@ fn host_card(commands: &[RenderCommand]) -> RectF {
                 ..
             } if (*width - 1.0).abs() < 0.1
                 && (*corner_radius - 16.0).abs() < 0.1
-                && rect.width() > 480.0
-                && rect.width() < 640.0
-                && rect.height() > 240.0 =>
+                && rect.width() > 400.0
+                && rect.width() <= 480.0
+                && rect.height() > 200.0 =>
             {
                 Some(*rect)
             }
@@ -840,6 +851,14 @@ fn the_add_host_overlay_is_a_centered_modal_and_leaves_the_sidebar_exactly() {
     let commands = render_element(&mut root, size, &app);
     let card = host_card(&commands);
     let sheet = settings_sheet(&commands);
+    assert!(
+        (420.0..=480.0).contains(&card.width()),
+        "the host card is compact (~420-480pt): {card:?}"
+    );
+    assert!(
+        card.height() < 560.0 - 20.0,
+        "the small host form sizes to its content instead of the cap: {card:?}"
+    );
     assert!(
         card.width() < sheet.width() && card.height() < sheet.height(),
         "the host card floats inside the sheet: host {card:?}, sheet {sheet:?}"
@@ -1247,8 +1266,16 @@ fn the_agent_cli_overlay_traps_focus_escapes_and_returns_to_the_same_list() {
     for needle in ["Configure Codex", "Launch command", "Arguments", "Enabled", "Cancel", "Save"] {
         assert!(texts.iter().any(|text| text == needle), "agent overlay draws {needle:?}: {texts:?}");
     }
-    // The 560pt overlay casing with 16pt radius; two pill text fields.
-    let _ = host_card(&commands);
+    // The compact overlay casing with 16pt radius; two pill text fields.
+    let card = host_card(&commands);
+    assert!(
+        (420.0..=480.0).contains(&card.width()),
+        "the agent CLI card is compact (~420-480pt): {card:?}"
+    );
+    assert!(
+        card.height() < 560.0 - 20.0,
+        "the small agent CLI form sizes to its content: {card:?}"
+    );
     let pill_fields = commands
         .iter()
         .filter(|command| matches!(
@@ -1355,6 +1382,7 @@ fn the_ssh_host_overlay_matches_the_overlay_design_system() {
                 && (*corner_radius - 16.0).abs() < 0.1
                 && *color == app.theme.color(ColorToken::Border)
                 && rect.width() > 400.0
+                && rect.width() <= 480.0
                 && rect.height() > 200.0 =>
             {
                 Some(*rect)
@@ -1363,6 +1391,14 @@ fn the_ssh_host_overlay_matches_the_overlay_design_system() {
         })
         .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
         .expect("the SSH overlay sheet casing");
+    assert!(
+        (420.0..=480.0).contains(&card.width()),
+        "the SSH host card is compact (~420-480pt): {card:?}"
+    );
+    assert!(
+        card.height() <= 560.0 + 0.5,
+        "the SSH host card stays within the shorter height cap: {card:?}"
+    );
     assert!(commands.iter().any(|command| matches!(
         command,
         RenderCommand::FillRect { rect, color, corner_radius }
@@ -1388,4 +1424,344 @@ fn the_ssh_host_overlay_matches_the_overlay_design_system() {
     // Escape closes the overlay.
     press_key(&mut root, &app, "Escape", false);
     assert!(!state.borrow().ssh_target_open);
+}
+
+// ---------------------------------------------------------------------------
+// LE: compact settings overlays (normal/narrow windows, dark/light)
+// ---------------------------------------------------------------------------
+
+/// The casing rect of the open compact settings modal (1px Border, 16pt
+/// radius, at most the shared ~460pt width).
+fn compact_overlay_card(commands: &[RenderCommand], app: &AppContext) -> RectF {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                color,
+            } if (*width - 1.0).abs() < 0.1
+                && (*corner_radius - 16.0).abs() < 0.1
+                && *color == app.theme.color(ColorToken::Border)
+                && rect.width() > 300.0
+                && rect.width()
+                    <= crate::ui::settings::pages::overlay_kit::MODAL_WIDTH + 0.5
+                && rect.height() > 80.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the compact overlay casing")
+}
+
+fn card_draws_text(commands: &[RenderCommand], card: RectF, needle: &str) -> bool {
+    commands.iter().any(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } => {
+            text == needle
+                && origin.x >= card.min_x() - 0.5
+                && origin.x < card.max_x()
+                && origin.y >= card.min_y() - 0.5
+                && origin.y <= card.max_y() + 1.5
+        }
+        _ => false,
+    })
+}
+
+fn card_draws_text_containing(commands: &[RenderCommand], card: RectF, needle: &str) -> bool {
+    commands.iter().any(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } => {
+            text.contains(needle)
+                && origin.x >= card.min_x() - 0.5
+                && origin.x < card.max_x()
+                && origin.y >= card.min_y() - 0.5
+                && origin.y <= card.max_y() + 1.5
+        }
+        _ => false,
+    })
+}
+
+fn wheel_over(root: &mut Box<dyn Element>, app: &AppContext, point: Vector2F, delta: Vector2F) {
+    let mut ctx = goble_ui::elements::EventContext::default();
+    let _ = root.dispatch_event(
+        &DispatchedEvent::MouseMove { position: point },
+        &mut ctx,
+        app,
+    );
+    let _ = root.dispatch_event(
+        &DispatchedEvent::Scroll {
+            delta,
+            precise: false,
+            position: Some(point),
+        },
+        &mut ctx,
+        app,
+    );
+}
+
+#[test]
+fn settings_overlays_are_compact_and_scroll_in_normal_and_narrow_windows_dark_and_light() {
+    use crate::ui::settings::pages::overlay_kit;
+    use crate::ui::settings::state::{
+        EnvironmentField, EnvironmentModal, NetworkSecretForm, SettingsAction,
+    };
+    use goble_ui::elements::ScrollState;
+    use goble_ui::theme::Theme;
+
+    for (dark, theme) in [(true, Theme::dark()), (false, Theme::light())] {
+        for (label, size) in [
+            ("normal", vec2f(1440.0, 900.0)),
+            ("narrow", vec2f(760.0, 640.0)),
+        ] {
+            let app = AppContext {
+                theme: theme.clone(),
+                ..AppContext::default()
+            };
+            let (mut root, state, _dir, desktop) = app_root_for_with_desktop(&app);
+            let actions = crate::actions::settings_actions::make_settings_actions(
+                Rc::clone(&state),
+                Some(Arc::clone(&desktop)),
+                Rc::new(RefCell::new(crate::media::MediaState::mock())),
+            );
+            {
+                let mut s = state.borrow_mut();
+                s.open_settings_tab(None);
+                s.settings_overlay_open = true;
+                s.settings_dark_mode = dark;
+                s.theme_preset =
+                    Some(if dark { "goble-night" } else { "goble-day" }.to_string());
+            }
+            let cap = ((size.y - crate::ui::chrome::CHROME_HEIGHT)
+                * overlay_kit::MODAL_HEIGHT_FRACTION)
+                .min(overlay_kit::MODAL_MAX_HEIGHT);
+            let assert_card = |card: RectF, name: &str| {
+                assert!(
+                    (420.0..=480.0).contains(&card.width()),
+                    "{name} card is compact in {label}/{theme:?}: {card:?}"
+                );
+                assert!(
+                    card.height() <= cap + 0.5,
+                    "{name} card stays within the shorter cap {cap} in {label}/{theme:?}: {card:?}"
+                );
+                assert!(
+                    card.min_x() > 0.0
+                        && card.min_y() > 0.0
+                        && card.max_x() < size.x
+                        && card.max_y() < size.y,
+                    "{name} card stays inside the window in {label}/{theme:?}: {card:?}"
+                );
+                assert!(
+                    (card.center().x - size.x * 0.5).abs() < 2.0,
+                    "{name} card stays centered in {label}/{theme:?}: {card:?}"
+                );
+            };
+            let render = |root: &mut Box<dyn Element>| -> Vec<RenderCommand> {
+                let _ = render_element(root, size, &app);
+                render_element(root, size, &app)
+            };
+
+            // --- Add host (Settings -> Hosts) ---------------------------
+            {
+                let mut s = state.borrow_mut();
+                s.settings_set_page(crate::ui::SettingsCategory::Hosts);
+                *s.settings.sheet_scroll.borrow_mut() = ScrollState::default();
+            }
+            (actions.dispatch.borrow_mut())(SettingsAction::NewHost);
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert_card(card, "Add host");
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Add"),
+                "Add host keeps Cancel/Add visible in {label}/{theme:?}: {card:?}"
+            );
+            if label == "normal" {
+                assert!(
+                    card.height() < cap - 20.0,
+                    "the small Add host form is content-sized, not cap-tall, in {label}/{theme:?}: {card:?}"
+                );
+            } else {
+                assert!(
+                    state
+                        .borrow()
+                        .settings
+                        .sheet_scroll
+                        .borrow()
+                        .max_offset()
+                        > 0.0,
+                    "a long Add host payload scrolls inside the reduced cap in narrow/{theme:?}"
+                );
+            }
+            // Validation errors stay inside the card's horizontal bounds and
+            // the footer remains pinned/visible while the error is shown.
+            (actions.dispatch.borrow_mut())(SettingsAction::SaveHostForm);
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert!(
+                card_draws_text_containing(&commands, card, "needs a name"),
+                "the inline host error is inside the compact card in {label}/{theme:?}: {card:?}"
+            );
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Add"),
+                "validation does not push Cancel/Add out of the card in {label}/{theme:?}"
+            );
+            (actions.dispatch.borrow_mut())(SettingsAction::RequestCloseHost);
+            assert!(state.borrow().settings.form.is_none());
+
+            // --- Add model (Settings -> Providers) ----------------------
+            {
+                let mut s = state.borrow_mut();
+                s.settings_set_page(crate::ui::SettingsCategory::Providers);
+                *s.settings.sheet_scroll.borrow_mut() = ScrollState::default();
+            }
+            (actions.dispatch.borrow_mut())(SettingsAction::NewModel);
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert_card(card, "Add model");
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Create provider"),
+                "Add model keeps Cancel/Create visible in {label}/{theme:?}: {card:?}"
+            );
+            let before = state.borrow().settings.sheet_scroll.borrow().offset();
+            assert!(
+                state
+                    .borrow()
+                    .settings
+                    .sheet_scroll
+                    .borrow()
+                    .max_offset()
+                    > 0.0,
+                "the long Add model form scrolls within the cap in {label}/{theme:?}"
+            );
+            wheel_over(
+                &mut root,
+                &app,
+                vec2f(card.center().x, card.min_y() + 120.0),
+                vec2f(0.0, -120.0),
+            );
+            let after = state.borrow().settings.sheet_scroll.borrow().offset();
+            assert!(
+                after > before,
+                "the mouse wheel scrolls the internal model form body in {label}/{theme:?}: {before} -> {after}"
+            );
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Create provider"),
+                "Add model footer stays visible after scrolling in {label}/{theme:?}: {card:?}"
+            );
+            (actions.dispatch.borrow_mut())(SettingsAction::RequestCloseModel);
+            assert!(state.borrow().settings.form.is_none());
+
+            // --- Agent CLI configuration (Settings -> Providers) --------
+            {
+                let mut s = state.borrow_mut();
+                s.settings_set_page(crate::ui::SettingsCategory::Providers);
+                s.settings.harnesses = vec![goble_core::harness::HarnessStatus {
+                    id: "codex".to_string(),
+                    name: "Codex".to_string(),
+                    installed: true,
+                    path: Some("/usr/local/bin/codex".to_string()),
+                    version: Some("codex-cli 0.42.0".to_string()),
+                    command: "codex".to_string(),
+                    args: vec!["--acp".to_string()],
+                    enabled: true,
+                    configured: true,
+                    error: None,
+                }];
+                *s.settings.sheet_scroll.borrow_mut() = ScrollState::default();
+            }
+            (actions.dispatch.borrow_mut())(SettingsAction::EditHarness("codex".to_string()));
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert_card(card, "Agent CLI config");
+            assert!(
+                card.height() < cap - 5.0,
+                "the small agent CLI form is content-sized in {label}/{theme:?}: {card:?}"
+            );
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Save"),
+                "agent CLI config keeps Cancel/Save visible in {label}/{theme:?}: {card:?}"
+            );
+            (actions.dispatch.borrow_mut())(SettingsAction::RequestCloseHarness);
+            assert!(state.borrow().settings.form.is_none());
+
+            // --- Open SSH Host (Workspaces "+" menu) --------------------
+            {
+                let mut s = state.borrow_mut();
+                *s.settings.sheet_scroll.borrow_mut() = ScrollState::default();
+                s.ssh_target_open = true;
+                s.ssh_target_focused = true;
+                s.ssh_target_draft = "deploy@example.com".to_string();
+                s.ssh_target_error = None;
+                s.ssh_config_path = "/home/ada/.ssh/config".to_string();
+                s.ssh_config_hosts = (0..8)
+                    .map(|index| goble_core::ssh_hosts::SshHost {
+                        alias: format!("host-{index}"),
+                        hostname: format!("host-{index}.example.com"),
+                        user: "deploy".to_string(),
+                        port: 22,
+                        identity_files: Vec::new(),
+                        known: false,
+                    })
+                    .collect();
+            }
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert_card(card, "Open SSH Host");
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Connect"),
+                "Open SSH Host keeps Cancel/Connect visible in {label}/{theme:?}: {card:?}"
+            );
+            assert!(
+                state
+                    .borrow()
+                    .settings
+                    .sheet_scroll
+                    .borrow()
+                    .max_offset()
+                    > 0.0,
+                "the long SSH config host list scrolls within the cap in {label}/{theme:?}"
+            );
+            {
+                let mut s = state.borrow_mut();
+                s.ssh_target_open = false;
+                s.ssh_config_hosts.clear();
+            }
+
+            // --- Environment overlay (Settings -> Environment) ----------
+            {
+                let mut s = state.borrow_mut();
+                *s.settings.sheet_scroll.borrow_mut() = ScrollState::default();
+                s.settings.environment_modal =
+                    Some(EnvironmentModal::Secret(NetworkSecretForm::default()));
+                s.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            }
+            let commands = render(&mut root);
+            let card = compact_overlay_card(&commands, &app);
+            assert_card(card, "Environment Add secret");
+            assert!(
+                card_draws_text(&commands, card, "Cancel")
+                    && card_draws_text(&commands, card, "Save Secret"),
+                "Environment Add secret keeps Cancel/Save visible in {label}/{theme:?}: {card:?}"
+            );
+            assert!(
+                state
+                    .borrow()
+                    .settings
+                    .sheet_scroll
+                    .borrow()
+                    .max_offset()
+                    > 0.0,
+                "the long Environment secret form scrolls within the cap in {label}/{theme:?}"
+            );
+            state.borrow_mut().settings.environment_modal = None;
+        }
+    }
 }

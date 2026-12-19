@@ -854,10 +854,6 @@ pub fn render_harness_modal(
     children.push(overlay_kit::gap(4.0));
 
     let body = overlay_kit::modal_body(children);
-    let scroll = Scrollable::new(body, Axis::Vertical)
-        .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
-        .with_scrollbar(true)
-        .finish();
     let cancel_dispatch = actions.dispatch.clone();
     let cancel = overlay_kit::cancel_button("Cancel", move || {
         (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseHarness);
@@ -867,7 +863,12 @@ pub fn render_harness_modal(
         (save_dispatch.borrow_mut())(SettingsAction::SaveHarnessForm);
     });
     let footer = overlay_kit::modal_footer(app, cancel, save);
-    overlay_kit::modal_shell(app, scroll, footer)
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -946,10 +947,11 @@ fn hint_line(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Elemen
 /// The mode switch's own hint is a single line: the copy is clipped rather than
 /// allowed to push the form down.
 fn one_line_hint(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Element> {
+    // Wraps on a compact sheet instead of clipping the sentence; the body
+    // scroll absorbs any extra line on a narrow window.
     Text::new(text.to_string())
         .with_font_size(12.0)
         .with_line_height(1.4)
-        .with_max_lines(1)
         .with_color(app.theme.color(ColorToken::Muted))
         .finish()
 }
@@ -1167,7 +1169,7 @@ fn render_provider_form(
         busy || catalog_block.is_some(),
         busy || custom_block.is_some(),
     ])
-    .with_width(660.0)
+    .with_fill_width(true)
     .with_on_change(move |index| {
         (mode_dispatch.borrow_mut())(SettingsAction::ModelSetMode(index));
     })
@@ -1210,7 +1212,7 @@ fn render_provider_form(
             let select = goble_ui::elements::settings::SettingsSelect::new(labels)
                 .with_selected(selected)
                 .with_disabled(busy || editing)
-                .with_width(660.0)
+                .with_fill_width(true)
                 .with_on_change(move |index| {
                     if let Some(provider) = INSTALLED_PROVIDERS.get(index) {
                         (dispatch.borrow_mut())(SettingsAction::ModelSetCatalogProvider(
@@ -1298,7 +1300,7 @@ fn render_provider_form(
         )
         .with_selected(selected)
         .with_disabled(busy)
-        .with_width(660.0)
+        .with_fill_width(true)
         .with_on_change(move |index| {
             (dispatch.borrow_mut())(SettingsAction::ModelSetProtocol(index));
         })
@@ -1414,25 +1416,17 @@ fn render_provider_form(
             .with_children(children)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(24.0, 24.0, 24.0, 24.0))
+    .with_padding(EdgeInsets::uniform(24.0))
     .finish();
-    let scroll = Scrollable::new(body, Axis::Vertical)
-        .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
-        .with_scrollbar(true)
-        .finish();
     let footer = Container::new(model_footer(app, actions, editing, busy))
         .with_padding(EdgeInsets::new(24.0, 0.0, 24.0, 24.0))
         .finish();
-    let mut panel = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    panel = panel.with_child(Expanded::new(scroll).finish());
-    panel = panel.with_child(footer);
-    Container::new(panel.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(16.0)
-        .finish()
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
+    )
 }
 
 fn render_model_rows(
@@ -1794,7 +1788,6 @@ fn render_fetch_picker(
         children.push(gap(6.0));
         children.push(error_line(app, "Keep at least one model checked."));
     }
-    children.push(gap(14.0));
     let cancel_dispatch = actions.dispatch.clone();
     let cancel = goble_ui::elements::settings::SettingsButton::new("Cancel")
         .with_height(32.0)
@@ -1811,27 +1804,15 @@ fn render_fetch_picker(
             (apply_dispatch.borrow_mut())(SettingsAction::ModelFetchApply);
         })
         .finish();
-    children.push(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::End)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(10.0)
-            .with_child(cancel)
-            .with_child(apply)
-            .finish(),
-    );
     let _ = ModelFormField::ApiKey;
-    let body = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_children(children)
-        .finish();
-    Container::new(body)
-        .with_padding(EdgeInsets::uniform(24.0))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(16.0)
-        .finish()
+    let body = overlay_kit::modal_body(children);
+    let footer = overlay_kit::modal_footer(app, cancel, apply);
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
+    )
 }
 
 fn model_footer(

@@ -733,41 +733,70 @@ fn the_model_overlay_has_one_provider_key_and_no_test_connection() {
         fixture.dispatch(action);
     }
     let app = AppContext::default();
-    let state = fixture.state.borrow();
-    let actions = fixture.actions();
-    let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
-    // Roomy frame: the whole footer and fetch control are on screen, so the
-    // copy assertions do not depend on the scroll offset.
-    let commands = render_element(&mut modal, vec2f(720.0, 1800.0), &app);
-    let texts: Vec<String> = commands
-        .iter()
-        .filter_map(|command| match command {
-            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
+    let texts_of = |commands: &[goble_ui::render::RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let top_texts = {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(720.0, 1800.0), &app);
+        texts_of(&commands)
+    };
     assert_eq!(
-        texts
+        top_texts
             .iter()
             .filter(|text| text.as_str() == "API key")
             .count(),
         1,
-        "exactly one provider-level API-key field: {texts:?}"
+        "exactly one provider-level API-key field: {top_texts:?}"
     );
     assert!(
-        !texts.iter().any(|text| text == "Test connection"),
-        "the Test connection button is gone: {texts:?}"
+        !top_texts.iter().any(|text| text == "Test connection"),
+        "the Test connection button is gone: {top_texts:?}"
     );
     assert!(
-        texts.iter().any(|text| text == "Fetch available models"),
-        "Fetch remains the connection check: {texts:?}"
+        top_texts.iter().any(|text| text == "Cancel")
+            && top_texts.iter().any(|text| text == "Create provider"),
+        "the footer keeps Cancel and Create only: {top_texts:?}"
+    );
+    // The compact sheet caps the long form and scrolls internally: the fetch
+    // control is reached by scrolling the body, while the footer stays pinned.
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .sheet_scroll
+        .borrow_mut()
+        .restore_position(100_000.0, false);
+    let bottom_texts = {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(720.0, 1800.0), &app);
+        texts_of(&commands)
+    };
+    assert!(
+        bottom_texts
+            .iter()
+            .any(|text| text == "Fetch available models"),
+        "Fetch remains the connection check after scrolling: {bottom_texts:?}"
     );
     assert!(
-        texts.iter().any(|text| text == "Cancel")
-            && texts.iter().any(|text| text == "Create provider"),
-        "the footer keeps Cancel and Create only: {texts:?}"
+        !bottom_texts.iter().any(|text| text == "Test connection"),
+        "the Test connection button is gone after scrolling: {bottom_texts:?}"
     );
-    drop(state);
+    assert!(
+        bottom_texts.iter().any(|text| text == "Cancel")
+            && bottom_texts.iter().any(|text| text == "Create provider"),
+        "the pinned footer keeps Cancel and Create while scrolling: {bottom_texts:?}"
+    );
 
     // One save writes the same key to every model row of the provider.
     fixture.dispatch(SettingsAction::SaveModelForm);
@@ -812,7 +841,8 @@ fn model_overlay_scrollbar_is_flush_with_the_casing_edge() {
                 ..
             } if (*width - 1.0).abs() < 0.1
                 && (*corner_radius - 16.0).abs() < 0.1
-                && rect.width() > 600.0 =>
+                && rect.width() > 400.0
+                && rect.width() <= 480.0 =>
             {
                 Some(*rect)
             }
@@ -1377,9 +1407,31 @@ fn add_model_is_a_centered_modal_with_modes_inline_validation_and_save() {
                 .any(|text| text.contains("provider needs an ID")),
             "the field error is drawn: {texts:?}"
         );
+    }
+    // The models error sits lower in the long form: scroll the compact sheet's
+    // internal body to reach it.
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .sheet_scroll
+        .borrow_mut()
+        .restore_position(100_000.0, false);
+    {
+        let state = fixture.state.borrow();
+        let actions = fixture.actions();
+        let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+        let commands = render_element(&mut modal, vec2f(700.0, 1000.0), &app);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
         assert!(
             texts.iter().any(|text| text.contains("at least one model")),
-            "the models error is drawn: {texts:?}"
+            "the models error is drawn after scrolling: {texts:?}"
         );
     }
 
@@ -4831,7 +4883,11 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
             let mut panel = pages::environment::render_modal(&app, &state.settings, &actions)
                 .expect("the secret modal is open");
             let commands = render_element(&mut panel, vec2f(530.0, 1200.0), &app);
-            let radii = pill_radii(&commands, 482.0);
+            let radii = pill_radii(
+                &commands,
+                crate::ui::settings::pages::overlay_kit::MODAL_WIDTH
+                    - crate::ui::settings::pages::overlay_kit::MODAL_PADDING * 2.0,
+            );
             let pills = radii
                 .iter()
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
@@ -4856,7 +4912,11 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
             let actions = fixture.actions();
             let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
             let commands = render_element(&mut modal, vec2f(720.0, 1000.0), &app);
-            let radii = pill_radii(&commands, 660.0);
+            let radii = pill_radii(
+                &commands,
+                crate::ui::settings::pages::overlay_kit::MODAL_WIDTH
+                    - crate::ui::settings::pages::overlay_kit::MODAL_PADDING * 2.0,
+            );
             let pills = radii
                 .iter()
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
@@ -4878,7 +4938,11 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
             let actions = fixture.actions();
             let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
             let commands = render_element(&mut modal, vec2f(720.0, 1200.0), &app);
-            let radii = pill_radii(&commands, 660.0);
+            let radii = pill_radii(
+                &commands,
+                crate::ui::settings::pages::overlay_kit::MODAL_WIDTH
+                    - crate::ui::settings::pages::overlay_kit::MODAL_PADDING * 2.0,
+            );
             let pills = radii
                 .iter()
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)

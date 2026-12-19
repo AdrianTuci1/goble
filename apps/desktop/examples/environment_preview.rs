@@ -157,6 +157,7 @@ fn main() -> anyhow::Result<()> {
     ));
     desktop.set_config_path(config);
     let size = vec2f(1440.0, 900.0);
+    let narrow = vec2f(760.0, 640.0);
 
     for dark in [true, false] {
         render_scene(&assets, &desktop, &preview_dir, size, "empty", dark, |_| {})?;
@@ -179,6 +180,33 @@ fn main() -> anyhow::Result<()> {
             &preview_dir,
             size,
             "add-variable",
+            dark,
+            |s| {
+                s.settings.environment_modal = Some(EnvironmentModal::Variable(
+                    EnvironmentVariableForm::default(),
+                ));
+                s.settings.focused_field = Some(EnvironmentField::VariableName.id().to_string());
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "add-secret-narrow",
+            dark,
+            |s| {
+                s.settings.environment_modal =
+                    Some(EnvironmentModal::Secret(NetworkSecretForm::default()));
+                s.settings.focused_field = Some(EnvironmentField::SecretName.id().to_string());
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "add-variable-narrow",
             dark,
             |s| {
                 s.settings.environment_modal = Some(EnvironmentModal::Variable(
@@ -216,6 +244,41 @@ fn main() -> anyhow::Result<()> {
             &preview_dir,
             size,
             "delete-variable",
+            dark,
+            |s| {
+                seed_saved_rows(s);
+                s.settings.environment_modal = Some(EnvironmentModal::DeleteVariable {
+                    key: "APP_ENV".to_string(),
+                    name: "App Environment".to_string(),
+                });
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "delete-secret-narrow",
+            dark,
+            |s| {
+                seed_saved_rows(s);
+                s.settings.network_secrets = vec![NetworkSecretEntry {
+                    name: "test".to_string(),
+                    value: "sk-test".to_string(),
+                    allowed_hosts: "api.example.com".to_string(),
+                    auth_format: 0,
+                    placeholder_env: "TEST_KEY".to_string(),
+                }];
+                s.settings.environment_modal =
+                    Some(EnvironmentModal::DeleteSecret("test".to_string()));
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "delete-variable-narrow",
             dark,
             |s| {
                 seed_saved_rows(s);

@@ -4,7 +4,8 @@
 //!
 //! Usage: cargo run -p goble-app --example workspace_ssh_preview
 //! Output: /tmp/goble-work/out/workspace-menu-{dark,light}.png and
-//!         /tmp/goble-work/out/ssh-host-{dark,light}.png
+//!         /tmp/goble-work/out/ssh-host-{dark,light}.png plus the tracked
+//!         docs/design/previews/ssh-host-overlay-{normal,narrow}-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -57,6 +58,9 @@ fn seed(state: &mut UiState, desktop: &DesktopState, config: &Path, mode: &str) 
 fn main() -> anyhow::Result<()> {
     let out = PathBuf::from("/tmp/goble-work/out");
     std::fs::create_dir_all(&out)?;
+    let preview_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/design/previews")
+        .canonicalize()?;
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/goble-ui/assets")
         .canonicalize()?;
@@ -79,6 +83,31 @@ fn main() -> anyhow::Result<()> {
             let mut root: Box<dyn Element> = Box::new(view);
             let size = vec2f(1024.0, 768.0);
             let path = out.join(format!("workspace-{mode}-{label}.png"));
+            raster::render_element_to_png(
+                &assets, &app, &mut root, size.x, size.y, 2.0, None, &path,
+            )?;
+            println!("wrote {}", path.display());
+        }
+        // LE: compact Open SSH Host overlay at normal and narrow window sizes.
+        for (size_label, size) in [
+            ("normal", vec2f(1024.0, 768.0)),
+            ("narrow", vec2f(760.0, 640.0)),
+        ] {
+            let app = AppContext {
+                theme: theme.clone(),
+                ..AppContext::default()
+            };
+            let desktop = Arc::new(DesktopState::new(
+                Store::open_in_memory()?,
+                ThreadStore::new(repo.path())?,
+            ));
+            let view = RootView::new(&app, &desktop, None);
+            let state = view.state_rc();
+            seed(&mut state.borrow_mut(), &desktop, &config, "ssh");
+            let mut root: Box<dyn Element> = Box::new(view);
+            let path = preview_dir.join(format!(
+                "ssh-host-overlay-{size_label}-{label}.png"
+            ));
             raster::render_element_to_png(
                 &assets, &app, &mut root, size.x, size.y, 2.0, None, &path,
             )?;

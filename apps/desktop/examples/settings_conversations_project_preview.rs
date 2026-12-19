@@ -283,6 +283,7 @@ fn main() -> anyhow::Result<()> {
 
         let wide = vec2f(1440.0, 900.0);
         let tall = vec2f(1440.0, 1220.0);
+        let narrow = vec2f(760.0, 640.0);
 
         render_scene(
             &assets,
@@ -320,6 +321,49 @@ fn main() -> anyhow::Result<()> {
             &preview_dir,
             wide,
             "settings-conversations-overlay-validation",
+            dark,
+            |state, desktop| {
+                {
+                    let mut s = state.borrow_mut();
+                    s.settings_set_page(SettingsCategory::Hosts);
+                    seed_projects(&mut s);
+                }
+                dispatch_all(
+                    state,
+                    desktop,
+                    &[
+                        SettingsAction::NewHost,
+                        SettingsAction::HostFormText {
+                            field: HostFormField::Name,
+                            value: "staging-2".to_string(),
+                        },
+                        SettingsAction::SaveHostForm,
+                    ],
+                );
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "settings-conversations-overlay-open-narrow",
+            dark,
+            |state, desktop| {
+                {
+                    let mut s = state.borrow_mut();
+                    s.settings_set_page(SettingsCategory::Hosts);
+                    seed_projects(&mut s);
+                }
+                dispatch_all(state, desktop, &[SettingsAction::NewHost]);
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "settings-conversations-overlay-validation-narrow",
             dark,
             |state, desktop| {
                 {

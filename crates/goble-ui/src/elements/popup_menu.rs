@@ -381,6 +381,9 @@ pub struct PopupMenuDiff {
 pub struct PopupMenuItem {
     pub label: String,
     pub icon: Option<&'static str>,
+    /// Reserve the leading icon slot even when `icon` is `None`, so an iconless
+    /// row keeps its label aligned with iconed rows in the same list.
+    pub reserve_icon_slot: bool,
     pub selected: bool,
     pub disabled: bool,
     /// The file's line counts, right-aligned on the row. `None` for a plain
@@ -443,6 +446,7 @@ impl std::fmt::Debug for PopupMenuItem {
         f.debug_struct("PopupMenuItem")
             .field("label", &self.label)
             .field("icon", &self.icon)
+            .field("reserve_icon_slot", &self.reserve_icon_slot)
             .field("selected", &self.selected)
             .field("disabled", &self.disabled)
             .field("shortcut", &self.shortcut)
@@ -461,6 +465,7 @@ impl PopupMenuItem {
         Self {
             label: label.into(),
             icon: None,
+            reserve_icon_slot: false,
             selected: false,
             disabled: false,
             diff: None,
@@ -488,6 +493,13 @@ impl PopupMenuItem {
 
     pub fn with_icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Keep the leading icon slot reserved when this row has no icon, so its
+    /// label stays aligned with iconed rows in the same list.
+    pub fn with_icon_slot(mut self) -> Self {
+        self.reserve_icon_slot = true;
         self
     }
 
@@ -1404,7 +1416,7 @@ impl PopupMenu {
     /// submenu flyout of a different width.
     fn height_for_width(&self, item: &PopupMenuItem, content_width: f32) -> f32 {
         if item.header {
-            return if item.icon.is_some() {
+            return if item.icon.is_some() || item.reserve_icon_slot {
                 self.style.header_with_icon_height
             } else {
                 self.style.header_height
@@ -1412,7 +1424,7 @@ impl PopupMenu {
         }
         if item.description_wrap {
             if let Some(description) = item.description.as_deref() {
-                let indent = if item.icon.is_some() {
+                let indent = if item.icon.is_some() || item.reserve_icon_slot {
                     self.icon_size + self.style.content_gap
                 } else {
                     0.0
@@ -1728,6 +1740,7 @@ impl PopupMenu {
                 highlight.clone(),
                 child.label.clone(),
                 child.icon,
+                child.reserve_icon_slot,
                 child.selected,
                 disabled,
                 child.diff,
@@ -2347,6 +2360,7 @@ impl PopupMenu {
             .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
         let label = item.label.clone();
         let icon = item.icon;
+        let reserve_icon_slot = item.reserve_icon_slot;
         let selected = item.selected;
         let disabled = item.disabled;
         let is_open = open.clone();
@@ -2372,6 +2386,7 @@ impl PopupMenu {
             highlight.clone(),
             label,
             icon,
+            reserve_icon_slot,
             selected,
             disabled,
             diff,
@@ -3093,6 +3108,7 @@ struct PopupMenuItemView {
     highlight: Rc<RefCell<Option<usize>>>,
     label: String,
     icon: Option<&'static str>,
+    reserve_icon_slot: bool,
     selected: bool,
     disabled: bool,
     diff: Option<PopupMenuDiff>,
@@ -3147,6 +3163,7 @@ impl PopupMenuItemView {
         highlight: Rc<RefCell<Option<usize>>>,
         label: String,
         icon: Option<&'static str>,
+        reserve_icon_slot: bool,
         selected: bool,
         disabled: bool,
         diff: Option<PopupMenuDiff>,
@@ -3176,6 +3193,7 @@ impl PopupMenuItemView {
             highlight,
             label,
             icon,
+            reserve_icon_slot,
             selected,
             disabled,
             diff,
@@ -3217,7 +3235,8 @@ impl PopupMenuItemView {
         // primary ink, while a quiet section label ("Recent", "SSH Config") is
         // muted. Neither takes a hover band or a selected stamp.
         if self.header {
-            let heading_color = if self.icon.is_some() {
+            let has_icon_slot = self.icon.is_some() || self.reserve_icon_slot;
+            let heading_color = if has_icon_slot {
                 ColorToken::Text
             } else {
                 ColorToken::Muted
@@ -3233,9 +3252,15 @@ impl PopupMenuItemView {
                         .with_theme_color(ColorToken::Muted, app)
                         .finish(),
                 );
+            } else if self.reserve_icon_slot {
+                line = line.with_child(
+                    Empty::new()
+                        .with_size(vec2f(self.icon_size, self.icon_size))
+                        .finish(),
+                );
             }
             let size = self.label_size;
-            let weight = if self.icon.is_some() {
+            let weight = if has_icon_slot {
                 FontWeight::Medium
             } else {
                 FontWeight::SemiBold
@@ -3285,6 +3310,23 @@ impl PopupMenuItemView {
                 icon
             };
             line = line.with_child(icon);
+        } else if self.reserve_icon_slot {
+            // Iconless rows keep the exact leading slot so their labels stay
+            // aligned with iconed rows; selected/hover/disabled all use this
+            // same build, so the slot never collapses.
+            let slot = Empty::new()
+                .with_size(vec2f(self.icon_size, self.icon_size))
+                .finish();
+            let slot = if self.description.is_some() {
+                crate::elements::Padding::new(
+                    slot,
+                    crate::elements::EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
+                )
+                .finish()
+            } else {
+                slot
+            };
+            line = line.with_child(slot);
         }
         match self.diff {
             // A changed file's row keeps the path on the left and its counts
@@ -3367,7 +3409,7 @@ impl PopupMenuItemView {
             // and folds across as many lines as the card's width needs.
             // The description starts on the label's pen: past the icon and
             // its gap, not at the row's own left padding.
-            let indent = if self.icon.is_some() {
+            let indent = if self.icon.is_some() || self.reserve_icon_slot {
                 self.icon_size + self.style.content_gap
             } else {
                 0.0
@@ -4775,6 +4817,81 @@ mod tests {
             "the description line is one ellipsized line under the label: {commands:?}"
         );
     }
+    #[test]
+    fn reserved_icon_slot_keeps_iconless_labels_aligned_across_selected_disabled_and_hover() {
+        let items = vec![
+            PopupMenuItem::new("Iconed").with_icon("cloud"),
+            PopupMenuItem::new("Iconless").with_icon_slot(),
+            PopupMenuItem::new("Selected empty")
+                .with_icon_slot()
+                .selected(),
+            PopupMenuItem::new("Disabled empty")
+                .with_icon_slot()
+                .disabled(),
+        ];
+        let mut menu =
+            PopupMenu::new(trigger(), items).with_open(Rc::new(RefCell::new(true)));
+        let app = AppContext::default();
+        let at = vec2f(30.0, 40.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        let row = menu.row_bounds(1, &app).expect("the iconless row bounds");
+        let mut element = menu.finish();
+        let commands = render_element(&mut element, vec2f(600.0, 400.0), &app);
+        let x = |label: &str| -> f32 {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == label => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("row {label:?} paints: {commands:?}"))
+        };
+        let iconed = x("Iconed");
+        for label in ["Iconless", "Selected empty", "Disabled empty"] {
+            assert!(
+                (x(label) - iconed).abs() < 0.01,
+                "iconless row {label:?} aligns with the iconed row"
+            );
+        }
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "plug"
+            )),
+            "reserved slot draws no fallback glyph"
+        );
+
+        // Hovering the iconless row does not change its label pen.
+        let hover = vec2f(row.min_x() + 20.0, row.min_y() + 8.0);
+        let mut hovered = PopupMenu::new(
+            trigger(),
+            vec![
+                PopupMenuItem::new("Iconed").with_icon("cloud"),
+                PopupMenuItem::new("Iconless").with_icon_slot(),
+            ],
+        )
+        .with_open(Rc::new(RefCell::new(true)));
+        lay_out_open(&mut hovered, &app, 600.0, at);
+        move_pointer(&mut hovered, hover, &app, 600.0, at);
+        let mut element = hovered.finish();
+        let hovered_commands = render_element(&mut element, vec2f(600.0, 400.0), &app);
+        let hovered_x = hovered_commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Iconless" => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .expect("the hovered iconless row paints");
+        assert!(
+            (hovered_x - iconed).abs() < 0.01,
+            "hover keeps the reserved icon slot"
+        );
+    }
+
     /// The selected label's ink is the menu's own choice: the shared casing keeps
     /// `Accent` (so the composer menus are untouched), while a menu that asks for
     /// another token draws the selected label in it — the Workspaces view options

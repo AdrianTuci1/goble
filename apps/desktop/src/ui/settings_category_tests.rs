@@ -907,8 +907,9 @@ fn the_models_list_reuses_the_environment_list_geometry_without_row_buttons() {
         )),
         "the model list is the Environment radius-14 card"
     );
-    // No test/edit/default/delete row action glyphs survive in the list; the
-    // provider glyph is the only row icon.
+    // No test/edit/default/delete row action glyphs survive in the list. The
+    // seeded model has no known provider, so it draws no glyph and no generic
+    // fallback either.
     let icons: Vec<String> = commands
         .iter()
         .filter_map(|command| match command {
@@ -916,16 +917,167 @@ fn the_models_list_reuses_the_environment_list_geometry_without_row_buttons() {
             _ => None,
         })
         .collect();
-    for icon in ["plug", "pencil", "check", "trash-02"] {
+    for icon in ["plug", "harness-goble", "pencil", "check", "trash-02"] {
         assert!(
             !icons.iter().any(|name| name == icon),
-            "row action icon {icon} is gone: {icons:?}"
+            "icon {icon} is not a row action or fallback glyph: {icons:?}"
         );
     }
-    assert!(
-        icons.iter().any(|name| name == "harness-goble"),
-        "the seeded provider's glyph is drawn: {icons:?}"
-    );
+}
+
+#[test]
+fn iconless_models_and_agent_clis_keep_the_empty_icon_slot_aligned_in_dark_and_light() {
+    let config = r#"[models]
+default = "deepseek"
+
+[model.deepseek]
+model = "deepseek-flash"
+name = "DeepSeek V4 Flash"
+base_url = "https://api.deepseek.com"
+api_key = "sk-preview"
+provider = "deepseek"
+order = 0
+
+[model.acme]
+model = "acme-chat"
+name = "Acme Chat"
+base_url = "https://gateway.acme.test/v1"
+api_key = "sk-preview"
+provider = "acme"
+order = 0
+"#;
+    let fixture = Fixture::new(config);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.harnesses = vec![
+            goble_core::harness::HarnessStatus {
+                id: "codex".to_string(),
+                name: "Codex".to_string(),
+                installed: true,
+                path: Some("/usr/local/bin/codex".to_string()),
+                version: Some("codex 1.0".to_string()),
+                command: "codex".to_string(),
+                args: vec!["--acp".to_string()],
+                enabled: true,
+                configured: true,
+                error: None,
+            },
+            goble_core::harness::HarnessStatus {
+                id: "acme-cli".to_string(),
+                name: "Acme CLI".to_string(),
+                installed: false,
+                path: None,
+                version: None,
+                command: "acme".to_string(),
+                args: Vec::new(),
+                enabled: true,
+                configured: false,
+                error: None,
+            },
+        ];
+    }
+
+    for theme in [goble_ui::theme::Theme::dark(), goble_ui::theme::Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let actions = fixture.actions();
+        let settings = fixture.state.borrow().settings.clone();
+
+        let mut models_section = pages::render_models_section(&app, &settings, &actions);
+        let commands = render_element(&mut models_section, vec2f(900.0, 1200.0), &app);
+        let text_x = |label: &str| -> f32 {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    goble_ui::render::RenderCommand::DrawText { text, origin, .. }
+                        if text == label =>
+                    {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label:?} paints: {commands:?}"))
+        };
+        assert!(
+            (text_x("Acme") - text_x("DeepSeek")).abs() < 0.01,
+            "iconless provider heading aligns with the iconed heading"
+        );
+        assert!(
+            (text_x("Acme Chat") - text_x("DeepSeek V4 Flash")).abs() < 0.01,
+            "iconless model row aligns with the iconed model row"
+        );
+        let icons: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(icons.iter().any(|name| name == "harness-deepseek"));
+        for fallback in ["plug", "harness-goble"] {
+            assert!(
+                !icons.iter().any(|name| name == fallback),
+                "no fallback glyph {fallback} for Acme: {icons:?}"
+            );
+        }
+
+        let mut cli_section =
+            pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+        let cli_commands = render_element(&mut cli_section, vec2f(900.0, 900.0), &app);
+        let cli_x = |label: &str| -> f32 {
+            cli_commands
+                .iter()
+                .find_map(|command| match command {
+                    goble_ui::render::RenderCommand::DrawText { text, origin, .. }
+                        if text == label =>
+                    {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label:?} paints: {cli_commands:?}"))
+        };
+        assert!(
+            (cli_x("Acme CLI") - cli_x("Codex")).abs() < 0.01,
+            "an iconless agent CLI keeps the icon slot and aligns with iconed CLIs"
+        );
+        let cli_icons: Vec<String> = cli_commands
+            .iter()
+            .filter_map(|command| match command {
+                goble_ui::render::RenderCommand::DrawIcon { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(cli_icons.iter().any(|name| name == "harness-codex"));
+        for fallback in ["plug", "harness-goble"] {
+            assert!(
+                !cli_icons.iter().any(|name| name == fallback),
+                "no fallback glyph {fallback} for the unknown CLI: {cli_icons:?}"
+            );
+        }
+    }
+
+    let harnesses = fixture
+        .model(SettingsCategory::Providers)
+        .sections
+        .into_iter()
+        .find(|section| section.id == "harnesses")
+        .expect("the Agent CLIs section");
+    let codex = harnesses
+        .rows
+        .iter()
+        .find(|row| row.id == "harness.codex")
+        .expect("Codex row");
+    let acme = harnesses
+        .rows
+        .iter()
+        .find(|row| row.id == "harness.acme-cli")
+        .expect("Acme CLI row");
+    assert_eq!(codex.leading_icon, Some("harness-codex"));
+    assert_eq!(acme.leading_icon, None);
 }
 
 /// KE/KX: Models is the one provider/model list — same entries, provider

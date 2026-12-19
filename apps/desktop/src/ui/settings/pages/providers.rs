@@ -112,7 +112,9 @@ fn model_list_section(state: &SettingsUiState, title: &str) -> SectionModel {
 /// One provider group in the Models list.
 struct ModelListGroup<'a> {
     label: String,
-    icon: &'static str,
+    /// `None` for a provider without a known icon: the heading and its rows
+    /// reserve the empty icon slot instead of drawing a fallback glyph.
+    icon: Option<&'static str>,
     models: Vec<&'a ModelView>,
 }
 
@@ -139,13 +141,11 @@ fn provider_label(route: &str) -> String {
     }
 }
 
-fn provider_icon(route: &str) -> &'static str {
+fn provider_icon(route: &str) -> Option<&'static str> {
     match route.trim().to_ascii_lowercase().as_str() {
-        "deepseek" => "harness-deepseek",
-        "" | "goble" => "harness-goble",
-        other => goble_core::harness::harness_for(other)
-            .map(|spec| spec.icon)
-            .unwrap_or("harness-goble"),
+        "deepseek" => Some("harness-deepseek"),
+        "" | "goble" => Some("harness-goble"),
+        other => goble_core::harness::harness_for(other).map(|spec| spec.icon),
     }
 }
 
@@ -257,17 +257,30 @@ pub fn render_models_section_titled(
         .finish()
 }
 
-fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: &'static str) -> Box<dyn Element> {
+fn icon_slot(
+    app: &goble_ui::elements::AppContext,
+    icon: Option<&'static str>,
+    size: f32,
+) -> Box<dyn Element> {
+    match icon {
+        Some(icon) => Icon::new(icon)
+            .with_size(size)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        // No fallback glyph: keep the exact slot width and leave it empty so
+        // labels stay aligned with iconed rows.
+        None => Empty::new()
+            .with_size(goble_ui::geometry::vec2f(size, size))
+            .finish(),
+    }
+}
+
+fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: Option<&'static str>) -> Box<dyn Element> {
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
-        .with_child(
-            Icon::new(icon)
-                .with_size(14.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(icon_slot(app, icon, 14.0))
         .with_child(
             Text::new(label.to_string())
                 .with_font_size(12.0)
@@ -285,7 +298,7 @@ fn model_row_env(
     app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
     model: &ModelView,
-    icon: &'static str,
+    icon: Option<&'static str>,
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
     let detail = model_list_detail(settings, model);
@@ -310,12 +323,7 @@ fn model_row_env(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(12.0)
-        .with_child(
-            Icon::new(icon)
-                .with_size(16.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(icon_slot(app, icon, 16.0))
         .with_child(Expanded::new(labels).finish())
         .finish();
     let dispatch = actions.dispatch.clone();
@@ -337,14 +345,14 @@ fn model_row_env(
 struct AgentCliRow {
     id: String,
     name: String,
-    icon: &'static str,
+    /// `None` for a CLI without a catalog icon: the row keeps an empty icon
+    /// slot instead of drawing a generic fallback.
+    icon: Option<&'static str>,
     detail: String,
 }
 
-fn harness_icon(id: &str) -> &'static str {
-    goble_core::harness::harness_by_id(id)
-        .map(|spec| spec.icon)
-        .unwrap_or("plug")
+fn harness_icon(id: &str) -> Option<&'static str> {
+    goble_core::harness::harness_by_id(id).map(|spec| spec.icon)
 }
 
 /// The list rows in the same order as the Models list: configured/detected
@@ -426,15 +434,16 @@ fn agent_cli_list_section(state: &SettingsUiState) -> SectionModel {
     let rows = agent_cli_rows(state);
     let mut model_rows: Vec<RowModel> = Vec::new();
     for row in &rows {
-        model_rows.push(
-            RowModel::new(
-                format!("harness.{}", row.id),
-                row.name.clone(),
-                row.detail.clone(),
-            )
-            .with_leading_icon(row.icon)
-            .read_only(String::new()),
-        );
+        let mut entry = RowModel::new(
+            format!("harness.{}", row.id),
+            row.name.clone(),
+            row.detail.clone(),
+        )
+        .read_only(String::new());
+        if let Some(icon) = row.icon {
+            entry = entry.with_leading_icon(icon);
+        }
+        model_rows.push(entry);
     }
     if model_rows.is_empty() {
         model_rows.push(
@@ -525,12 +534,7 @@ fn agent_cli_row_env(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(12.0)
-        .with_child(
-            Icon::new(row.icon)
-                .with_size(16.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(icon_slot(app, row.icon, 16.0))
         .with_child(Expanded::new(labels).finish())
         .finish();
     let dispatch = actions.dispatch.clone();

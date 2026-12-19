@@ -390,7 +390,9 @@ fn composer_model_hover_row(name: &str) -> Option<&'static str> {
         "composer-model-teamwork" | "composer-model-teamwork-off" => Some("Agent teamwork"),
         "composer-model-nested"
         | "composer-model-zorder"
-        | "composer-model-anthropic" => Some("Claude Sonnet 4"),
+        | "composer-model-anthropic"
+        | "composer-model-side-panel"
+        | "composer-model-side-panel-narrow" => Some("Claude Sonnet 4"),
         "composer-model-deepseek" => Some("DeepSeek Reasoner"),
         "composer-model-non-reasoning" => Some("Gemini 2.5 Pro"),
         _ => None,
@@ -1142,6 +1144,18 @@ fn main() -> anyhow::Result<()> {
             (
                 "composer-model-harness-high",
                 vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-side-panel",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-side-panel-narrow",
+                vec2f(900.0, 900.0),
                 false,
                 SettingsCategory::General,
             ),
@@ -2307,15 +2321,48 @@ fn main() -> anyhow::Result<()> {
                     s.selected_model = selected_model.to_string();
                     let teammate_on = name == "composer-model-teamwork";
                     s.agent_teamwork = teammate_on;
-                    let controls = s.pane_controls_mut(pane);
-                    controls.model = selected_model.to_string();
-                    controls.thinking = if name == "composer-model-harness-high" {
+                    let level = if name == "composer-model-harness-high" {
                         "high".to_string()
                     } else if harness_scene {
                         "medium".to_string()
                     } else {
                         "high".to_string()
                     };
+                    let side_scene = name.starts_with("composer-model-side-panel");
+                    if side_scene {
+                        // The side panel's own Agent tab (Side Question) draws
+                        // the same production composer/tray: open the picker
+                        // on the side-pane controls and hover a reasoning row
+                        // to verify the nested Thinking effort flyout there.
+                        s.right_sidebar_open = true;
+                        s.side_split_ratio = if name.ends_with("narrow") { 0.48 } else { 0.36 };
+                        s.side_tabs = vec![
+                            goble_app::state::SideTabKind::Overview,
+                            goble_app::state::SideTabKind::Agent,
+                            goble_app::state::SideTabKind::Terminal,
+                        ];
+                        s.active_side_tab = 1;
+                        s.ensure_pane_controls();
+                        s.side_composer_focused = true;
+                        s.composer_focused = false;
+                        s.pane_sessions
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default()
+                            .draft = "Check the side panel picker.".to_string();
+                    }
+                    let target_pane = if side_scene {
+                        goble_app::state::SIDE_AGENT_PANE_ID
+                    } else {
+                        pane
+                    };
+                    if side_scene {
+                        let background = s.pane_controls_mut(pane);
+                        background.model = selected_model.to_string();
+                        background.thinking = level.clone();
+                    }
+                    let controls = s.pane_controls_mut(target_pane);
+                    controls.model = selected_model.to_string();
+                    controls.thinking = level;
                     {
                         let mut tray = controls.model_tray_state.borrow_mut();
                         tray.seeded = true;

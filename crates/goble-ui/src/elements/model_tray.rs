@@ -2261,22 +2261,40 @@ mod tests {
     }
 
     #[test]
-    fn compact_model_scale_shrinks_the_model_chain_only() {
+    fn compact_model_scale_is_larger_type_with_one_point_more_vertical_padding() {
         let compact = PopupMenuStyle::compact_model();
         let popover = PopupMenuStyle::popover();
         let default = PopupMenuStyle::default();
-        assert_eq!(compact.label_size, popover.label_size - 2.0);
-        assert_eq!(compact.description_size, popover.description_size - 2.0);
+        assert_eq!(
+            compact.label_size,
+            13.0,
+            "rows, provider headings, submenu options and footer rows are one step up from 12pt"
+        );
+        assert_eq!(
+            compact.description_size, 11.0,
+            "descriptions move up one step from 10pt with the labels"
+        );
+        assert_eq!(
+            compact.label_size, popover.label_size - 1.0,
+            "compact model type is now one step below the shared popover, not two"
+        );
+        assert_eq!(compact.description_size, popover.description_size - 1.0);
         assert_eq!(
             compact.indicator_size, 14.0 - 2.0,
-            "check/disclosure icons shrink by 2pt too"
+            "check/disclosure icons keep their compact 12pt size"
         );
         assert_eq!(MODEL_MENU_ICON_SIZE, 14.0 - 2.0);
         assert_eq!(compact.row_height, Some(18.0));
-        assert!(compact.row_height.unwrap() < 20.0, "rows are tightened for the shorter picker");
+        assert!(compact.row_height.unwrap() < 20.0, "rows stay compact and single-line");
         assert!(compact.header_with_icon_height < 23.0);
         assert!(compact.header_height < 20.0);
         assert!(compact.description_row_height < popover.description_row_height);
+        assert_eq!(compact.panel_padding, 4.0, "horizontal card padding stays 4pt");
+        assert_eq!(
+            compact.panel_padding_y, 5.0,
+            "card top and bottom padding grows by 1pt to 5pt"
+        );
+        assert_eq!(compact.panel_padding_y, compact.panel_padding + 1.0);
         assert!(compact.panel_padding < popover.panel_padding);
         assert!(compact.item_spacing < popover.item_spacing);
         assert!(compact.separator_height < popover.separator_height);
@@ -2287,8 +2305,10 @@ mod tests {
         assert!(MODEL_MENU_RADIUS < popover::RADIUS);
         assert_eq!(popover.label_size, 14.0);
         assert_eq!(popover.description_size, 12.0);
+        assert_eq!(popover.panel_padding_y, popover::PADDING);
         assert_eq!(default.label_size, popover::LABEL_SIZE);
         assert_eq!(default.panel_padding, popover::PADDING);
+        assert_eq!(default.panel_padding_y, popover::PADDING);
         assert_eq!(default.row_radius, None);
     }
 
@@ -2360,8 +2380,8 @@ mod tests {
             .collect();
         assert!(row_text_sizes.len() >= 2);
         assert!(
-            row_text_sizes.iter().all(|size| (*size - 12.0).abs() < 0.01),
-            "model popover labels are 12pt: {row_text_sizes:?}"
+            row_text_sizes.iter().all(|size| (*size - 13.0).abs() < 0.01),
+            "model popover labels are 13pt: {row_text_sizes:?}"
         );
     }
 

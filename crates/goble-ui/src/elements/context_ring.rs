@@ -36,6 +36,21 @@ pub const CONTEXT_RING_SIZE: f32 = 14.0;
 /// The ring's stroke thickness in logical points.
 pub const CONTEXT_RING_STROKE: f32 = 1.5;
 
+/// The extra press-target padding around the ring, in logical points. The
+/// painted ring stays 14 pt; the hit target grows by 6 pt on every side so a
+/// press near the small ring still toggles its popover.
+pub const CONTEXT_RING_HIT_PAD: f32 = 6.0;
+
+/// Expand a rectangle by `pad` on every side, for hit-testing only.
+fn expand_hit_rect(rect: RectF, pad: f32) -> RectF {
+    rectf(
+        rect.min_x() - pad,
+        rect.min_y() - pad,
+        rect.width() + pad * 2.0,
+        rect.height() + pad * 2.0,
+    )
+}
+
 /// The track's opacity over the composer surface. It is visible in both dark
 /// and light themes without competing with the progress arc.
 const TRACK_ALPHA: u8 = 84;
@@ -685,7 +700,6 @@ impl Element for ContextPanelProxy {
 pub(crate) struct ContextPopoverHit {
     pub(crate) trigger: Option<RectF>,
     pub(crate) panel: Option<RectF>,
-    pub(crate) pressed: bool,
 }
 
 impl ContextPopoverHit {
@@ -709,7 +723,6 @@ pub struct ContextRingPopover {
     panel: Option<Rc<RefCell<Box<dyn Element>>>>,
     panel_size: Option<Vector2F>,
     panel_rect: Option<RectF>,
-    pressed: bool,
     hit: Rc<RefCell<ContextPopoverHit>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -724,7 +737,6 @@ impl ContextRingPopover {
             panel: None,
             panel_size: None,
             panel_rect: None,
-            pressed: false,
             hit: Rc::new(RefCell::new(ContextPopoverHit::default())),
             size: None,
             origin: None,
@@ -748,6 +760,7 @@ impl ContextRingPopover {
 
     fn trigger_bounds(&self) -> Option<RectF> {
         self.bounds()
+            .map(|bounds| expand_hit_rect(bounds, CONTEXT_RING_HIT_PAD))
     }
 
     fn close(&mut self) {
@@ -819,9 +832,10 @@ impl Element for ContextRingPopover {
         self.trigger.paint(origin, ctx, app);
         let trigger_size = self.size.unwrap_or_default();
         let trigger_rect = rectf(origin.x, origin.y, trigger_size.x, trigger_size.y);
+        let trigger_hit_rect = expand_hit_rect(trigger_rect, CONTEXT_RING_HIT_PAD);
         {
             let mut hit = self.hit.borrow_mut();
-            hit.trigger = Some(trigger_rect);
+            hit.trigger = Some(trigger_hit_rect);
         }
         if !*self.open.borrow() {
             self.panel_rect = None;
@@ -873,7 +887,7 @@ impl Element for ContextRingPopover {
         app.open_menus
             .report_pointer_target(CONTEXT_USAGE_MENU_ID, Rc::clone(panel));
         app.open_menus
-            .report_anchor(CONTEXT_USAGE_MENU_ID, trigger_rect);
+            .report_anchor(CONTEXT_USAGE_MENU_ID, trigger_hit_rect);
         app.hover_chips
             .borrow_mut()
             .push_top_shared(at, Rc::clone(panel));
@@ -910,22 +924,26 @@ impl Element for ContextRingPopover {
 
         match event {
             DispatchedEvent::MouseDown { button, .. } if inside_trigger => {
-                self.pressed = *button == crate::event::BUTTON_PRIMARY;
-                self.pressed
-            }
-            DispatchedEvent::MouseUp { button, .. } if inside_trigger => {
-                let toggled =
-                    self.pressed && *button == crate::event::BUTTON_PRIMARY;
-                self.pressed = false;
-                if toggled {
+                // Toggle on the press itself: the composer rebuilds every
+                // frame, so waiting for the release loses the toggle when the
+                // rebuilt element no longer remembers the press. The expanded
+                // ring hit target also lets a press near the ring open it.
+                if *button == crate::event::BUTTON_PRIMARY {
                     let now_open = !*self.open.borrow();
                     *self.open.borrow_mut() = now_open;
                     if !now_open {
                         self.panel_rect = None;
                         reset_context_scroll();
                     }
+                    true
+                } else {
+                    false
                 }
-                toggled
+            }
+            DispatchedEvent::MouseUp { button, .. } if inside_trigger => {
+                // The press already toggled; consume its release so it never
+                // falls through to the editor underneath.
+                *button == crate::event::BUTTON_PRIMARY
             }
             DispatchedEvent::MouseDown { .. }
             | DispatchedEvent::MouseUp { .. }
@@ -935,16 +953,12 @@ impl Element for ContextRingPopover {
                 true
             }
             DispatchedEvent::MouseDown { button, .. } => {
-                self.pressed = false;
                 if *self.open.borrow() && *button == crate::event::BUTTON_PRIMARY {
                     self.close();
                 }
                 false
             }
-            DispatchedEvent::MouseUp { .. } => {
-                self.pressed = false;
-                false
-            }
+            DispatchedEvent::MouseUp { .. } => false,
             DispatchedEvent::KeyDown { key, modifiers }
                 if *self.open.borrow()
                     && key == "Escape"
@@ -1363,10 +1377,12 @@ mod tests {
             &app,
         );
         let mut ctx = PaintContext::new(Renderer::new());
-        // Position the trigger at (300, 500); its 14 pt box centers at (307, 507).
+        // Position the trigger at (300, 500); its 14 pt box centers at (307, 507)
+        // and its expanded hit target reaches (294..320, 494..520).
         popover.paint(vec2f(300.0, 500.0), &mut ctx, &app);
         let mut event_ctx = EventContext;
         let trigger_at = vec2f(307.0, 507.0);
+        let padded_edge = vec2f(307.0, 518.0);
         assert!(popover.dispatch_event(
             &DispatchedEvent::MouseDown {
                 position: trigger_at,
@@ -1375,6 +1391,10 @@ mod tests {
             &mut event_ctx,
             &app
         ));
+        assert!(
+            *flag.borrow(),
+            "the press itself opens the popover, before any release"
+        );
         assert!(popover.dispatch_event(
             &DispatchedEvent::MouseUp {
                 position: trigger_at,
@@ -1383,7 +1403,31 @@ mod tests {
             &mut event_ctx,
             &app
         ));
-        assert!(*flag.borrow(), "clicking the ring opens the popover");
+        assert!(
+            *flag.borrow(),
+            "the release after a press is consumed without toggling closed"
+        );
+
+        // A press on the expanded ~6 pt pad outside the painted ring toggles
+        // the same way, so the small ring is not the only hit target.
+        assert!(popover.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: padded_edge,
+                button: crate::event::BUTTON_PRIMARY,
+            },
+            &mut event_ctx,
+            &app
+        ));
+        assert!(!*flag.borrow(), "the padded hit target toggles it closed");
+        assert!(popover.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: padded_edge,
+                button: crate::event::BUTTON_PRIMARY,
+            },
+            &mut event_ctx,
+            &app
+        ));
+        assert!(*flag.borrow(), "and back open on another press");
 
         // Rebuild and paint with the panel open so its bounds exist.
         let relayout = |popover: &mut ContextRingPopover| {

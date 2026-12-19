@@ -2977,28 +2977,30 @@ impl Element for ChatComposer {
             match event {
                 DispatchedEvent::MouseDown { position, button } => {
                     if hit.borrow().trigger_contains(*position) {
-                        hit.borrow_mut().pressed = *button == crate::event::BUTTON_PRIMARY;
-                        return true;
+                        // Toggle on the press, not the release: the composer is
+                        // rebuilt every frame, so a press state kept on the
+                        // element would vanish before MouseUp arrives. The hit
+                        // rectangle already includes the ring's 6 pt pad.
+                        if *button == crate::event::BUTTON_PRIMARY {
+                            let now_open = !*self.context_menu_open.borrow();
+                            *self.context_menu_open.borrow_mut() = now_open;
+                            return true;
+                        }
+                        return false;
                     }
                     if hit.borrow().panel_contains(*position) {
-                        hit.borrow_mut().pressed = false;
                         return true;
                     }
-                    hit.borrow_mut().pressed = false;
                 }
                 DispatchedEvent::MouseUp { position, button } => {
                     if hit.borrow().trigger_contains(*position) {
-                        let pressed = std::mem::take(&mut hit.borrow_mut().pressed);
-                        if pressed && *button == crate::event::BUTTON_PRIMARY {
-                            let now_open = !*self.context_menu_open.borrow();
-                            *self.context_menu_open.borrow_mut() = now_open;
-                        }
-                        return pressed;
+                        // The press already toggled; consume its release so it
+                        // never reaches the editor underneath.
+                        return *button == crate::event::BUTTON_PRIMARY;
                     }
                     if hit.borrow().panel_contains(*position) {
                         return true;
                     }
-                    hit.borrow_mut().pressed = false;
                 }
                 DispatchedEvent::MouseMove { position } if hit.borrow().panel_contains(*position) => {
                     return true;

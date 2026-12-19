@@ -79,8 +79,6 @@
   align-items: center;
   justify-content: flex-end;
   overflow: hidden;
-  background: transparent;
-  box-shadow: none;
 }
 
 .model-screenshot {

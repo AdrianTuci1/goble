@@ -13,7 +13,10 @@ pub mod vim;
 
 /// The provider-reported token accounting, re-exported so a host can hand the
 /// transcript its conversation totals without naming `goble-core`.
-pub use goble_core::llm::TokenUsage;
+pub use goble_core::llm::{ContextBreakdown, TokenUsage};
+/// The composer context ring's usage snapshot (used tokens, window and the
+/// estimated system/tools/messages breakdown its click-open popover draws).
+pub use elements::ContextUsage;
 pub mod views;
 
 pub use platform::current as platform_current;

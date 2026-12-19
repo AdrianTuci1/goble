@@ -28,7 +28,8 @@ pub use probe::{
 };
 pub use providers::{create_provider, default_model_for, provider_models, reasoning_levels};
 pub use types::{
-    CompletionRequest, CompletionResponse, CompletionStreamEvent, LlmProvider, LlmToolCall,
+    estimate_message_tokens, estimate_text_tokens, estimate_tools_tokens, CompletionRequest,
+    CompletionResponse, CompletionStreamEvent, ContextBreakdown, LlmProvider, LlmToolCall,
     Message, MessageImage, MockProvider, Role, TokenUsage, ToolDefinition,
 };
 

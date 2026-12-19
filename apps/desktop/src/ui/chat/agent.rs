@@ -972,7 +972,16 @@ pub fn build_agent_chat(
             .with_composer_approval_mode(controls.approval_mode)
             .with_composer_approval_menu_open(controls.approval_menu_open.clone())
             .with_composer_approval_menu_highlight(controls.approval_menu_highlight.clone())
-            .with_context_indicator(state.context_quota_indicator);
+            .with_context_indicator(state.context_quota_indicator)
+            .with_context_usage(goble_ui::ContextUsage::new(
+                session
+                    .context_input
+                    .or_else(|| session.usage_last_call.map(|usage| usage.input))
+                    .unwrap_or(0),
+                session.usage_context_window,
+                session.context_breakdown,
+            ))
+            .with_context_menu_open(session.context_open.clone());
     } else if session.worker.is_none() {
         // A custom harness owns the agent turn: its mark names what answers,
         // where the native agent would draw its model and approval controls.

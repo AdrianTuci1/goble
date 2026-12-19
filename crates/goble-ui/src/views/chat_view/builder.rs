@@ -467,6 +467,21 @@ impl ChatView {
         self
     }
 
+    /// Plumb the composer context ring's full reading: the provider-reported
+    /// prompt size, the model's configured window and the request composition
+    /// its click-open popover lists.
+    pub fn with_context_usage(mut self, usage: crate::elements::ContextUsage) -> Self {
+        self.context_usage = Some(usage);
+        self
+    }
+
+    /// Share the composer context popover's open state with the host, so it
+    /// survives the per-frame rebuild.
+    pub fn with_context_menu_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.context_menu_open = open;
+        self
+    }
+
     /// Fork this conversation into a new one (the transcript footer's Fork).
     pub fn with_on_fork<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_fork = Some(Rc::new(RefCell::new(callback)));

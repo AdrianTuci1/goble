@@ -8,8 +8,8 @@ use super::proposal::DecisionOutcome;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
-    ConstrainedBox, Container, ContextPill, ContextRing, CrossAxisAlignment, DiffSummary, EdgeInsets,
-    Element,
+    ConstrainedBox, Container, ContextPill, ContextRing, ContextRingPopover, ContextUsage,
+    CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
     Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem,
@@ -366,6 +366,12 @@ pub struct ChatComposer {
     /// with the real `0..=1` usage fraction; `None` leaves the composer with no
     /// indicator and no reserved gap.
     context_progress: Option<f32>,
+    /// The full context reading behind the ring: when present the ring opens
+    /// the usage popover anchored above it.
+    context_usage: Option<ContextUsage>,
+    /// Whether that popover is open; app-owned so it survives the per-frame
+    /// rebuild, like every other menu flag.
+    context_menu_open: Rc<RefCell<bool>>,
     pub(super) on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_send: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     /// Whether plain Enter submits the draft. False when the Send message
@@ -626,6 +632,8 @@ impl ChatComposer {
             approval_menu_highlight: Rc::new(RefCell::new(None)),
             on_select_approval_mode: None,
             context_progress: None,
+            context_usage: None,
+            context_menu_open: Rc::new(RefCell::new(false)),
             root: None,
             size: None,
             origin: None,
@@ -1398,6 +1406,22 @@ impl ChatComposer {
     /// absent, so the footer's controls close up.
     pub fn with_context_indicator(mut self, progress: f32) -> Self {
         self.context_progress = Some(progress.clamp(0.0, 1.0));
+        self
+    }
+
+    /// The full context reading behind the indicator: the ring renders its
+    /// usage fraction and clicking it opens the popover with the percentage,
+    /// used/window figures and the three-colour breakdown.
+    pub fn with_context_usage(mut self, usage: ContextUsage) -> Self {
+        self.context_progress = Some(usage.fraction());
+        self.context_usage = Some(usage);
+        self
+    }
+
+    /// Share the context popover's open state with the host, so it survives the
+    /// per-frame rebuild.
+    pub fn with_context_menu_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.context_menu_open = open;
         self
     }
 
@@ -2236,8 +2260,18 @@ impl ChatComposer {
                 children.push(self.approval_control(app, mode));
                 if let Some(progress) = self.context_progress {
                     // Immediately after the access-mode control, centred in the
-                    // same row. Ring only: no tooltip, label or percentage.
-                    children.push(ContextRing::new(progress).finish());
+                    // same row. Ring only: no tooltip, label or percentage; a
+                    // click opens the context usage popover when the host wired
+                    // the full reading behind it.
+                    let ring = ContextRing::new(progress).finish();
+                    if let Some(usage) = self.context_usage {
+                        children.push(
+                            ContextRingPopover::new(ring, usage, self.context_menu_open.clone())
+                                .finish(),
+                        );
+                    } else {
+                        children.push(ring);
+                    }
                 }
             }
         }
@@ -2411,6 +2445,7 @@ impl ChatComposer {
             *self.model_menu_open.borrow_mut() = false;
             *self.approval_menu_open.borrow_mut() = false;
             *self.attach_menu_open.borrow_mut() = false;
+            *self.context_menu_open.borrow_mut() = false;
             if let Some(tray) = self.model_tray.as_ref() {
                 *tray.open.borrow_mut() = false;
             }
@@ -2424,6 +2459,7 @@ impl ChatComposer {
             *self.model_menu_open.borrow_mut() = false;
             *self.approval_menu_open.borrow_mut() = false;
             *self.attach_menu_open.borrow_mut() = false;
+            *self.context_menu_open.borrow_mut() = false;
             if let Some(tray) = self.model_tray.as_ref() {
                 *tray.open.borrow_mut() = false;
             }
@@ -2608,6 +2644,7 @@ impl ChatComposer {
         if self.disabled {
             *self.model_menu_open.borrow_mut() = false;
             *self.approval_menu_open.borrow_mut() = false;
+            *self.context_menu_open.borrow_mut() = false;
             if let Some(tray) = self.model_tray.as_ref() {
                 *tray.open.borrow_mut() = false;
             }

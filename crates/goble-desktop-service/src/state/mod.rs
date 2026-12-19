@@ -76,7 +76,7 @@ pub use types::{
     AgentInfo, Chat, ChatMessage, ChatMessagePage, ClusterIdentityInfo, CommandProposedEvent,
     ExecutionInfo, Intent, IntentParams, LlmSetting, LogEntry, ReasoningEvent, ReasoningPhase,
     SubAgentFinishedEvent, SubAgentProgressEvent, SubAgentSpawnedEvent, TeamInfo, ThreadMessageSummary,
-    ThreadReactionSummary, ThreadSummary, TokenUsageEvent, ToolCallEvent, VaultSecretInfo, WorkerConnection,
+    ThreadReactionSummary, ThreadSummary, ContextUsageEvent, TokenUsageEvent, ToolCallEvent, VaultSecretInfo, WorkerConnection,
     WorkerInvite, WorkflowInfo, WorkflowRunInfo, WorkflowRunStep,
 };
 

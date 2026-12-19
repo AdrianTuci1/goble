@@ -22,8 +22,8 @@
 use goble_ui::elements::chat_composer::{ChatComposer, AGENT_COMPOSER_BOTTOM_GUTTER};
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    context_usage_fraction, ApprovalMode, Element, EventContext, LayoutContext, PaintContext,
-    Point, SizeConstraint, TurnActivity, TurnStatus, TurnStatusFooter,
+    ApprovalMode, ContextUsage, Element, EventContext, LayoutContext, PaintContext, Point,
+    SizeConstraint, TurnActivity, TurnStatus, TurnStatusFooter,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -169,10 +169,16 @@ pub(crate) fn build_fullscreen_panel_composer(
             (on_select_approval.borrow_mut())(SIDE_AGENT_PANE_ID, mode);
         });
     if state.context_quota_indicator {
-        composer = composer.with_context_indicator(context_usage_fraction(
-            session.usage_last_call.map(|usage| usage.input),
-            session.usage_context_window,
-        ));
+        composer = composer
+            .with_context_usage(ContextUsage::new(
+                session
+                    .context_input
+                    .or_else(|| session.usage_last_call.map(|usage| usage.input))
+                    .unwrap_or(0),
+                session.usage_context_window,
+                session.context_breakdown,
+            ))
+            .with_context_menu_open(session.context_open.clone());
     }
     composer.finish()
 }

@@ -4,7 +4,9 @@
 //! - `toast-single-*`: one successful turn announcement bottom-right;
 //! - `toast-failure-*`: one failed turn announcement;
 //! - `toast-stack2-*`: two live announcements collapsed into the right-aligned stack;
-//! - `toast-stack-*`: three live announcements collapsed into the right-aligned stack;
+//! - `toast-stack-*`: three live announcements collapsed into the receding stack;
+//! - `toast-stack5-*`: five live announcements capped to four collapsed cards
+//!   (progressive shrink, the extra card only appears in the hover list);
 //! - `toast-sequential-*`: the three-card stack after the oldest card's deadline
 //!   leaves it (the stack shrinks to two, one at a time, oldest first);
 //! - `toast-list-*`: the three cards expanded into the full vertical list on hover;
@@ -106,6 +108,17 @@ fn build_scene(app: &AppContext, desktop: &Arc<DesktopState>, scene: &str) -> Bo
                 );
             }
             "stack" | "list" | "narrow-stack" => raise_stack(&mut s),
+            "stack5" => {
+                raise_stack(&mut s);
+                s.raise_inbox(1, "c4", InboxKind::Done, "Tests passed", "32 checks green");
+                s.raise_inbox(
+                    1,
+                    "c5",
+                    InboxKind::Task,
+                    "Docs updated",
+                    "previews refreshed",
+                );
+            }
             "sequential" => {
                 raise_stack(&mut s);
                 // Let the oldest card's deadline run out first; the stack
@@ -149,6 +162,7 @@ fn main() -> anyhow::Result<()> {
             "failure",
             "stack2",
             "stack",
+            "stack5",
             "sequential",
             "list",
             "narrow",

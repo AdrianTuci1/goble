@@ -3,12 +3,12 @@
 //! Finished/failed turns (written into the global Inbox) and session-menu
 //! notices share one surface: a bottom-right card anchored to the window's
 //! bottom-right margin (over the composer when one is on screen, since toasts
-//! are transient). One card sits fully visible; additional live cards form a
-//! compact right-aligned stack peeking above it, keeping the same right edge
-//! and width. Hovering or focusing the stack expands every card into a vertical
-//! list (oldest at the top, newest at the bottom); leaving collapses it back.
-//! Each card is natural-language text plus a close X only, tinted subtly by
-//! success/error.
+//! are transient). One card sits fully visible; up to three additional live
+//! cards form a compact right-aligned stack peeking above it, each one
+//! progressively smaller and right-edge anchored. Hovering or focusing the
+//! stack expands every card into a vertical list of full-size cards (oldest at
+//! the top, newest at the bottom); leaving collapses it back. Each card is
+//! natural-language text plus a close X only, tinted subtly by success/error.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -41,6 +41,19 @@ pub const TOAST_GAP: f32 = 8.0;
 /// stay right-aligned with the front card and only step upward, keeping the
 /// stack compact instead of fanning out to the left.
 pub const STACK_DY: f32 = 8.0;
+/// Maximum number of cards drawn in the collapsed stack: the front card plus
+/// three receding shells. Older live cards beyond this cap are not drawn until
+/// the stack expands into its full-size hover list.
+pub const MAX_STACK_CARDS: usize = 4;
+/// How much narrower/shorter each successive collapsed shell is: 94% / 88% /
+/// 82% of the front card's width and height for the three shells behind it.
+pub const STACK_SCALE_STEP: f32 = 0.06;
+
+/// The scale factor for the collapsed shell `depth` places behind the front.
+fn stack_scale(depth: usize) -> f32 {
+    (1.0 - STACK_SCALE_STEP * depth as f32).clamp(0.0, 1.0)
+}
+
 /// The close X control's hit box and glyph size.
 const CLOSE_SIZE: f32 = 22.0;
 const CLOSE_GLYPH: f32 = 12.0;
@@ -355,17 +368,26 @@ impl Element for ToastStack {
         );
         self.front_rect = Some(front_rect);
 
-        // Collapsed stack: same-width shells rising directly above the front
-        // card. They keep the front card's right edge and alignment (no
-        // leftward drift) and only peek upward by a small step, so the stack
-        // stays compact and right-anchored at every window width.
-        let depth_count = count.saturating_sub(1);
+        // Collapsed stack: at most four cards (front + three receding shells).
+        // Each shell is progressively narrower and shorter than the one in
+        // front of it, keeps the front card's right edge anchored, and peeks
+        // upward by a small step, so the stack stays compact and recedes
+        // top-right instead of fanning out to the left.
+        let depth_count = count
+            .saturating_sub(1)
+            .min(MAX_STACK_CARDS.saturating_sub(1));
         self.shells.clear();
         for depth in (1..=depth_count).rev() {
             let step = depth as f32;
+            let scale = stack_scale(depth);
+            let shell_w = card_width * scale;
+            let shell_h = front_size.y * scale;
             let rect = RectF::new(
-                PointF::new(front_rect.min_x(), front_rect.min_y() - STACK_DY * step),
-                Size2F::new(card_width, front_size.y),
+                PointF::new(
+                    front_rect.max_x() - shell_w,
+                    front_rect.min_y() - STACK_DY * step,
+                ),
+                Size2F::new(shell_w, shell_h),
             );
             self.shells.push(rect);
         }
@@ -817,8 +839,22 @@ mod tests {
         assert!(point_in_rect(card, wrap_origin));
     }
 
+    fn shell_rect(commands: &[RenderCommand], app: &AppContext, depth: f32) -> Option<RectF> {
+        let base = app.theme.color(ColorToken::SurfaceRaised);
+        let toward = app.theme.color(ColorToken::Bg);
+        let color = base.mix(&toward, (0.08 * depth).min(0.32));
+        commands.iter().find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color: fill,
+                corner_radius,
+            } if *fill == color && (*corner_radius - TOAST_RADIUS).abs() < 0.01 => Some(*rect),
+            _ => None,
+        })
+    }
+
     #[test]
-    fn a_collapsed_stack_of_three_is_right_aligned_with_only_the_newest_card_visible() {
+    fn a_collapsed_stack_of_three_shrinks_progressively_above_the_front_card() {
         let app = AppContext::default();
         let (mut root, state, _dir) = root();
         let first = "First turn finished — one file changed";
@@ -865,51 +901,125 @@ mod tests {
         assert!((window().x - front.max_x() - TOAST_MARGIN_X).abs() < 0.5);
         assert!((window().y - front.max_y() - bottom_margin()).abs() < 0.5);
 
-        // The two shells behind it use the depth-mixed neutral fill, are the
-        // same width and right edge as the front card, and only peek upward:
-        // no leftward fan-out. The stack footprint stays compact.
-        let base = app.theme.color(ColorToken::SurfaceRaised);
-        let toward = app.theme.color(ColorToken::Bg);
-        let mut shells = Vec::new();
-        for depth in [1.0_f32, 2.0] {
-            let color = base.mix(&toward, (0.08 * depth).min(0.32));
-            let shell = commands
-                .iter()
-                .find_map(|command| match command {
-                    RenderCommand::FillRect {
-                        rect,
-                        color: fill,
-                        corner_radius,
-                    } if *fill == color && (*corner_radius - TOAST_RADIUS).abs() < 0.01 => {
-                        Some(*rect)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("the depth-{depth} shell is drawn"));
-            shells.push((depth, shell));
-        }
-        for (_, shell) in &shells {
-            assert!(
-                (shell.min_x() - front.min_x()).abs() < 0.5,
-                "shells keep the front card's left edge: {shell:?} {front:?}"
-            );
+        // The two shells behind it use the depth-mixed neutral fill, keep the
+        // front card's right edge, and shrink progressively in both width and
+        // height while stepping upward. No text/controls are painted on them.
+        let mid = shell_rect(&commands, &app, 1.0).expect("depth-1 shell drawn");
+        let back = shell_rect(&commands, &app, 2.0).expect("depth-2 shell drawn");
+        for (depth, shell) in [(1.0_f32, mid), (2.0, back)] {
+            let scale = stack_scale(depth as usize);
             assert!(
                 (shell.max_x() - front.max_x()).abs() < 0.5,
                 "shells keep the front card's right edge: {shell:?} {front:?}"
             );
+            assert!(
+                (shell.width() - front.width() * scale).abs() < 0.5,
+                "depth {depth} is {scale} wide: {shell:?} {front:?}"
+            );
+            assert!(
+                (shell.height() - front.height() * scale).abs() < 0.5,
+                "depth {depth} is {scale} tall: {shell:?} {front:?}"
+            );
+            assert!(
+                shell.min_x() > front.min_x(),
+                "a narrower shell is inset from the left: {shell:?} {front:?}"
+            );
             assert!(shell.min_y() < front.min_y(), "{shell:?} {front:?}");
-            assert!((shell.width() - front.width()).abs() < 0.5);
+            assert!(
+                (front.min_y() - shell.min_y() - STACK_DY * depth).abs() < 0.5,
+                "shells peek upward by the compact stack step"
+            );
         }
-        let back = shells.iter().find(|(d, _)| *d == 2.0).unwrap().1;
-        let mid = shells.iter().find(|(d, _)| *d == 1.0).unwrap().1;
+        assert!(back.width() < mid.width());
+        assert!(back.height() < mid.height());
+        assert!(mid.min_x() < back.min_x());
         assert!(back.min_y() < mid.min_y());
-        assert!(mid.min_y() < front.min_y());
-        assert!((front.min_y() - mid.min_y() - STACK_DY).abs() < 0.5);
-        assert!((mid.min_y() - back.min_y() - STACK_DY).abs() < 0.5);
         assert!(
-            front.min_y() - back.min_y() <= 2.0 * STACK_DY + 0.5,
+            (front.min_y() - back.min_y() - 2.0 * STACK_DY).abs() < 0.5,
             "the collapsed stack keeps a compact two-step footprint"
         );
+    }
+
+    #[test]
+    fn collapsed_stack_caps_at_four_cards_while_hover_list_keeps_full_size_cards() {
+        let app = AppContext::default();
+        let (mut root, state, _dir) = root();
+        let messages = [
+            ("c1", "First turn finished", "one file changed"),
+            ("c2", "Second turn failed", "the model refused"),
+            ("c3", "Third task finished", "audit clean"),
+            ("c4", "Fourth turn finished", "two files changed"),
+            ("c5", "Fifth task finished", "release ready"),
+        ];
+        {
+            let mut s = state.borrow_mut();
+            for (index, &(id, title, detail)) in messages.iter().enumerate() {
+                let kind = if index == 1 {
+                    InboxKind::Error
+                } else if index == 2 || index == 4 {
+                    InboxKind::Task
+                } else {
+                    InboxKind::Done
+                };
+                s.raise_inbox(1, id, kind, title, detail);
+            }
+        }
+        let resting = frame(&mut root, &app, window());
+        let newest = "Fifth task finished — release ready";
+        let oldest = "First turn finished — one file changed";
+        let second = "Second turn failed — the model refused";
+        let drawn = texts(&resting);
+        assert!(drawn.iter().any(|text| text == newest), "{drawn:?}");
+        assert!(!drawn.iter().any(|text| text == oldest), "{drawn:?}");
+        assert!(!drawn.iter().any(|text| text == second), "{drawn:?}");
+        assert!(
+            shell_rect(&resting, &app, 4.0).is_none(),
+            "a fifth collapsed card must not be drawn"
+        );
+        let front = rect_of_text(&resting, &app, ToastTone::Success, TOAST_WIDTH, newest);
+        for depth in [1.0_f32, 2.0, 3.0] {
+            let shell = shell_rect(&resting, &app, depth)
+                .unwrap_or_else(|| panic!("depth-{depth} shell is drawn"));
+            assert!(
+                (shell.width() - front.width() * stack_scale(depth as usize)).abs() < 0.5,
+                "depth {depth} scale: {shell:?} {front:?}"
+            );
+            assert!((shell.max_x() - front.max_x()).abs() < 0.5);
+        }
+        let top = shell_rect(&resting, &app, 3.0).expect("depth-3 shell drawn");
+        assert!(
+            (front.min_y() - top.min_y() - 3.0 * STACK_DY).abs() < 0.5,
+            "the capped stack footprint is front plus three steps"
+        );
+
+        // Hovering still expands every live card into full-size rows.
+        app.set_pointer_position(vec2f(
+            (front.min_x() + front.max_x()) / 2.0,
+            (front.min_y() + front.max_y()) / 2.0,
+        ));
+        let expanded = frame(&mut root, &app, window());
+        let expanded_texts = texts(&expanded);
+        for (_, title, detail) in messages {
+            let message = format!("{title} — {detail}");
+            assert!(
+                expanded_texts.iter().any(|text| text == &message),
+                "hover list shows {message:?}: {expanded_texts:?}"
+            );
+        }
+        assert_eq!(
+            icons(&expanded)
+                .iter()
+                .filter(|(name, _, _)| name == "close")
+                .count(),
+            5,
+            "every expanded card exposes its own close X"
+        );
+        let first_rect = rect_of_text(&expanded, &app, ToastTone::Success, TOAST_WIDTH, oldest);
+        let last_rect = rect_of_text(&expanded, &app, ToastTone::Success, TOAST_WIDTH, newest);
+        assert!((first_rect.width() - TOAST_WIDTH).abs() < 0.5);
+        assert!((last_rect.width() - TOAST_WIDTH).abs() < 0.5);
+        assert!(first_rect.max_y() < last_rect.min_y());
+        app.clear_pointer_position();
     }
 
     #[test]
@@ -926,32 +1036,24 @@ mod tests {
         let commands = frame(&mut root, &app, narrow);
         let front = rect_of_text(&commands, &app, ToastTone::Success, 288.0, "Three — third");
         assert!((front.min_x() - TOAST_MARGIN_X).abs() < 0.5);
-        let base = app.theme.color(ColorToken::SurfaceRaised);
-        let toward = app.theme.color(ColorToken::Bg);
         for depth in [1.0_f32, 2.0] {
-            let color = base.mix(&toward, (0.08 * depth).min(0.32));
-            let shell = commands
-                .iter()
-                .find_map(|command| match command {
-                    RenderCommand::FillRect {
-                        rect,
-                        color: fill,
-                        corner_radius,
-                    } if *fill == color && (*corner_radius - TOAST_RADIUS).abs() < 0.01 => {
-                        Some(*rect)
-                    }
-                    _ => None,
-                })
-                .expect("narrow shell drawn");
+            let shell = shell_rect(&commands, &app, depth).expect("narrow shell drawn");
             assert!(shell.min_x() >= TOAST_MARGIN_X, "{shell:?}");
             assert!(
                 shell.max_x() <= narrow.x - TOAST_MARGIN_X + 0.5,
                 "{shell:?}"
             );
             assert!(
-                (shell.min_x() - front.min_x()).abs() < 0.5
-                    && (shell.max_x() - front.max_x()).abs() < 0.5,
+                (shell.max_x() - front.max_x()).abs() < 0.5,
                 "the narrow stack stays right-aligned with the front card: {shell:?} {front:?}"
+            );
+            assert!(
+                (shell.width() - front.width() * stack_scale(depth as usize)).abs() < 0.5,
+                "the narrow stack keeps progressive width: {shell:?} {front:?}"
+            );
+            assert!(
+                (shell.height() - front.height() * stack_scale(depth as usize)).abs() < 0.5,
+                "the narrow stack keeps progressive height: {shell:?} {front:?}"
             );
         }
     }

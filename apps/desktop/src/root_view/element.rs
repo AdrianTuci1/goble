@@ -798,13 +798,11 @@ fn workspace_digit(key: &str) -> Option<usize> {
 }
 
 /// Whether `modifiers` reports the platform's chord modifier down: Command on
-/// macOS, Ctrl everywhere else — the two the tab hints spell out.
+/// macOS, Ctrl everywhere else — the two the tab hints spell out. Either key
+/// counts so the sidebar/tab hints follow the same chords the root's own
+/// shortcuts accept (`has_ctrl_cmd = ctrl || command`).
 fn chord_modifier_down(modifiers: &goble_ui::event::ModifiersState) -> bool {
-    if cfg!(target_os = "macos") {
-        modifiers.command
-    } else {
-        modifiers.ctrl
-    }
+    modifiers.command || modifiers.ctrl
 }
 
 impl RootView {

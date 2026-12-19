@@ -660,6 +660,43 @@ impl SidebarGroupRow {
     }
 }
 
+/// The Command shortcut chip a sidebar row draws while Command is held: a
+/// compact keycap holding the Command glyph and the key (`N` or `1`..`9`) with
+/// no gap between them and no `+` sign. Muted ink keeps it a quiet hint beside
+/// the row's label; the hairline casing keeps it readable on the sidebar's
+/// Surface and on its hover/selected bands in both themes.
+pub(super) fn sidebar_shortcut_chip(key: &str, app: &AppContext) -> Box<dyn Element> {
+    let content = Flex::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(0.0)
+        .with_child(
+            Icon::new("key-command")
+                .with_size(SIDEBAR_SHORTCUT_ICON)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .with_child(
+            Text::new(key.to_string())
+                .with_font_size(SIDEBAR_SHORTCUT_KEY_SIZE)
+                .with_line_height(SIDEBAR_SHORTCUT_KEY_LINE / SIDEBAR_SHORTCUT_KEY_SIZE)
+                .with_max_lines(1)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .finish();
+    Container::new(content)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
+        .with_corner_radius(SIDEBAR_SHORTCUT_CHIP_RADIUS)
+        .with_padding(EdgeInsets::new(
+            SIDEBAR_SHORTCUT_CHIP_PAD_X,
+            SIDEBAR_SHORTCUT_CHIP_PAD_Y,
+            SIDEBAR_SHORTCUT_CHIP_PAD_X,
+            SIDEBAR_SHORTCUT_CHIP_PAD_Y,
+        ))
+        .finish()
+}
+
 impl SidebarActionRow {
     pub fn new(icon: &'static str, label: impl Into<String>) -> Self {
         Self {
@@ -667,6 +704,7 @@ impl SidebarActionRow {
             label: label.into(),
             label_token: ColorToken::Text,
             selected: false,
+            shortcut: None,
             paint_inset: SIDEBAR_PAINT_INSET,
             hovered: false,
             hover_key: None,
@@ -701,6 +739,14 @@ impl SidebarActionRow {
         self
     }
 
+    /// Draw the Command shortcut chip with `key` (the `N` on the New
+    /// conversation row) at the trailing edge. The app sets this only while
+    /// the chord modifier is held.
+    pub fn with_shortcut(mut self, key: impl Into<String>) -> Self {
+        self.shortcut = Some(key.into());
+        self
+    }
+
     /// The label's ink; the default is the primary text colour.
     pub fn with_label_color(mut self, token: ColorToken) -> Self {
         self.label_token = token;
@@ -732,20 +778,27 @@ impl SidebarActionRow {
                 .finish(),
             SIDEBAR_HEADER_ICON,
         );
-        let row = Flex::row()
+        let label = Text::new(self.label.clone())
+            .with_font_size(SIDEBAR_TITLE_SIZE)
+            .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
+            .with_max_lines(1)
+            .with_theme_color(self.label_token, app)
+            .finish();
+        let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(SIDEBAR_LABEL_GAP)
-            .with_child(leading)
-            .with_child(
-                Text::new(self.label.clone())
-                    .with_font_size(SIDEBAR_TITLE_SIZE)
-                    .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
-                    .with_max_lines(1)
-                    .with_theme_color(self.label_token, app)
-                    .finish(),
-            )
-            .finish();
+            .with_child(leading);
+        row = match self.shortcut.as_deref() {
+            // While Command is held the chip owns the trailing end: the label
+            // shrinks inside what is left instead of pushing the chip off the
+            // row in a narrow sidebar.
+            Some(key) => row
+                .with_child(Expanded::new(label).finish())
+                .with_child(sidebar_shortcut_chip(key, app)),
+            None => row.with_child(label),
+        };
+        let row = row.finish();
         self.child = Some(
             Container::new(row)
                 .with_padding(EdgeInsets::new(
@@ -793,6 +846,8 @@ impl SidebarSessionRow {
             selected: false,
             hovered: false,
             focus: false,
+            command_held: false,
+            shortcut_digit: None,
             hover_key: None,
             drag: None,
             drop_handler: None,
@@ -912,6 +967,26 @@ impl SidebarSessionRow {
         self
     }
 
+    /// Whether the platform's chord modifier is held: the row then shows its
+    /// shortcut chip in place of the time and hides its hover actions.
+    pub fn with_command_held(mut self, held: bool) -> Self {
+        self.command_held = held;
+        self
+    }
+
+    /// The card's 1-based shortcut digit while Command is held (`1`..=`9` in
+    /// visible list order). Values outside `1..=9` draw no chip.
+    pub fn with_shortcut_digit(mut self, digit: u8) -> Self {
+        self.shortcut_digit = (1..=9).contains(&digit).then_some(digit);
+        self
+    }
+
+    /// Optional form of [`Self::with_shortcut_digit`] for the app's counter.
+    pub fn with_shortcut(mut self, digit: Option<u8>) -> Self {
+        self.shortcut_digit = digit.filter(|digit| (1..=9).contains(digit));
+        self
+    }
+
     pub fn with_ui(mut self, ui: Rc<RefCell<AgentCardUi>>) -> Self {
         self.ui = ui;
         self
@@ -984,9 +1059,18 @@ impl SidebarSessionRow {
     /// the title cell exactly as DSH's flex row does (the resting cells drop and
     /// the strip takes their room), while the row stays 32pt and its neighbours
     /// never move.
+    pub(super) fn showing_actions(&self) -> bool {
+        !self.command_held && (self.hovered || self.ui.borrow().menu_open)
+    }
+
     pub(super) fn trailing_slot(&self) -> f32 {
-        if self.hovered || self.ui.borrow().menu_open {
-            sidebar_quick_strip_width(self.quick_kinds().len())
+        if self.command_held {
+            if let Some(digit) = self.shortcut_digit {
+                return sidebar_shortcut_chip_width(&digit.to_string());
+            }
+        }
+        if self.showing_actions() {
+            session_quick_strip_width(self.quick_kinds().len())
         } else {
             trailing_slot_width(&self.time_label, self.status, self.starred)
         }
@@ -1001,7 +1085,7 @@ impl SidebarSessionRow {
         let (Some(origin), Some(size)) = (self.origin, self.size) else {
             return Vec::new();
         };
-        if !(self.hovered || self.ui.borrow().menu_open) {
+        if !self.showing_actions() {
             return Vec::new();
         }
         let kinds = self.quick_kinds();
@@ -1010,8 +1094,9 @@ impl SidebarSessionRow {
         let mut boxes = Vec::with_capacity(count);
         for (index, kind) in kinds.into_iter().enumerate() {
             let from_right = (count - 1 - index) as f32;
-            let glyph_x =
-                right - SIDEBAR_QUICK_SLOT - from_right * (SIDEBAR_QUICK_SLOT + SIDEBAR_QUICK_GAP);
+            let glyph_x = right
+                - SIDEBAR_QUICK_SLOT
+                - from_right * (SIDEBAR_QUICK_SLOT + SIDEBAR_SESSION_QUICK_GAP);
             let glyph = rectf(
                 glyph_x,
                 origin.y() + (size.y - SIDEBAR_LEADING_SLOT_H) / 2.0,
@@ -1019,10 +1104,10 @@ impl SidebarSessionRow {
                 SIDEBAR_LEADING_SLOT_H,
             );
             let hit = rectf(
-                glyph_x + (SIDEBAR_QUICK_SLOT - SIDEBAR_QUICK_HIT) / 2.0,
-                origin.y() + (size.y - SIDEBAR_QUICK_HIT) / 2.0,
-                SIDEBAR_QUICK_HIT,
-                SIDEBAR_QUICK_HIT,
+                glyph_x + (SIDEBAR_QUICK_SLOT - SIDEBAR_SESSION_QUICK_HIT) / 2.0,
+                origin.y() + (size.y - SIDEBAR_SESSION_QUICK_HIT) / 2.0,
+                SIDEBAR_SESSION_QUICK_HIT,
+                SIDEBAR_SESSION_QUICK_HIT,
             );
             boxes.push((kind, glyph, hit));
         }
@@ -1125,7 +1210,15 @@ impl SidebarSessionRow {
         // layout). Content is therefore always 20pt tall and the row always 32,
         // and the title cell — with its baked ellipsis — never reflows.
         let slot = self.trailing_slot();
-        let trailing: Box<dyn Element> = if self.hovered || menu_open {
+        let showing_actions = !self.command_held && (self.hovered || menu_open);
+        let trailing: Box<dyn Element> = if let (true, Some(digit)) =
+            (self.command_held, self.shortcut_digit)
+        {
+            // While Command is held the card's trailing cell is the shortcut
+            // chip: the time (or status) is replaced, and no action strip is
+            // drawn even when the pointer is over the card.
+            sidebar_shortcut_chip(&digit.to_string(), app)
+        } else if showing_actions {
             // The glyph itself is painted in `paint`, where the pointer's own
             // position is known: Muted at rest, Text while the button is hovered.
             Empty::new()

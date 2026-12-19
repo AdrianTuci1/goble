@@ -34,7 +34,7 @@ pub mod transcribe;
 pub mod websocket;
 
 #[derive(Parser, Debug)]
-#[command(name = "goblin")]
+#[command(name = "goblin", version)]
 struct Args {
     #[arg(long, default_value = "0.0.0.0:8787")]
     bind: String,

@@ -83,6 +83,12 @@ fn new_worktree_action(
 impl RootView {
     /// Rebuild the element tree from the current app state.
     pub(super) fn rebuild(&mut self, app: &AppContext) {
+        // A remote SSH window closed by Stop SSH Server asks the platform to
+        // close this window once the remote stop finished (the local window is
+        // a separate RootView/UiState and is untouched).
+        if self.state.borrow().ssh_window_should_close() {
+            self.window_control.request_close();
+        }
         // The control socket's UI verbs run here, on the thread that owns the
         // state, before the frame is built from it. A window with nothing
         // animating still rebuilds on the idle heartbeat, so a queued command

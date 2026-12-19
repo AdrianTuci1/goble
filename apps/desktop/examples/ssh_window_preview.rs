@@ -4,7 +4,8 @@
 //! - local window vs remote window (remote has the SSH selector above Settings
 //!   and the sidebar/topbar chrome tint; the content sheet matches local);
 //! - the selector popover open (`Connected to <host>`, switch, stop);
-//! - the preparing-harness and stopped connection states.
+//! - every connect phase (preparing/connecting, installing the runtime,
+//!   starting the remote server), the error + Retry state, connected/popover.
 //!
 //! Usage: cargo run -p goble-app --example ssh_window_preview
 //! Output: docs/design/previews/ssh-window-*.png (2x pixels).
@@ -39,11 +40,15 @@ impl SshRemoteSession for PreviewRemote {
         report: &(dyn Fn(SshConnectionState) + Send + Sync),
     ) -> Result<SshRemoteReady, String> {
         report(SshConnectionState::Connecting);
-        report(SshConnectionState::PreparingHarness);
+        report(SshConnectionState::InstallingGoble);
+        report(SshConnectionState::StartingServer);
         Ok(SshRemoteReady {
             install_dir: "/home/deploy/.goble/remote".to_string(),
             harness: "goblin".to_string(),
             pid_file: "/home/deploy/.goble/remote/goble-server.pid".to_string(),
+            runtime_source: "local".to_string(),
+            runtime_reason: "development build pushes the local runtime".to_string(),
+            tunnel_local_addr: Some("127.0.0.1:45678".to_string()),
         })
     }
 
@@ -89,12 +94,25 @@ fn build_view(
                 "popover" => *s.ssh_selector_menu_open.borrow_mut() = true,
                 "preparing" => {
                     if let Some(session) = &s.ssh_window {
-                        session.set_state(SshConnectionState::PreparingHarness);
+                        session.set_state(SshConnectionState::Connecting);
                     }
                 }
-                "stopped" => {
+                "installing" => {
                     if let Some(session) = &s.ssh_window {
-                        session.set_state(SshConnectionState::Stopped);
+                        session.set_state(SshConnectionState::InstallingGoble);
+                    }
+                }
+                "starting" => {
+                    if let Some(session) = &s.ssh_window {
+                        session.set_state(SshConnectionState::StartingServer);
+                    }
+                }
+                "error" => {
+                    if let Some(session) = &s.ssh_window {
+                        session.set_state(SshConnectionState::Failed(
+                            "ssh: connect to host 10.0.0.4 port 2222: Connection refused"
+                                .to_string(),
+                        ));
                     }
                 }
                 _ => {}
@@ -118,7 +136,15 @@ fn main() -> anyhow::Result<()> {
             Store::open_in_memory()?,
             ThreadStore::new(repo.path())?,
         ));
-        for state_name in ["local", "connected", "popover", "preparing", "stopped"] {
+        for state_name in [
+            "local",
+            "connected",
+            "popover",
+            "preparing",
+            "installing",
+            "starting",
+            "error",
+        ] {
             let app = AppContext {
                 theme: theme.clone(),
                 ..AppContext::default()
@@ -129,7 +155,9 @@ fn main() -> anyhow::Result<()> {
                 "connected" => format!("ssh-window-remote-connected-{theme_label}.png"),
                 "popover" => format!("ssh-window-remote-popover-{theme_label}.png"),
                 "preparing" => format!("ssh-window-remote-preparing-{theme_label}.png"),
-                "stopped" => format!("ssh-window-remote-stopped-{theme_label}.png"),
+                "installing" => format!("ssh-window-remote-installing-{theme_label}.png"),
+                "starting" => format!("ssh-window-remote-starting-{theme_label}.png"),
+                "error" => format!("ssh-window-remote-error-{theme_label}.png"),
                 other => format!("ssh-window-{other}-{theme_label}.png"),
             };
             let path = out.join(name);

@@ -101,6 +101,10 @@ pub struct WindowControl {
     /// navigation and favicon handlers write it; the per-frame tree reads it so
     /// a chip updates without reopening the page.
     browser_meta: Rc<RefCell<crate::platform::browser_meta::BrowserMeta>>,
+    /// A close requested by the tree itself (for example a remote SSH window
+    /// whose Stop SSH Server action finished stopping the remote process). The
+    /// platform event loop exits on the next frame/event tick.
+    close_requested: Rc<Cell<bool>>,
 }
 
 impl WindowControl {
@@ -272,6 +276,18 @@ impl WindowControl {
     /// Called by the platform event loop once the window exists.
     pub fn install_cursor<F: FnMut(CursorKind) + 'static>(&self, handler: F) {
         *self.cursor_handler.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Ask this window to close after the current frame. Unlike dropping the
+    /// tree this lets the caller finish cleanup (e.g. stop a remote server)
+    /// before the event loop exits.
+    pub fn request_close(&self) {
+        self.close_requested.set(true);
+    }
+
+    /// Whether the tree asked this window to close.
+    pub fn close_requested(&self) -> bool {
+        self.close_requested.get()
     }
 
     /// Invoke a registered command by name (e.g. a menu item or the command
@@ -838,6 +854,15 @@ impl ApplicationHandler for App {
                 window.request_redraw();
             }
             winit::event::WindowEvent::RedrawRequested => {
+                if self
+                    .app_context
+                    .borrow()
+                    .window_control
+                    .close_requested()
+                {
+                    event_loop.exit();
+                    return;
+                }
                 // AppKit lays the standard buttons out again when the window is
                 // ordered in, so enforce the reference position every frame
                 // (three frame writes, cheap) instead of only at creation.
@@ -1141,6 +1166,15 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .app_context
+            .borrow()
+            .window_control
+            .close_requested()
+        {
+            event_loop.exit();
+            return;
+        }
         #[cfg(target_os = "linux")]
         {
             #[cfg(feature = "webview")]

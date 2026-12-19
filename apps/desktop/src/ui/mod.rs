@@ -79,6 +79,7 @@ pub mod settings;
 mod shortcut_hints;
 mod split_segment;
 mod snapshot;
+pub mod ssh_connect;
 mod types;
 
 pub use actions::{

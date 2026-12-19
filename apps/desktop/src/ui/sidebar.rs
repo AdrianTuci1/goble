@@ -394,9 +394,8 @@ fn ssh_workspace_selector(
     let top_label = match &ssh.state {
         SshConnectionState::Connected => format!("Connected to {}", ssh.host),
         SshConnectionState::Connecting => format!("Connecting to {}…", ssh.host),
-        SshConnectionState::PreparingHarness => {
-            format!("Preparing harness on {}…", ssh.host)
-        }
+        SshConnectionState::InstallingGoble => "Installing Goble to remote host".to_string(),
+        SshConnectionState::StartingServer => "Starting Goble server on remote...".to_string(),
         SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
         SshConnectionState::Stopped => "SSH server stopped".to_string(),
         SshConnectionState::Failed(_) => "Connection failed".to_string(),

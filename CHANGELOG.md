@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- **Desktop redesign**: projects and conversations in the sidebar with inline Review diffs, source review, terminal and background-task rails, and a floating side-panel composer.
+- **Composer model picker**: provider/model lists with real reasoning levels, inline harness variants, hover-open Thinking effort, Agent teamwork row with side On/Off popover, and a context-usage ring with a usage breakdown popover.
+- **Harness integrations**: Antigravity, ACP registry, Codex, Claude, Cursor and Pi providers ported to Rust; Antigravity harness turns run through the harness instead of an API fallback.
+- **Settings**: redesigned Application page (Notifications, Remote control, Version, Advanced Settings), pill selectors and segmented controls, Send message shortcut (Enter / Cmd+Enter), Agent CLIs clickable config overlays, compact overlays, About information and list spacing.
+- **SSH workspaces**: separate remote window/session with workspace selector and popover, remote chrome tint, one-line connect/install progress, SCP runtime selection in development, idempotent reconnect, and remote projects shown as normal folders isolated from local.
+- **Sidebar shortcuts**: Command-held shortcut chips (Cmd N, Cmd 1..9), compact conversation actions, and hidden conflict actions on hover.
+- **Announcements**: bottom-right staircase toast stack (max 4, progressively smaller cards, one-at-a-time dismissal, list on hover).
+- **Landing**: refreshed hero and section-2 real app crops, gradient frames, new octopus logo/favicon, rounded hero image and larger navbar logo; deployed to octomus.dev.
+
+### Changed
+
+- Message footer is left-aligned with copy, branch and time; token usage removed from it.
+- New-turn tool and thinking rows start below the newest user message; context ring is hidden on empty conversations.
+- Side-question composer accepts every printable character with the shared caret/IME path.
+
+### Fixed
+
+- Context usage popover opens on press and survives the per-frame composer rebuild.
+- Live tool rows no longer attach to the previous turn's assistant message above a new user prompt.
+
 ## [0.1.0] - 2026-07-26
 
 ### Added

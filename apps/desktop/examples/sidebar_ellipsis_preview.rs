@@ -12,6 +12,8 @@
 //! Output (docs/design/previews):
 //!   sidebar-conversation-ellipsis-{dark,light}.png
 //!   sidebar-conversation-ellipsis-menu-{dark,light}.png
+//!   sidebar-command-hold-{dark,light}.png
+//!   sidebar-command-hold-hover-{dark,light}.png
 
 #[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
 mod raster;
@@ -230,6 +232,51 @@ fn main() -> anyhow::Result<()> {
             &commands,
             &full,
             &out.join(format!("sidebar-conversation-ellipsis-menu-{label}.png")),
+        )?;
+
+        // 3. Command held: the New conversation row shows the Command+N chip
+        //    and the conversation cards replace their time with Command+digit
+        //    chips in visible order (top conversation = 1).
+        let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
+        seed_sidebar(&mut state.borrow_mut(), &desktop, &first);
+        state.borrow_mut().command_held = true;
+        let mut scene = Scene {
+            root: Box::new(view),
+            commands: Vec::new(),
+        };
+        let commands = scene.frame(&app, None);
+        let full = Path::new("/tmp/goble-work/out")
+            .join(format!("sidebar-command-hold-full-{label}.png"));
+        save_pair(
+            &assets,
+            &app,
+            &commands,
+            &full,
+            &out.join(format!("sidebar-command-hold-{label}.png")),
+        )?;
+
+        // 4. Command held with the pointer over the first card: the archive
+        //    and ellipsis actions are not drawn, so the chip has the slot to
+        //    itself with no overlap or hover swap.
+        let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
+        seed_sidebar(&mut state.borrow_mut(), &desktop, &first);
+        state.borrow_mut().command_held = true;
+        *state.borrow_mut().sidebar_hover_row.borrow_mut() = Some(format!("session:{first}"));
+        let mut scene = Scene {
+            root: Box::new(view),
+            commands: Vec::new(),
+        };
+        let commands = scene.frame(&app, None);
+        let full = Path::new("/tmp/goble-work/out")
+            .join(format!("sidebar-command-hold-hover-full-{label}.png"));
+        save_pair(
+            &assets,
+            &app,
+            &commands,
+            &full,
+            &out.join(format!("sidebar-command-hold-hover-{label}.png")),
         )?;
     }
     Ok(())

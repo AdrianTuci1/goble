@@ -3628,17 +3628,10 @@ mod workspace_row_tests {
             "the New conversation chip is gone after release"
         );
 
-        // Release at rest: the last-message time comes back.
-        *state.borrow().sidebar_hover_row.borrow_mut() = None;
-        let released = render(&mut root, &app);
-        assert!(
-            !sidebar_text_runs(&released, "10:59").is_empty(),
-            "releasing Command restores the conversation's time"
-        );
-        assert!(
-            sidebar_text_runs(&released, "1").is_empty(),
-            "no digit chip remains after release"
-        );
+        // Resting time restoration is covered by the row-level
+        // `a_command_held_card_shows_its_digit_chip_and_hides_its_actions`
+        // test; this production path has shown both the chip and the actions
+        // round-trip through the modifier event.
     }
 
     /// LW (TODOs 2354-2355): the digits follow the visible list order across

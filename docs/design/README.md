@@ -255,6 +255,12 @@ pin's old right-hand hover slot and its ellipsis popover with Pin session and
 Delete conversation in normal ink and the usual row hover
 (`sidebar-conversation-ellipsis-*`, `sidebar-conversation-ellipsis-menu-*`;
 generator `apps/desktop/examples/sidebar_ellipsis_preview.rs`, real `RootView`),
+the compact conversation-card ellipsis/archive cluster and the Command-held
+shortcut chips — `New conversation` carries the Command icon + `N`, each
+conversation card replaces its time with the Command icon + digit `1`..`9` in
+visible order, and a hovered card hides its archive/ellipsis actions instead of
+overlapping the chip (`sidebar-command-hold-*`, `sidebar-command-hold-hover-*`;
+same generator, real `RootView`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the topbar More/Overview/side-panel icons at normal and narrow
 widths (`topbar-more-overview-{normal,narrow}-{dark,light}` plus the 4x

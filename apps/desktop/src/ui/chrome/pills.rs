@@ -21,7 +21,7 @@ pub(super) fn side_tab_add_menu(
                 .finish(),
         )
         .with_size(28.0)
-        .with_corner_radius(7.0)
+        .with_corner_radius(14.0)
         .with_active(active)
         .with_on_click(toggle)
         .finish(),

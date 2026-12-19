@@ -954,6 +954,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-tabs-closeup-add-normal",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-closeup-add-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-closeup-add-active",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "conversation-title-pill",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -2126,6 +2144,19 @@ fn main() -> anyhow::Result<()> {
                         goble_app::state::SideTabKind::Files,
                     ];
                     s.active_side_tab = 0;
+                }
+                if name.starts_with("side-tabs-closeup-add-") {
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![
+                        goble_app::state::SideTabKind::Terminal,
+                        goble_app::state::SideTabKind::Agent,
+                        goble_app::state::SideTabKind::Files,
+                    ];
+                    s.active_side_tab = 0;
+                    if name == "side-tabs-closeup-add-active" {
+                        s.side_tabs.push(goble_app::state::SideTabKind::NewTab);
+                        s.active_side_tab = s.side_tabs.len() - 1;
+                    }
                 }
                 if name == "side-tabs-reordered" {
                     s.right_sidebar_open = true;
@@ -3847,6 +3878,37 @@ fn main() -> anyhow::Result<()> {
                 );
                 raster::render_element_region_to_png(
                     &assets, &app, &mut root, size.x, size.y, 6.0, cursor, crop, None, &path,
+                )?;
+            }
+            if name.starts_with("side-tabs-closeup-add-") {
+                let commands = raster::render_commands(&mut root, size, &app);
+                let (center, icon_size) = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawIcon {
+                            name: icon,
+                            origin,
+                            size: icon_size,
+                            ..
+                        } if icon == "plus"
+                            && origin.y < chrome::CHROME_HEIGHT =>
+                        {
+                            Some((*origin + vec2f(*icon_size / 2.0, *icon_size / 2.0), *icon_size))
+                        }
+                        _ => None,
+                    })
+                    .expect("the add-tab icon");
+                let _ = icon_size;
+                let margin = 6.0;
+                let crop = rectf(
+                    center.x - 14.0 - margin,
+                    center.y - 14.0 - margin,
+                    28.0 + margin * 2.0,
+                    28.0 + margin * 2.0,
+                );
+                let cursor = (name == "side-tabs-closeup-add-hover").then_some(center);
+                raster::render_element_region_to_png(
+                    &assets, &app, &mut root, size.x, size.y, 8.0, cursor, crop, None, &path,
                 )?;
             }
             if matches!(

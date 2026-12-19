@@ -839,6 +839,30 @@ fn plus_opens_the_in_panel_add_tab_surface() {
             _ => None,
         })
         .expect("the add-tab button");
+    let hovered = render_at(&mut root, &app, vec2f(1600.0, 1000.0), plus);
+    let pill_radius = hovered
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (rect.width() - 28.0).abs() < 0.5
+                && (rect.height() - 28.0).abs() < 0.5
+                && plus.x >= rect.min_x()
+                && plus.x <= rect.max_x()
+                && plus.y >= rect.min_y()
+                && plus.y <= rect.max_y() =>
+            {
+                Some(*corner_radius)
+            }
+            _ => None,
+        })
+        .expect("the add-tab hover pill");
+    assert!(
+        (pill_radius - 14.0).abs() < 0.01,
+        "the add-tab button is a full pill: radius {pill_radius}"
+    );
     click(&mut root, &app, plus);
     let commands = render_element(&mut root, vec2f(1600.0, 1000.0), &app);
     let texts: Vec<&str> = commands

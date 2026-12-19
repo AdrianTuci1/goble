@@ -1739,3 +1739,162 @@ fn selected_model_row_check_swaps_to_chevron_on_hover_in_the_same_slot() {
     );
     let _ = desktop;
 }
+
+/// 2272-2274: the Antigravity variant label reflects the current selection
+/// (default first, then updated when another variant is picked) with no stale
+/// parenthetical, and the picker's current entry follows the running model.
+#[test]
+fn antigravity_variant_label_defaults_and_updates_when_picking_another_variant() {
+    in_isolated_menu_thread(|| {
+        let app = AppContext::default();
+        let (mut root, state, desktop, _dir) = seeded(&app);
+        let pane_id = open_mixed_model_list(&mut root, &app, &state);
+        {
+            let mut s = state.borrow_mut();
+            let controls = s.pane_controls_mut(pane_id);
+            controls.model = "gemini-4-hydrogen".to_string();
+            controls.thinking = "medium".to_string();
+            let mut tray = controls.model_tray_state.borrow_mut();
+            tray.seeded = false;
+            *controls.model_tray_open.borrow_mut() = true;
+        }
+        let initial = frame(&mut root, &app, None);
+        let initial_texts: Vec<String> = initial
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            initial_texts
+                .iter()
+                .any(|text| text == "Gemini 4 Hydrogen · Medium"),
+            "the default variant is shown in the composer chip: {initial_texts:?}"
+        );
+        assert!(
+            !initial_texts.iter().any(|text| text.contains("(Medium)")),
+            "no stale parenthetical variant label is rendered: {initial_texts:?}"
+        );
+        let medium = top_text_origin(&initial, "Medium")
+            .expect("the Medium variant label paints in the picker");
+        let high = top_text_origin(&initial, "High").expect("the High variant label paints in the picker");
+        assert_ne!(medium.y, high.y, "each variant is its own row");
+
+        // Pick High, then reopen the tray: the chip and the picker's checked
+        // entry both move to High.
+        click(&mut root, &app, high + vec2f(6.0, 6.0));
+        let after_high = frame(&mut root, &app, None);
+        let after_high_texts: Vec<String> = after_high
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            after_high_texts
+                .iter()
+                .any(|text| text == "Gemini 4 Hydrogen · High"),
+            "the chip updates to the newly selected variant: {after_high_texts:?}"
+        );
+        let chat_id = state
+            .borrow()
+            .pane_conversation_id(pane_id)
+            .expect("the pane owns a conversation");
+        assert_eq!(
+            desktop.get_chat_thinking_level(&chat_id).as_deref(),
+            Some("high"),
+            "the picked variant persists on the conversation"
+        );
+        {
+            let mut s = state.borrow_mut();
+            *s.pane_controls(pane_id).model_tray_open.borrow_mut() = true;
+        }
+        let reopened = frame(&mut root, &app, None);
+        let reopened_texts: Vec<String> = reopened
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            reopened_texts.iter().any(|text| text == "Gemini 4 Hydrogen"),
+            "the picker lists the Antigravity model again: {reopened_texts:?}"
+        );
+        assert!(
+            !reopened_texts.iter().any(|text| text.contains("(High)")),
+            "reopened picker has no stale parenthetical: {reopened_texts:?}"
+        );
+
+        // Pick Medium instead: the selection and chip flip back, matching the
+        // running model id + variant rather than a stale label.
+        let medium_now = top_text_origin(&reopened, "Medium")
+            .expect("Medium row paints after reopening");
+        click(&mut root, &app, medium_now + vec2f(6.0, 6.0));
+        let after_medium = frame(&mut root, &app, None);
+        let after_medium_texts: Vec<String> = after_medium
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            after_medium_texts
+                .iter()
+                .any(|text| text == "Gemini 4 Hydrogen · Medium"),
+            "switching to Medium updates the selected label: {after_medium_texts:?}"
+        );
+        {
+            let s = state.borrow();
+            let controls = s.pane_controls(pane_id);
+            assert_eq!(controls.model, "gemini-4-hydrogen");
+            assert_eq!(controls.thinking, "medium");
+        }
+    });
+}
+
+/// 2274: a failed Antigravity turn surfaces a clear error in the transcript
+/// (not the missing-key banner), so the failure is visible where the user is.
+#[test]
+fn antigravity_error_state_is_clear_in_the_transcript() {
+    in_isolated_menu_thread(|| {
+        use goble_ui::{ChatFragment, ChatMessage, ChatRole};
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded(&app);
+        let pane_id = state.borrow().active_pane_id;
+        let message = "Antigravity CLI `agy` was not found. Install Antigravity and run `agy login` before sending a turn.";
+        {
+            let mut s = state.borrow_mut();
+            s.show_llm_key_banner = false;
+            let runtime = s.pane_runtime.entry(pane_id).or_default();
+            runtime.messages = vec![ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Run the release check with Antigravity.")],
+            )];
+            runtime.turn_error = Some(message.to_string());
+        }
+        let commands = frame(&mut root, &app, None);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "Agent turn failed"),
+            "the transcript names the failed turn: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Antigravity CLI `agy` was not found")),
+            "the Antigravity install/login reason is drawn: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "No API key configured"),
+            "an Antigravity failure is not misreported as a missing API key: {texts:?}"
+        );
+    });
+}

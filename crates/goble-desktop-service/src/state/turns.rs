@@ -85,13 +85,10 @@ impl DesktopState {
     /// Antigravity adapter on first use when it is the selected harness.
     fn resolve_turn_harness(
         &self,
-        harness_id: Option<&str>,
+        harness_id: &str,
     ) -> anyhow::Result<goble_harness_types::HarnessId> {
         match harness_id {
-            None | Some("") | Some("internal") | Some("goble") => Ok(
-                goble_harness_types::HarnessId::new(format!("internal-placeholder")),
-            ),
-            Some("antigravity") => {
+            "antigravity" => {
                 let hid = goble_harness_types::HarnessId::new("antigravity");
                 if self.daemon.list_harnesses().iter().any(|known| known == &hid) {
                     return Ok(hid);
@@ -112,7 +109,7 @@ impl DesktopState {
                 self.daemon_state.register(Arc::new(harness));
                 Ok(hid)
             }
-            Some(id) => {
+            id => {
                 let hid = goble_harness_types::HarnessId::new(id);
                 if !self.daemon.list_harnesses().iter().any(|known| known == &hid) {
                     anyhow::bail!("harness {id} is not registered");
@@ -279,9 +276,26 @@ impl DesktopState {
         // names an already-registered BYOH harness (or the built-in Antigravity
         // adapter) the daemon drives unchanged.
         let requested_harness = harness_id.unwrap_or("internal");
-        let external = !matches!(requested_harness, "" | "internal" | "goble");
+        let cached_antigravity_model = goble_core::integration::snapshot_all_cached()
+            .is_some_and(|snapshots| {
+                snapshots
+                    .iter()
+                    .filter(|integration| integration.id == "antigravity")
+                    .flat_map(|integration| integration.models.iter())
+                    .any(|entry| {
+                        entry.id == model || model.starts_with(&format!("{}-", entry.id))
+                    })
+            });
+        let effective_harness = if matches!(requested_harness, "" | "internal" | "goble")
+            && cached_antigravity_model
+        {
+            "antigravity"
+        } else {
+            requested_harness
+        };
+        let external = !matches!(effective_harness, "" | "internal" | "goble");
         let resolved_id: goble_harness_types::HarnessId = if external {
-            self.resolve_turn_harness(Some(requested_harness))?
+            self.resolve_turn_harness(effective_harness)?
         } else {
             let (llm, model_name) = self.resolve_llm_provider(provider, model);
             let store = self.store.lock().clone();

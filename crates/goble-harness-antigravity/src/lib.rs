@@ -114,6 +114,7 @@ impl AntigravityHarness {
         let (tx, rx) = mpsc::channel::<HarnessServerEvent>(64);
         let config = self.config.clone();
         let store = self.store.clone();
+        self.cancelled.store(false, Ordering::Relaxed);
         let harness_cancelled = Arc::clone(&self.cancelled);
         tokio::spawn(async move {
             let session_id = turn.session_id.clone();
@@ -313,7 +314,6 @@ fn format_rpc_error(method: &str, error: &Value) -> String {
     };
     let lowered = combined.to_ascii_lowercase();
     if code == -32000
-        || code == -32002
         || message.contains("No browser is available here")
         || lowered.contains("sign in")
         || lowered.contains("authentication required")

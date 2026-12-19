@@ -413,8 +413,10 @@ fn parse_model_json(value: &serde_json::Value, models: &mut Vec<IntegrationModel
                 }
                 if !thought_levels.is_empty() {
                     for model in &mut found {
-                        if model.efforts.is_empty() {
-                            model.efforts = thought_levels.clone();
+                        for level in &thought_levels {
+                            if !model.efforts.contains(level) {
+                                model.efforts.push(level.clone());
+                            }
                         }
                     }
                 }

@@ -767,12 +767,12 @@ for line in sys.stdin:
 
     let events = bus.events();
     assert!(
-        events.iter().any(|(name, payload)| {
+        !events.iter().any(|(name, payload)| {
             name == "chat:error"
                 && payload["message"]
                     .as_str()
                     .is_some_and(|text| text.contains("Antigravity"))
-        }) == false,
+        }),
         "a successful Antigravity turn reports no error: {events:?}"
     );
     let text = std::fs::read_to_string(&log).expect("mock agy request log");

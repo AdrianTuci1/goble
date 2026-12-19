@@ -902,6 +902,24 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "composer-model-harness-high",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "antigravity-turn",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "antigravity-error",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "composer-model-compact-normal",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1962,6 +1980,13 @@ fn main() -> anyhow::Result<()> {
                                 .collect(),
                         });
                     }
+                    if name.starts_with("composer-model-harness") {
+                        // Keep the Antigravity group visible in the open picker:
+                        // this scene's point is its inline variant rows and the
+                        // current selection label, not a long mixed catalogue
+                        // that scrolls the group out of the clamped popover.
+                        groups.retain(|group| group.harness == "antigravity");
+                    }
                     s.model_groups = groups;
                     // These composer scenes inject their own model catalog
                     // (including the harness-backed Antigravity group), so a
@@ -1969,7 +1994,7 @@ fn main() -> anyhow::Result<()> {
                     s.integrations.clear();
                     s.llm_credential_source = Some("environment".to_string());
                     let pane = s.active_pane_id;
-                    let harness_scene = name == "composer-model-harness";
+                    let harness_scene = name.starts_with("composer-model-harness");
                     let selected_model = if harness_scene {
                         "gemini-4-hydrogen"
                     } else {
@@ -1980,12 +2005,24 @@ fn main() -> anyhow::Result<()> {
                     s.agent_teamwork = teammate_on;
                     let controls = s.pane_controls_mut(pane);
                     controls.model = selected_model.to_string();
-                    controls.thinking = "high".to_string();
+                    controls.thinking = if name == "composer-model-harness-high" {
+                        "high".to_string()
+                    } else if harness_scene {
+                        "medium".to_string()
+                    } else {
+                        "high".to_string()
+                    };
                     {
                         let mut tray = controls.model_tray_state.borrow_mut();
                         tray.seeded = true;
                         tray.pane = goble_ui::elements::ModelTrayPane::Root;
-                        tray.row = if harness_scene { 2 } else { 1 };
+                        tray.row = if name == "composer-model-harness-high" {
+                            1
+                        } else if harness_scene {
+                            0
+                        } else {
+                            1
+                        };
                         tray.teamwork = teammate_on;
                     }
                     let click_open = name != "composer-model-chip";
@@ -2581,6 +2618,52 @@ fn main() -> anyhow::Result<()> {
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-work".to_string(), true);
+                }
+                if name == "antigravity-turn" || name == "antigravity-error" {
+                    use goble_desktop_service::ModelGroup;
+                    use goble_harness_types::HarnessModel;
+                    let pane = s.active_pane_id;
+                    s.integrations.clear();
+                    s.model_groups = vec![ModelGroup {
+                        harness: "antigravity".to_string(),
+                        label: "Antigravity".to_string(),
+                        models: vec![HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                            .with_thinking(vec!["medium".to_string(), "high".to_string()])
+                            .with_harness_backed(true)
+                            .with_teamwork(false)],
+                    }];
+                    s.selected_model = "gemini-4-hydrogen".to_string();
+                    {
+                        let controls = s.pane_controls_mut(pane);
+                        controls.model = "gemini-4-hydrogen".to_string();
+                        controls.thinking = "high".to_string();
+                    }
+                    let runtime = s.pane_runtime.entry(pane).or_default();
+                    if name == "antigravity-turn" {
+                        let messages = vec![
+                            ChatMessage::new(
+                                ChatRole::User,
+                                vec![ChatFragment::text("Run the release check with Antigravity.")],
+                            ),
+                            ChatMessage::from_markdown(
+                                ChatRole::Assistant,
+                                "Antigravity harness ran **gemini-4-hydrogen** at **high** reasoning variant.\n\nAll release checks passed. This reply came from the Antigravity harness, not an API fallback model.",
+                            ),
+                        ];
+                        runtime.messages = messages.clone();
+                        runtime.turn_error = None;
+                        s.chat_messages = messages;
+                    } else {
+                        let messages = vec![ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text("Run the release check with Antigravity.")],
+                        )];
+                        runtime.messages = messages.clone();
+                        runtime.turn_error = Some(
+                            "Antigravity CLI `agy` was not found. Install Antigravity and run `agy login` before sending a turn.".to_string(),
+                        );
+                        s.chat_messages = messages;
+                    }
                 }
                 if name == "question-answered-real" {
                     // The real chain: rows in the store, parsed through the

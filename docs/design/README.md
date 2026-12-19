@@ -304,10 +304,16 @@ popovers/toasts: `composer-model-chip-*`, `composer-model-open-*`,
 `composer-model-first-*`, `composer-model-nested-*`,
 `composer-model-deepseek-*`, `composer-model-anthropic-*`,
 `composer-model-non-reasoning-*`, `composer-model-teamwork-*`,
-`composer-model-teamwork-off-*`, `composer-model-harness-*`, `composer-model-compact-normal-*`,
+`composer-model-teamwork-off-*`, `composer-model-harness-*` (Antigravity's
+default Medium selection and the picker/chip updated to High) and
+`composer-model-harness-high-*`, `composer-model-compact-normal-*`,
 `composer-model-compact-narrow-*`, `composer-model-many-*`,
 `composer-model-add-overlay-*`, `composer-model-zorder-*`,
-`popover-scale-model-*`) — and the permission tray, Settings
+`popover-scale-model-*`, plus the Antigravity harness proof previews
+`antigravity-turn-*` (a turn whose reply proves the Antigravity harness ran
+`gemini-4-hydrogen` at `high` rather than an API fallback) and
+`antigravity-error-*` (a clear install/login failure block in the transcript) —
+and the permission tray, Settings
 (with an open select above later rows, integrations, General, Appearance in
 System/Light/Dark modes with the circular theme triple and mode-named palette
 section, the Appearance continuation with Code Preview open and the Chat

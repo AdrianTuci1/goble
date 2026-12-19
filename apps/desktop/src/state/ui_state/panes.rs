@@ -432,6 +432,9 @@ impl UiState {
     /// snapshot or the grouped model catalog. Empty for a model with no
     /// reasoning/variant choices.
     pub fn model_reasoning_variants(&self, harness: &str, model: &str) -> Vec<String> {
+        let matches_model = |id: &str| {
+            id == model || model.starts_with(&format!("{id}-"))
+        };
         if let Some(integration) = self
             .integrations
             .iter()
@@ -440,7 +443,7 @@ impl UiState {
             if let Some(entry) = integration
                 .models
                 .iter()
-                .find(|entry| entry.id == model)
+                .find(|entry| matches_model(&entry.id))
             {
                 if !entry.efforts.is_empty() {
                     return entry.efforts.clone();
@@ -450,7 +453,7 @@ impl UiState {
         self.model_groups
             .iter()
             .find(|group| group.harness.eq_ignore_ascii_case(harness))
-            .and_then(|group| group.models.iter().find(|entry| entry.id == model))
+            .and_then(|group| group.models.iter().find(|entry| matches_model(&entry.id)))
             .map(|entry| entry.thinking.clone())
             .unwrap_or_default()
     }
@@ -462,15 +465,24 @@ impl UiState {
         if model.is_empty() {
             return None;
         }
+        let matches_model = |id: &str| {
+            id == model || model.starts_with(&format!("{id}-"))
+        };
         if self.integrations.iter().any(|integration| {
             integration.id == "antigravity"
-                && integration.models.iter().any(|entry| entry.id == model)
+                && integration
+                    .models
+                    .iter()
+                    .any(|entry| matches_model(&entry.id))
         }) {
             return Some("antigravity".to_string());
         }
         if self.model_groups.iter().any(|group| {
             group.harness == "antigravity"
-                && group.models.iter().any(|entry| entry.id == model)
+                && group
+                    .models
+                    .iter()
+                    .any(|entry| matches_model(&entry.id))
         }) {
             return Some("antigravity".to_string());
         }

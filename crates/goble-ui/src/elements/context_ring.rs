@@ -678,6 +678,26 @@ impl Element for ContextPanelProxy {
     }
 }
 
+/// The last painted hit rectangles of the context ring and its popover, shared
+/// with the composer so a press on the ring or its panel never blurs the
+/// editor underneath before the popover handles it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ContextPopoverHit {
+    pub(crate) trigger: Option<RectF>,
+    pub(crate) panel: Option<RectF>,
+    pub(crate) pressed: bool,
+}
+
+impl ContextPopoverHit {
+    pub(crate) fn trigger_contains(&self, point: Vector2F) -> bool {
+        self.trigger.is_some_and(|bounds| contains(bounds, point))
+    }
+
+    pub(crate) fn panel_contains(&self, point: Vector2F) -> bool {
+        self.panel.is_some_and(|bounds| contains(bounds, point))
+    }
+}
+
 /// The composer ring's click-open usage popover. The ring is the trigger; the
 /// panel hangs above it (flipping below in a short pane), is queued on the
 /// frame's highest layer and registers with the window's open-menu registry so
@@ -690,6 +710,7 @@ pub struct ContextRingPopover {
     panel_size: Option<Vector2F>,
     panel_rect: Option<RectF>,
     pressed: bool,
+    hit: Rc<RefCell<ContextPopoverHit>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -704,9 +725,21 @@ impl ContextRingPopover {
             panel_size: None,
             panel_rect: None,
             pressed: false,
+            hit: Rc::new(RefCell::new(ContextPopoverHit::default())),
             size: None,
             origin: None,
         }
+    }
+
+    /// Share the painted hit rectangles with the harness composer that owns
+    /// this ring.
+    pub(crate) fn with_hit_state(mut self, hit: Rc<RefCell<ContextPopoverHit>>) -> Self {
+        self.hit = hit;
+        self
+    }
+
+    pub(crate) fn hit_state(&self) -> Rc<RefCell<ContextPopoverHit>> {
+        Rc::clone(&self.hit)
     }
 
     pub fn finish(self) -> Box<dyn Element> {
@@ -784,17 +817,24 @@ impl Element for ContextRingPopover {
     fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         self.trigger.paint(origin, ctx, app);
+        let trigger_size = self.size.unwrap_or_default();
+        let trigger_rect = rectf(origin.x, origin.y, trigger_size.x, trigger_size.y);
+        {
+            let mut hit = self.hit.borrow_mut();
+            hit.trigger = Some(trigger_rect);
+        }
         if !*self.open.borrow() {
             self.panel_rect = None;
+            self.hit.borrow_mut().panel = None;
             return;
         }
-        let (Some(panel), Some(panel_size), Some(trigger_size)) =
+        let (Some(panel), Some(panel_size), Some(_trigger_size)) =
             (self.panel.as_ref(), self.panel_size, self.size)
         else {
             self.panel_rect = None;
+            self.hit.borrow_mut().panel = None;
             return;
         };
-        let trigger_rect = rectf(origin.x, origin.y, trigger_size.x, trigger_size.y);
         let gap = popover::GAP;
         let at = match app.window_size() {
             Some(window) => {
@@ -819,6 +859,7 @@ impl Element for ContextRingPopover {
         };
         let panel_rect = rectf(at.x, at.y, panel_size.x, panel_size.y);
         self.panel_rect = Some(panel_rect);
+        self.hit.borrow_mut().panel = Some(panel_rect);
         if app.open_menus.id() != Some(CONTEXT_USAGE_MENU_ID) {
             app.open_menus
                 .open(CONTEXT_USAGE_MENU_ID, self.close_handle());

@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::band::BandCard;
+use crate::elements::context_ring::ContextPopoverHit;
 use super::hints_row::ComposerHintsRow;
 use super::proposal::CommandProposalUi;
 use super::proposal::DecisionOutcome;
@@ -372,6 +373,9 @@ pub struct ChatComposer {
     /// Whether that popover is open; app-owned so it survives the per-frame
     /// rebuild, like every other menu flag.
     context_menu_open: Rc<RefCell<bool>>,
+    /// The ring/popover hit rectangles painted this frame, shared with the
+    /// popover so the composer can route presses before the editor blurs.
+    context_hit: Rc<RefCell<ContextPopoverHit>>,
     pub(super) on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_send: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     /// Whether plain Enter submits the draft. False when the Send message
@@ -634,6 +638,7 @@ impl ChatComposer {
             context_progress: None,
             context_usage: None,
             context_menu_open: Rc::new(RefCell::new(false)),
+            context_hit: Rc::new(RefCell::new(ContextPopoverHit::default())),
             root: None,
             size: None,
             origin: None,
@@ -2267,6 +2272,7 @@ impl ChatComposer {
                     if let Some(usage) = self.context_usage {
                         children.push(
                             ContextRingPopover::new(ring, usage, self.context_menu_open.clone())
+                                .with_hit_state(self.context_hit.clone())
                                 .finish(),
                         );
                     } else {
@@ -2962,6 +2968,43 @@ impl Element for ChatComposer {
         // allowed to take focus, open a menu or submit a draft.
         if self.disabled {
             return false;
+        }
+        // The context ring is a press target of its own: route it before the
+        // editor sees the event, so clicking the ring or its open panel does
+        // not blur the composer and collapse it before the popover opens.
+        if self.context_usage.is_some() {
+            let hit = Rc::clone(&self.context_hit);
+            match event {
+                DispatchedEvent::MouseDown { position, button } => {
+                    if hit.borrow().trigger_contains(*position) {
+                        hit.borrow_mut().pressed = *button == crate::event::BUTTON_PRIMARY;
+                        return true;
+                    }
+                    if hit.borrow().panel_contains(*position) {
+                        hit.borrow_mut().pressed = false;
+                        return true;
+                    }
+                    hit.borrow_mut().pressed = false;
+                }
+                DispatchedEvent::MouseUp { position, button } => {
+                    if hit.borrow().trigger_contains(*position) {
+                        let pressed = std::mem::take(&mut hit.borrow_mut().pressed);
+                        if pressed && *button == crate::event::BUTTON_PRIMARY {
+                            let now_open = !*self.context_menu_open.borrow();
+                            *self.context_menu_open.borrow_mut() = now_open;
+                        }
+                        return pressed;
+                    }
+                    if hit.borrow().panel_contains(*position) {
+                        return true;
+                    }
+                    hit.borrow_mut().pressed = false;
+                }
+                DispatchedEvent::MouseMove { position } if hit.borrow().panel_contains(*position) => {
+                    return true;
+                }
+                _ => {}
+            }
         }
         if self.handle_send_to_cloud_key(event) {
             return true;

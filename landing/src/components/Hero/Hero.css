@@ -232,6 +232,7 @@
   margin: 0 auto;
   position: relative;
   z-index: 1;
+  border-radius: 16px;
 }
 
 @media (max-width: 900px) {

@@ -773,7 +773,7 @@ fn the_tool_body_card_sits_four_px_under_its_row() {
         fold,
         600.0,
     );
-    let words_y = run_containing(&commands, "Ran command").0.y;
+    let words_y = run_containing(&commands, "Ran tests").0.y;
     let card_radius = chat_typography::card_radius(&app);
     let card = commands
         .iter()

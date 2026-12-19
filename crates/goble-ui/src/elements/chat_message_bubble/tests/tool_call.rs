@@ -405,7 +405,7 @@ fn command_call_shows_the_command_and_its_output() {
             color,
             font_weight,
             ..
-        } if text == "Ran command cargo test -p goble-ui" => Some((*color, *font_weight)),
+        } if text == "Ran tests" => Some((*color, *font_weight)),
         _ => None,
     });
     assert_eq!(
@@ -436,8 +436,8 @@ fn an_expanded_command_draws_its_sticky_header_and_output() {
     let runs = text_runs(&commands);
     assert!(
         runs.iter()
-            .any(|(text, _, _, _)| text.contains("Ran command cargo test")),
-        "the tool row names the command it ran, got {runs:?}"
+            .any(|(text, _, _, _)| text.contains("Ran tests")),
+        "the tool row names the key action it ran, got {runs:?}"
     );
     assert!(
         runs.iter()
@@ -514,8 +514,8 @@ fn a_users_command_is_still_the_terminal_block() {
     assert!(
         transcript_rows
             .iter()
-            .any(|row| row == "Ran command cargo test -p goble-ui"),
-        "an agent's call draws its own tool row, got {transcript_rows:?}"
+            .any(|row| row == "Ran tests"),
+        "an agent's call draws its own natural action, got {transcript_rows:?}"
     );
     assert_eq!(
         drawn_texts(&commands)
@@ -1411,7 +1411,7 @@ fn clicking_a_command_header_cycles_its_fold() {
     assert!(
         drawn_row_texts(&paint_bubble(&mut bubble, &app))
             .iter()
-            .any(|row| row.contains("Ran command cargo test")),
+            .any(|row| row.contains("Ran tests")),
         "the opened run draws its command row"
     );
 
@@ -1419,7 +1419,7 @@ fn clicking_a_command_header_cycles_its_fold() {
     // click reads the row's position from the frame it lands on.
     let click_member = |bubble: &mut ChatMessageBubble| {
         let commands = paint_bubble(bubble, &app);
-        let header = run_origin(&commands, "Ran command cargo test");
+        let header = run_origin(&commands, "Ran tests");
         click_at(bubble, &app, header + vec2f(2.0, 4.0));
     };
     click_member(&mut bubble);
@@ -1713,7 +1713,7 @@ fn a_standalone_row_draws_no_rail_while_open_or_under_the_pointer() {
     );
     for (label, pointer) in [("away", false), ("under the pointer", true)] {
         let mut open = bubble(command.clone(), ToolDisplayMode::Expanded);
-        let commands = paint(&mut open, pointer, "Ran command");
+        let commands = paint(&mut open, pointer, "Ran tests");
         let strokes = rail_strokes(&commands, &app);
         assert!(
             strokes.is_empty(),
@@ -1763,7 +1763,7 @@ fn an_open_row_keeps_the_arrow_in_place_of_the_diamond() {
         );
         let words = runs
             .iter()
-            .find(|(text, ..)| text.starts_with("Ran command"))
+            .find(|(text, ..)| text.starts_with("Ran tests"))
             .expect("the opened row draws its words");
         assert_eq!(
             words.1,
@@ -1813,7 +1813,7 @@ fn a_tool_row_under_the_pointer_shows_the_arrow() {
     );
     let words = runs
         .iter()
-        .find(|(text, ..)| text.starts_with("Ran command"))
+        .find(|(text, ..)| text.starts_with("Ran tests"))
         .expect("the row still draws its words");
     assert_eq!(
         words.1,
@@ -2100,10 +2100,10 @@ fn an_opened_member_keeps_its_body_inside_the_folded_run() {
     );
     let member = rows
         .iter()
-        .find(|row| row.contains("Ran command cmd-b"))
+        .find(|row| row.contains("Ran cmd-b"))
         .unwrap_or_else(|| panic!("the opened member draws its row, got {rows:?}"));
     assert!(
-        member.starts_with("Ran command"),
+        member.starts_with("Ran cmd"),
         "the opened member draws a plain nested row inside the folded chain, got {member:?}"
     );
     assert!(
@@ -2332,8 +2332,8 @@ fn an_opened_member_inside_an_open_run_draws_no_rail() {
     // The run's header, the folded member beside it, the opened member's row and
     // the body it opened read top to bottom, in that order.
     let header = run_origin(&commands, "Ran 1 command");
-    let folded_row = run_origin(&commands, "Ran command cmd-a");
-    let member_row = run_origin(&commands, "Ran command cmd-b");
+    let folded_row = run_origin(&commands, "Ran cmd-a");
+    let member_row = run_origin(&commands, "Ran cmd-b");
     // The opened member's body is the one card under the rows.
     let member_body = commands
         .iter()
@@ -2622,7 +2622,7 @@ fn an_expanded_tool_body_is_a_flat_bordered_card_on_the_rows_origin() {
     let row_x = commands
         .iter()
         .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Ran command") => {
+            RenderCommand::DrawText { text, origin, .. } if text.starts_with("Ran tests") => {
                 Some(origin.x)
             }
             _ => None,
@@ -2708,13 +2708,13 @@ fn a_cluster_member_and_its_body_indent_under_the_cluster_row() {
             .unwrap_or_else(|| panic!("{needle:?} is drawn"))
     };
     let header = x_of("Ran 2 commands");
-    let member = x_of("Ran command cmd-b");
+    let member = x_of("Ran cmd-b");
     // The ACTION starts at the member's indent; no tool glyph leads it.
     assert!(
         (member - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "the cluster member's ACTION indents under its header, got {member} against {header}"
     );
-    let folded = x_of("Ran command cmd-c");
+    let folded = x_of("Ran cmd-c");
     assert!(
         (folded - header - crate::elements::chat_typography::BODY_INDENT).abs() < 0.5,
         "an opened member's following folded member stays in the cluster, got {folded} against {header}"
@@ -2842,9 +2842,9 @@ fn disclosure_arrows_sit_on_the_font_centre_at_the_font_size() {
         "the arrow is set at the row's font size, got {icon_size}"
     );
     assert!(
-        (icon_centre - text_centre(&call_commands, "Ran command")).abs() < 0.75,
+        (icon_centre - text_centre(&call_commands, "Ran tests")).abs() < 0.75,
         "the call's arrow sits on its text's centre: icon {icon_centre} text {}",
-        text_centre(&call_commands, "Ran command")
+        text_centre(&call_commands, "Ran tests")
     );
 
     let calls = vec![
@@ -3234,10 +3234,10 @@ fn a_finished_tool_run_reads_as_worked_for_then_phases_then_calls() {
             Some("2026-01-01T00:00:38Z".to_string()),
         );
     let commands = paint_bubble(&mut bubble, &app);
-    let header = run_origin(&commands, "Ran tests 38s");
+    let header = run_origin(&commands, "Worked for 38s");
     let explore = run_origin(&commands, "Explored 1 file");
     let command = run_origin(&commands, "Ran 1 command");
-    let child = run_origin(&commands, "Ran command cargo test");
+    let child = run_origin(&commands, "Ran tests");
     let indent = crate::elements::chat_typography::BODY_INDENT;
     assert!(
         (explore.x - header.x - indent).abs() < 0.5,
@@ -3305,19 +3305,19 @@ fn the_three_levels_expand_and_collapse_independently() {
     };
 
     let commands = paint_bubble(&mut bubble, &app);
-    assert!(drawn(&commands, "Ran tests 5s"));
+    assert!(drawn(&commands, "Worked for 5s"));
     assert!(
-        !drawn(&commands, "Ran 1 command") && !drawn(&commands, "Ran command"),
+        !drawn(&commands, "Ran 1 command") && !drawn(&commands, "Ran tests"),
         "L1 starts collapsed: no phase or call rows: {commands:?}"
     );
 
     // L1 opens to its phase row, not to the call.
-    let header = run_origin(&commands, "Ran tests 5s");
+    let header = run_origin(&commands, "Worked for 5s");
     click(&mut bubble, header + vec2f(8.0, 4.0));
     let opened = paint_bubble(&mut bubble, &app);
     assert!(drawn(&opened, "Ran 1 command"), "L1 reveals L2: {opened:?}");
     assert!(
-        !drawn(&opened, "Ran command cargo test"),
+        !drawn(&opened, "Ran tests"),
         "L1 must not open L2's calls: {opened:?}"
     );
 
@@ -3326,16 +3326,16 @@ fn the_three_levels_expand_and_collapse_independently() {
     click(&mut bubble, phase + vec2f(8.0, 4.0));
     let expanded = paint_bubble(&mut bubble, &app);
     assert!(
-        drawn(&expanded, "Ran command cargo test"),
+        drawn(&expanded, "Ran tests"),
         "L2 reveals its L3 calls: {expanded:?}"
     );
-    assert!(drawn(&expanded, "Ran tests 5s") && drawn(&expanded, "Ran 1 command"));
+    assert!(drawn(&expanded, "Worked for 5s") && drawn(&expanded, "Ran 1 command"));
 
     // L2 closes again while L1 stays open.
     click(&mut bubble, phase + vec2f(8.0, 4.0));
     let phase_closed = paint_bubble(&mut bubble, &app);
     assert!(
-        drawn(&phase_closed, "Ran 1 command") && !drawn(&phase_closed, "Ran command cargo test"),
+        drawn(&phase_closed, "Ran 1 command") && !drawn(&phase_closed, "Ran tests"),
         "closing L2 leaves L1 open: {phase_closed:?}"
     );
 
@@ -3343,7 +3343,7 @@ fn the_three_levels_expand_and_collapse_independently() {
     click(&mut bubble, header + vec2f(8.0, 4.0));
     let closed = paint_bubble(&mut bubble, &app);
     assert!(
-        !drawn(&closed, "Ran 1 command") && !drawn(&closed, "Ran command cargo test"),
+        !drawn(&closed, "Ran 1 command") && !drawn(&closed, "Ran tests"),
         "closing L1 hides every level below it: {closed:?}"
     );
 }
@@ -3743,8 +3743,8 @@ fn every_tool_family_maps_to_its_short_action_line() {
         (
             "run_command",
             serde_json::json!({ "command": "cargo test -p goble-ui --lib" }),
-            "Running command cargo test -p goble-ui --lib",
-            "Ran command cargo test -p goble-ui --lib",
+            "Running tests",
+            "Ran tests",
         ),
         (
             "grep",
@@ -3838,6 +3838,45 @@ fn every_tool_family_maps_to_its_short_action_line() {
     }
 }
 
+#[test]
+fn command_rows_read_as_natural_actions_not_raw_argv() {
+    use super::super::tool_call::action_line_for;
+
+    let label = |command: &str, running: bool| {
+        let call = ToolCall {
+            id: "natural-command".to_string(),
+            name: "run_command".to_string(),
+            arguments: serde_json::json!({ "command": command }).to_string(),
+            status: if running {
+                ToolCallStatus::Running
+            } else {
+                ToolCallStatus::Finished
+            },
+            result: Some("ok".to_string()),
+            diff: None,
+            auto_approved_sensitive: false,
+        };
+        action_line_for(&call, running)
+    };
+
+    assert_eq!(label("ls -la projects/learning", false), "Listed files in projects/learning");
+    assert_eq!(label("pwd .", false), "Checked the working directory");
+    assert_eq!(
+        label(
+            "ls -la projects/learning/c-cpp-training projects/learning/DSA projects/learning",
+            false
+        ),
+        "Listed files in 3 folders"
+    );
+    assert_eq!(label("git status", false), "Checked git status");
+    assert_eq!(label("cargo test -p goble-ui", false), "Ran tests");
+    assert_eq!(label("grep -rn needle src", false), "Searched for needle in src");
+    assert_eq!(label("echo hi", false), "Printed hi");
+    assert_eq!(label("python3 scripts/train.py", true), "Running scripts/train.py");
+    // The natural label never repeats the raw command line.
+    assert!(!label("ls -la projects/learning", false).contains("ls -la"));
+}
+
 /// GD: the ACTION row has no leading tool-type glyph and no `·` between verb
 /// and subject. A file family draws its own type icon between the verb and the
 /// basename, and the chevron follows the text instead of the row's far edge.
@@ -3857,7 +3896,7 @@ fn action_rows_drop_the_tool_glyph_and_dot_and_place_the_chevron_after_the_text(
     );
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|text| text == "Ran command cargo test"),
+        texts.iter().any(|text| text == "Ran tests"),
         "the command action reads verb + subject with no dot, got {texts:?}"
     );
     assert!(
@@ -3910,9 +3949,9 @@ fn action_rows_drop_the_tool_glyph_and_dot_and_place_the_chevron_after_the_text(
             _ => None,
         })
         .expect("the action's chevron is drawn");
-    let (origin, size, weight, family, italic) = text_run(&commands, "Ran command cargo test");
+    let (origin, size, weight, family, italic) = text_run(&commands, "Ran tests");
     let width = crate::platform::text_atlas::advance_width(
-        "Ran command cargo test",
+        "Ran tests",
         size,
         weight,
         family,
@@ -4162,7 +4201,7 @@ fn a_three_level_chain_stays_one_line_in_dark_and_light() {
         let commands = paint_bubble_at(&mut bubble, &app, 240.0);
         let texts = drawn_texts(&commands);
         let labels = [
-            "Edited files 1m 00s",
+            "Worked for 1m 00s",
             "Explored 1 file",
             "Ran 1 command",
             "Edited 1 file +1/-1",
@@ -4274,12 +4313,12 @@ fn shimmer_runs_only_on_the_first_and_last_in_progress_chain_elements() {
         "the first element (the run header) shimmers: {live:?}"
     );
     assert_eq!(
-        count(&live, "Running command echo alpha"),
+        count(&live, "Printing alpha"),
         1,
         "a middle running row stays still"
     );
     assert_eq!(
-        count(&live, "Running command echo omega"),
+        count(&live, "Printing omega"),
         3,
         "the last element shimmers while it is still in progress"
     );
@@ -4299,9 +4338,9 @@ fn shimmer_runs_only_on_the_first_and_last_in_progress_chain_elements() {
         }
     }
     let settled = render(settled_calls, false);
-    assert_eq!(count(&settled, "Running command echo alpha"), 0);
-    assert_eq!(count(&settled, "Ran command echo alpha"), 1);
-    assert_eq!(count(&settled, "Ran command echo omega"), 1);
+    assert_eq!(count(&settled, "Printing alpha"), 0);
+    assert_eq!(count(&settled, "Printed alpha"), 1);
+    assert_eq!(count(&settled, "Printed omega"), 1);
     assert_eq!(count(&settled, "a.rs"), 1);
 }
 
@@ -4329,7 +4368,7 @@ fn command_labels_keep_complete_targets_and_never_repeat_sh() {
             ),
             false
         ),
-        "Ran command ls -la /tmp/gl/repo",
+        "Listed files in /tmp/gl/repo",
         "the command's arguments and target survive the label"
     );
     assert_eq!(
@@ -4340,7 +4379,7 @@ fn command_labels_keep_complete_targets_and_never_repeat_sh() {
             ),
             false
         ),
-        "Ran command grep -rn needle src",
+        "Searched for needle in src",
         "a shell wrapper shows the real command, never a literal `sh -c`"
     );
     let wrapped = action_line_for(
@@ -4354,15 +4393,15 @@ fn command_labels_keep_complete_targets_and_never_repeat_sh() {
         ),
         false,
     );
-    assert!(
-        wrapped.contains("cargo test -p goble-ui") && wrapped.contains("/repo/crates/goble-ui"),
-        "the label keeps the command and its working directory: {wrapped}"
+    assert_eq!(
+        wrapped, "Ran tests",
+        "the action reads as the work it did; the expanded body keeps the command and workdir: {wrapped}"
     );
     let sh_tool = action_line_for(
         &command_call("sh", serde_json::json!({"command":"rg needle src"})),
         false,
     );
-    assert_eq!(sh_tool, "Ran command rg needle src");
+    assert_eq!(sh_tool, "Searched for needle in src");
 
     // Ten shell-wrapped calls each name their real distinct command, never ten
     // identical literal `sh` rows.
@@ -4382,8 +4421,8 @@ fn command_labels_keep_complete_targets_and_never_repeat_sh() {
         .collect();
     assert_eq!(labels.len(), 10);
     for (index, label) in labels.iter().enumerate() {
-        assert_eq!(label, &format!("Ran command rg needle src/file_{index}.rs"));
-        assert_ne!(label, "Ran command sh");
+        assert_eq!(label, &format!("Searched for needle in src/file_{index}.rs"));
+        assert_ne!(label, "Searched for needle in src");
     }
     assert!(
         labels
@@ -4534,7 +4573,7 @@ fn a_sensitive_auto_run_shows_a_shield_after_the_action_text() {
                     font_weight,
                     font_family,
                     ..
-                } if text.starts_with("Ran command git push origin main") => Some((
+                } if text.starts_with("Pushed changes") => Some((
                     *origin,
                     text.clone(),
                     *font_size,

@@ -131,8 +131,8 @@ fn tool_row_hover_inset() -> EdgeInsets {
 ///
 /// The contract every row keeps (documented in `docs/design/chat-components.md`):
 /// - the ACTION names what happened, not the payload: `Read file lib.rs`,
-///   `Edited file panes.rs +3 −1`, `Ran command cargo test`, `Searched TODO`,
-///   `Fetched example.com`, `Plan`;
+///   `Edited file panes.rs +3 −1`, `Ran tests`, `Listed files in projects/x`,
+///   `Searched TODO`, `Fetched example.com`, `Plan`;
 /// - a file family draws its coloured file-type icon and basename. It cannot
 ///   expand in chat: no chevron, no inline body, and a click opens the file in
 ///   the side panel. An inspect row reveals a hover-only line-range chip; a
@@ -155,10 +155,18 @@ struct ToolAction {
     file_icon: Option<&'static str>,
     verb: String,
     subject: String,
+    /// A complete natural-language phrase for a row that cannot be spelled as
+    /// `verb subject` (shell commands). The expanded body still carries the
+    /// full command line, so the action names what the command did instead of
+    /// repeating its argv.
+    natural: Option<String>,
 }
 
 impl ToolAction {
     fn line(&self) -> String {
+        if let Some(natural) = &self.natural {
+            return natural.clone();
+        }
         if self.subject.is_empty() {
             self.verb.clone()
         } else {
@@ -420,6 +428,7 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
             file_icon: None,
             verb: "Plan".to_string(),
             subject: String::new(),
+            natural: None,
         };
     }
     let arguments: serde_json::Value =
@@ -512,11 +521,14 @@ fn tool_action(call: &ToolCall, running: bool) -> ToolAction {
             }
         }
     };
+    let natural = (kind == ToolKind::Execute)
+        .then(|| natural_command_label(&subject, running));
     ToolAction {
         kind,
         file_icon,
         verb,
         subject,
+        natural,
     }
 }
 
@@ -954,6 +966,748 @@ pub(crate) fn live_activity_label(activity: &TurnActivity) -> Option<String> {
     }
 }
 
+/// Split a shell command line into words, keeping quoted strings together and
+/// stopping a pipeline/chain at its first control operator (the action names
+/// the first command, while the expanded body keeps the whole line).
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                ' ' | '\t' | '\n' => {
+                    if !current.is_empty() {
+                        words.push(std::mem::take(&mut current));
+                    }
+                }
+                ';' | '|' | '&' => {
+                    if !current.is_empty() {
+                        words.push(std::mem::take(&mut current));
+                    }
+                    break;
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn command_program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && !name.starts_with(|ch: char| ch.is_ascii_digit())
+}
+
+fn is_redirect(word: &str) -> bool {
+    word.starts_with('>') || word.starts_with('<')
+}
+
+/// Positional arguments of a command: flags, their values for the common
+/// value-taking options, and redirections are skipped.
+fn command_positionals(args: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            if matches!(
+                arg.as_str(),
+                "-e" | "-f" | "-m" | "-A" | "-B" | "-C" | "-g" | "--glob" | "--include"
+                    | "--exclude" | "--max-count" | "-n" | "-k" | "-t" | "-d"
+            ) {
+                skip_next = true;
+            }
+            continue;
+        }
+        if is_redirect(arg) {
+            skip_next = true;
+            continue;
+        }
+        out.push(arg.as_str());
+    }
+    out
+}
+
+fn pick_phrase(running: bool, present: &str, past: &str) -> String {
+    if running {
+        present.to_string()
+    } else {
+        past.to_string()
+    }
+}
+
+fn short_pattern(pattern: &str) -> String {
+    let trimmed = pattern.trim();
+    let mut chars = trimmed.chars();
+    let short: String = chars.by_ref().take(32).collect();
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
+}
+
+fn url_host(text: &str) -> Option<String> {
+    let rest = text
+        .split("://")
+        .nth(1)
+        .unwrap_or(text)
+        .trim_start_matches("//");
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (!host.is_empty()).then(|| host.trim_start_matches("www.").to_string())
+}
+
+/// One command row's natural-language action. The row says what the command
+/// did (`Listed files in projects/learning`, `Checked the working directory`,
+/// `Ran tests`) instead of repeating its argv; an unrecognised program still
+/// names the program it ran (`Ran python3`), and the expanded body owns the
+/// exact command line.
+fn natural_command_label(command: &str, running: bool) -> String {
+    let words = shell_words(command.trim());
+    let mut index = 0;
+    while index < words.len() {
+        let word = words[index].as_str();
+        if is_env_assignment(word)
+            || matches!(
+                word,
+                "sudo" | "env" | "time" | "nohup" | "exec" | "nice" | "stdbuf"
+            )
+        {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(program_word) = words.get(index) else {
+        return pick_phrase(running, "Running a command", "Ran a command");
+    };
+    let program = command_program(program_word).to_lowercase();
+    let args = &words[index + 1..];
+    let positionals = command_positionals(args);
+    let first_positional = positionals.first().copied().unwrap_or("");
+    let last_positional = positionals.last().copied().unwrap_or("");
+    let has_flag = |flag: &str| args.iter().any(|arg| arg == flag || arg.starts_with(&format!("{flag}=")));
+    let subcommand = args
+        .iter()
+        .find(|arg| !arg.starts_with('-') && !is_redirect(arg))
+        .map(String::as_str)
+        .unwrap_or("");
+
+    match program.as_str() {
+        "pwd" => pick_phrase(
+            running,
+            "Checking the working directory",
+            "Checked the working directory",
+        ),
+        "ls" | "dir" | "tree" => {
+            let dirs: Vec<&str> = positionals
+                .iter()
+                .filter(|arg| **arg != ".")
+                .copied()
+                .collect();
+            let target = match dirs.len() {
+                0 => String::new(),
+                1 => format!(" in {}", dirs[0]),
+                n => format!(" in {n} folders"),
+            };
+            pick_phrase(
+                running,
+                &format!("Listing files{target}"),
+                &format!("Listed files{target}"),
+            )
+        }
+        "find" => {
+            let name_pattern = args
+                .windows(2)
+                .find(|pair| pair[0] == "-name" || pair[0] == "-iname")
+                .map(|pair| pair[1].as_str());
+            if let Some(pattern) = name_pattern {
+                pick_phrase(
+                    running,
+                    &format!("Searching for files matching {pattern}"),
+                    &format!("Found files matching {pattern}"),
+                )
+            } else {
+                let target = positionals
+                    .first()
+                    .copied()
+                    .filter(|target| *target != ".")
+                    .map(|target| format!(" in {target}"))
+                    .unwrap_or_default();
+                pick_phrase(
+                    running,
+                    &format!("Searching for files{target}"),
+                    &format!("Found files{target}"),
+                )
+            }
+        }
+        "cat" | "head" | "tail" | "less" | "more" | "bat" | "nl" => {
+            let files: Vec<&str> = positionals;
+            match files.as_slice() {
+                [] => pick_phrase(running, "Reading a file", "Read a file"),
+                [file] => pick_phrase(
+                    running,
+                    &format!("Reading {file}"),
+                    &format!("Read {file}"),
+                ),
+                files => pick_phrase(
+                    running,
+                    &format!("Reading {} files", files.len()),
+                    &format!("Read {} files", files.len()),
+                ),
+            }
+        }
+        "sed" | "awk" => {
+            let files: Vec<&str> = positionals
+                .iter()
+                .skip(1)
+                .copied()
+                .filter(|arg| !is_redirect(arg))
+                .collect();
+            let file = files.first().copied().unwrap_or("");
+            let editing = has_flag("-i") || args.iter().any(|arg| arg.starts_with("-i"));
+            let (present, past) = if editing {
+                if file.is_empty() {
+                    ("Editing a file".to_string(), "Edited a file".to_string())
+                } else {
+                    (format!("Editing {file}"), format!("Edited {file}"))
+                }
+            } else if file.is_empty() {
+                ("Reading a file".to_string(), "Read a file".to_string())
+            } else {
+                (format!("Reading {file}"), format!("Read {file}"))
+            };
+            pick_phrase(running, &present, &past)
+        }
+        "rg" | "grep" | "egrep" | "fgrep" | "ag" | "ack" => {
+            let explicit_pattern = args
+                .iter()
+                .position(|arg| arg == "-e" || arg == "--regexp")
+                .and_then(|position| args.get(position + 1))
+                .map(String::as_str);
+            let pattern = explicit_pattern.unwrap_or(first_positional);
+            let scopes: Vec<&str> = if explicit_pattern.is_some() {
+                positionals.clone()
+            } else {
+                positionals.iter().skip(1).copied().collect()
+            };
+            let scope = match scopes.len() {
+                0 => String::new(),
+                1 => format!(" in {}", scopes[0]),
+                n => format!(" in {n} files"),
+            };
+            if pattern.is_empty() {
+                pick_phrase(running, "Searching files", "Searched files")
+            } else {
+                let short = short_pattern(pattern);
+                pick_phrase(
+                    running,
+                    &format!("Searching for {short}{scope}"),
+                    &format!("Searched for {short}{scope}"),
+                )
+            }
+        }
+        "git" => {
+            let git_args = &args[1.min(args.len())..];
+            let git_positionals = command_positionals(git_args);
+            match subcommand {
+                "status" => pick_phrase(running, "Checking git status", "Checked git status"),
+                "diff" => pick_phrase(running, "Reviewing the changes", "Reviewed the changes"),
+                "log" => pick_phrase(running, "Checking git history", "Checked git history"),
+                "show" => pick_phrase(running, "Inspecting a commit", "Inspected a commit"),
+                "add" => pick_phrase(running, "Staging changes", "Staged changes"),
+                "commit" => pick_phrase(running, "Committing changes", "Committed changes"),
+                "push" => pick_phrase(running, "Pushing changes", "Pushed changes"),
+                "pull" => pick_phrase(running, "Pulling changes", "Pulled changes"),
+                "fetch" => pick_phrase(running, "Fetching changes", "Fetched changes"),
+                "checkout" | "switch" => {
+                    let target = git_positionals.first().copied().unwrap_or("");
+                    if target.is_empty() {
+                        pick_phrase(running, "Switching branches", "Switched branches")
+                    } else {
+                        pick_phrase(
+                            running,
+                            &format!("Switching to {target}"),
+                            &format!("Switched to {target}"),
+                        )
+                    }
+                }
+                "branch" => {
+                    if git_args.iter().any(|arg| arg == "-d" || arg == "-D" || arg == "--delete") {
+                        pick_phrase(running, "Deleting a branch", "Deleted a branch")
+                    } else if git_positionals.is_empty() {
+                        pick_phrase(running, "Listing branches", "Listed branches")
+                    } else {
+                        pick_phrase(
+                            running,
+                            &format!("Creating branch {}", git_positionals[0]),
+                            &format!("Created branch {}", git_positionals[0]),
+                        )
+                    }
+                }
+                "stash" => pick_phrase(running, "Stashing changes", "Stashed changes"),
+                "rm" => pick_phrase(running, "Removing tracked files", "Removed tracked files"),
+                "mv" => pick_phrase(running, "Moving tracked files", "Moved tracked files"),
+                "restore" => pick_phrase(running, "Restoring files", "Restored files"),
+                "reset" => pick_phrase(running, "Resetting changes", "Reset changes"),
+                "clean" => pick_phrase(running, "Cleaning untracked files", "Cleaned untracked files"),
+                "grep" => {
+                    let pattern = git_positionals.first().copied().unwrap_or("");
+                    if pattern.is_empty() {
+                        pick_phrase(running, "Searching git history", "Searched git history")
+                    } else {
+                        let short = short_pattern(pattern);
+                        pick_phrase(
+                            running,
+                            &format!("Searching for {short}"),
+                            &format!("Searched for {short}"),
+                        )
+                    }
+                }
+                "remote" => pick_phrase(running, "Checking git remotes", "Checked git remotes"),
+                other if !other.is_empty() => pick_phrase(
+                    running,
+                    &format!("Running git {other}"),
+                    &format!("Ran git {other}"),
+                ),
+                _ => pick_phrase(running, "Running git", "Ran git"),
+            }
+        }
+        "cargo" => {
+            let sub = args
+                .iter()
+                .find(|arg| !arg.starts_with('-') && !arg.starts_with('+'))
+                .map(String::as_str)
+                .unwrap_or("");
+            match sub {
+                "test" | "nextest" => pick_phrase(running, "Running tests", "Ran tests"),
+                "build" => pick_phrase(running, "Building the project", "Built the project"),
+                "check" => pick_phrase(running, "Checking the build", "Checked the build"),
+                "clippy" => pick_phrase(running, "Linting the code", "Linted the code"),
+                "fmt" => pick_phrase(running, "Formatting the code", "Formatted the code"),
+                "run" => pick_phrase(running, "Starting the app", "Started the app"),
+                "doc" => pick_phrase(running, "Building the docs", "Built the docs"),
+                "clean" => pick_phrase(running, "Cleaning the build", "Cleaned the build"),
+                "add" | "install" | "fetch" | "update" => {
+                    pick_phrase(running, "Updating dependencies", "Updated dependencies")
+                }
+                other if !other.is_empty() => pick_phrase(
+                    running,
+                    &format!("Running cargo {other}"),
+                    &format!("Ran cargo {other}"),
+                ),
+                _ => pick_phrase(running, "Running cargo", "Ran cargo"),
+            }
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let scripts = format!("{program}_scripts");
+            let _ = scripts;
+            let first = args
+                .iter()
+                .find(|arg| !arg.starts_with('-') && !is_redirect(arg))
+                .map(String::as_str)
+                .unwrap_or("");
+            let next = args
+                .iter()
+                .position(|arg| arg == first)
+                .and_then(|position| args.get(position + 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            let task = if first == "run" { next } else { first };
+            match task {
+                "test" => pick_phrase(running, "Running tests", "Ran tests"),
+                "build" => pick_phrase(running, "Building the project", "Built the project"),
+                "lint" => pick_phrase(running, "Linting the code", "Linted the code"),
+                "dev" | "start" => pick_phrase(running, "Starting the app", "Started the app"),
+                "format" | "prettier" => {
+                    pick_phrase(running, "Formatting the code", "Formatted the code")
+                }
+                "install" | "i" | "add" => {
+                    pick_phrase(running, "Installing dependencies", "Installed dependencies")
+                }
+                "exec" | "dlx" | "x" if !next.is_empty() => pick_phrase(
+                    running,
+                    &format!("Running {next}"),
+                    &format!("Ran {next}"),
+                ),
+                other if !other.is_empty() => pick_phrase(
+                    running,
+                    &format!("Running the {other} script"),
+                    &format!("Ran the {other} script"),
+                ),
+                _ => pick_phrase(running, "Running a package script", "Ran a package script"),
+            }
+        }
+        "pytest" | "vitest" | "jest" | "mocha" | "playwright" | "cypress" => {
+            pick_phrase(running, "Running tests", "Ran tests")
+        }
+        "go" => match subcommand {
+            "test" => pick_phrase(running, "Running tests", "Ran tests"),
+            "build" => pick_phrase(running, "Building the project", "Built the project"),
+            "run" => pick_phrase(running, "Starting the app", "Started the app"),
+            "mod" => pick_phrase(running, "Updating Go dependencies", "Updated Go dependencies"),
+            other if !other.is_empty() => pick_phrase(
+                running,
+                &format!("Running go {other}"),
+                &format!("Ran go {other}"),
+            ),
+            _ => pick_phrase(running, "Running go", "Ran go"),
+        },
+        "dotnet" => match subcommand {
+            "test" => pick_phrase(running, "Running tests", "Ran tests"),
+            "build" => pick_phrase(running, "Building the project", "Built the project"),
+            other if !other.is_empty() => pick_phrase(
+                running,
+                &format!("Running dotnet {other}"),
+                &format!("Ran dotnet {other}"),
+            ),
+            _ => pick_phrase(running, "Running dotnet", "Ran dotnet"),
+        },
+        "make" => {
+            if positionals.iter().any(|arg| arg.contains("test")) {
+                pick_phrase(running, "Running tests", "Ran tests")
+            } else {
+                pick_phrase(running, "Building the project", "Built the project")
+            }
+        }
+        "tsc" => pick_phrase(running, "Checking types", "Checked types"),
+        "eslint" | "ruff" | "stylelint" => pick_phrase(running, "Linting the code", "Linted the code"),
+        "rustfmt" | "prettier" | "black" | "gofmt" => {
+            pick_phrase(running, "Formatting the code", "Formatted the code")
+        }
+        "mkdir" => {
+            let target = last_positional;
+            if target.is_empty() {
+                pick_phrase(running, "Creating a folder", "Created a folder")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Creating folder {target}"),
+                    &format!("Created folder {target}"),
+                )
+            }
+        }
+        "touch" => {
+            let target = last_positional;
+            if target.is_empty() {
+                pick_phrase(running, "Creating a file", "Created a file")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Creating file {target}"),
+                    &format!("Created file {target}"),
+                )
+            }
+        }
+        "rm" | "rmdir" | "unlink" => {
+            let target = last_positional;
+            let count = positionals.len();
+            if count == 0 {
+                pick_phrase(running, "Removing a file", "Removed a file")
+            } else if count == 1 {
+                pick_phrase(
+                    running,
+                    &format!("Removing {target}"),
+                    &format!("Removed {target}"),
+                )
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Removing {count} files"),
+                    &format!("Removed {count} files"),
+                )
+            }
+        }
+        "cp" => {
+            let (source, dest) = (first_positional, last_positional);
+            if positionals.len() >= 2 {
+                pick_phrase(
+                    running,
+                    &format!("Copying {source} to {dest}"),
+                    &format!("Copied {source} to {dest}"),
+                )
+            } else {
+                pick_phrase(running, "Copying files", "Copied files")
+            }
+        }
+        "mv" => {
+            let (source, dest) = (first_positional, last_positional);
+            if positionals.len() >= 2 {
+                pick_phrase(
+                    running,
+                    &format!("Moving {source} to {dest}"),
+                    &format!("Moved {source} to {dest}"),
+                )
+            } else {
+                pick_phrase(running, "Moving files", "Moved files")
+            }
+        }
+        "chmod" | "chown" => {
+            let target = last_positional;
+            if target.is_empty() {
+                pick_phrase(running, "Changing permissions", "Changed file permissions")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Changing permissions on {target}"),
+                    &format!("Changed permissions on {target}"),
+                )
+            }
+        }
+        "curl" | "wget" | "http" => {
+            let host = positionals
+                .iter()
+                .find_map(|arg| url_host(arg))
+                .map(|host| format!(" from {host}"))
+                .unwrap_or_default();
+            pick_phrase(
+                running,
+                &format!("Fetching data{host}"),
+                &format!("Fetched data{host}"),
+            )
+        }
+        "echo" | "printf" => {
+            let text = positionals.join(" ");
+            if text.is_empty() {
+                pick_phrase(running, "Printing text", "Printed text")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Printing {text}"),
+                    &format!("Printed {text}"),
+                )
+            }
+        }
+        "which" | "whereis" | "type" => {
+            if first_positional.is_empty() {
+                pick_phrase(running, "Checking for a tool", "Checked for a tool")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Checking for {first_positional}"),
+                    &format!("Checked for {first_positional}"),
+                )
+            }
+        }
+        "command" => {
+            if args.first().map(|arg| arg == "-v" || arg == "-V").unwrap_or(false) {
+                let tool = args.get(1).map(String::as_str).unwrap_or("");
+                pick_phrase(
+                    running,
+                    &format!("Checking for {tool}"),
+                    &format!("Checked for {tool}"),
+                )
+            } else {
+                pick_phrase(running, "Running a command", "Ran a command")
+            }
+        }
+        "cd" => {
+            let target = first_positional;
+            if target.is_empty() {
+                pick_phrase(running, "Changing directory", "Changed directory")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Changing directory to {target}"),
+                    &format!("Changed directory to {target}"),
+                )
+            }
+        }
+        "export" => pick_phrase(
+            running,
+            "Updating environment variables",
+            "Updated environment variables",
+        ),
+        "env" | "printenv" => pick_phrase(
+            running,
+            "Checking environment variables",
+            "Checked environment variables",
+        ),
+        "source" | "." => {
+            let target = first_positional;
+            if target.is_empty() {
+                pick_phrase(running, "Loading a script", "Loaded a script")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Loading {target}"),
+                    &format!("Loaded {target}"),
+                )
+            }
+        }
+        "open" | "xdg-open" => {
+            let target = last_positional;
+            if target.is_empty() {
+                pick_phrase(running, "Opening a file", "Opened a file")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Opening {target}"),
+                    &format!("Opened {target}"),
+                )
+            }
+        }
+        "python" | "python3" | "node" | "ruby" | "perl" | "php" => {
+            if args.iter().any(|arg| arg == "-c" || arg == "-e") {
+                pick_phrase(
+                    running,
+                    &format!("Running {program} code"),
+                    &format!("Ran {program} code"),
+                )
+            } else if first_positional.is_empty() {
+                pick_phrase(
+                    running,
+                    &format!("Running {program}"),
+                    &format!("Ran {program}"),
+                )
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Running {first_positional}"),
+                    &format!("Ran {first_positional}"),
+                )
+            }
+        }
+        "sleep" => pick_phrase(running, "Waiting", "Waited"),
+        "kill" | "pkill" | "killall" => {
+            pick_phrase(running, "Stopping a process", "Stopped a process")
+        }
+        "ps" | "top" | "htop" => pick_phrase(
+            running,
+            "Checking running processes",
+            "Checked running processes",
+        ),
+        "df" | "du" => pick_phrase(running, "Checking disk usage", "Checked disk usage"),
+        "free" => pick_phrase(running, "Checking memory usage", "Checked memory usage"),
+        "uname" | "sw_vers" | "system_profiler" => {
+            pick_phrase(running, "Checking the system", "Checked the system")
+        }
+        "whoami" | "id" => pick_phrase(running, "Checking the current user", "Checked the current user"),
+        "date" => pick_phrase(running, "Checking the date", "Checked the date"),
+        "history" => pick_phrase(running, "Checking command history", "Checked command history"),
+        "man" => {
+            let tool = first_positional;
+            if tool.is_empty() {
+                pick_phrase(running, "Reading a manual", "Read a manual")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Reading the manual for {tool}"),
+                    &format!("Read the manual for {tool}"),
+                )
+            }
+        }
+        "ssh" => {
+            let host = first_positional;
+            if host.is_empty() {
+                pick_phrase(running, "Connecting over SSH", "Connected over SSH")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Connecting to {host}"),
+                    &format!("Connected to {host}"),
+                )
+            }
+        }
+        "scp" | "rsync" => {
+            let dest = last_positional;
+            if dest.is_empty() {
+                pick_phrase(running, "Copying files", "Copied files")
+            } else {
+                pick_phrase(
+                    running,
+                    &format!("Copying files to {dest}"),
+                    &format!("Copied files to {dest}"),
+                )
+            }
+        }
+        "gh" => match subcommand {
+            "pr" | "issue" | "run" | "release" | "workflow" => pick_phrase(
+                running,
+                &format!("Checking GitHub {subcommand}"),
+                &format!("Checked GitHub {subcommand}"),
+            ),
+            other if !other.is_empty() => pick_phrase(
+                running,
+                &format!("Running gh {other}"),
+                &format!("Ran gh {other}"),
+            ),
+            _ => pick_phrase(running, "Running gh", "Ran gh"),
+        },
+        "docker" => match subcommand {
+            "ps" => pick_phrase(running, "Listing containers", "Listed containers"),
+            "build" => pick_phrase(running, "Building the image", "Built the image"),
+            "compose" => pick_phrase(running, "Managing containers", "Managed containers"),
+            "logs" => pick_phrase(running, "Reading container logs", "Read container logs"),
+            other if !other.is_empty() => pick_phrase(
+                running,
+                &format!("Running docker {other}"),
+                &format!("Ran docker {other}"),
+            ),
+            _ => pick_phrase(running, "Running docker", "Ran docker"),
+        },
+        "tar" | "zip" | "unzip" | "gzip" | "gunzip" => {
+            pick_phrase(running, "Working with archives", "Worked with archives")
+        }
+        "wc" => pick_phrase(running, "Counting lines", "Counted lines"),
+        "sort" | "uniq" => pick_phrase(running, "Processing text", "Processed text"),
+        "jq" => pick_phrase(running, "Reading JSON", "Read JSON"),
+        "xcodebuild" | "gradle" | "mvn" => {
+            if positionals.iter().any(|arg| arg.contains("test")) {
+                pick_phrase(running, "Running tests", "Ran tests")
+            } else {
+                pick_phrase(running, "Building the project", "Built the project")
+            }
+        }
+        "ffmpeg" | "convert" | "magick" | "sips" => {
+            pick_phrase(running, "Processing media", "Processed media")
+        }
+        _ => pick_phrase(
+            running,
+            &format!("Running {program}"),
+            &format!("Ran {program}"),
+        ),
+    }
+}
+
 /// The live chain's clock in the same words as a settled run (`12s`, `1m 04s`),
 /// used when the host observed an elapsed time but not a stored start stamp.
 fn live_duration_label(elapsed: Option<Duration>) -> Option<String> {
@@ -1085,6 +1839,11 @@ fn work_run_label(
             .map(|call| natural_action(&tool_action(call, false), false))
             .filter(|action| !action.is_empty())
     };
+    // A run the store timestamped reads as the span it took once it settled:
+    // the parent names the work, not the last action it happened to end on.
+    if !running && started_at.is_some() {
+        return work_parent_label(started_at, finished_at, false);
+    }
     let action = action.unwrap_or_default();
     let duration = if running {
         started_at

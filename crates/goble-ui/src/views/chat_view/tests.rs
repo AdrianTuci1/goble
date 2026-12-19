@@ -939,7 +939,7 @@ fn e_cycles_the_transcript_tool_folds_and_survives_a_rebuild() {
     let mut view = build(&fold);
     let truncated = render_element(&mut view, vec2f(600.0, 800.0), &app);
     assert!(
-        has_text(&truncated, "Ran command cargo test"),
+        has_text(&truncated, "Ran tests"),
         "the first press draws the command row"
     );
     assert!(
@@ -1031,7 +1031,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
         "the two commands start as one folded run: {folded}"
     );
     assert!(
-        !folded.contains("Ran command cmd-a"),
+        !folded.contains("Ran cmd-a"),
         "the folded run hides its members: {folded}"
     );
 
@@ -1040,7 +1040,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let run = drawn(&mut view);
     assert!(
-        run.contains("Ran command cmd-a") && run.contains("Ran command cmd-b"),
+        run.contains("Ran cmd-a") && run.contains("Ran cmd-b"),
         "the run opens to its members: {run}"
     );
     assert!(
@@ -1066,7 +1066,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let closed = drawn(&mut view);
     assert!(
-        !closed.contains("cmd-b line 7") && closed.contains("Ran command cmd-b"),
+        !closed.contains("cmd-b line 7") && closed.contains("Ran cmd-b"),
         "Left closes the command's body, not the run: {closed}"
     );
 
@@ -1074,7 +1074,7 @@ fn right_opens_the_newest_fold_and_left_closes_it() {
     let mut view = build(&fold);
     let folded_again = drawn(&mut view);
     assert!(
-        folded_again.contains("Ran 2 commands") && !folded_again.contains("Ran command cmd-a"),
+        folded_again.contains("Ran 2 commands") && !folded_again.contains("Ran cmd-a"),
         "Left closes the run back to its header: {folded_again}"
     );
 }

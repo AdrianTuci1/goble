@@ -307,13 +307,13 @@ fn a_command_block_renders_identically_in_the_transcript_and_the_pane() {
         .with_tool_calls(vec![call])
         .with_tool_fold(fold);
     let bubble_runs = text_runs(&paint(Box::new(bubble), &app));
-    // The tool row is one 14 px prose run naming the call (`Ran command echo
-    // hi`), and the expanded body is the 11 px code tier under it.
+    // The tool row is one 14 px prose run naming the action (`Printed hi`),
+    // and the expanded body is the 11 px code tier under it with the command.
     assert!(
         bubble_runs
             .iter()
             .any(|(text, _, _, _)| text.contains("echo hi")),
-        "the row names the command, got {bubble_runs:?}"
+        "the expanded body names the command, got {bubble_runs:?}"
     );
     assert!(
         bubble_runs.iter().any(|(text, _, _, _)| text == "hi"),
@@ -322,12 +322,12 @@ fn a_command_block_renders_identically_in_the_transcript_and_the_pane() {
     assert!(
         bubble_runs
             .iter()
-            .any(|(text, _, _, _)| text.starts_with("Ran command")),
-        "the row names the command as a tool call, got {bubble_runs:?}"
+            .any(|(text, _, _, _)| text.starts_with("Printed hi")),
+        "the row names the action in natural language, got {bubble_runs:?}"
     );
     let row = bubble_runs
         .iter()
-        .find(|(text, _, _, _)| text.starts_with("Ran command"))
+        .find(|(text, _, _, _)| text.starts_with("Printed hi"))
         .expect("the tool row is drawn");
     assert_eq!(row.3, 14.0, "the tool row is the body's 14 px tier");
     assert_eq!(

@@ -34,7 +34,7 @@ use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
-use super::usage_popover::{usage_scroll, with_panel_shadow, UsagePopover};
+use super::usage_popover::{usage_scroll, with_panel_shadow};
 use super::ChatView;
 
 /// What the whole-transcript filter bar's field says when it is empty.
@@ -2467,8 +2467,8 @@ impl ChatView {
             if let Some(error) = self.turn_error.clone() {
                 message_column = message_column.with_child(failure_block(&error, app));
             }
-            // The conversation's own footer closes the transcript: fork it, and
-            // the tokens it has spent.
+            // The conversation's own footer closes the transcript: copy the
+            // reply summary, fork from the branch, and show the finish time.
             if let Some(footer) = self.build_conversation_footer(app) {
                 message_column = message_column.with_child(footer);
             }

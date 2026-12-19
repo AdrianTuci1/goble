@@ -981,9 +981,9 @@ pub fn build_agent_chat(
         chat = chat.with_composer_vim(controls.vim.clone(), actions.clipboard.clone());
     }
 
-    // The transcript's own footer: DSH's usage pill (what this conversation
-    // has spent, from the provider's token counts — never a price) with its
-    // click-open details panel, and the fork into a new one.
+    // The transcript's own footer: the left-aligned Copy, Branch and finish
+    // time row (no token-usage text). The branch glyph forks into a new
+    // conversation through the existing host action.
     {
         let on_fork = actions.on_fork_conversation.clone();
         chat = chat

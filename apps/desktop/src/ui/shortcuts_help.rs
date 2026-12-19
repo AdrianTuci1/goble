@@ -54,7 +54,6 @@ pub(crate) fn sections() -> Vec<(&'static str, Vec<ShortcutHint>)> {
             "Workspace",
             vec![
                 ShortcutHint::new(&["⌘", "K"], "keyboard shortcuts"),
-                ShortcutHint::new(&["⌘", "⇧", "T"], "new terminal"),
                 ShortcutHint::new(&["⌘", "⇧", "E"], "expand / collapse file tree"),
                 ShortcutHint::new(&["⌘", "Space"], "split right"),
                 ShortcutHint::new(&["⌘", "⇧", "D"], "split down"),
@@ -707,7 +706,7 @@ mod tests {
                         "⌘K opens the shortcuts panel"
                     );
                 }
-                "new terminal" | "split right" | "split down" => {
+                "split right" | "split down" => {
                     let before = pane_count(&state);
                     assert!(
                         chord(&mut root, &app, &keys[0], modifiers),
@@ -802,7 +801,7 @@ mod tests {
                         let id = 9;
                         s.spaces.push(crate::ui::Space::unnamed(Pane::Leaf {
                             id,
-                            kind: crate::ui::PaneKind::Terminal,
+                            kind: crate::ui::PaneKind::Chat,
                         }));
                         s.active_space = 0;
                         s.active_pane_id = s.spaces[0].root.first_leaf_id();
@@ -861,7 +860,6 @@ mod tests {
             rows,
             vec![
                 ("⌘ K".to_string(), "keyboard shortcuts".to_string()),
-                ("⌘ ⇧ T".to_string(), "new terminal".to_string()),
                 (
                     "⌘ ⇧ E".to_string(),
                     "expand / collapse file tree".to_string()
@@ -975,7 +973,7 @@ mod tests {
     fn typing_filters_the_rows_the_panel_draws() {
         let (mut root, state, _dir, app) = open_panel();
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "new terminal"));
+        assert!(drawn(&commands, "workflow runs"));
         assert!(drawn(&commands, "split right"));
         assert!(drawn(&commands, "send (queues while a turn runs)"));
 
@@ -984,7 +982,7 @@ mod tests {
         assert_eq!(state.borrow().shortcuts_help_filter, "split");
         assert!(drawn(&commands, "split right"));
         assert!(drawn(&commands, "split down"));
-        assert!(!drawn(&commands, "new terminal"), "the filter narrows");
+        assert!(!drawn(&commands, "workflow runs"), "the filter narrows");
         assert!(!drawn(&commands, "send (queues while a turn runs)"));
     }
 
@@ -995,25 +993,26 @@ mod tests {
         let (mut root, state, _dir, app) = open_panel();
 
         // The letter of a chord, as the panel writes it.
-        type_text(&mut root, &app, "t");
+        type_text(&mut root, &app, "w");
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "new terminal"), "T is the row's cap");
-        assert!(!drawn(&commands, "close pane"), "⌘W is not ⌘⇧T");
+        assert!(drawn(&commands, "workflow runs"), "W is the row's cap");
+        assert!(!drawn(&commands, "split right"), "⌘Space has no W");
 
         // A cap that is drawn as an icon, typed as the word it stands for. The
         // two terms have to land in the same row.
         clear_filter(&mut root, &app);
-        type_text(&mut root, &app, "cmd t");
+        type_text(&mut root, &app, "cmd w");
         let commands = frame(&mut root, &app);
-        assert_eq!(state.borrow().shortcuts_help_filter, "cmd t");
-        assert!(drawn(&commands, "new terminal"));
-        assert!(!drawn(&commands, "close pane"), "⌘W is not ⌘⇧T");
+        assert_eq!(state.borrow().shortcuts_help_filter, "cmd w");
+        assert!(drawn(&commands, "workflow runs"));
+        assert!(!drawn(&commands, "split right"), "⌘Space is not a W row");
 
         // The chord joined, the way the row writes it.
         clear_filter(&mut root, &app);
-        type_text(&mut root, &app, "⌘⇧t");
+        type_text(&mut root, &app, "⌘⇧w");
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "new terminal"));
+        assert!(drawn(&commands, "workflow runs"));
+        assert!(!drawn(&commands, "close pane"));
         assert!(!drawn(&commands, "split right"));
 
         // And the name, whatever its case.
@@ -1090,7 +1089,7 @@ mod tests {
         );
         assert!(state.borrow().shortcuts_help_filter.is_empty());
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "new terminal"), "the whole table is back");
+        assert!(drawn(&commands, "workflow runs"), "the whole table is back");
         assert!(
             drawn(&commands, "Filter shortcuts"),
             "the field reads as a placeholder again"
@@ -1132,7 +1131,7 @@ mod tests {
             "reopened clean"
         );
         assert_eq!(state.borrow().shortcuts_help_index, 0);
-        assert!(drawn(&commands, "new terminal"));
+        assert!(drawn(&commands, "workflow runs"));
         assert!(drawn(&commands, "Filter shortcuts"));
     }
 
@@ -1140,20 +1139,22 @@ mod tests {
     #[test]
     fn backspace_edits_the_filter() {
         let (mut root, state, _dir, app) = open_panel();
-        type_text(&mut root, &app, "cmd t");
+        type_text(&mut root, &app, "cmd shift w");
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "new terminal"));
-        assert!(!drawn(&commands, "close pane"), "⌘W is not ⌘⇧T");
+        assert!(drawn(&commands, "workflow runs"));
+        assert!(!drawn(&commands, "close pane"), "⌘W has no Shift");
 
         assert!(
             chord(&mut root, &app, "Backspace", ModifiersState::none()),
             "Backspace is the panel's"
         );
         frame(&mut root, &app);
-        assert_eq!(state.borrow().shortcuts_help_filter, "cmd ");
+        assert_eq!(state.borrow().shortcuts_help_filter, "cmd shift ");
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "new terminal"), "⌘⇧T still matches cmd");
-        assert!(drawn(&commands, "close pane"), "so does every ⌘ row");
+        assert!(
+            drawn(&commands, "workflow runs"),
+            "⌘⇧W still matches cmd shift"
+        );
         assert!(
             !drawn(&commands, "send (queues while a turn runs)"),
             "the bare ↵ row does not"
@@ -1202,7 +1203,7 @@ mod tests {
         clear_filter(&mut root, &app);
         let commands = frame(&mut root, &app);
         let visible = visible_row_count("");
-        assert_eq!(visible, 14, "the whole table is back");
+        assert_eq!(visible, 13, "the whole table is back");
         assert!(state.borrow().shortcuts_help_index < visible);
         let (top, bottom) = the_highlighted_band(&commands, &app);
         let y = label_y(&commands, "keyboard shortcuts");

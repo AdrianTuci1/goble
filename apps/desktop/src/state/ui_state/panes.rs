@@ -78,13 +78,11 @@ impl UiState {
 
     /// The pane's own shell for an agent turn, when the pane has one.
     ///
-    /// A terminal pane's agent surface has its own shell — the one `!` lines
-    /// already run in — so an agent's commands are sessions apart from the
-    /// terminal's history: Escape returns to a shell that never ran them. An
-    /// SSH-bound pane is the exception, because the host's shell is the
-    /// environment the agent view exists to run in. Every other pane (a chat
-    /// pane, or a terminal whose agent shell has not bootstrapped its
-    /// integration) leaves `None`, which keeps the sandboxed runner.
+    /// A chat/agent pane runs its agent's tool commands through the sandboxed
+    /// runner, except when the pane's shell is bound to an SSH host: the
+    /// host's shell is the environment the agent view exists to run in. There
+    /// is no workspace terminal pane any more, so no other pane has a local
+    /// shell behind its agent view; `None` keeps the sandboxed runner.
     pub fn pane_session(
         &self,
         pane_id: u64,
@@ -96,21 +94,7 @@ impl UiState {
                 .borrow()
                 .pane_session(pane_id, conversation_id);
         }
-        let is_terminal = self
-            .spaces
-            .iter()
-            .any(|space| matches!(space.leaf_kind(pane_id), Some(PaneKind::Terminal)));
-        if !is_terminal {
-            return None;
-        }
-        let cwd = self
-            .pane_sessions
-            .get(&pane_id)
-            .map(|session| session.path.clone())
-            .unwrap_or_else(|| self.composer_path.clone());
-        self.terminal
-            .borrow_mut()
-            .agent_pane_session(pane_id, &cwd, conversation_id)
+        None
     }
 
     /// The blocks a pane's terminal view draws, oldest first: the shell's own
@@ -134,27 +118,15 @@ impl UiState {
         )
     }
 
-    /// The view this pane's terminal surface shows: the shell's own history, or
-    /// the conversation its open harness is filtered to.
-    ///
-    /// A pane with no controls entry yet shows the shell's own history.
+    /// The view this pane's controls report: the conversation its agent
+    /// surface is filtered to, or the terminal filter when no agent view is
+    /// open.
     ///
     /// The answer is the pane's own surface decision
-    /// ([`PaneControls::surface`]) — the same one `build_terminal` draws from —
-    /// and never its view filter on its own: a pane whose harness is off is a
-    /// shell however its filter was left, so no caller can read a surface other
-    /// than the one the pane paints.
+    /// ([`PaneControls::surface`]) and never its view filter on its own, so no
+    /// caller can read a surface other than the one the controls name.
     pub fn pane_view(&self, pane_id: u64) -> BlockView {
         self.pane_controls(pane_id).surface()
-    }
-
-    /// Whether `pane_id` is a terminal leaf: the one pane kind whose drawn
-    /// surface [`PaneControls::surface`] decides. A chat pane draws its
-    /// conversation's agent view whatever its terminal filter says.
-    pub fn pane_is_terminal(&self, pane_id: u64) -> bool {
-        self.spaces
-            .iter()
-            .any(|space| matches!(space.leaf_kind(pane_id), Some(PaneKind::Terminal)))
     }
 
     /// Enter `conversation_id`'s agent view in `pane_id`: push the card that
@@ -200,84 +172,6 @@ impl UiState {
         let controls = self.pane_controls_mut(pane_id);
         controls.harness_mode = false;
         controls.view = BlockView::Terminal;
-    }
-
-    /// Make the chat pane `pane_id` a terminal pane, in place.
-    ///
-    /// A chat pane has no shell behind it, so Esc at its agent view has nothing
-    /// to return to. The way out is a terminal of the pane's own: the leaf
-    /// becomes [`PaneKind::Terminal`] in the same space, the shell starts in the
-    /// pane's directory, and the conversation stays bound — Cmd+Enter reopens
-    /// its agent view. Returns false when the pane is not a chat.
-    pub fn show_pane_terminal(&mut self, pane_id: u64) -> bool {
-        let Some(space_idx) = self.space_index_of_pane(pane_id) else {
-            return false;
-        };
-        if !matches!(
-            self.spaces[space_idx].leaf_kind(pane_id),
-            Some(PaneKind::Chat)
-        ) {
-            return false;
-        }
-        self.spaces[space_idx].set_leaf_kind(pane_id, PaneKind::Terminal);
-        self.leave_agent_view(pane_id);
-        // The shell starts now, so the surface the Esc reaches is a terminal
-        // already instead of a blank pane waiting for its first line.
-        self.start_terminal_sessions();
-        // The tab is named after what it holds, and what it holds just changed.
-        self.refresh_space_labels();
-        // The terminal's bar is its typing surface; the chat composer that held
-        // the keys is gone with the surface.
-        self.composer_focused = false;
-        true
-    }
-
-    /// Toggle the bottom terminal dock of an agent pane.
-    ///
-    /// A chat pane has no shell mounted for its pane kind, so the first open
-    /// starts a real PTY in the pane's own directory. The draw is checked by the
-    /// UI, which also clamps its height; this method only owns the flag and the
-    /// session lifecycle. A terminal pane already is its shell: the header
-    /// offers no dock there.
-    pub fn toggle_terminal_dock(&mut self, pane_id: u64) -> bool {
-        let Some(space_idx) = self.space_index_of_pane(pane_id) else {
-            return false;
-        };
-        if !matches!(
-            self.spaces[space_idx].leaf_kind(pane_id),
-            Some(PaneKind::Chat)
-        ) {
-            return false;
-        }
-        let controls = self.pane_controls_mut(pane_id);
-        controls.terminal_dock_open = !controls.terminal_dock_open;
-        let opening = controls.terminal_dock_open;
-        if opening {
-            let cwd = self
-                .pane_sessions
-                .get(&pane_id)
-                .map(|session| session.path.clone())
-                .unwrap_or_default();
-            self.terminal.borrow_mut().ensure_session(pane_id, &cwd);
-            // The dock takes the keyboard when it opens: its grid is the typing
-            // surface until the user clicks back into the composer.
-            self.composer_focused = false;
-        } else {
-            *self
-                .pane_controls(pane_id)
-                .terminal_dock_dragging
-                .borrow_mut() = false;
-            self.composer_focused = true;
-        }
-        true
-    }
-
-    /// Set the bottom terminal dock's height, clamped to its 180pt minimum. The
-    /// upper bound (75% of the pane) is applied by the dock element, which is
-    /// the first place the pane's height is known.
-    pub fn set_terminal_dock_height(&mut self, pane_id: u64, height: f32) {
-        let controls = self.pane_controls_mut(pane_id);
-        controls.terminal_dock_height = height.max(180.0);
     }
 
     /// Point the file pane at another file it already has open, or add the file

@@ -102,7 +102,7 @@ impl UiState {
     ///
     /// A conversation routed to a worker is a viewer pane (`PaneKind::Worker`)
     /// and one routed locally is an ordinary chat pane. Only the conversation
-    /// surfaces are shaped this way — a chat, terminal or viewer leaf; a file
+    /// surfaces are shaped this way — a chat or viewer leaf; a file
     /// view or the settings tab is not a conversation and is left exactly as it
     /// is.
     ///
@@ -118,9 +118,8 @@ impl UiState {
     /// to: the per-pane refresh ([`UiState::refresh_pane`]).
     ///
     /// Leaving viewer shape — the routing went back to local — gives the pane
-    /// [`PaneKind::Chat`], never [`PaneKind::Terminal`]: the pane never had a
-    /// shell of its own to return to, and a re-routed conversation is a local
-    /// conversation, not a local terminal.
+    /// [`PaneKind::Chat`]: the pane never had a shell of its own to return to,
+    /// and a re-routed conversation is a local conversation.
     pub fn adopt_routing(
         &mut self,
         pane_id: u64,
@@ -134,7 +133,7 @@ impl UiState {
         let Some(kind) = kind else {
             return;
         };
-        if !matches!(kind, PaneKind::Chat | PaneKind::Terminal | PaneKind::Worker) {
+        if !matches!(kind, PaneKind::Chat | PaneKind::Worker) {
             return;
         }
         if routes_to_worker(routing) {

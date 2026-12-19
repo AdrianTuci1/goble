@@ -1541,7 +1541,7 @@ fn floating_panes_draw_their_own_window_chrome() {
         let mut s = state.borrow_mut();
         s.spaces = vec![Space::unnamed(Pane::Leaf {
             id: 7,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         })];
         let mut next = 8;
         s.spaces[0]
@@ -1556,7 +1556,7 @@ fn floating_panes_draw_their_own_window_chrome() {
     let commands = render_element(&mut root, window(), &app);
     let titles = commands
         .iter()
-        .filter(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Terminal"))
+        .filter(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Agent"))
         .count();
     assert_eq!(
         titles, 2,
@@ -1588,7 +1588,7 @@ fn bsp_panes_cast_the_window_frame() {
         let mut s = state.borrow_mut();
         s.spaces = vec![Space::unnamed(Pane::Leaf {
             id: 7,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         })];
         s.active_space = 0;
         s.active_pane_id = 7;
@@ -1632,7 +1632,7 @@ fn dragging_a_window_titlebar_moves_the_floating_pane() {
         let mut s = state.borrow_mut();
         s.spaces = vec![Space::unnamed(Pane::Leaf {
             id: 7,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         })];
         s.spaces[0].set_layout(LayoutKind::Floating);
         s.active_space = 0;
@@ -1643,7 +1643,7 @@ fn dragging_a_window_titlebar_moves_the_floating_pane() {
     let title = commands
         .iter()
         .find_map(|c| match c {
-            RenderCommand::DrawText { text, origin, .. } if text == "Terminal" => Some(*origin),
+            RenderCommand::DrawText { text, origin, .. } if text == "Agent" => Some(*origin),
             _ => None,
         })
         .expect("the window titlebar is drawn");
@@ -1704,7 +1704,7 @@ fn a_minimized_window_waits_in_the_dock() {
         let mut s = state.borrow_mut();
         s.spaces = vec![Space::unnamed(Pane::Leaf {
             id: 7,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         })];
         let mut next = 8;
         let second = s.spaces[0]
@@ -1747,7 +1747,7 @@ fn carousel_draws_every_pane_as_a_window() {
         let mut s = state.borrow_mut();
         s.spaces = vec![Space::unnamed(Pane::Leaf {
             id: 7,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         })];
         let mut next = 8;
         let second = s.spaces[0]
@@ -1765,7 +1765,7 @@ fn carousel_draws_every_pane_as_a_window() {
     let commands = render_element(&mut root, window(), &app);
     let titles = commands
         .iter()
-        .filter(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Terminal"))
+        .filter(|c| matches!(c, RenderCommand::DrawText { text, .. } if text == "Agent"))
         .count();
     assert_eq!(
         titles, 3,
@@ -2019,7 +2019,7 @@ fn workspace_of_tabs(state: &Rc<RefCell<UiState>>, tabs: usize) {
         ratio: 0.5,
         first: Box::new(Pane::Leaf {
             id: 1,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         }),
         second: Box::new(Pane::Leaf {
             id: 2,
@@ -2029,7 +2029,7 @@ fn workspace_of_tabs(state: &Rc<RefCell<UiState>>, tabs: usize) {
     for i in 0..tabs.saturating_sub(1) {
         spaces.push(Space::unnamed(Pane::Leaf {
             id: 3 + i as u64,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         }));
     }
     let mut s = state.borrow_mut();

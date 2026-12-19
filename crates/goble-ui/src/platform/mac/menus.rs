@@ -355,10 +355,6 @@ pub unsafe fn install_main_menu(window_control: WindowControl, ui_zoom: Rc<RefCe
     // File
     {
         let sub = NSMenu::new(mtm);
-        // Cmd+N belongs to the app's New conversation (same action as the
-        // sidebar row and the root key handler). The native menu must not
-        // intercept it for "New Space", or the key never reaches the root and
-        // opens a terminal panel instead of a conversation.
         sub.addItem(&*make_item(
             mtm,
             "New Conversation",
@@ -366,12 +362,11 @@ pub unsafe fn install_main_menu(window_control: WindowControl, ui_zoom: Rc<RefCe
             "new_conversation",
             &mut state,
         ));
-        sub.addItem(&*make_item(mtm, "New Space", None, "new_space", &mut state));
         sub.addItem(&*make_item(
             mtm,
-            "New Terminal",
-            Some(("t", cmd | shift)),
-            "new_terminal",
+            "New Space",
+            None,
+            "new_space",
             &mut state,
         ));
         sub.addItem(&*make_item(

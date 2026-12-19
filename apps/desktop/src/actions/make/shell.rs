@@ -314,7 +314,19 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
             match action {
                 SideTabAction::Select(index) => state.select_side_tab(index),
                 SideTabAction::Close(index) => state.close_side_tab(index),
-                SideTabAction::Add(kind) => state.add_side_tab(kind),
+                SideTabAction::Add(kind) => {
+                    state.add_side_tab(kind);
+                    // The main-panel Overview's Terminal row opens the side
+                    // panel's Terminal tab; bring the panel forward when it
+                    // was collapsed. The side panel's own launcher already has
+                    // it open, so this is a no-op there.
+                    if kind == crate::state::SideTabKind::Terminal
+                        && !state.right_sidebar_open
+                    {
+                        state.right_sidebar_open = true;
+                        state.start_side_panel_animation();
+                    }
+                }
                 SideTabAction::Cycle(step) => state.cycle_side_tab(step),
                 SideTabAction::ToggleRail => {
                     state.side_rail_open = !state.side_rail_open;
@@ -746,28 +758,25 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                 state.side_panel_anim = None;
                 state.side_composer_focused = false;
             }
-            // The new pane is an agent *and* a terminal: a terminal leaf whose
-            // harness is open. A chat leaf has no shell to return to, so the
-            // pane would have no way back to the terminal mode (Esc, and the
-            // pane's own `esc for terminal` chip, both need one).
+            // The new pane is an agent chat pane: the main-work-area terminal
+            // pane is gone, so a split right opens the same conversation
+            // surface a split down does.
             split_active_pane(
                 &mut state,
                 SplitDir::Horizontal,
                 desktop_split_right.as_ref(),
                 &media,
-                PaneKind::Terminal,
+                PaneKind::Chat,
             );
             drop(media);
-            let pane_id = state.active_pane_id;
-            open_pane_harness(&mut state, pane_id, desktop_split_right.as_ref());
             if let Some(desktop) = &desktop_split_right {
                 state.save_panes(desktop);
             }
         })),
         on_split_down: Rc::new(RefCell::new(move || {
             let (mut state, media) = (on_split_down.borrow_mut(), media_split_down.borrow());
-            // A stacked split opens a chat pane, not a terminal: the terminal
-            // lives in the side panel / dock.
+            // A stacked split opens a chat pane: the interactive terminal
+            // lives only in the side panel.
             split_active_pane(
                 &mut state,
                 SplitDir::Vertical,

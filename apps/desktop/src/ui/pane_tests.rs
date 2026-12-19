@@ -332,9 +332,9 @@ fn the_layout_cycle_is_bsp_master_stack_floating_carousel() {
 fn the_carousel_centers_the_focused_window_and_fans_the_rest_out() {
     let leaves = vec![
         (1, PaneKind::Chat),
-        (2, PaneKind::Terminal),
+        (2, PaneKind::Explorer),
         (3, PaneKind::Chat),
-        (4, PaneKind::Terminal),
+        (4, PaneKind::Explorer),
     ];
     let regions = carousel_regions(&leaves, 2);
     assert_eq!(regions.len(), 4, "every pane is in the row");
@@ -519,13 +519,13 @@ fn the_drop_ghost_covers_the_half_the_pane_would_fill() {
 /// own id and kind: the move reuses the leaf, it never re-creates it.
 #[test]
 fn moving_a_pane_reinserts_the_same_leaf_beside_the_target() {
-    // [1 | 2]: the second pane is a terminal, and it moves to the left of 1.
+    // [1 | 2]: the second pane is an explorer, and it moves to the left of 1.
     let mut space = Space::new("S", chat_leaf(1));
     let mut next = 2;
-    let terminal = space.split(1, SplitDir::Horizontal, &mut next).unwrap();
-    space.set_leaf_kind(terminal, PaneKind::Terminal);
+    let explorer = space.split(1, SplitDir::Horizontal, &mut next).unwrap();
+    space.set_leaf_kind(explorer, PaneKind::Explorer);
 
-    assert!(space.move_pane(terminal, 1, DropSide::Left, &mut next));
+    assert!(space.move_pane(explorer, 1, DropSide::Left, &mut next));
     let Pane::Split {
         dir, first, second, ..
     } = &space.root
@@ -533,12 +533,12 @@ fn moving_a_pane_reinserts_the_same_leaf_beside_the_target() {
         panic!("the root is the split the move made");
     };
     assert_eq!(*dir, SplitDir::Horizontal);
-    assert_eq!(first.first_leaf_id(), terminal, "the moved pane leads");
+    assert_eq!(first.first_leaf_id(), explorer, "the moved pane leads");
     assert_eq!(second.first_leaf_id(), 1, "the target follows it");
     assert_eq!(
-        space.root.leaf_kind(terminal),
-        Some(&PaneKind::Terminal),
-        "the moved pane is the same terminal leaf"
+        space.root.leaf_kind(explorer),
+        Some(&PaneKind::Explorer),
+        "the moved pane is the same explorer leaf"
     );
     assert_eq!(space.root.leaf_count(), 2, "no pane was lost or duplicated");
 }

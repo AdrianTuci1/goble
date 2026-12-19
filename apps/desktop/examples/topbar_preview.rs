@@ -199,7 +199,7 @@ fn scene_commands(app: &AppContext, scene: Scene) -> anyhow::Result<(Vec<RenderC
                 name.clone(),
                 Pane::Leaf {
                     id,
-                    kind: PaneKind::Terminal,
+                    kind: PaneKind::Chat,
                 },
             ));
         }
@@ -216,7 +216,7 @@ fn scene_commands(app: &AppContext, scene: Scene) -> anyhow::Result<(Vec<RenderC
                 first: Box::new(first),
                 second: Box::new(Pane::Leaf {
                     id,
-                    kind: PaneKind::Terminal,
+                    kind: PaneKind::Chat,
                 }),
             };
             s.next_pane_id += 1;

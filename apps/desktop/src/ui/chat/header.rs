@@ -216,8 +216,7 @@ pub(crate) fn build_agent_header(
     // plain shell.
     surface_harness: Option<&'static goble_core::harness::HarnessSpec>,
     heading: Option<PaneHeading>,
-    // Whether this pane offers the header's bottom-terminal-dock icon.
-    terminal_dock: bool,
+    _terminal_dock: bool,
 ) -> Box<dyn Element> {
     // DSH's title cluster: the harness mark, the parent crumb (the harness the
     // surface works with), a `/` and the current conversation title. A shell
@@ -255,7 +254,6 @@ pub(crate) fn build_agent_header(
         None,
         HeaderSlots {
             leading: Some(title.finish()),
-            terminal_dock,
             ..HeaderSlots::default()
         },
     )
@@ -306,9 +304,6 @@ pub(crate) struct HeaderSlots {
     /// Drawn at the bar's trailing edge, before the expand and close controls:
     /// the pane's own controls, to the left of the ones every pane shares.
     pub trailing: Option<Box<dyn Element>>,
-    /// Whether the bar draws the terminal-dock icon in its utilities. Agent
-    /// panes with a local shell offer it; shell/settings/file panes do not.
-    pub terminal_dock: bool,
 }
 
 /// The same bar, with the pane's own content in its leading and trailing slots.
@@ -381,41 +376,16 @@ pub(crate) fn build_agent_header_with(
     .finish();
 
     let controls = state.pane_controls.get(&pane_id).cloned();
-    let dock_open = controls.as_ref().is_some_and(|c| c.terminal_dock_open);
-    let on_toggle_dock = actions.on_toggle_terminal_dock.clone();
-    let dock_button: Option<Box<dyn Element>> = slots.terminal_dock.then(|| {
-        Tooltip::new(
-            TopbarButton::new(
-                Icon::new("terminal")
-                    .with_size(15.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_size(28.0)
-            .with_corner_radius(app.theme.radius_px())
-            .with_active(dock_open)
-            .with_on_click(move || (on_toggle_dock.borrow_mut())(pane_id))
-            .finish(),
-            "Toggle terminal drawer",
-        )
-        .with_position(TooltipPosition::Below)
-        .finish()
-    });
 
     // DSH's header More: a 28x28 ellipsis that opens the panel's actions menu.
     // The menu is the header's own seat for the controls that used to be
-    // scattered (and for the dock, so the icon also has a keyboard path).
+    // scattered.
     let menu_open = controls
         .as_ref()
         .map(|c| c.header_menu_open.clone())
         .unwrap_or_else(|| Rc::new(RefCell::new(false)));
     let on_menu_close = actions.on_close_pane.clone();
     let on_menu_max = actions.on_toggle_pane_maximized.clone();
-    let on_menu_dock = actions.on_toggle_terminal_dock.clone();
-    let mut dock_item = PopupMenuItem::new("Toggle terminal drawer").with_icon("terminal");
-    if !slots.terminal_dock {
-        dock_item = dock_item.disabled();
-    }
     let mut max_item = PopupMenuItem::new(if maximized {
         "Exit fullscreen"
     } else {
@@ -432,7 +402,6 @@ pub(crate) fn build_agent_header_with(
         PopupMenuItem::new("Split right").with_shortcut("⌘ Space"),
         PopupMenuItem::new("Split down").with_shortcut("⌘ ⇧ D"),
         PopupMenuItem::new("Replace with new").with_separator_before(),
-        dock_item,
         max_item,
         PopupMenuItem::new("Close pane").with_icon("x"),
     ];
@@ -459,8 +428,7 @@ pub(crate) fn build_agent_header_with(
         0 => (on_split_right.borrow_mut())(),
         1 => (on_split_down.borrow_mut())(),
         2 => (on_replace.borrow_mut())(),
-        3 => (on_menu_dock.borrow_mut())(pane_id),
-        4 => (on_menu_max.borrow_mut())(pane_id),
+        3 => (on_menu_max.borrow_mut())(pane_id),
         _ => (on_menu_close.borrow_mut())(),
     })
     .finish();
@@ -477,7 +445,6 @@ pub(crate) fn build_agent_header_with(
         leading,
         center: _center,
         trailing,
-        terminal_dock: _,
     } = slots;
 
     // The title cluster is the bar's leading group; everything else is the DSH
@@ -499,9 +466,6 @@ pub(crate) fn build_agent_header_with(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(utilities_gap)
         .with_child(work_chip);
-    if let Some(dock_button) = dock_button {
-        utilities = utilities.with_child(dock_button);
-    }
     let on_sidebar = actions.on_toggle_sidebar.clone();
     let sidebar_open = state.sidebar_visible;
     let sidebar_button = Tooltip::new(

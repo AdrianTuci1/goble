@@ -810,7 +810,7 @@ fn topbar_lists_every_workspace() {
             "Workspace Two",
             goble_app::ui::Pane::Leaf {
                 id,
-                kind: goble_app::ui::PaneKind::Terminal,
+                kind: goble_app::ui::PaneKind::Chat,
             },
         ));
     }
@@ -878,7 +878,7 @@ fn workspace_tabs_are_chrome_style_tabs_with_no_rules() {
             "Workspace Two",
             goble_app::ui::Pane::Leaf {
                 id,
-                kind: goble_app::ui::PaneKind::Terminal,
+                kind: goble_app::ui::PaneKind::Chat,
             },
         ));
     }
@@ -1193,7 +1193,7 @@ fn a_double_click_renames_a_tab_that_is_not_the_active_one() {
             "Second",
             goble_app::ui::Pane::Leaf {
                 id,
-                kind: goble_app::ui::PaneKind::Terminal,
+                kind: goble_app::ui::PaneKind::Chat,
             },
         ));
         s.active_space = 0;
@@ -1375,7 +1375,7 @@ fn two_tab_view(
             "Second",
             goble_app::ui::Pane::Leaf {
                 id,
-                kind: goble_app::ui::PaneKind::Terminal,
+                kind: goble_app::ui::PaneKind::Chat,
             },
         ));
         s.active_space = 0;
@@ -1574,7 +1574,7 @@ fn the_tab_menus_close_others_row_leaves_only_that_tab() {
             "Third",
             goble_app::ui::Pane::Leaf {
                 id,
-                kind: goble_app::ui::PaneKind::Terminal,
+                kind: goble_app::ui::PaneKind::Chat,
             },
         ));
     }
@@ -3111,14 +3111,14 @@ fn a_workspace_tab_dragged_across_a_neighbour_is_reordered() {
                 "One",
                 Pane::Leaf {
                     id: 1,
-                    kind: PaneKind::Terminal,
+                    kind: PaneKind::Chat,
                 },
             ),
             Space::new(
                 "Two",
                 Pane::Leaf {
                     id: 2,
-                    kind: PaneKind::Terminal,
+                    kind: PaneKind::Chat,
                 },
             ),
         ];

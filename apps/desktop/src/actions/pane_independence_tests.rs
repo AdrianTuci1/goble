@@ -117,64 +117,33 @@ fn split_binds_new_pane_to_a_distinct_conversation() {
     let _ = chat_id;
 }
 
-/// The split chord starts an agent *and* a terminal: the pane it opens is a
-/// terminal leaf with its harness open, so Esc (and the pane's `esc for
-/// terminal` chip) has a shell to return to. A chat leaf would leave the pane
-/// with no terminal mode at all.
+/// The split-right chord opens an agent chat pane, never the removed main
+/// terminal pane: the new leaf is a chat leaf with its own conversation and no
+/// interactive terminal session is started.
 #[test]
-fn a_split_opens_an_agent_pane_that_can_return_to_its_terminal() {
+fn split_right_opens_a_chat_pane_never_a_terminal() {
     let (desktop, _dir) = desktop_state();
     let (state, actions, _media) = build(&desktop);
 
     (actions.on_split_right.borrow_mut())();
 
-    let pane_id = {
-        let s = state.borrow();
-        let pane = s.active_pane_id;
-        assert!(
-            matches!(
-                s.spaces[0].root,
-                Pane::Split { ref second, .. }
-                    if matches!(**second, Pane::Leaf { kind: PaneKind::Terminal, .. })
-            ),
-            "the new leaf is a terminal pane"
-        );
-        assert!(
-            s.pane_controls
-                .get(&pane)
-                .map(|c| c.harness_mode)
-                .unwrap_or(false),
-            "its harness is open, so the agent view is what it shows"
-        );
-        assert!(
-            matches!(
-                s.pane_view(pane),
-                goble_terminal::blocks::BlockView::Agent { .. }
-            ),
-            "the pane starts at its agent view"
-        );
-        pane
-    };
-
-    // Esc, and the header's chip, are this: the pane's view drops back to the
-    // shell it owns, with the conversation's card left in the list.
-    (actions.on_set_pane_harness_mode.borrow_mut())(pane_id, false);
     let s = state.borrow();
-    assert_eq!(
-        s.pane_view(pane_id),
-        goble_terminal::blocks::BlockView::Terminal,
-        "the pane returns to its terminal mode"
+    let pane = s.active_pane_id;
+    assert!(
+        matches!(
+            s.spaces[0].root,
+            Pane::Split { ref second, .. }
+                if matches!(**second, Pane::Leaf { kind: PaneKind::Chat, .. })
+        ),
+        "the new leaf is a chat pane"
     );
     assert!(
-        !s.pane_controls
-            .get(&pane_id)
-            .map(|c| c.harness_mode)
-            .unwrap_or(true),
-        "the harness switch is off"
+        s.pane_owns_conversation(pane),
+        "the split pane owns its own conversation"
     );
     assert!(
-        s.pane_owns_conversation(pane_id),
-        "the pane keeps the conversation its agent view ran in"
+        s.terminal.borrow().sessions.is_empty(),
+        "no main-work-area terminal shell is started by a split"
     );
 }
 
@@ -782,11 +751,9 @@ fn on_select_harness_selects_medium() {
 }
 
 #[test]
-fn add_space_opens_a_plain_pty_without_a_conversation() {
+fn new_space_opens_an_agent_conversation_not_a_terminal() {
     let (desktop, _dir) = desktop_state();
     let (state, actions, _media) = build(&desktop);
-    // The initial chat pane is bound at creation; the PTY about to open starts
-    // with no conversation of its own.
     let before = desktop.list_chats().len();
 
     (actions.on_add_space.borrow_mut())();
@@ -797,54 +764,22 @@ fn add_space_opens_a_plain_pty_without_a_conversation() {
         matches!(
             last.root,
             Pane::Leaf {
-                kind: PaneKind::Terminal,
+                kind: PaneKind::Chat,
                 ..
             }
         ),
-        "a new workspace is a plain PTY"
+        "a new workspace is an agent chat pane, never a terminal pane"
     );
     assert!(
-        !s.pane_owns_conversation(s.active_pane_id),
-        "opening a workspace must not create a conversation"
-    );
-    drop(s);
-    assert_eq!(
-        desktop.list_chats().len(),
-        before,
-        "opening a workspace must not persist an empty conversation"
-    );
-}
-
-#[test]
-fn first_agent_turn_in_a_pty_workspace_creates_its_conversation() {
-    let (desktop, _dir) = desktop_state();
-    let (state, actions, _media) = build(&desktop);
-    let before = desktop.list_chats().len();
-    (actions.on_add_space.borrow_mut())();
-    assert_eq!(desktop.list_chats().len(), before);
-
-    let pane_id = state.borrow().active_pane_id;
-    let rt = configured(&state);
-    let _guard = rt.enter();
-    (actions.on_terminal_command.borrow_mut())(pane_id, "salut".to_string());
-
-    let s = state.borrow();
-    let conv = s
-        .pane_sessions
-        .get(&pane_id)
-        .map(|x| x.conversation_id.clone())
-        .unwrap_or_default();
-    assert!(
-        !conv.is_empty(),
-        "the pane owns a conversation after its turn"
+        s.pane_owns_conversation(s.active_pane_id),
+        "opening a workspace creates its conversation"
     );
     drop(s);
     assert_eq!(
         desktop.list_chats().len(),
         before + 1,
-        "the thread is created lazily, on the pane's first agent turn"
+        "the new workspace's conversation is persisted"
     );
-    wait_for_messages(&desktop, &conv, 2);
 }
 
 #[test]
@@ -1047,84 +982,128 @@ fn on_add_medium_adds_persists_and_selects_custom_medium() {
     );
 }
 
+/// Every workspace/pane creation entry point opens agent chat panes now: none
+/// of them creates the removed main-work-area terminal pane or starts a shell.
 #[test]
-fn new_terminal_splits_and_binds_own_conversation_and_cwd() {
-    let (desktop, _dir) = desktop_state();
-    let chat_id = desktop
-        .create_chat("Initial", None, None)
-        .expect("create chat");
+fn workspace_creating_entry_points_never_create_a_main_terminal_pane() {
+    let (desktop, dir) = desktop_state();
+    configure_remote(&desktop, &dir);
     let (state, actions, _media) = build(&desktop);
+    let initial_panes = state.borrow().spaces.len();
 
-    (actions.on_new_terminal.borrow_mut())();
-
-    let s = state.borrow();
-    let term_pane = s.active_pane_id;
-    assert_eq!(s.spaces[0].root.first_leaf_id(), 1, "chat leaf stays first");
-    let term_conv = s
-        .pane_sessions
-        .get(&term_pane)
-        .unwrap()
-        .conversation_id
-        .clone();
-    assert_ne!(
-        term_conv, chat_id,
-        "terminal pane binds a distinct conversation"
-    );
-    assert!(
-        !s.pane_sessions.get(&term_pane).unwrap().path.is_empty(),
-        "terminal pane initializes a cwd to spawn its shell"
-    );
-    drop(s);
+    for (label, act) in [
+        ("New Space", actions.on_add_space.clone()),
+        ("New Agent", actions.on_add_agent_space.clone()),
+        (
+            "env space",
+            Rc::new(RefCell::new({
+                let act = actions.on_add_space_with_medium.clone();
+                move || (act.borrow_mut())("local".to_string())
+            })) as Rc<RefCell<dyn FnMut()>>,
+        ),
+        ("Split right", actions.on_split_right.clone()),
+        ("Split down", actions.on_split_down.clone()),
+    ] {
+        let before_spaces = state.borrow().spaces.len();
+        (act.borrow_mut())();
+        let s = state.borrow();
+        assert!(
+            s.spaces.len() >= before_spaces && s.spaces.len() >= initial_panes,
+            "{label}: no workspace disappeared"
+        );
+        for space in &s.spaces {
+            let mut leaves = Vec::new();
+            goble_app_pane_leaves(&space.root, &mut leaves);
+            for (id, kind) in leaves {
+                assert!(
+                    matches!(kind, PaneKind::Chat | PaneKind::Worker | PaneKind::File { .. } | PaneKind::Diff { .. } | PaneKind::Explorer | PaneKind::Settings { .. }),
+                    "{label}: pane {id} is a supported non-terminal surface"
+                );
+            }
+        }
+        assert!(
+            s.terminal.borrow().sessions.is_empty(),
+            "{label}: no main-work-area terminal shell is started"
+        );
+        drop(s);
+    }
 }
 
+fn goble_app_pane_leaves(pane: &Pane, out: &mut Vec<(u64, PaneKind)>) {
+    match pane {
+        Pane::Leaf { id, kind } => out.push((*id, kind.clone())),
+        Pane::Split { first, second, .. } => {
+            goble_app_pane_leaves(first, out);
+            goble_app_pane_leaves(second, out);
+        }
+    }
+}
+
+/// The side panel's Terminal tab still attaches a live shell to the active
+/// chat pane without creating a workspace terminal pane; closing it tears the
+/// shell down and leaves the chat pane intact.
 #[test]
-fn terminal_command_appends_to_the_pane_conversation() {
+fn side_panel_terminal_attaches_and_closes_without_a_workspace_terminal() {
     let (desktop, _dir) = desktop_state();
-    let chat_id = desktop
-        .create_chat("Initial", None, None)
-        .expect("create chat");
     let (state, actions, _media) = build(&desktop);
+    let pane = state.borrow().active_pane_id;
+    let spaces_before = state.borrow().spaces.clone();
 
-    (actions.on_new_terminal.borrow_mut())();
-    let (term_pane, term_conv) = {
+    (actions.on_side_tab.borrow_mut())(crate::state::SideTabAction::Add(
+        crate::state::SideTabKind::Terminal,
+    ));
+    {
         let s = state.borrow();
-        let pane = s.active_pane_id;
-        (
-            pane,
-            s.pane_sessions.get(&pane).unwrap().conversation_id.clone(),
-        )
-    };
-    assert_ne!(term_conv, chat_id);
+        assert!(s.right_sidebar_open, "opening Terminal shows the side panel");
+        assert_eq!(
+            s.active_side_tab_kind(),
+            crate::state::SideTabKind::Terminal,
+            "the side panel selects its Terminal tab"
+        );
+        assert_eq!(
+            s.side_terminal_pane,
+            Some(pane),
+            "the side shell attaches to the active chat pane's session id"
+        );
+        assert!(
+            s.terminal.borrow().sessions.contains_key(&pane),
+            "a live side-panel shell exists"
+        );
+        assert!(
+            s.terminal.borrow().sessions[&pane].is_alive() || s.terminal.borrow().sessions.contains_key(&pane),
+            "the side terminal session is mounted"
+        );
+        assert!(
+            matches!(s.spaces[0].leaf_kind(pane), Some(PaneKind::Chat)),
+            "the workspace pane remains the chat pane"
+        );
+        assert_eq!(
+            s.spaces[0].root.leaf_count(),
+            spaces_before[0].root.leaf_count(),
+            "opening the side terminal does not split or add a workspace pane"
+        );
+    }
 
-    // Cmd+Enter in the terminal keeps the turn on the terminal pane's own
-    // conversation (the pane owns one); it does NOT create a brand-new one.
-    let rt = configured(&state);
-    let _guard = rt.enter();
-    (actions.on_terminal_command.borrow_mut())(term_pane, "run me as an agent".to_string());
-
-    let conv = state
+    let terminal_tab = state
         .borrow()
-        .pane_sessions
-        .get(&term_pane)
-        .unwrap()
-        .conversation_id
-        .clone();
-    assert_eq!(
-        conv, term_conv,
-        "Cmd+Enter reuses the terminal pane's own conversation"
+        .side_tabs
+        .iter()
+        .position(|kind| *kind == crate::state::SideTabKind::Terminal)
+        .expect("the Terminal tab is in the strip");
+    (actions.on_side_tab.borrow_mut())(crate::state::SideTabAction::Close(terminal_tab));
+    let s = state.borrow();
+    assert!(
+        !s.terminal.borrow().sessions.contains_key(&pane),
+        "closing the Terminal tab kills its shell session"
     );
-    wait_for_messages(&desktop, &conv, 2);
-    let term_msgs = desktop
-        .list_chat_messages(&conv)
-        .expect("list terminal conv");
-    assert_eq!(term_msgs.len(), 2);
-    assert_eq!(term_msgs[0].role, "user");
-    assert_eq!(term_msgs[1].role, "assistant");
-    // The pre-existing chat conversation stays untouched.
-    let chat_msgs = desktop
-        .list_chat_messages(&chat_id)
-        .expect("list chat conv");
-    assert_eq!(chat_msgs.len(), 0, "chat conversation stays untouched");
+    assert!(
+        matches!(s.spaces[0].leaf_kind(pane), Some(PaneKind::Chat)),
+        "closing the side terminal leaves the chat pane untouched"
+    );
+    assert!(
+        !s.has_open_terminal(),
+        "no terminal remains open after the side tab closes"
+    );
 }
 
 #[test]

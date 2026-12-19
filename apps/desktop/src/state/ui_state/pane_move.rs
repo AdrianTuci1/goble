@@ -515,20 +515,20 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_pane_keeps_its_kind_when_it_becomes_a_tab() {
-        // One tab, holding one terminal pane and nothing else: the move has to
+    fn a_file_pane_keeps_its_kind_when_it_becomes_a_tab() {
+        // One tab, holding one explorer pane and nothing else: the move has to
         // carry that very pane out — never a fresh chat standing in for it — and
         // reset the tab it left, exactly as closing it would.
         let mut state = UiState::mock();
         state.spaces = vec![Space::unnamed(Pane::Leaf {
             id: 5,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Explorer,
         })];
         state.active_space = 0;
         state.active_pane_id = 5;
         state.next_pane_id = 6;
-        // The terminal's own session binding, keyed by pane id: it has to be
-        // the same entry afterwards, which is what keeps its PTY alive.
+        // The pane's own session binding, keyed by pane id: it has to be the
+        // same entry afterwards.
         state.pane_sessions.insert(
             5,
             PaneSession {
@@ -550,8 +550,8 @@ mod tests {
         );
         assert_eq!(
             state.spaces[moved.tab].root.leaf_kind(5),
-            Some(&PaneKind::Terminal),
-            "the terminal pane is the same terminal pane, not a fresh chat"
+            Some(&PaneKind::Explorer),
+            "the explorer pane is the same explorer pane, not a fresh chat"
         );
         assert_eq!(
             state.spaces[moved.tab].root.first_leaf_id(),

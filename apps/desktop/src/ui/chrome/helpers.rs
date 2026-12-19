@@ -349,27 +349,14 @@ pub(super) fn side_body_with_rail(
         .finish()
 }
 
-/// The terminal panes the active space's tree explicitly holds. These are the
-/// only sessions the rail may list besides the panel's own terminal: a dock or
-/// another space's shell is not a second terminal the panel asked for.
-fn active_terminal_leaf_ids(state: &UiSnapshot) -> Vec<u64> {
-    let Some(space) = state.spaces.get(state.active_space) else {
-        return Vec::new();
-    };
-    let mut ids = Vec::new();
-    crate::state::collect_leaf_pane_ids(&space.root, &mut ids);
-    ids.retain(|id| space.root.leaf_kind(*id) == Some(&PaneKind::Terminal));
-    ids
-}
-
 pub(super) fn side_tasks_rail(
     app: &AppContext,
     state: &UiSnapshot,
     actions: &UiActions,
 ) -> Box<dyn Element> {
-    // IC: exactly the panel's one attached terminal, plus any terminal panes
-    // the active space explicitly holds. Re-opening Terminal cannot grow this
-    // list, and a second entry exists only when the user made a terminal pane.
+    // IC + ME: exactly the panel's one attached terminal. With the
+    // main-work-area terminal pane removed there is no terminal leaf to list
+    // beside it; re-opening Terminal cannot grow this list.
     let terminal_ids = state.side_terminal_ids.clone();
     let active_index = terminal_ids
         .iter()
@@ -428,24 +415,15 @@ pub(super) fn side_tasks_rail(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(SIDEBAR_ROW_GAP)
         .with_child(header);
-    let leaf_ids = active_terminal_leaf_ids(state);
     for id in &terminal_ids {
         // The panel's attached terminal is the shell itself, named like the
-        // tab's `zsh` label; a terminal pane keeps its own conversation title.
-        let title = if *id == state.side_terminal_pane {
-            "zsh".to_string()
-        } else {
-            state
-                .pane_titles
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| "Terminal".to_string())
-        };
+        // tab's `zsh` label. The rail's card selects the terminal; closing goes
+        // through the Terminal tab's close control.
         let on_select = actions.on_side_tab.clone();
         let select_id = *id;
         // The terminal card is the background-task card's anatomy: its icon,
         // then the one-line title, with no `running`/elapsed line under it.
-        let mut content = Flex::row()
+        let content = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(SIDEBAR_LABEL_GAP)
@@ -457,7 +435,7 @@ pub(super) fn side_tasks_rail(
             )
             .with_child(
                 Expanded::new(
-                    Text::new(title)
+                    Text::new("zsh")
                         .with_font_size(SIDEBAR_TITLE_SIZE)
                         .with_line_height(SIDEBAR_TITLE_LINE / SIDEBAR_TITLE_SIZE)
                         .with_theme_color(ColorToken::Text, app)
@@ -466,33 +444,6 @@ pub(super) fn side_tasks_rail(
                 )
                 .finish(),
             );
-        // Only a real terminal pane owns a pane to close. The panel's own
-        // attached shell may be a chat pane's session and must never close
-        // that chat when the rail's control is pressed.
-        if leaf_ids.contains(id) {
-            let on_close = actions.on_close_pane.clone();
-            let on_select_close = actions.on_pane_activate.clone();
-            let close_id = *id;
-            content = content.with_child(
-                Tooltip::new(
-                    TopbarButton::new(
-                        Icon::new("x")
-                            .with_size(10.0)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_size(18.0)
-                    .with_on_click(move || {
-                        (on_select_close.borrow_mut())(close_id);
-                        (on_close.borrow_mut())();
-                    })
-                    .finish(),
-                    "Close terminal",
-                )
-                .with_position(TooltipPosition::Below)
-                .finish(),
-            );
-        }
         terminals = terminals.with_child(overview_card_row(
             content.finish(),
             *id == state.side_terminal_pane,

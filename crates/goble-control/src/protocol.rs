@@ -220,7 +220,6 @@ pub enum SplitAxis {
 #[serde(rename_all = "snake_case")]
 pub enum PaneKind {
     Chat,
-    Terminal,
 }
 
 /// A pane-tree orientation, as `layout.get` reports and `layout.set` applies.
@@ -508,7 +507,7 @@ mod tests {
             Command::PanesNew {
                 space_id: Some(0),
                 cwd: Some("/tmp".into()),
-                kind: Some(PaneKind::Terminal),
+                kind: Some(PaneKind::Chat),
             },
             Command::PanesSplit {
                 pane_id: 2,

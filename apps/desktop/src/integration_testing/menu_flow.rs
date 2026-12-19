@@ -268,7 +268,6 @@ fn topbar_environment_menu_rows_draw_their_icons() {
 
     let cmds = render(&mut root, &app);
     for (icon, label) in [
-        ("terminal", "New terminal"),
         ("agentmode", "New Agent"),
         ("cloud", "Cloud agent"),
         ("environment-computer", "Local"),
@@ -282,11 +281,10 @@ fn topbar_environment_menu_rows_draw_their_icons() {
     }
 }
 
-/// The environment menu's first entry launches a terminal: choosing it opens a
-/// new space whose root pane is a plain PTY — the same workspace "+" opens, and
-/// the one thing the menu could not do before (it only listed environments).
+/// The environment menu no longer offers a main-work-area terminal: the
+/// removed "New terminal" row must not appear, while the agent entry remains.
 #[test]
-fn topbar_environment_menu_launches_a_terminal() {
+fn topbar_environment_menu_has_no_new_terminal_entry() {
     let (mut root, _desktop, _dir) = build_root();
     let app = AppContext::default();
     let _ = render(&mut root, &app);
@@ -294,30 +292,14 @@ fn topbar_environment_menu_launches_a_terminal() {
     let pos = topmost_icon_center(&cmds, "chevron-down").expect("topbar environment menu trigger");
     click(&mut root, &app, pos);
 
-    let spaces_before = root.state_rc().borrow().spaces.len();
     let cmds = render(&mut root, &app);
-    let item = text_center(&cmds, "New terminal").expect("the menu lists the terminal entry");
-    click(&mut root, &app, item);
-
-    let state_rc = root.state_rc();
-    let state = state_rc.borrow();
-    assert_eq!(
-        state.spaces.len(),
-        spaces_before + 1,
-        "choosing the entry opens a new space"
-    );
-    let space = state.spaces.last().expect("the new space");
-    match &space.root {
-        goble_app::ui::Pane::Leaf { kind, .. } => assert_eq!(
-            *kind,
-            goble_app::ui::PaneKind::Terminal,
-            "the new space's pane is a terminal"
-        ),
-        other => panic!("the new space's root should be one leaf, got {other:?}"),
-    }
     assert!(
-        !*state_rc.borrow().env_selector_open.borrow(),
-        "choosing an entry closes the menu"
+        text_center(&cmds, "New Agent").is_some(),
+        "the agent entry is still in the menu"
+    );
+    assert!(
+        text_center(&cmds, "New terminal").is_none(),
+        "the removed terminal entry is gone from the menu"
     );
 }
 

@@ -210,6 +210,10 @@ Previews: `side-terminal-*`, `side-task-output-*`,
 completed + one running task, empty state, minimal cards),
 `task-detail-{output,empty,long}-{dark,light}` (exact command + output, a timer
 with `Empty log`, and a long log scrolled under the pinned header),
+`legacy-terminal-restored-{dark,light}` (a legacy persisted `"Terminal"` pane
+restores as the home/agent conversation view with the rest of the workspace
+intact; the main-work-area terminal panel and its composer are removed and the
+interactive terminal lives only in the side-panel Terminal tab),
 `topbar-task-tabs{,-no-terminal}-{dark,light}` (two general task tabs with a
 live shell in the side panel's Terminal tab, then the same task tabs with every
 shell closed; the Terminal chip is in the side-panel topbar and disappears with

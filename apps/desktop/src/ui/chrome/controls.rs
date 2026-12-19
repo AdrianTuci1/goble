@@ -1075,8 +1075,15 @@ pub(super) fn build_overview_popover_content(
     body = body.with_child(row);
     flat.push(action);
 
-    let on_terminal = actions.on_toggle_terminal_dock.clone();
-    let terminal = Rc::new(RefCell::new(move || (on_terminal.borrow_mut())(active)));
+    // The main-work-area terminal panel is gone, so the Terminal row opens
+    // the side panel's existing Terminal tab instead of a bottom dock or a
+    // workspace pane.
+    let on_terminal = actions.on_side_tab.clone();
+    let terminal = Rc::new(RefCell::new(move || {
+        (on_terminal.borrow_mut())(crate::state::SideTabAction::Add(
+            crate::state::SideTabKind::Terminal,
+        ))
+    }));
     let (row, action) = overview_action_card(
         app,
         "terminal-square",

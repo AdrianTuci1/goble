@@ -579,10 +579,6 @@ impl Element for RootView {
                     (actions.on_split_down.borrow_mut())();
                     return true;
                 }
-                if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("t") {
-                    (actions.on_new_terminal.borrow_mut())();
-                    return true;
-                }
                 // Cmd/Ctrl+Shift+E folds or unfolds the whole Files tree: every
                 // open folder closes, or every folder under the root opens.
                 if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("e") {

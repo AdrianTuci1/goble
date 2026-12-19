@@ -307,13 +307,6 @@ pub struct UiActions {
     /// Turn one pane's harness mode on/off at the rich input (Warp-new style:
     /// Cmd+Enter activates the harness, Esc returns to the plain pty).
     pub on_set_pane_harness_mode: Rc<RefCell<dyn FnMut(u64, bool)>>,
-    /// Esc at a chat pane's agent view: kept for the legacy call sites while
-    /// the dual-surface switch is retired.
-    pub on_show_pane_terminal: Rc<RefCell<dyn FnMut(u64)>>,
-    /// Toggle an agent pane's bottom terminal dock from the header icon.
-    pub on_toggle_terminal_dock: Rc<RefCell<dyn FnMut(u64)>>,
-    /// Set the bottom terminal dock's height while its resize handle is dragged.
-    pub on_terminal_dock_height: Rc<RefCell<dyn FnMut(u64, f32)>>,
     /// Enter a conversation's agent view in a pane by clicking the card it left
     /// behind in the terminal (Warp-new style: the `EnterAgentView` block).
     pub on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
@@ -730,19 +723,6 @@ pub struct UiActions {
     pub on_close_unsaved_discard: Rc<RefCell<dyn FnMut()>>,
     /// Close dialog: keep the pending file view open.
     pub on_close_unsaved_cancel: Rc<RefCell<dyn FnMut()>>,
-    /// Create a new terminal pane by splitting the active pane downward.
-    pub on_new_terminal: Rc<RefCell<dyn FnMut()>>,
-    /// Route a terminal pane's current input to the agent turn path (Cmd+Enter),
-    /// using that pane's own conversation + cwd + medium/project scope.
-    pub on_terminal_command: Rc<RefCell<dyn FnMut(u64, String)>>,
-    /// Run a line as a shell command in `pane_id`'s own PTY. This is the
-    /// terminal pane's rich input: a draft there is a command, the way the
-    /// agent composer's `!cmd` is (warp-new's input model, shell side).
-    pub on_run_shell_command: Rc<RefCell<dyn FnMut(u64, String)>>,
-    /// Launch a real TUI agent (codex/claude/...) inside a pane's PTY, switching
-    /// that pane to native-first agent mode. Callable from any surface; the
-    /// pane must already be (or become) a terminal pane.
-    pub on_launch_tui_agent: Rc<RefCell<dyn FnMut(u64, String)>>,
     /// Switch the active space by index.
     pub on_select_space: Rc<RefCell<dyn FnMut(usize)>>,
     /// Move the active space `delta` tabs along the strip (Ctrl+Tab /

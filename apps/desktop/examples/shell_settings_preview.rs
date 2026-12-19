@@ -1070,12 +1070,6 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "terminal-dock",
-                vec2f(1600.0, 1000.0),
-                false,
-                SettingsCategory::General,
-            ),
-            (
                 "composer-model-first",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1764,37 +1758,43 @@ fn main() -> anyhow::Result<()> {
                             pane,
                             goble_app::ui::SplitDir::Vertical,
                             &mut next,
-                            goble_app::state::PaneKind::Terminal,
+                            goble_app::state::PaneKind::Chat,
                         ) {
                             s.next_pane_id = next;
-                            s.terminal.borrow_mut().sessions.insert(
-                                second,
-                                goble_app::terminal::TerminalSession::preview_screen(
-                                    "user@goble ~ % echo lower\r\nlower\r\nuser@goble ~ % ",
+                            s.conversations.push(ConversationEntry::new(
+                                "stacked-2",
+                                "Lower pane",
+                                "Work in the stacked secondary pane.",
+                                "now",
+                            ));
+                            s.pane_sessions.entry(second).or_default().conversation_id =
+                                "stacked-2".to_string();
+                            s.pane_runtime.entry(second).or_default().messages = vec![
+                                ChatMessage::new(
+                                    ChatRole::User,
+                                    vec![ChatFragment::text("Show the lower pane.")],
                                 ),
-                            );
+                                ChatMessage::from_markdown(
+                                    ChatRole::Assistant,
+                                    "The stacked pane is an agent conversation, not a terminal.\n",
+                                ),
+                            ];
                         }
                     }
                 }
                 if name == "split-right" || name == "split-right-closed" || name == "more-split" {
                     // The state More → Split right leaves: the side panel is
-                    // replaced by a second pane, both flush on the 1 px seam.
+                    // replaced by a second agent chat pane, both flush on the
+                    // 1 px seam. The main terminal pane is gone.
                     let space_index = s.active_space;
                     let pane = s.active_pane_id;
                     let mut next = s.next_pane_id;
-                    let kind = if name == "more-split" {
-                        // The post-More split opens a shell-backed pane, like
-                        // the real Split right action does.
-                        goble_app::state::PaneKind::Terminal
-                    } else {
-                        goble_app::state::PaneKind::Chat
-                    };
                     let second = s.spaces.get_mut(space_index).and_then(|space| {
                         space.split_with_kind(
                             pane,
                             goble_app::ui::SplitDir::Horizontal,
                             &mut next,
-                            kind,
+                            goble_app::state::PaneKind::Chat,
                         )
                     });
                     if let Some(second) = second {
@@ -1802,47 +1802,33 @@ fn main() -> anyhow::Result<()> {
                         s.right_sidebar_open = false;
                         s.side_panel_maximized = false;
                         s.side_panel_anim = None;
-                        if name == "more-split" {
-                            // The exact post-More state: the new pane is an
-                            // empty conversation, so the replaced panel leaves
-                            // an X-only general topbar with the two pane Xs.
+                        s.conversations.push(ConversationEntry::new(
+                            "split-right-2",
+                            "Parallel investigation",
+                            "Compare the two pane layouts.",
+                            "now",
+                        ));
+                        s.pane_sessions.entry(second).or_default().conversation_id =
+                            "split-right-2".to_string();
+                        s.pane_runtime.entry(second).or_default().messages = vec![
+                            ChatMessage::new(
+                                ChatRole::User,
+                                vec![ChatFragment::text(
+                                    "Keep this topic in the secondary pane.",
+                                )],
+                            ),
+                            ChatMessage::from_markdown(
+                                ChatRole::Assistant,
+                                "Working beside the first pane.\n\n- The panes meet on one 1 px seam\n- Each pane owns its topbar X\n",
+                            ),
+                        ];
+                        if name == "split-right" || name == "more-split" {
                             s.focus_pane(second);
-                            s.selected_id = None;
-                            s.terminal.borrow_mut().sessions.insert(
-                                second,
-                                goble_app::terminal::TerminalSession::preview_screen(
-                                    "user@goble ~ % git status\r\nOn branch feat/desktop-redesign\r\nnothing to commit\r\nuser@goble ~ % ",
-                                ),
-                            );
+                            s.selected_id = Some("split-right-2".to_string());
                         } else {
-                            s.conversations.push(ConversationEntry::new(
-                                "split-right-2",
-                                "Parallel investigation",
-                                "Compare the two pane layouts.",
-                                "now",
-                            ));
-                            s.pane_sessions.entry(second).or_default().conversation_id =
-                                "split-right-2".to_string();
-                            s.pane_runtime.entry(second).or_default().messages = vec![
-                                ChatMessage::new(
-                                    ChatRole::User,
-                                    vec![ChatFragment::text(
-                                        "Keep this topic in the secondary pane.",
-                                    )],
-                                ),
-                                ChatMessage::from_markdown(
-                                    ChatRole::Assistant,
-                                    "Working beside the first pane.\n\n- The panes meet on one 1 px seam\n- Each pane owns its topbar X\n",
-                                ),
-                            ];
-                            if name == "split-right" {
-                                s.focus_pane(second);
-                                s.selected_id = Some("split-right-2".to_string());
-                            } else {
-                                s.close_pane(second, None);
-                                s.focus_pane(pane);
-                                s.selected_id = Some("spot-1".to_string());
-                            }
+                            s.close_pane(second, None);
+                            s.focus_pane(pane);
+                            s.selected_id = Some("spot-1".to_string());
                         }
                     }
                 }
@@ -2638,16 +2624,24 @@ fn main() -> anyhow::Result<()> {
                             pane,
                             goble_app::ui::SplitDir::Horizontal,
                             &mut next,
-                            goble_app::state::PaneKind::Terminal,
+                            goble_app::state::PaneKind::Chat,
                         ) {
                             s.next_pane_id = next;
                             s.focus_pane(second);
-                            s.terminal.borrow_mut().sessions.insert(
-                                second,
-                                goble_app::terminal::TerminalSession::preview_screen(
-                                    "user@goble ~ % echo split-kept\r\nsplit-kept\r\nuser@goble ~ % ",
+                            s.conversations.push(ConversationEntry::new(
+                                "settings-file-split-2",
+                                "Split kept",
+                                "The Settings file link keeps this split.",
+                                "now",
+                            ));
+                            s.pane_sessions.entry(second).or_default().conversation_id =
+                                "settings-file-split-2".to_string();
+                            s.pane_runtime.entry(second).or_default().messages = vec![
+                                ChatMessage::from_markdown(
+                                    ChatRole::Assistant,
+                                    "The split stays exactly as it was.\n",
                                 ),
-                            );
+                            ];
                         }
                     }
                 }
@@ -3220,18 +3214,6 @@ fn main() -> anyhow::Result<()> {
                                 diff: None,
                                 auto_approved_sensitive: false,
                             },
-                        );
-                    }
-                }
-                if name == "terminal-dock" {
-                    let pane = s.active_pane_id;
-                    if s.toggle_terminal_dock(pane) {
-                        s.set_terminal_dock_height(pane, 260.0);
-                        s.terminal.borrow_mut().sessions.insert(
-                            pane,
-                            goble_app::terminal::TerminalSession::preview_screen(
-                                "user@goble ~ % echo tty-ok\r\ntty-ok\r\nuser@goble ~ % ",
-                            ),
                         );
                     }
                 }

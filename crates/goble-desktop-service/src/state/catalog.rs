@@ -59,7 +59,6 @@ pub fn harness_commands() -> Vec<HarnessCommand> {
         HarnessCommand::slash("settings", "Open settings", "settings"),
         HarnessCommand::slash("space", "Open a new space", "space"),
         HarnessCommand::slash("split", "Split this pane to the right", "split"),
-        HarnessCommand::slash("terminal", "Open a new terminal pane", "terminal"),
         HarnessCommand::slash("close", "Close this pane", "close"),
         HarnessCommand::slash("sidebar", "Toggle the right sidebar", "sidebar"),
         HarnessCommand::slash("fullscreen", "Toggle full screen", "fullscreen"),

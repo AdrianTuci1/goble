@@ -1295,7 +1295,6 @@ impl RootView {
             );
             commands.insert("split_right".into(), actions.on_split_right.clone());
             commands.insert("split_down".into(), actions.on_split_down.clone());
-            commands.insert("new_terminal".into(), actions.on_new_terminal.clone());
             commands.insert("close_pane".into(), actions.on_close_pane.clone());
             commands.insert(
                 "toggle_fullscreen".into(),

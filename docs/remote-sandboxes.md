@@ -366,8 +366,8 @@ A conversation routed to Remote is a viewer pane: the transcript and the
 composer, with the worker connection's state over them (`apps/desktop/src/ui/worker.rs`).
 The ways in:
 
-- the "▾" environment menu's **Cloud agent** row (after "New terminal" and "New
-  Agent") opens a fresh cloud agent;
+- the "▾" environment menu's **Cloud agent** row (after "New Agent"; the old
+  New terminal row was removed with the main terminal panel) opens a fresh cloud agent;
 - the environment menu's **Remote (worker)** row opens the same surface instead
   of a local shell, since a run there has no shell on this machine;
 - a conversation routed to Remote in its composer becomes one as it runs.

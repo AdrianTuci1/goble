@@ -1528,7 +1528,6 @@ fn build_window_titlebar(
 fn window_icon(kind: &PaneKind) -> &'static str {
     match kind {
         PaneKind::Chat | PaneKind::Worker => "agent",
-        PaneKind::Terminal => "terminal",
         PaneKind::Explorer => "folder",
         PaneKind::File { path } => file_icon_name(&file_view::file_name(path)),
         PaneKind::Settings { .. } => "settings",
@@ -1540,7 +1539,6 @@ fn window_icon(kind: &PaneKind) -> &'static str {
 fn window_title(kind: &PaneKind) -> String {
     match kind {
         PaneKind::Chat | PaneKind::Worker => "Agent".to_string(),
-        PaneKind::Terminal => "Terminal".to_string(),
         PaneKind::Explorer => "Files".to_string(),
         PaneKind::File { path } => file_view::file_name(path),
         PaneKind::Settings { .. } => "Settings".to_string(),
@@ -1635,21 +1633,6 @@ fn build_leaf_column(
             // The review pane: the file list and every changed file's diff, with
             // the options that shape the view (refresh, expand/collapse, sidebar).
             PaneKind::Diff { cwd } => diff_panel::build_diff_pane(app, state, actions, id, &cwd),
-            PaneKind::Terminal => {
-                // The terminal spawns in this pane's own cwd (the same per-session
-                // path used by the composer for chat panes), so a terminal and a
-                // chat pane never share a working directory.
-                let cwd = state
-                    .pane_chat
-                    .get(&id)
-                    .map(|c| c.composer_path.clone())
-                    .unwrap_or_default();
-                // The pane's own builder picks the surface from the pane's mode:
-                // the shell's grid with its rich input bar, or — while Cmd+Enter's
-                // switch has put this pane in agent mode — the very agent view a
-                // chat pane mounts.
-                terminal::build_terminal(app, state, actions, id, cwd, active)
-            }
         },
     };
     // Clicking anywhere in the pane body focuses the pane (mouse-driven pane
@@ -1666,8 +1649,7 @@ fn build_leaf_column(
         state.pane_bounds.clone(),
     ));
     // Every surface draws the one topbar a pane has, so nothing is stacked
-    // above the content here: the agent header is the pane's topbar, and the
-    // terminal pane draws it for its shell view too (see `build_terminal`).
+    // above the content here: the agent header is the pane's topbar.
     Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1752,7 +1734,6 @@ mod tests {
             for kind in [
                 PaneKind::Chat,
                 PaneKind::Worker,
-                PaneKind::Terminal,
                 PaneKind::File {
                     path: String::from("/tmp/x"),
                 },

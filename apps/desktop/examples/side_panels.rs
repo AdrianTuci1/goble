@@ -685,6 +685,7 @@ fn translate_commands(commands: &mut [RenderCommand], dx: f32, dy: f32) {
             | RenderCommand::FillRectFadeLeft { rect, .. }
             | RenderCommand::FillRectFadeTop { rect, .. }
             | RenderCommand::FillRectFadeBottom { rect, .. }
+            | RenderCommand::FillRectRadial { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => *rect = move_rect(*rect),
             RenderCommand::DrawText { origin, .. } | RenderCommand::DrawIcon { origin, .. } => {

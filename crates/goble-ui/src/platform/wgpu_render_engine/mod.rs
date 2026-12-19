@@ -60,7 +60,8 @@ struct RectInstance {
     is_stroke: u32,
     /// 0 = solid, 1 = fade alpha 0 at the left edge -> 1 at the right edge,
     /// 2 = the mirror (1 at the left edge -> 0 at the right edge), 3 = alpha
-    /// 1 at the top edge -> 0 at the bottom edge, 4 = the vertical mirror.
+    /// 1 at the top edge -> 0 at the bottom edge, 4 = the vertical mirror,
+    /// 5 = radial dissolve opaque at the centre and transparent at the edge.
     gradient: u32,
 }
 
@@ -127,6 +128,19 @@ impl RectInstance {
             stroke_width: 0.0,
             is_stroke: 0,
             gradient: 4,
+        }
+    }
+
+    fn new_radial(rect: crate::geometry::RectF, color: ColorU, radius: f32) -> Self {
+        Self {
+            origin: [rect.origin.x, rect.origin.y],
+            size: [rect.size.width, rect.size.height],
+            color: color.to_linear_f32(),
+            stroke_color: [0.0; 4],
+            radius,
+            stroke_width: 0.0,
+            is_stroke: 0,
+            gradient: 5,
         }
     }
 

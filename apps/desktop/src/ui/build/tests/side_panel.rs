@@ -2860,3 +2860,425 @@ fn overview_task_cards_are_icon_plus_title_only_in_both_themes() {
         }
     }
 }
+
+/// 2395/2396: long side-panel tab titles are ellipsized in the chip's own
+/// Medium face and clipped strictly inside the chip, and hovering a chip paints
+/// a radial dissolve centred under the X, using the chip's own fill and staying
+/// inside its pill. Covers normal/narrow panels, dark/light, selected and
+/// unselected chips, and long chips at both ends of the strip.
+#[test]
+fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
+    use goble_ui::platform::text_atlas::{advance_width, measure_text_family, FontWeight};
+    use goble_ui::theme::FontFamily;
+
+    let long_browser =
+        "Quarterly reliability review and failover rehearsal notes for the desktop redesign";
+    let long_file =
+        "/Users/ada/projects/goble/src/very_long_component_file_name_for_side_panel_tab.tsx";
+    let leading = chrome::TAB_PADDING_X + chrome::TAB_ICON_SIZE + chrome::TAB_GAP;
+    let max_label_width = chrome::TAB_MAX_WIDTH - leading - chrome::TAB_PADDING_X;
+
+    for (theme_name, theme) in [
+        ("dark", goble_ui::theme::Theme::dark()),
+        ("light", goble_ui::theme::Theme::light()),
+    ] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        {
+            let mut s = state.borrow_mut();
+            s.right_sidebar_open = true;
+            s.browser_meta.borrow_mut().title = long_browser.to_string();
+            *s.browser_url.borrow_mut() =
+                "https://example.com/quarterly-reliability-review".to_string();
+            s.side_file_tab = Some(long_file.to_string());
+        }
+
+        // Normal panel: both long titles plus a normal chip fit the strip.
+        {
+            let mut s = state.borrow_mut();
+            s.side_split_ratio = 0.5;
+            s.side_tabs = vec![
+                SideTabKind::Browser,
+                SideTabKind::Agent,
+                SideTabKind::FileTab,
+            ];
+            s.active_side_tab = 0;
+        }
+        chrome::preview_reset_side_tab_scroll();
+        let size = vec2f(1600.0, 1000.0);
+        let commands = render_element(&mut root, size, &app);
+        let panel_left = side_panel_content_left(&commands, &app, size);
+
+        let labels: Vec<(String, Vector2F, f32)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    max_width,
+                    font_size,
+                    ..
+                } if origin.y < chrome::CHROME_HEIGHT
+                    && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01
+                    && origin.x > panel_left - 1.0 =>
+                {
+                    Some((text.clone(), *origin, *max_width))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels.len(),
+            3,
+            "{theme_name}: three side-panel tab labels: {labels:?}"
+        );
+        let mut ellipsized = 0;
+        for (text, origin, max_width) in &labels {
+            let index = commands
+                .iter()
+                .position(|command| match command {
+                    RenderCommand::DrawText {
+                        text: drawn,
+                        origin: drawn_origin,
+                        ..
+                    } if drawn == text && drawn_origin == origin => true,
+                    _ => false,
+                })
+                .expect("label command index");
+            let mut clip = None;
+            for command in commands[..index].iter().rev() {
+                match command {
+                    RenderCommand::ClipRect(rect) => {
+                        clip = Some(*rect);
+                        break;
+                    }
+                    RenderCommand::PopClip => break,
+                    _ => {}
+                }
+            }
+            let clip = clip.unwrap_or_else(|| panic!("{theme_name}: label {text:?} clipped"));
+            assert!(
+                clip.width() > 0.0 && clip.width() <= max_label_width + 0.01,
+                "{theme_name}/{text:?}: label clip is the chip's content width: {clip:?}"
+            );
+            assert!(
+                clip.min_x() >= origin.x - 0.01
+                    && clip.max_x() <= size.x
+                    && clip.min_y() >= 0.0
+                    && clip.max_y() <= chrome::CHROME_HEIGHT,
+                "{theme_name}/{text:?}: label clip stays inside the topbar chip: {clip:?}"
+            );
+            assert!(
+                *max_width <= max_label_width + 0.01,
+                "{theme_name}/{text:?}: label layout width capped: {max_width}"
+            );
+            if text.ends_with('…') {
+                ellipsized += 1;
+            }
+            let ink = measure_text_family(
+                text,
+                chrome::TAB_FONT_SIZE,
+                1.2,
+                f32::INFINITY,
+                FontWeight::Medium,
+                FontFamily::System,
+                false,
+            )
+            .x;
+            assert!(
+                ink <= clip.width() + 0.01,
+                "{theme_name}/{text:?}: drawn run fits its clip: ink {ink}, clip {clip:?}"
+            );
+            assert!(
+                advance_width(
+                    text,
+                    chrome::TAB_FONT_SIZE,
+                    FontWeight::Medium,
+                    FontFamily::System,
+                    false
+                ) <= max_label_width + 0.01,
+                "{theme_name}/{text:?}: drawn run fits the chip content width"
+            );
+            // No other label starts inside this chip's label clip.
+            for (other, other_origin, _) in &labels {
+                if other == text && other_origin == origin {
+                    continue;
+                }
+                assert!(
+                    !(other_origin.x > clip.min_x() && other_origin.x < clip.max_x()
+                        && (other_origin.y - origin.y).abs() < clip.height()),
+                    "{theme_name}: {text:?} clip {clip:?} does not reach neighbour {other:?} at {other_origin:?}"
+                );
+            }
+            assert!(
+                commands[index..]
+                    .iter()
+                    .any(|command| matches!(command, RenderCommand::PopClip)),
+                "{theme_name}: label clip is popped"
+            );
+        }
+        assert!(
+            ellipsized >= 2,
+            "{theme_name}: both long titles are ellipsized: {labels:?}"
+        );
+
+        // Hover the selected left long chip and the unselected right long chip:
+        // each paints a radial patch centred under X, matching its chip fill.
+        let browser_origin = labels
+            .iter()
+            .find(|(text, ..)| text.starts_with("Quarterly"))
+            .map(|(_, origin, _)| *origin)
+            .expect("the long Browser chip is drawn");
+        let file_origin = labels
+            .iter()
+            .find(|(text, ..)| text.starts_with("very_long_component"))
+            .map(|(_, origin, _)| *origin)
+            .expect("the long File chip is drawn");
+        for (chip_name, origin, expected_token) in [
+            ("selected-left", browser_origin, ColorToken::Selected),
+            ("unselected-right", file_origin, ColorToken::Hover),
+        ] {
+            let hovered = render_at(&mut root, &app, size, origin + vec2f(8.0, 7.0));
+            let radial = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRectRadial { rect, color, .. }
+                        if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
+                    {
+                        Some((*rect, *color))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("{theme_name}/{chip_name}: hover paints a radial close patch")
+                });
+            let (radial_rect, radial_color) = radial;
+            assert_eq!(
+                radial_color,
+                app.theme.color(expected_token),
+                "{theme_name}/{chip_name}: radial patch matches the chip fill"
+            );
+            assert!(
+                (radial_rect.width() - chrome::TAB_CHIP_HEIGHT).abs() < 0.01
+                    && (radial_rect.height() - chrome::TAB_CHIP_HEIGHT).abs() < 0.01,
+                "{theme_name}/{chip_name}: radial circle matches chip height: {radial_rect:?}"
+            );
+            let close_circle = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        corner_radius,
+                        ..
+                    } if (rect.width() - chrome::TAB_CLOSE_SIZE).abs() < 0.01
+                        && (rect.height() - chrome::TAB_CLOSE_SIZE).abs() < 0.01
+                        && (*corner_radius - chrome::TAB_CLOSE_SIZE / 2.0).abs() < 0.01
+                        && rect.min_y() < chrome::CHROME_HEIGHT =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("{theme_name}/{chip_name}: hover paints the close circle")
+                });
+            let radial_centre = vec2f(
+                radial_rect.min_x() + radial_rect.width() / 2.0,
+                radial_rect.min_y() + radial_rect.height() / 2.0,
+            );
+            let close_centre = vec2f(
+                close_circle.min_x() + close_circle.width() / 2.0,
+                close_circle.min_y() + close_circle.height() / 2.0,
+            );
+            assert!(
+                (radial_centre.x - close_centre.x).abs() < 0.01
+                    && (radial_centre.y - close_centre.y).abs() < 0.01,
+                "{theme_name}/{chip_name}: radial patch centred under X: radial {radial_centre:?}, close {close_centre:?}"
+            );
+            assert!(
+                hovered.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, origin, .. }
+                        if name == "x-close" && origin.y < chrome::CHROME_HEIGHT
+                )),
+                "{theme_name}/{chip_name}: the hovered chip draws its close X"
+            );
+            // The radial patch sits inside the hovered chip's pill.
+            let pill = hovered
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        corner_radius,
+                        ..
+                    } if (rect.height() - chrome::TAB_CHIP_HEIGHT).abs() < 0.01
+                        && (*corner_radius - rect.height() / 2.0).abs() < 0.01
+                        && rect.min_x() <= radial_centre.x
+                        && radial_centre.x <= rect.max_x() =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{theme_name}/{chip_name}: hovered chip pill"));
+            assert!(
+                radial_rect.min_x() >= pill.min_x() - 0.01
+                    && radial_rect.max_x() <= pill.max_x() + 0.01
+                    && radial_rect.min_y() >= pill.min_y() - 0.01
+                    && radial_rect.max_y() <= pill.max_y() + 0.01,
+                "{theme_name}/{chip_name}: radial patch stays inside the chip pill: radial {radial_rect:?}, pill {pill:?}"
+            );
+        }
+
+        // Narrow panel (minimum width) with many tabs, including both long
+        // titles: the strip clips/scrolls, and every visible label remains
+        // clipped strictly inside its chip.
+        {
+            let mut s = state.borrow_mut();
+            s.side_split_ratio = 0.3;
+            s.side_tabs = vec![
+                SideTabKind::Terminal,
+                SideTabKind::Agent,
+                SideTabKind::Files,
+                SideTabKind::Browser,
+                SideTabKind::FileTab,
+                SideTabKind::Review,
+            ];
+            s.active_side_tab = 3;
+        }
+        chrome::preview_reset_side_tab_scroll();
+        let narrow = vec2f(1000.0, 900.0);
+        let commands = render_element(&mut root, narrow, &app);
+        let narrow_panel_left = side_panel_content_left(&commands, &app, narrow);
+        let mut narrow_labels = 0;
+        let mut narrow_ellipsized = 0;
+        let mut plus_x = None;
+        let mut effective_rights: Vec<(String, f32)> = Vec::new();
+        for (index, command) in commands.iter().enumerate() {
+            match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    max_width,
+                    font_size,
+                    ..
+                } if origin.y < chrome::CHROME_HEIGHT
+                    && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01
+                    && origin.x > narrow_panel_left - 1.0 =>
+                {
+                    narrow_labels += 1;
+                    if text.ends_with('…') {
+                        narrow_ellipsized += 1;
+                    }
+                    assert!(
+                        *max_width <= max_label_width + 0.01,
+                        "{theme_name}/narrow/{text:?}: label layout width capped: {max_width}"
+                    );
+                    let mut clip = None;
+                    for command in commands[..index].iter().rev() {
+                        match command {
+                            RenderCommand::ClipRect(rect) => {
+                                clip = Some(*rect);
+                                break;
+                            }
+                            RenderCommand::PopClip => break,
+                            _ => {}
+                        }
+                    }
+                    let clip = clip.unwrap_or_else(|| {
+                        panic!("{theme_name}/narrow/{text:?}: label is clipped")
+                    });
+                    assert!(
+                        clip.min_x() >= origin.x - 0.01
+                            && clip.max_x() <= origin.x + max_label_width + 0.01
+                            && clip.min_y() >= 0.0
+                            && clip.max_y() <= chrome::CHROME_HEIGHT
+                            && clip.width() > 0.0
+                            && clip.width() <= max_label_width + 0.01,
+                        "{theme_name}/narrow/{text:?}: inner clip stays inside chip/topbar: {clip:?}"
+                    );
+                    // The effective clip is the intersection of every clip in
+                    // force, including the strip viewport; it must stop before
+                    // the pinned + and the window edge.
+                    let mut stack: Vec<RectF> = Vec::new();
+                    for command in &commands[..index] {
+                        match command {
+                            RenderCommand::ClipRect(rect) => stack.push(*rect),
+                            RenderCommand::PopClip => {
+                                stack.pop();
+                            }
+                            _ => {}
+                        }
+                    }
+                    let right = stack
+                        .iter()
+                        .map(|rect| rect.max_x())
+                        .fold(f32::INFINITY, f32::min);
+                    effective_rights.push((text.clone(), right));
+                    let ink = measure_text_family(
+                        text,
+                        chrome::TAB_FONT_SIZE,
+                        1.2,
+                        f32::INFINITY,
+                        FontWeight::Medium,
+                        FontFamily::System,
+                        false,
+                    )
+                    .x;
+                    assert!(
+                        ink <= clip.width() + 0.01,
+                        "{theme_name}/narrow/{text:?}: run fits clip: ink {ink}, clip {clip:?}"
+                    );
+                }
+                RenderCommand::DrawIcon { name, origin, .. }
+                    if name == "plus"
+                        && origin.y < chrome::CHROME_HEIGHT
+                        && origin.x > narrow_panel_left - 1.0 =>
+                {
+                    plus_x = Some(origin.x);
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            narrow_labels >= 1,
+            "{theme_name}/narrow: the strip draws visible chip labels"
+        );
+        assert!(
+            narrow_ellipsized >= 1,
+            "{theme_name}/narrow: a long title is ellipsized inside its chip"
+        );
+        let plus_x = plus_x.expect("the pinned + control is drawn");
+        // Every visible label's effective clip (chips viewport intersected with
+        // the label box) stops before the pinned + control and the window edge.
+        for (text, right) in &effective_rights {
+            assert!(
+                *right <= narrow.x + 0.01,
+                "{theme_name}/narrow/{text:?}: effective clip stays on screen: {right}"
+            );
+            assert!(
+                *right <= plus_x - 4.0,
+                "{theme_name}/narrow/{text:?}: effective clip stops before +: clip right {right}, plus {plus_x}"
+            );
+        }
+        for command in &commands {
+            if let RenderCommand::DrawText {
+                origin, font_size, ..
+            } = command
+            {
+                if origin.y < chrome::CHROME_HEIGHT
+                    && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01
+                    && origin.x > narrow_panel_left - 1.0
+                {
+                    assert!(
+                        origin.x < plus_x,
+                        "{theme_name}/narrow: label does not paint over the + control"
+                    );
+                }
+            }
+        }
+    }
+}

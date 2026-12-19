@@ -509,6 +509,7 @@ pub fn commands_min_y(commands: &[RenderCommand]) -> f32 {
             | RenderCommand::FillRectFadeLeft { rect, .. }
             | RenderCommand::FillRectFadeTop { rect, .. }
             | RenderCommand::FillRectFadeBottom { rect, .. }
+            | RenderCommand::FillRectRadial { rect, .. }
             | RenderCommand::StrokeRect { rect, .. }
             | RenderCommand::DrawImage { rect, .. } => rect.min_y(),
             RenderCommand::DrawText {
@@ -612,6 +613,11 @@ impl<'a> Rasterizer<'a> {
                     color,
                     corner_radius,
                 } => self.fill_rect(*rect, *color, *corner_radius, 4),
+                RenderCommand::FillRectRadial {
+                    rect,
+                    color,
+                    corner_radius,
+                } => self.fill_rect(*rect, *color, *corner_radius, 5),
                 RenderCommand::StrokeRect {
                     rect,
                     color,
@@ -695,7 +701,17 @@ impl<'a> Rasterizer<'a> {
                 if coverage <= 0.0 {
                     continue;
                 }
-                if fade != 0 {
+                if fade == 5 {
+                    // Radial dissolve: opaque at the centre and through the
+                    // inner half of the radius, fading to transparent at half
+                    // the shorter side with the shared edge curve.
+                    let dx = cx - (rect.min_x() + rect.width() * 0.5);
+                    let dy = cy - (rect.min_y() + rect.height() * 0.5);
+                    let radius = rect.width().min(rect.height()) * 0.5;
+                    let d = ((dx * dx + dy * dy).sqrt() / radius.max(0.001)).clamp(0.0, 1.0);
+                    let t = ((d - 0.5) * 2.0).clamp(0.0, 1.0);
+                    coverage *= edge_fade_alpha(t);
+                } else if fade != 0 {
                     let t = match fade {
                         // Vertical fades ramp along y; horizontal ones along x.
                         3 | 4 => ((cy - rect.min_y()) / rect.height().max(0.001)).clamp(0.0, 1.0),

@@ -40,6 +40,7 @@ pub fn command_counts(commands: &[RenderCommand]) -> RenderCommandCounts {
             | RenderCommand::FillRectFadeLeft { .. }
             | RenderCommand::FillRectFadeTop { .. }
             | RenderCommand::FillRectFadeBottom { .. } => counts.fill_rect_fade += 1,
+            RenderCommand::FillRectRadial { .. } => counts.fill_rect_radial += 1,
             RenderCommand::DrawImage { .. } => counts.draw_image += 1,
         }
     }
@@ -50,6 +51,7 @@ pub fn command_counts(commands: &[RenderCommand]) -> RenderCommandCounts {
 pub struct RenderCommandCounts {
     pub fill_rect: usize,
     pub fill_rect_fade: usize,
+    pub fill_rect_radial: usize,
     pub stroke_rect: usize,
     pub draw_text: usize,
     pub draw_icon: usize,
@@ -155,6 +157,7 @@ pub fn is_pill(command: &RenderCommand, commands: &[RenderCommand]) -> bool {
             corner_radius,
             ..
         } => *corner_radius > 0.0 && !has_border(rect) && !is_text_highlight(rect),
+        RenderCommand::FillRectRadial { .. } => false,
         RenderCommand::StrokeRect {
             rect,
             corner_radius,
@@ -195,6 +198,7 @@ pub fn pills(commands: &[RenderCommand]) -> Vec<String> {
                 corner_radius,
                 ..
             } => format!("rounded fill {rect:?} radius {corner_radius}"),
+            RenderCommand::FillRectRadial { rect, .. } => format!("radial fill {rect:?}"),
             RenderCommand::StrokeRect { rect, width, .. } => {
                 format!("border {rect:?} width {width}")
             }

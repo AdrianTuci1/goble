@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use goble_ui::elements::conversation_list_item::truncate_with_ellipsis;
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
     AppContext, CrossAxisAlignment, Element, EventContext, Flex, Icon, LayoutContext, MainAxisSize,
@@ -17,9 +16,9 @@ use goble_ui::elements::{
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, PointF, RectF, Size2F, Vector2F};
-use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::platform::text_atlas::{advance_width, FontWeight};
 use goble_ui::platform::BrowserFavicon;
-use goble_ui::theme::ColorToken;
+use goble_ui::theme::{ColorToken, FontFamily};
 
 use crate::state::{SideTabAction, SideTabKind};
 use crate::ui::browser::{browser_tab_label, FaviconIcon};
@@ -50,10 +49,48 @@ pub const TAB_STRIP_SPACING: f32 = 4.0;
 /// exactly as wide with or without a close control. The hit test is clipped at
 /// the chip's midpoint, so a click on the chip centre always selects.
 pub const TAB_CLOSE_SIZE: f32 = 14.0;
-/// The width of the gradient that masks the label under the close surface.
-/// It runs from bare label to the chip's own fill over a generous band, so the
-/// trailing glyphs disappear into the chip rather than meeting the x head-on.
-pub const TAB_CLOSE_FADE: f32 = 24.0;
+/// The diameter of the radial dissolve centred directly under the close X.
+/// It matches the chip's own height so the label dissolves into the chip under
+/// a patch as tall as the chip, not a rectangular band: the inner half (the
+/// close circle) is solid and the outer half eases to transparent.
+pub const TAB_CLOSE_RADIAL: f32 = TAB_CHIP_HEIGHT;
+
+/// Cut `text` to one line that fits `max_width` in the face the chip draws
+/// (Medium), ending in an ellipsis when anything had to go. Measuring with the
+/// Regular face used to let the Medium run wrap or spill past the trailing
+/// edge of the chip; the clip in `paint` is the hard backstop.
+fn truncate_chip_label(text: &str, max_width: f32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    if !max_width.is_finite() {
+        return text.to_string();
+    }
+    let width = |run: &str| {
+        advance_width(
+            run,
+            TAB_FONT_SIZE,
+            FontWeight::Medium,
+            FontFamily::System,
+            false,
+        )
+    };
+    if width(text) <= max_width {
+        return text.to_string();
+    }
+    let mut kept = String::new();
+    for ch in text.chars() {
+        let mut candidate = kept.clone();
+        candidate.push(ch);
+        candidate.push('…');
+        if width(&candidate) > max_width {
+            break;
+        }
+        kept.push(ch);
+    }
+    kept.push('…');
+    kept
+}
 
 /// The natural width of a chip whose label measures `label_width`. The close
 /// control sits inside the trailing padding, so it never adds width. A label
@@ -246,6 +283,9 @@ struct SideTabChip {
     /// with an ellipsized run when the strip gives the chip less than its
     /// natural width (1018).
     label_text: String,
+    /// The ellipsized run currently in the `label` element, so a width change
+    /// in either direction (narrow -> wide) refreshes the drawn text.
+    label_shown: String,
     label_token: ColorToken,
     close: Box<dyn Element>,
     closeable: bool,
@@ -311,10 +351,12 @@ impl SideTabChip {
             .with_size(TAB_CLOSE_SIZE - 2.0)
             .with_theme_color(ColorToken::Muted, app)
             .finish();
+        let label_shown = label_text.clone();
         Self {
             icon,
             label,
             label_text,
+            label_shown,
             label_token: token,
             close,
             closeable,
@@ -393,14 +435,15 @@ impl Element for SideTabChip {
         );
         // 1018/1679: a long page title ends in an ellipsis rather than a hard
         // clip or a wrapped second line.
-        let shown = truncate_with_ellipsis(&self.label_text, TAB_FONT_SIZE, 1.2, max_label_width);
-        if shown != self.label_text {
-            self.label = Text::new(shown)
+        let shown = truncate_chip_label(&self.label_text, max_label_width);
+        if shown != self.label_shown {
+            self.label = Text::new(shown.clone())
                 .with_font_size(TAB_FONT_SIZE)
                 .with_weight(FontWeight::Medium)
                 .with_theme_color(self.label_token, app)
                 .with_max_lines(1)
                 .finish();
+            self.label_shown = shown;
         }
         self.label_size = self.label.layout(
             SizeConstraint::new(
@@ -459,36 +502,53 @@ impl Element for SideTabChip {
             ctx,
             app,
         );
-        self.label.paint(
-            vec2f(
-                origin.x + TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP,
-                middle - self.label_size.y / 2.0,
-            ),
-            ctx,
-            app,
+        let leading = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
+        let label_origin = vec2f(origin.x + leading, middle - self.label_size.y / 2.0);
+        // Clip the label strictly to its one-line box inside the chip. Even a
+        // run the text layout wraps (an unbreakable word or a face slightly
+        // wider than measured) can never paint past the chip, over a
+        // neighbouring chip, or outside its pill.
+        let label_clip = rectf(
+            label_origin.x,
+            label_origin.y,
+            (size.x - leading - TAB_PADDING_X).max(0.0),
+            self.label_size.y.max(0.0),
         );
+        let label_visible = ctx
+            .renderer
+            .as_ref()
+            .is_none_or(|renderer| renderer.visible(label_clip));
+        if label_visible {
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.clip_rect(label_clip);
+            }
+            self.label.paint(label_origin, ctx, app);
+            if let Some(renderer) = ctx.renderer.as_mut() {
+                renderer.pop_clip();
+            }
+        }
         // The "x" is a hover reveal, not permanent chrome: the selected fill
         // alone says which tab is in front, and the close control appears when
         // the pointer is on the chip it would close.
         if hovered {
             if let Some(close) = self.close_bounds() {
                 if let Some(renderer) = ctx.renderer.as_mut() {
-                    // 747: the close surface overlays the trailing label. First
-                    // fade the label into the chip's own fill (transparent at
-                    // the label, opaque under the x), so the x never sits on a
-                    // hard-edged glyph. The fade stops at the label's leading
-                    // edge, which keeps a short chip's icon fully visible.
+                    // 747/2395: the close surface overlays the trailing label.
+                    // A radial dissolve centred directly under the X masks the
+                    // label into the chip's own fill: opaque under the button
+                    // and through the close circle, easing to transparent at a
+                    // diameter equal to the chip height. Unlike the old linear
+                    // band it has no leading edge to streak across a short or
+                    // long chip. It stays inside the chip bounds.
                     let chip_fill = app.theme.color(background.unwrap_or(ColorToken::Surface));
-                    let label_start = origin.x + TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
-                    let fade_end = close.max_x().min(origin.x + size.x);
-                    let fade_start = (close.min_x() - TAB_CLOSE_FADE).max(label_start);
-                    if fade_end > fade_start {
-                        renderer.fill_rect_fade_left(
-                            rectf(fade_start, origin.y, fade_end - fade_start, size.y),
-                            chip_fill,
-                            0.0,
-                        );
-                    }
+                    let radial_diameter = TAB_CLOSE_RADIAL.max(close.height());
+                    let radial = rectf(
+                        close.min_x() + (close.width() - radial_diameter) / 2.0,
+                        origin.y + (size.y - radial_diameter) / 2.0,
+                        radial_diameter,
+                        radial_diameter,
+                    );
+                    renderer.fill_rect_radial(radial, chip_fill, 0.0);
                     // The circle is an ink overlay on the chip's own fill, not
                     // `SurfaceRaised`: that token equals `Hover` in the light
                     // theme and is invisible on an unselected hovered chip.
@@ -1053,9 +1113,10 @@ mod tests {
         assert_eq!(close.get(), 0, "a centre click never closes the chip");
     }
 
-    /// 747: the hover reveal is a pill chip, a circular close surface and a
-    /// left-to-right fade that masks the trailing label, with the chip's own
-    /// icon still drawn. Rest and hover are the same pill.
+    /// 747/2395: the hover reveal is a pill chip, a circular close surface and
+    /// a radial dissolve centred under the X that masks the trailing label,
+    /// with the chip's own icon still drawn. Rest and hover are the same pill
+    /// and there is no linear fade left.
     #[test]
     fn a_hovered_chip_is_a_pill_with_a_circle_fade_and_its_icon() {
         let app = AppContext::default();
@@ -1103,32 +1164,56 @@ mod tests {
             "no close x at rest"
         );
         assert!(
-            !rest
-                .iter()
-                .any(|command| matches!(command, RenderCommand::FillRectFadeLeft { .. })),
-            "no label fade at rest"
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRectFadeLeft { .. } | RenderCommand::FillRectRadial { .. }
+            )),
+            "no label fade or radial patch at rest"
         );
 
         let close = chip.close_bounds().expect("the hovered close surface");
-        let fade = hover
+        let radial_index = hover
             .iter()
-            .find_map(|command| match command {
-                RenderCommand::FillRectFadeLeft { rect, .. } => Some(*rect),
-                _ => None,
-            })
-            .expect("the hovered label fade");
-        let label_start = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
-        assert!(
-            fade.min_x() >= label_start,
-            "the fade starts at the label, not over the leading icon: {fade:?}"
+            .position(|command| matches!(command, RenderCommand::FillRectRadial { .. }))
+            .expect("the hovered radial close patch");
+        let (radial, radial_color) = match &hover[radial_index] {
+            RenderCommand::FillRectRadial { rect, color, .. } => (*rect, *color),
+            _ => unreachable!(),
+        };
+        let close_centre = vec2f(
+            close.min_x() + close.width() / 2.0,
+            close.min_y() + close.height() / 2.0,
+        );
+        let radial_centre = vec2f(
+            radial.min_x() + radial.width() / 2.0,
+            radial.min_y() + radial.height() / 2.0,
         );
         assert!(
-            fade.max_x() >= close.min_x(),
-            "the fade reaches the close surface: fade {fade:?}, close {close:?}"
+            (radial_centre.x - close_centre.x).abs() < 0.01
+                && (radial_centre.y - close_centre.y).abs() < 0.01,
+            "the radial patch is centred directly under the X: radial {radial_centre:?}, close {close_centre:?}"
         );
         assert!(
-            (fade.height() - size.y).abs() < 0.01,
-            "the fade covers the chip's full height"
+            (radial.width() - size.y).abs() < 0.01 && (radial.height() - size.y).abs() < 0.01,
+            "the radial patch is a circle as tall as the chip: radial {radial:?}, chip {size:?}"
+        );
+        assert!(
+            radial.min_x() >= 0.0
+                && radial.max_x() <= size.x + 0.01
+                && radial.min_y() >= -0.01
+                && radial.max_y() <= size.y + 0.01,
+            "the radial patch stays inside the chip: radial {radial:?}, chip {size:?}"
+        );
+        assert_eq!(
+            radial_color,
+            app.theme.color(ColorToken::Selected),
+            "the radial patch wears the selected chip's own fill"
+        );
+        assert!(
+            !hover
+                .iter()
+                .any(|command| matches!(command, RenderCommand::FillRectFadeLeft { .. })),
+            "the old linear fade is gone"
         );
 
         let (circle, radius) = hover
@@ -1151,12 +1236,311 @@ mod tests {
             (radius - TAB_CLOSE_SIZE / 2.0).abs() < 0.01,
             "the close background is a circle: radius {radius}"
         );
+        let circle_index = hover
+            .iter()
+            .position(|command| {
+                matches!(command, RenderCommand::FillRect { rect, .. } if (rect.width() - TAB_CLOSE_SIZE).abs() < 0.01
+                    && (rect.height() - TAB_CLOSE_SIZE).abs() < 0.01)
+            })
+            .expect("the circular close surface index");
+        let x_index = hover
+            .iter()
+            .position(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "x-close"))
+            .expect("the hovered chip draws its x");
         assert!(
-            hover
-                .iter()
-                .any(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if *name == "x-close")),
-            "the hovered chip draws its x"
+            radial_index < circle_index && circle_index < x_index,
+            "paint order is radial patch, then close circle, then x: radial {radial_index}, circle {circle_index}, x {x_index}"
         );
+        // The label is bracketed by a clip command so even a long title cannot
+        // paint past the chip.
+        let label_index = hover
+            .iter()
+            .position(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Files"))
+            .expect("the chip label");
+        let clip_before = hover[..label_index]
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                RenderCommand::ClipRect(rect) => Some(*rect),
+                RenderCommand::PopClip => None,
+                _ => None,
+            })
+            .expect("the label has a clip rect");
+        assert!(
+            clip_before.min_x() > 0.0 && clip_before.max_x() <= size.x + 0.01,
+            "the label clip sits inside the chip: clip {clip_before:?}, chip {size:?}"
+        );
+        assert!(
+            clip_before.min_y() >= -0.01 && clip_before.max_y() <= size.y + 0.01,
+            "the label clip stays inside the chip vertically: clip {clip_before:?}, chip {size:?}"
+        );
+        assert!(
+            hover[label_index..]
+                .iter()
+                .any(|command| matches!(command, RenderCommand::PopClip)),
+            "the label clip is popped"
+        );
+    }
+
+    /// 2395: the radial close patch matches the unselected hover fill and the
+    /// label is still clipped on a hovered long chip.
+    #[test]
+    fn the_hover_radial_patch_matches_each_chip_background() {
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for selected in [false, true] {
+                let mut chip = SideTabChip::new(
+                    &app,
+                    SideTabKind::Browser,
+                    Some(
+                        "A page title long enough to require clipping inside the tab chip"
+                            .to_string(),
+                    ),
+                    Some(browser_favicon()),
+                    selected,
+                    true,
+                    || {},
+                    || {},
+                );
+                let size = chip.layout(
+                    SizeConstraint::loose(vec2f(300.0, 40.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let close_centre =
+                    vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
+                let commands = paint_chip(&mut chip, &app, Some(close_centre));
+                let radial_color = commands
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::FillRectRadial { color, .. } => Some(*color),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{theme_name}/{selected}: the hover radial patch"));
+                let expected = if selected {
+                    ColorToken::Selected
+                } else {
+                    ColorToken::Hover
+                };
+                assert_eq!(
+                    radial_color,
+                    app.theme.color(expected),
+                    "{theme_name}/selected={selected}: radial patch wears the chip fill"
+                );
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|command| matches!(command, RenderCommand::FillRectFadeLeft { .. })),
+                    "{theme_name}/selected={selected}: no linear fade remains"
+                );
+            }
+        }
+    }
+
+    /// 2396: normal and long titles are ellipsized to the chip's content width
+    /// in the Medium face the chip draws and the label carries a clip rect
+    /// strictly inside the chip, so no glyph can spill past the pill or over a
+    /// neighbour. Covers normal/narrow slots, dark/light, spaced and unbroken
+    /// titles.
+    #[test]
+    fn long_titles_are_ellipsized_and_clipped_inside_normal_and_narrow_chips() {
+        let long_spaced =
+            "Google Translate - A very long document title that cannot fit the side panel chip";
+        let long_unbroken =
+            "super_long_unbroken_file_name_without_spaces_that_must_not_spill_out_of_the_chip.rs";
+        for (theme_name, theme) in [
+            ("dark", goble_ui::theme::Theme::dark()),
+            ("light", goble_ui::theme::Theme::light()),
+        ] {
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            for label in [long_spaced, long_unbroken, "Short name"] {
+                for slot in [300.0_f32, 150.0, 100.0, 72.0] {
+                    let mut chip = SideTabChip::new(
+                        &app,
+                        SideTabKind::Browser,
+                        Some(label.to_string()),
+                        Some(browser_favicon()),
+                        false,
+                        true,
+                        || {},
+                        || {},
+                    );
+                    let constraint = if slot >= 300.0 {
+                        SizeConstraint::loose(vec2f(slot, 40.0))
+                    } else {
+                        SizeConstraint::tight(vec2f(slot, TAB_CHIP_HEIGHT))
+                    };
+                    let size = chip.layout(constraint, &mut LayoutContext::default(), &app);
+                    assert!(
+                        size.x <= slot + 0.01,
+                        "{theme_name}: chip stays in its {slot} pt slot: {size:?}"
+                    );
+                    assert!(
+                        (size.y - TAB_CHIP_HEIGHT).abs() < 0.01,
+                        "{theme_name}: chip height fixed: {size:?}"
+                    );
+                    let close_centre =
+                        vec2f(size.x - TAB_PADDING_X - TAB_CLOSE_SIZE / 2.0, size.y / 2.0);
+                    let commands = paint_chip(&mut chip, &app, Some(close_centre));
+                    let label_index = commands
+                        .iter()
+                        .position(|command| {
+                            matches!(command, RenderCommand::DrawText { font_size, .. } if (*font_size - TAB_FONT_SIZE).abs() < 0.01)
+                        })
+                        .unwrap_or_else(|| panic!("{theme_name}/{label:?}/{slot}: label drawn"));
+                    let (text, origin, max_width) = match &commands[label_index] {
+                        RenderCommand::DrawText {
+                            text,
+                            origin,
+                            max_width,
+                            ..
+                        } => (text.clone(), *origin, *max_width),
+                        _ => unreachable!(),
+                    };
+                    let leading = TAB_PADDING_X + TAB_ICON_SIZE + TAB_GAP;
+                    let available_for_text =
+                        (TAB_MAX_WIDTH.min(slot) - leading - TAB_PADDING_X).max(0.0);
+                    let natural = advance_width(
+                        label,
+                        TAB_FONT_SIZE,
+                        FontWeight::Medium,
+                        FontFamily::System,
+                        false,
+                    );
+                    if natural > available_for_text + 0.01 {
+                        assert!(
+                            text.ends_with('…'),
+                            "{theme_name}/{label:?}/{slot}: overflowing label is ellipsized, got {text:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            text, label,
+                            "{theme_name}/{label:?}/{slot}: fitting label is untouched"
+                        );
+                    }
+                    let drawn_advance = advance_width(
+                        &text,
+                        TAB_FONT_SIZE,
+                        FontWeight::Medium,
+                        FontFamily::System,
+                        false,
+                    );
+                    assert!(
+                        drawn_advance <= available_for_text + 0.01,
+                        "{theme_name}/{label:?}/{slot}: ellipsized run fits the content width: {drawn_advance} > {available_for_text} ({text:?})"
+                    );
+                    assert!(
+                        max_width <= available_for_text + 0.01,
+                        "{theme_name}/{label:?}/{slot}: label layout width stays inside chip: {max_width} > {available_for_text}"
+                    );
+                    let clip = commands[..label_index]
+                        .iter()
+                        .rev()
+                        .find_map(|command| match command {
+                            RenderCommand::ClipRect(rect) => Some(*rect),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("{theme_name}/{label:?}/{slot}: label clip rect")
+                        });
+                    assert!(
+                        clip.min_x() >= origin.x - 0.01,
+                        "{theme_name}: clip starts at the label: clip {clip:?}, origin {origin:?}"
+                    );
+                    assert!(
+                        clip.max_x() <= size.x - TAB_PADDING_X + 0.01
+                            && clip.max_x() <= size.x + 0.01,
+                        "{theme_name}/{label:?}/{slot}: label clip stays inside the chip: clip {clip:?}, chip {size:?}"
+                    );
+                    assert!(
+                        clip.min_y() >= -0.01 && clip.max_y() <= size.y + 0.01,
+                        "{theme_name}/{label:?}/{slot}: label clip stays inside chip vertically: clip {clip:?}, chip {size:?}"
+                    );
+                    let ink = goble_ui::platform::text_atlas::measure_text_family(
+                        &text,
+                        TAB_FONT_SIZE,
+                        1.2,
+                        f32::INFINITY,
+                        FontWeight::Medium,
+                        FontFamily::System,
+                        false,
+                    )
+                    .x;
+                    assert!(
+                        ink <= clip.width() + 0.01,
+                        "{theme_name}/{label:?}/{slot}: drawn run fits inside its clip: ink {ink}, clip {clip:?} ({text:?})"
+                    );
+                    assert!(
+                        commands[label_index..]
+                            .iter()
+                            .any(|command| matches!(command, RenderCommand::PopClip)),
+                        "{theme_name}: label clip is popped after painting"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 2396: a chip whose slot narrows and then widens restores the full
+    /// (still width-fitting) label instead of keeping an earlier ellipsis.
+    #[test]
+    fn a_chip_restores_its_label_when_its_slot_widens_again() {
+        let app = AppContext::default();
+        let label = "A moderately long title";
+        let mut chip = SideTabChip::new(
+            &app,
+            SideTabKind::Browser,
+            Some(label.to_string()),
+            Some(browser_favicon()),
+            false,
+            true,
+            || {},
+            || {},
+        );
+        let narrow = chip.layout(
+            SizeConstraint::tight(vec2f(100.0, TAB_CHIP_HEIGHT)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let narrow_commands = paint_chip(&mut chip, &app, None);
+        let narrow_text = narrow_commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("narrow label");
+        assert!(
+            narrow_text.ends_with('…') && narrow_text != label,
+            "the narrow slot ellipsizes: {narrow_text:?}"
+        );
+        let wide = chip.layout(
+            SizeConstraint::loose(vec2f(300.0, 40.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(
+            wide.x > narrow.x,
+            "the wider slot lets the chip grow: narrow {narrow:?}, wide {wide:?}"
+        );
+        let wide_commands = paint_chip(&mut chip, &app, None);
+        let wide_text = wide_commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("wide label");
+        assert_eq!(wide_text, label, "the widened slot restores the full label");
     }
 
     /// 750: every real tab kind still paints its own leading icon, even with

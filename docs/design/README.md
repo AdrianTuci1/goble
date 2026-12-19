@@ -555,13 +555,21 @@ launcher follows
 hover-card rows (Review/Open File/Terminal/Browser/Side Question/Plugins), a
 Background Tasks count pill with four rows and See all;
 `launcher-compare-*` is the same-scale comparison. The tab-strip
-evidence shows multiple chips, a hovered chip with its fade-masked close X and
-the pinned `+` menu (`side-tabs-hover-*`, `side-tabs-add-*`). The close X
+evidence shows multiple chips, a hovered chip with its radial close-X patch
+and the pinned `+` menu (`side-tabs-hover-*`, `side-tabs-add-*`). The close X
 reserves no width: `side-tabs-rest-*` and `side-tabs-hover-*` are the same
 chips at rest and under the pointer, with Side Question selected in the rest
 frame so its resting pill can be measured against the hover chip, and
 `side-tabs-icons-*` shows every kind's leading glyph (Side Question, Files,
-Terminal, Task output, Review, Browser) inside pill chips. The Side
+Terminal, Task output, Review, Browser) inside pill chips. `side-tabs-long-*`
+and `side-tabs-narrow-*` (dark and light) pin long titles: the label is
+ellipsized and hard-clipped to its one-line box inside the chip (never past
+the pill or over a neighbour/`+`), the inner chip keeps a selected or hover
+fill, and the hovered chip's close X sits on a circular radial dissolve
+centred under the button and matching the chip height and fill; the normal
+hover scene is the leftmost long chip and `side-tabs-long-right-hover-*` is
+the rightmost, with the narrow scenes covering the minimum-width panel and
+the overflowing strip. The Side
 Question's origin and insert pass adds `side-origin-*`: the muted branch header
 (`Started during “…”` + Show) on the side bubble and the
 `Insert into main conversation` footer action; `side-insert-chip-*` shows the

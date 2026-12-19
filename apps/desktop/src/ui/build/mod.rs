@@ -24,7 +24,7 @@ use super::types::AppTab;
 use super::{
     agent_dashboard, chat, chrome, connectors, crons, customizations, hosts, inbox, media,
     model_form, new_project, onboarding, panel_composer, panes, session_menu, settings, shell,
-    shortcuts_help, sidebar, vault, CONNECTORS_WIDTH,
+    shortcuts_help, sidebar, toast_stack, vault, CONNECTORS_WIDTH,
 };
 
 #[cfg(test)]
@@ -422,17 +422,12 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     ]);
     let mut stack = Stack::new().with_children(children);
 
-    // A finished turn is announced here, at the window's top layer, so the
-    // banner reads the same over the workspace, over settings and over every
-    // other page, and shifts nothing it is drawn above.
-    if let Some(banner) = inbox::build_announcement(app, state, actions) {
-        stack = stack.with_overlay(banner, vec2f(0.0, 0.0));
-    }
-    // The session menu's notice hangs in the same top layer: a copy or archive
-    // result reads over the workspace, over settings and over the sheets, and
-    // shifts nothing it is drawn above.
-    if let Some(toast) = session_menu::build_toast_surface(app, state, actions) {
-        stack = stack.with_overlay(toast, vec2f(0.0, 0.0));
+    // Finished/failed turns and session notices share one bottom-right stack:
+    // it floats above every page and sheet without shifting them, shows the
+    // newest card fully with older cards stepped behind it, and expands to a
+    // vertical list while hovered/focused.
+    if let Some(toasts) = toast_stack::build_toast_stack(app, state, actions) {
+        stack = stack.with_overlay(toasts, vec2f(0.0, 0.0));
     }
     // The inbox panel is anchored, so it is placed by its own element against
     // the rect the topbar's control recorded. It is the last of the two, so it

@@ -14,7 +14,7 @@ use goble_ui::ScrollState;
 use crate::state::{
     ArchiveConfirm, BackgroundTaskRecord, InboxItem, PaneAttach, PaneControls, PaneDrag,
     PaneWorkItem, Responsive, SideTabKind, SidebarRename, SidebarWorkspace, SidebarWorkspaceRename,
-    SpaceMenu, ToastNotice, WorkerPaneSession,
+    SpaceMenu, WorkerPaneSession,
 };
 use crate::terminal::TerminalRegistry;
 use crate::ui::settings::SettingsUiState;
@@ -22,6 +22,7 @@ use crate::ui::FloatingDrag;
 
 use super::color_picker;
 use super::pane::Space;
+use super::toast_stack::ToastCardModel;
 use super::types::{
     AgentDashboardState, AppTab, ArchivedFilter, CostEntry, CronEntry, ExecutionEntry, ExplorerRow,
     HarnessEntry, LlmFormField, McpSearchEntry, McpServerEntry, RemoteAgentEntry, SearchRow,
@@ -909,8 +910,12 @@ pub struct UiSnapshot {
     /// The rect the topbar's inbox control painted at: the popover hangs from
     /// it, one frame behind the control's own paint.
     pub inbox_anchor: Rc<RefCell<Option<goble_ui::RectF>>>,
-    /// The item announced at the top of the window, if one is out.
-    pub announcement: Option<InboxItem>,
+    /// The live bottom-right toast cards, oldest first so the newest card is
+    /// last (the front of the collapsed stack and the bottom of the expanded
+    /// list).
+    pub toast_cards: Vec<ToastCardModel>,
+    /// Whether the bottom-right stack is focused/expanded beyond pointer hover.
+    pub toast_stack_focused: Rc<RefCell<bool>>,
     /// The agent-management panel's own state: its open flag, the roster's
     /// filter and grouping, its cursor, the drafts and the rename field.
     pub agent_dashboard: AgentDashboardState,
@@ -960,8 +965,6 @@ pub struct UiSnapshot {
     >,
     /// The open stop-and-archive confirmation, if any.
     pub archive_confirm: Option<ArchiveConfirm>,
-    /// The transient notice at the top of the window, if one is up.
-    pub toast: Option<ToastNotice>,
 }
 
 impl UiSnapshot {

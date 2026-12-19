@@ -1100,7 +1100,43 @@ impl RootView {
                 sidebar_workspace_rename: s.sidebar_workspace_rename.clone(),
                 sidebar_group_ui: s.sidebar_group_ui.clone(),
                 archive_confirm: s.archive_confirm.clone(),
-                toast: s.toast.clone(),
+                toast_cards: {
+                    use crate::ui::toast_stack::{
+                        announcement_message, announcement_tone, ToastCardKind, ToastCardModel,
+                        ToastTone,
+                    };
+                    let mut cards: Vec<ToastCardModel> = s
+                        .announcements
+                        .iter()
+                        .rev()
+                        .filter_map(|entry| {
+                            let item = s.inbox.iter().find(|item| item.id == entry.item_id)?;
+                            Some(ToastCardModel {
+                                kind: ToastCardKind::Announcement {
+                                    item_id: item.id.clone(),
+                                },
+                                message: announcement_message(item),
+                                tone: announcement_tone(item.kind),
+                                shown_at: entry.shown_at,
+                            })
+                        })
+                        .collect();
+                    if let Some(notice) = &s.toast {
+                        cards.push(ToastCardModel {
+                            kind: ToastCardKind::Notice { seq: notice.seq },
+                            message: notice.kind.message(),
+                            tone: if notice.kind.is_warning() {
+                                ToastTone::Error
+                            } else {
+                                ToastTone::Success
+                            },
+                            shown_at: notice.shown_at,
+                        });
+                    }
+                    cards.sort_by_key(|card| card.shown_at);
+                    cards
+                },
+                toast_stack_focused: s.toast_stack_focused.clone(),
                 window_size: self.size.unwrap_or_default(),
                 sidebar_drag: s.sidebar_drag.clone(),
                 sidebar_session_order: s.sidebar_session_order.clone(),
@@ -1143,7 +1179,6 @@ impl RootView {
                 inbox_error: s.inbox_error.clone(),
                 inbox_scroll: s.inbox_scroll.clone(),
                 inbox_anchor: s.inbox_anchor.clone(),
-                announcement: s.announcement_item().cloned(),
                 agent_dashboard: s.agent_dashboard.clone(),
                 show_onboarding_tip: s.show_onboarding_tip,
                 add_space_menu_open: s.add_space_menu_open.clone(),

@@ -13,10 +13,22 @@ use chrono::{DateTime, Utc};
 
 use super::*;
 
-/// How long a finished turn's announcement stays at the top of the window
-/// before it puts itself away. Long enough to read a title, short enough that
-/// it never becomes furniture.
+/// How long a finished turn's announcement stays at the bottom-right of the
+/// window before it puts itself away. Long enough to read a title, short enough
+/// that it never becomes furniture. Each card carries its own deadline so a
+/// stack of announcements drains one card at a time.
 pub const ANNOUNCEMENT_LIFETIME: Duration = Duration::from_secs(6);
+
+/// One live announcement: the inbox report it names and the moment its card
+/// leaves the bottom-right stack on its own.
+#[derive(Clone, Debug)]
+pub struct AnnouncementEntry {
+    pub item_id: String,
+    pub until: Instant,
+    /// When the card was raised, used to order it against the session toast in
+    /// the same stack (oldest first, newest last/front).
+    pub shown_at: Instant,
+}
 
 /// What an [`InboxItem`] is. The kind decides the row's label and colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,8 +102,8 @@ impl InboxItem {
         }
     }
 
-    /// Whether this report is announced at the top of the window when it
-    /// arrives. A turn that finished or failed is; an approval or a question
+    /// Whether this report is announced at the bottom-right of the window when
+    /// it arrives. A turn that finished or failed is; an approval or a question
     /// already stops the pane that raised it, and a sub-agent's own note stays
     /// in the list.
     pub fn announces(&self) -> bool {
@@ -251,50 +263,72 @@ impl UiState {
             self.clamp_inbox_index();
             self.inbox_error = None;
         }
-        // A banner whose item just left with its pane has nothing to point at.
-        if self.announcement_item().is_none() {
-            self.dismiss_announcement();
+        // Announcements whose item just left with its pane have nothing to
+        // point at; drop only those cards, keeping the rest of the stack.
+        if !self.announcements.is_empty() {
+            let inbox = &self.inbox;
+            self.announcements
+                .retain(|entry| inbox.iter().any(|item| item.id == entry.item_id));
+            if self.announcements.is_empty() {
+                *self.toast_stack_focused.borrow_mut() = false;
+            }
         }
     }
 
-    /// Put an item at the top of the window for [`ANNOUNCEMENT_LIFETIME`].
+    /// Put an item in the announcement stack for [`ANNOUNCEMENT_LIFETIME`].
+    ///
+    /// The newest report becomes the front card (the top of `announcements`);
+    /// older live cards remain behind it until their own deadlines run out.
     pub fn announce(&mut self, id: &str) {
-        self.announcement = Some(id.to_string());
-        self.announcement_until = Some(Instant::now() + ANNOUNCEMENT_LIFETIME);
+        let now = Instant::now();
+        self.announcements.retain(|entry| entry.item_id != id);
+        self.announcements.insert(
+            0,
+            AnnouncementEntry {
+                item_id: id.to_string(),
+                until: now + ANNOUNCEMENT_LIFETIME,
+                shown_at: now,
+            },
+        );
     }
 
-    /// The item the banner is announcing, while it is still in the list.
+    /// The newest item being announced, while it is still in the list.
     pub fn announcement_item(&self) -> Option<&InboxItem> {
-        let id = self.announcement.as_deref()?;
+        let id = self.announcements.first()?.item_id.as_str();
         self.inbox.iter().find(|item| item.id == id)
     }
 
-    /// Put the banner away. The item itself stays in the inbox.
-    pub fn dismiss_announcement(&mut self) {
-        self.announcement = None;
-        self.announcement_until = None;
+    /// Put one card away by the report it names. The item itself stays in the
+    /// inbox.
+    pub fn dismiss_announcement(&mut self, id: &str) {
+        self.announcements.retain(|entry| entry.item_id != id);
+        self.clear_toast_stack_focus_if_empty();
     }
 
-    /// Drop the banner once its time is up. Called once a frame, before the
-    /// snapshot is taken, so the frame clock's own ticks are what end it.
+    /// Clear the stack by hand, leaving every report in the inbox.
+    pub fn dismiss_all_announcements(&mut self) {
+        self.announcements.clear();
+        self.clear_toast_stack_focus_if_empty();
+    }
+
+    /// Drop each announcement once its own time is up. Called once a frame,
+    /// before the snapshot is taken, so the frame clock's own ticks are what
+    /// end the cards.
     pub fn expire_announcement(&mut self) {
-        if self
-            .announcement_until
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.dismiss_announcement();
-        }
+        let now = Instant::now();
+        let inbox = &self.inbox;
+        self.announcements.retain(|entry| {
+            now < entry.until && inbox.iter().any(|item| item.id == entry.item_id)
+        });
+        self.clear_toast_stack_focus_if_empty();
     }
 
-    /// Jump to the pane the announced item belongs to, and put the banner away.
+    /// Jump to the pane the announced item belongs to, and put that card away.
     /// A report whose pane has closed falls back to the list's own error and
     /// opens the inbox so the reason is visible.
-    pub fn jump_to_announcement(&mut self) -> bool {
-        let index = self
-            .announcement
-            .as_deref()
-            .and_then(|id| self.inbox.iter().position(|item| item.id == id));
-        self.dismiss_announcement();
+    pub fn jump_to_announcement(&mut self, id: &str) -> bool {
+        let index = self.inbox.iter().position(|item| item.id == id);
+        self.dismiss_announcement(id);
         let Some(index) = index else {
             return false;
         };
@@ -304,6 +338,14 @@ impl UiState {
             self.inbox_open = true;
         }
         landed
+    }
+
+    /// Keep the stack's keyboard-focus/expanded state from outliving its last
+    /// card.
+    pub(super) fn clear_toast_stack_focus_if_empty(&mut self) {
+        if self.announcements.is_empty() && self.toast.is_none() {
+            *self.toast_stack_focused.borrow_mut() = false;
+        }
     }
 
     /// The space holding `pane_id`, if any.
@@ -599,53 +641,93 @@ mod tests {
         assert_eq!(state.inbox[0].detail, "budget exhausted");
     }
 
-    /// A finished turn is announced once, by the id of the newest report.
+    /// Finished and failed turns are announced; approvals and questions are
+    /// not. Multiple announcements stay live, newest first, for the stack.
     #[test]
     fn a_finished_turn_is_announced_and_a_waiting_one_is_not() {
         let mut state = UiState::mock();
         assert!(
-            state.announcement.is_none(),
+            state.announcements.is_empty(),
             "a fresh state announces nothing"
         );
 
         state.raise_inbox(1, "c1", InboxKind::Approval, "approve", "git status");
         assert!(
-            state.announcement.is_none(),
+            state.announcements.is_empty(),
             "an approval stops its own pane and is not a finish notice"
         );
 
         let first = state.raise_inbox(1, "c2", InboxKind::Done, "done", "2 files");
-        assert_eq!(state.announcement.as_deref(), Some(first.as_str()));
+        assert_eq!(
+            state.announcements.first().map(|entry| entry.item_id.as_str()),
+            Some(first.as_str())
+        );
         let second = state.raise_inbox(1, "c3", InboxKind::Error, "failed", "refused");
         assert_eq!(
-            state.announcement.as_deref(),
-            Some(second.as_str()),
-            "the newest report owns the banner"
+            state.announcements.len(),
+            2,
+            "the earlier card stays in the stack behind the newest one"
         );
+        assert_eq!(
+            state.announcements[0].item_id, second,
+            "the newest report is the front card"
+        );
+        assert_eq!(state.announcements[1].item_id, first);
         assert_eq!(
             state.announcement_item().map(|item| item.kind),
             Some(InboxKind::Error)
         );
     }
 
-    /// The banner is a banner, not a second list: dismissing it leaves the item
-    /// in the inbox, and its deadline is what ends it.
+    /// Dismissing one card leaves the report in the inbox and the other cards
+    /// alone; each card's own deadline ends it.
     #[test]
     fn the_announcement_is_dismissed_by_hand_or_by_its_deadline() {
         let mut state = UiState::mock();
-        state.raise_inbox(1, "c1", InboxKind::Done, "done", "2 files");
-        state.dismiss_announcement();
-        assert!(state.announcement.is_none() && state.announcement_until.is_none());
-        assert_eq!(state.inbox.len(), 1, "the report stays in the list");
-
-        state.raise_inbox(1, "c2", InboxKind::Task, "task done", "audit clean");
-        state.announcement_until = Some(Instant::now());
-        state.expire_announcement();
-        assert!(
-            state.announcement.is_none(),
-            "a banner past its deadline is gone"
+        let first = state.raise_inbox(1, "c1", InboxKind::Done, "done", "2 files");
+        let second = state.raise_inbox(1, "c2", InboxKind::Task, "task done", "audit clean");
+        state.dismiss_announcement(&second);
+        assert_eq!(
+            state
+                .announcements
+                .iter()
+                .map(|entry| entry.item_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first.as_str()],
+            "dismissing the front card exposes the one behind it"
         );
-        assert_eq!(state.inbox.len(), 2);
+        assert_eq!(state.inbox.len(), 2, "the reports stay in the list");
+
+        let third = state.raise_inbox(1, "c3", InboxKind::Error, "failed", "refused");
+        state.announcements[0].until = Instant::now();
+        state.expire_announcement();
+        assert_eq!(
+            state
+                .announcements
+                .iter()
+                .map(|entry| entry.item_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first.as_str()],
+            "only the expired card leaves"
+        );
+        assert_eq!(state.inbox.len(), 3);
+
+        state.dismiss_all_announcements();
+        assert!(state.announcements.is_empty());
+        assert!(state.inbox.len() == 3, "clearing the stack keeps the inbox");
+    }
+
+    /// Closing a pane removes only the announcement cards that pointed at its
+    /// reports, keeping the rest of the stack.
+    #[test]
+    fn closing_a_pane_prunes_only_its_announcement_cards() {
+        let mut state = UiState::mock();
+        state.raise_inbox(1, "c1", InboxKind::Done, "one", "done");
+        state.raise_inbox(2, "c2", InboxKind::Done, "two", "done");
+        assert_eq!(state.announcements.len(), 2);
+        state.forget_pane(1);
+        assert_eq!(state.announcements.len(), 1);
+        assert_eq!(state.inbox[0].pane_id, 2);
     }
 
     /// Jumping from the banner is the row's own jump: it selects the item,
@@ -680,13 +762,13 @@ mod tests {
                 daemon_session_id: String::new(),
             },
         );
-        state.raise_inbox(2, "c2", InboxKind::Done, "done", "2 files changed");
-        assert!(state.jump_to_announcement());
+        let jumped = state.raise_inbox(2, "c2", InboxKind::Done, "done", "2 files changed");
+        assert!(state.jump_to_announcement(&jumped));
         assert_eq!(state.active_space, 1);
         assert_eq!(state.active_pane_id, 2);
         assert!(
-            state.announcement.is_none(),
-            "the banner is spent on the jump"
+            state.announcements.is_empty(),
+            "the card is spent on the jump"
         );
     }
 

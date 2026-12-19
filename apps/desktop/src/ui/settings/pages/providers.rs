@@ -421,7 +421,7 @@ fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
             let icon = if goble_core::harness::harness_by_id(&integration.id).is_some() {
                 harness_icon(&integration.id)
             } else {
-                "plug"
+                None
             };
             rows.push(AgentCliRow {
                 id: integration.id.clone(),

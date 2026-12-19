@@ -78,11 +78,11 @@ pub(crate) fn send_agent_prompt_with_attachments(
     // The turn uses this pane's own model; a pane that has not chosen one falls
     // back to the window-global selection, then to the configured default.
     let model = state.pane_agent_model(pane_id);
-    // An Antigravity model runs through the Antigravity harness (with its own
-    // subscription credentials), never through the native API harness fallback.
+    // A harness-backed model runs through its provider CLI/ACP harness (with
+    // its own sign-in), never through the native API harness fallback.
     let harness_id = state.pane_harness_id(pane_id);
     let thinking = state.pane_reasoning_variant(pane_id, &model, &harness_id);
-    let harness_backed = harness_id == "antigravity";
+    let harness_backed = state.model_harness(&model).is_some();
     // Auto-approve is a per-pane control: point the shared setting at this
     // pane's value so an auto-approving pane does not leak into a sibling.
     if let (Some(desktop), Some(pane_auto)) = (

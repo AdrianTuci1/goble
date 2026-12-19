@@ -50,6 +50,7 @@ fn settle_startup_integration() {
 
 mod announcement;
 mod child_view;
+mod conversation_chords;
 mod drain;
 mod environment;
 mod filter_chord;

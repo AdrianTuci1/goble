@@ -234,10 +234,11 @@ impl Element for RootView {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
-        // The chord modifier's own press and release decide whether every
-        // workspace tab advertises its number (see `WorkspaceChip`). Tracked
-        // before the shortcuts, so the frame this key lands in already draws
-        // the hint, and tracked whatever the tree does with the event below.
+        // The chord modifier's own press and release decide whether the
+        // sidebar's conversation cards and every workspace tab advertise their
+        // shortcut numbers. Tracked before the shortcuts, so the frame this
+        // key lands in already draws the hints, and tracked whatever the tree
+        // does with the event below.
         self.track_chord_modifier(event);
         // The open menu has the window's pointer and Escape before any element
         // behind it does: a press outside it is the one dismiss path for every
@@ -641,12 +642,56 @@ impl Element for RootView {
                     (actions.on_switch_space.borrow_mut())(delta);
                     return true;
                 }
-                // Cmd/Ctrl+1 … Cmd/Ctrl+8 select a workspace by the number its
-                // tab advertises while the chord modifier is held. There is no
-                // ninth slot, as in a browser's tab strip, and a digit past the
-                // last tab does nothing. Only the modifier makes it a chord, so
-                // a digit typed into a field still arrives as text.
+                // Cmd/Ctrl+N starts a new conversation, the same action the
+                // sidebar's "New conversation" row runs (and focuses the new
+                // composer). The shifted chord stays the SSH host picker above.
+                if has_ctrl_cmd
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && key.eq_ignore_ascii_case("n")
+                {
+                    (actions.on_create_submit.borrow_mut())();
+                    return true;
+                }
+                // Cmd/Ctrl+1 … Cmd/Ctrl+9 select the 1st … 9th conversation in
+                // the sidebar's visible list order — the numbers its cards
+                // advertise while the chord modifier is held. Remote/SSH
+                // windows carry their own list in state, so the same mapping
+                // selects from that window's conversations. A digit past the
+                // list does nothing. Only the modifier makes it a chord, so a
+                // digit typed into a field still arrives as text.
                 if has_ctrl_cmd && !modifiers.shift && !modifiers.alt {
+                    if let Some(slot) = conversation_digit(key) {
+                        let selected_medium =
+                            self.media_state.borrow().selected_medium_id().to_string();
+                        let target = {
+                            let state = self.state.borrow();
+                            let visible = crate::ui::sidebar::visible_conversation_ids(
+                                &state.conversations,
+                                |id| state.starred_conversations.contains(id),
+                                |section| state.collapsed_sections.contains(section),
+                                state.archived_filter(),
+                                *state.sidebar_recent_first.borrow(),
+                                *state.sidebar_flat_list.borrow(),
+                                state.conversations_expanded,
+                                &state.sidebar_session_order.borrow(),
+                                &selected_medium,
+                            );
+                            visible.get(slot).cloned()
+                        };
+                        if let Some(id) = target {
+                            (actions.on_select_conversation.borrow_mut())(id);
+                        }
+                        return true;
+                    }
+                }
+                // Cmd/Ctrl+Shift+1 … Cmd/Ctrl+Shift+8 select a workspace by the
+                // number its tab advertises while the chord modifier is held:
+                // the shifted family keeps workspace switching working now that
+                // Cmd/Ctrl+1..9 belongs to the sidebar's conversation cards.
+                // There is no ninth workspace slot, as in a browser's tab
+                // strip, and a digit past the last tab does nothing.
+                if has_ctrl_cmd && modifiers.shift && !modifiers.alt {
                     if let Some(index) = workspace_digit(key) {
                         if index < self.state.borrow().spaces.len() {
                             // A chord is not a click: it never continues the
@@ -789,12 +834,32 @@ impl RootView {
     }
 }
 
-/// The workspace a chord digit names: `1` is the first tab, `8` the eighth.
-/// `9` is left out, as in a browser's tab strip, and every other key names no
-/// workspace at all.
+/// The conversation slot a chord digit names: `1` is the first visible card,
+/// `9` the ninth. Every other key names no conversation.
+fn conversation_digit(key: &str) -> Option<usize> {
+    key.parse::<usize>()
+        .ok()
+        .filter(|digit| (1..=9).contains(digit))
+        .map(|digit| digit - 1)
+}
+
+/// The workspace a chord digit names under the shifted workspace chord: `1`
+/// is the first tab, `8` the eighth. `9` is left out, as in a browser's tab
+/// strip. Some keyboard layouts report Shift+1 as `!` (and so on) in the key
+/// event, so both the layout's shifted symbol and the bare digit name the slot.
 fn workspace_digit(key: &str) -> Option<usize> {
-    let digit = key.parse::<usize>().ok().filter(|d| (1..=8).contains(d))?;
-    Some(digit - 1)
+    let digit = match key {
+        "!" => 1,
+        "@" => 2,
+        "#" => 3,
+        "$" => 4,
+        "%" => 5,
+        "^" => 6,
+        "&" => 7,
+        "*" => 8,
+        other => other.parse::<usize>().ok()?,
+    };
+    (1..=8).contains(&digit).then_some(digit - 1)
 }
 
 /// Whether `modifiers` reports the platform's chord modifier down: Command on

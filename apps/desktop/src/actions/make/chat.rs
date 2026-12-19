@@ -542,6 +542,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 None,
             );
             state.new_conversation_draft.clear();
+            // The new conversation's composer takes the keyboard: the row, the
+            // palette and Cmd/Ctrl+N all land the user ready to type.
+            state.composer_focused = true;
+            state.side_composer_focused = false;
+            state.search_focused = false;
+            state.create_focused = false;
         })),
         on_select_conversation: Rc::new(RefCell::new(move |id: String| {
             let mut state = on_select_conversation.borrow_mut();

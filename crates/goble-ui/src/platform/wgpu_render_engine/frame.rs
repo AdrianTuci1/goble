@@ -155,6 +155,17 @@ impl WgpuRenderEngine {
                         *corner_radius * scale,
                     ));
                 }
+                RenderCommand::FillRectRadial {
+                    rect,
+                    color,
+                    corner_radius,
+                } => {
+                    rect_instances.push(RectInstance::new_radial(
+                        rect.scale(scale, scale),
+                        *color,
+                        *corner_radius * scale,
+                    ));
+                }
                 RenderCommand::StrokeRect {
                     rect,
                     color,

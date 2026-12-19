@@ -38,8 +38,8 @@ mod side_tabs;
 pub use side_tabs::build_side_tab_chip_preview;
 #[doc(hidden)]
 pub use side_tabs::{
-    TAB_CLOSE_FADE, TAB_CLOSE_SIZE, TAB_FONT_SIZE, TAB_GAP, TAB_ICON_SIZE, TAB_PADDING_X,
-    TAB_PADDING_Y, TAB_STRIP_SPACING,
+    TAB_CHIP_HEIGHT, TAB_CLOSE_RADIAL, TAB_CLOSE_SIZE, TAB_FONT_SIZE, TAB_GAP, TAB_ICON_SIZE,
+    TAB_MAX_WIDTH, TAB_PADDING_X, TAB_PADDING_Y, TAB_STRIP_SPACING,
 };
 
 mod controls;

@@ -854,6 +854,36 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-tabs-long",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-long-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-long-right-hover",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-narrow",
+                vec2f(900.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-tabs-narrow-hover",
+                vec2f(900.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "conversation-title-pill",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -1970,6 +2000,47 @@ fn main() -> anyhow::Result<()> {
                     }
                     if name == "spotlight-options" {
                         *s.spotlight.options_menu_open.borrow_mut() = true;
+                    }
+                }
+                if matches!(
+                    name,
+                    "side-tabs-long"
+                        | "side-tabs-long-hover"
+                        | "side-tabs-long-right-hover"
+                        | "side-tabs-narrow"
+                        | "side-tabs-narrow-hover"
+                ) {
+                    s.right_sidebar_open = true;
+                    s.browser_meta.borrow_mut().title =
+                        "Quarterly reliability review and failover rehearsal notes for the desktop redesign"
+                            .to_string();
+                    *s.browser_url.borrow_mut() =
+                        "https://example.com/quarterly-reliability-review".to_string();
+                    s.side_file_tab = Some(
+                        "/Users/ada/projects/goble/src/very_long_component_file_name_for_side_panel_tab.tsx"
+                            .to_string(),
+                    );
+                    if name.starts_with("side-tabs-narrow") {
+                        // The minimum-width side panel: a long title's chip is
+                        // capped and clipped, and the strip scrolls its many
+                        // tabs behind the pinned +.
+                        s.side_split_ratio = 0.38;
+                        s.side_tabs = vec![
+                            goble_app::state::SideTabKind::Terminal,
+                            goble_app::state::SideTabKind::Agent,
+                            goble_app::state::SideTabKind::Files,
+                            goble_app::state::SideTabKind::Browser,
+                            goble_app::state::SideTabKind::FileTab,
+                            goble_app::state::SideTabKind::Review,
+                        ];
+                        s.active_side_tab = 3;
+                    } else {
+                        s.side_tabs = vec![
+                            goble_app::state::SideTabKind::Browser,
+                            goble_app::state::SideTabKind::Agent,
+                            goble_app::state::SideTabKind::FileTab,
+                        ];
+                        s.active_side_tab = 0;
                     }
                 }
                 if name == "side-tabs-reordered" {
@@ -3653,6 +3724,44 @@ fn main() -> anyhow::Result<()> {
                     &assets, &app, &mut root, size.x, size.y, 1.0, None, &path,
                 );
             }
+            if matches!(
+                name,
+                "side-tabs-long-hover"
+                    | "side-tabs-long-right-hover"
+                    | "side-tabs-narrow-hover"
+            ) {
+                // Hover the requested long chip so the shot carries its radial
+                // close patch and X; the left and right scenes hover the first
+                // and last long chips respectively.
+                let prefix = if name == "side-tabs-long-hover" {
+                    "Quarterly"
+                } else if name == "side-tabs-long-right-hover" {
+                    "very_long_component"
+                } else {
+                    "Quarterly"
+                };
+                let commands = raster::render_commands(&mut root, size, &app);
+                if let Some(origin) = commands.iter().find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text.starts_with(prefix) && origin.y < 44.0 =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                }) {
+                    raster::render_element_to_png_at(
+                        &assets,
+                        &app,
+                        &mut root,
+                        size.x,
+                        size.y,
+                        2.0,
+                        origin + vec2f(8.0, 7.0),
+                        None,
+                        &path,
+                    )?;
+                }
+            }
             if name.starts_with("panel-more") {
                 let closed = raster::render_commands(&mut root, size, &app);
                 let trigger = closed.iter().position(|command| {
@@ -3728,6 +3837,9 @@ fn main() -> anyhow::Result<()> {
                 let commands = raster::render_commands(&mut root, size, &app);
                 raster::rasterize_to_png(&assets, &app, &commands, size, 2.0, None, &path)?;
             } else if name != "side-tabs-hover"
+                && name != "side-tabs-long-hover"
+                && name != "side-tabs-long-right-hover"
+                && name != "side-tabs-narrow-hover"
                 && name != "conversation-title-hover"
                 && name != "new-conversation-hover"
                 && name != "automations-split-hover"

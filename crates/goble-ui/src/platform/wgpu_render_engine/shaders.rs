@@ -82,7 +82,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         let alpha = 1.0 - smoothstep(0.0, softness, dist);
         var a = in.color.a * alpha;
-        if in.gradient != 0u {
+        if in.gradient == 5u {
+            // Radial dissolve: opaque at the centre and through the inner half
+            // of the radius, then the shared edge curve fades to transparent at
+            // half the shorter side (a circle for a square rect).
+            let d = length(in.local - in.size * 0.5)
+                / max(min(in.size.x, in.size.y) * 0.5, 0.001);
+            let t = clamp((d - 0.5) * 2.0, 0.0, 1.0);
+            a *= edge_fade_alpha(t);
+        } else if in.gradient != 0u {
             // Horizontal fades ramp along x, vertical fades along y. Every
             // direction shares `edge_fade_alpha`.
             var t = clamp(in.local.x / max(in.size.x, 0.001), 0.0, 1.0);

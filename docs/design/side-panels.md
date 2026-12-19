@@ -203,6 +203,7 @@ is **25 pt** (the sheet prints the measured 25).
 | Icon → label gap (`TAB_GAP`) | **6** |
 | Gap between chips (`TAB_STRIP_SPACING`) | **4** |
 | Close `×` (`TAB_CLOSE_SIZE`) | **14** (overlays the trailing label, adds no width) |
+| Close radial dissolve (`TAB_CLOSE_RADIAL`) | **28** diameter (chip height; solid inner half, transparent outer half) |
 | Chip height (`TAB_CHIP_HEIGHT`) | **28** |
 | Chip radius | height / 2 = **14** |
 | Add `+` | **28 × 28**, radius **7**, glyph **14** |

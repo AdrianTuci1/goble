@@ -1604,7 +1604,7 @@ def record(entry):
 
 record({"kind": "spawn", "argv": sys.argv[1:], "env": {k: os.environ.get(k, "") for k in ("XAI_API_KEY", "MOCK_ENV", "GROK_OAUTH2_REFERRER")}})
 
-model = "grok-4.5"
+model = os.environ.get("MOCK_ACP_INITIAL_MODEL", "grok-4.5")
 thought = "medium"
 autopilot = "on"
 def options():
@@ -1642,9 +1642,9 @@ for line in sys.stdin:
     elif method == "session/set_config_option":
         cid = params.get("configId")
         value = params.get("value")
-        if cid in ("model", "provider"):
+        if cid in ("model", "provider", os.environ.get("MOCK_MODEL_ID", "model")):
             model = value
-        elif cid in ("thought_level", "reasoning", "effort"):
+        elif cid in ("thought_level", "reasoning", "effort", os.environ.get("MOCK_THOUGHT_ID", "thought_level")):
             thought = value
         elif cid == "autopilot":
             autopilot = value
@@ -1722,6 +1722,7 @@ for line in sys.stdin:
         env.insert("MOCK_ACP_TOOL".to_string(), "1".to_string());
         env.insert("MOCK_ACP_LABEL".to_string(), "Grok".to_string());
         env.insert("MOCK_ENV".to_string(), "forwarded".to_string());
+        env.insert("MOCK_ACP_INITIAL_MODEL".to_string(), "grok-code-fast".to_string());
         let mut config = grok_config(&script, env).with_auth_method("cached_token");
         config.default_model_slugs = vec!["default".to_string(), "grok-build".to_string()];
         config.strict_variant_validation = false;

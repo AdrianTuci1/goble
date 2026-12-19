@@ -1856,6 +1856,124 @@ fn antigravity_variant_label_defaults_and_updates_when_picking_another_variant()
     });
 }
 
+
+/// TODO LH: any harness-backed group (Claude Code, Codex, Grok, …) routes to
+/// its harness and renders its current variant label, not just Antigravity.
+#[test]
+fn harness_models_generalize_routing_and_variant_labels_across_providers() {
+    in_isolated_menu_thread(|| {
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded(&app);
+        let _ = frame(&mut root, &app, None);
+        let pane_id = state.borrow().active_pane_id;
+        {
+            use goble_harness_types::HarnessModel;
+            use goble_desktop_service::ModelGroup;
+            let mut s = state.borrow_mut();
+            s.integrations.clear();
+            s.model_groups = vec![
+                ModelGroup {
+                    harness: "claude".to_string(),
+                    label: "Claude Code".to_string(),
+                    models: vec![HarnessModel::new("claude-opus-5-5", "Claude Opus 5.5")
+                        .with_thinking(vec!["low".to_string(), "medium".to_string(), "high".to_string()])
+                        .with_harness_backed(true)
+                        .with_teamwork(false)],
+                },
+                ModelGroup {
+                    harness: "codex".to_string(),
+                    label: "Codex".to_string(),
+                    models: vec![HarnessModel::new("gpt-6-astra", "GPT-6 Astra")
+                        .with_thinking(vec!["low".to_string(), "medium".to_string(), "high".to_string()])
+                        .with_harness_backed(true)
+                        .with_teamwork(false)],
+                },
+                ModelGroup {
+                    harness: "grok".to_string(),
+                    label: "Grok".to_string(),
+                    models: vec![HarnessModel::new("grok-4.5", "Grok 4.5")
+                        .with_thinking(vec!["low".to_string(), "high".to_string()])
+                        .with_harness_backed(true)
+                        .with_teamwork(false)],
+                },
+            ];
+            s.selected_model = "claude-opus-5-5".to_string();
+            let controls = s.pane_controls_mut(pane_id);
+            controls.model = "claude-opus-5-5".to_string();
+            controls.thinking = "high".to_string();
+        }
+        {
+            let s = state.borrow();
+            assert_eq!(s.model_harness("claude-opus-5-5").as_deref(), Some("claude"));
+            assert_eq!(s.model_harness("gpt-6-astra").as_deref(), Some("codex"));
+            assert_eq!(s.model_harness("grok-4.5").as_deref(), Some("grok"));
+            assert_eq!(s.pane_harness_id(pane_id), "claude");
+            assert_eq!(
+                s.pane_reasoning_variant(pane_id, "claude-opus-5-5", "claude")
+                    .as_deref(),
+                Some("high")
+            );
+            assert!(s.can_run_agent_turn(pane_id), "harness models need no API key");
+        }
+        // Keep the rendered picker on the Grok group so all inline variants
+        // fit inside the clamped popover, then pick High and prove the label
+        // and routing follow the new selection.
+        {
+            use goble_harness_types::HarnessModel;
+            use goble_desktop_service::ModelGroup;
+            let mut s = state.borrow_mut();
+            s.model_groups = vec![ModelGroup {
+                harness: "grok".to_string(),
+                label: "Grok".to_string(),
+                models: vec![HarnessModel::new("grok-4.5", "Grok 4.5")
+                    .with_thinking(vec!["low".to_string(), "high".to_string()])
+                    .with_harness_backed(true)
+                    .with_teamwork(false)],
+            }];
+            s.selected_model = "grok-4.5".to_string();
+            let controls = s.pane_controls_mut(pane_id);
+            controls.model = "grok-4.5".to_string();
+            controls.thinking = "low".to_string();
+            let mut tray = controls.model_tray_state.borrow_mut();
+            tray.seeded = false;
+        }
+        {
+            let mut s = state.borrow_mut();
+            let controls = s.pane_controls_mut(pane_id);
+            *controls.model_tray_open.borrow_mut() = true;
+        }
+        state.borrow_mut().composer_focused = true;
+        let commands = frame(&mut root, &app, None);
+        let texts: Vec<String> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for label in ["Grok", "Grok 4.5", "Low", "High"] {
+            assert!(texts.iter().any(|text| text == label), "draws {label:?}: {texts:?}");
+        }
+        assert!(texts.iter().any(|text| text == "Grok 4.5 · Low"), "{texts:?}");
+        let grok_high = top_text_origin(&commands, "High")
+            .expect("Grok's High variant row paints");
+        click(&mut root, &app, grok_high + vec2f(6.0, 6.0));
+        let after = frame(&mut root, &app, None);
+        let after_texts: Vec<String> = after
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(after_texts.iter().any(|text| text == "Grok 4.5 · High"), "{after_texts:?}");
+        let s = state.borrow();
+        assert_eq!(s.pane_controls(pane_id).model, "grok-4.5");
+        assert_eq!(s.pane_controls(pane_id).thinking, "high");
+        assert_eq!(s.pane_harness_id(pane_id), "grok");
+    });
+}
+
 /// 2274: a failed Antigravity turn surfaces a clear error in the transcript
 /// (not the missing-key banner), so the failure is visible where the user is.
 #[test]

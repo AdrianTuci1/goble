@@ -794,11 +794,12 @@ pub fn render_harness_modal(
             "Override how this agent CLI launches. Empty fields fall back to the catalog.",
         ),
     ];
-    if let Some(integration) = settings
-        .integrations
-        .iter()
-        .find(|integration| integration.id.eq_ignore_ascii_case(&form.id))
-    {
+    if let Some(integration) = form.editing.as_deref().and_then(|id| {
+        settings
+            .integrations
+            .iter()
+            .find(|integration| integration.id.eq_ignore_ascii_case(id))
+    }) {
         let mut summary = format!(
             "{} · {} · {} model(s)",
             integration.health.label(),

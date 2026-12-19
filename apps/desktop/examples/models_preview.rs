@@ -171,6 +171,20 @@ fn seed_agent_clis(state: &mut UiState) {
             configured: false,
             error: None,
         },
+        // A CLI with no catalog icon: its row keeps the empty icon slot and
+        // aligns with the iconed rows above it.
+        HarnessStatus {
+            id: "acme-cli".to_string(),
+            name: "Acme CLI".to_string(),
+            installed: false,
+            path: None,
+            version: None,
+            command: "acme".to_string(),
+            args: Vec::new(),
+            enabled: true,
+            configured: false,
+            error: None,
+        },
     ];
 }
 

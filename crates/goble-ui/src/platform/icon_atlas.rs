@@ -732,12 +732,12 @@ mod tests {
         );
     }
 
-    /// KC (TODOs 2132-2133): the topbar More control is the exact Lucide
-    /// `ellipsis-vertical` glyph. The atlas has to paint three separate round
-    /// dots in the icon's tint (no hard-coded colour) at the normal cell size,
-    /// centred and neither too tall nor too thick.
+    /// KC (TODOs 2132-2133) + LW (TODOs 2353): the vertical ellipsis is a
+    /// compact three-dot column — the conversation card's smaller, closer dots.
+    /// The atlas still has to paint three separate round dots in the icon's
+    /// tint (no hard-coded colour), centred and neither too tall nor too thick.
     #[test]
-    fn the_topbar_more_icon_is_the_lucide_ellipsis_vertical() {
+    fn the_ellipsis_vertical_is_a_compact_three_dot_column() {
         let (_, bytes) = ICON_FILES
             .iter()
             .find(|(name, _)| *name == "ellipsis-vertical")
@@ -753,8 +753,8 @@ mod tests {
         ] {
             assert!(svg.contains(expected), "missing {expected}: {svg}");
         }
-        for cy in ["5", "12", "19"] {
-            let circle = format!(r#"<circle cx="12" cy="{cy}" r="1"/>"#);
+        for cy in ["6.5", "12", "17.5"] {
+            let circle = format!(r#"<circle cx="12" cy="{cy}" r="0.8"/>"#);
             assert!(svg.contains(&circle), "missing {circle}: {svg}");
         }
         assert_eq!(
@@ -799,12 +799,12 @@ mod tests {
         let ink_height = max_y - min_y + 1;
         assert_eq!(bands, 3, "the three dots paint as three separate bands");
         assert!(
-            (44..=52).contains(&ink_height),
-            "the three-dot column is about 18/24 of the box, not full height: {ink_height}"
+            (34..=42).contains(&ink_height),
+            "the compact three-dot column is shorter than the old 18/24 column: {ink_height}"
         );
         assert!(
-            (8..=16).contains(&ink_width),
-            "each dot is a small r=1 stroke circle: width {ink_width}"
+            (6..=12).contains(&ink_width),
+            "each dot is a smaller r=0.8 stroke circle: width {ink_width}"
         );
         assert!(
             ((min_x + max_x) as i32 - width as i32 + 1).abs() <= 2,

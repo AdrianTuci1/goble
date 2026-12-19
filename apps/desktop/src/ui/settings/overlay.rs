@@ -39,11 +39,6 @@ const OVERLAY_MAX_WIDTH: f32 = 1060.0;
 const OVERLAY_MARGIN: f32 = 96.0;
 /// Below this window width the rail gives way to the hamburger.
 const OVERLAY_NARROW: f32 = 740.0;
-/// The Add/Edit model modal: narrow enough to read as a card over the Settings
-/// sheet, with a lower height cap so the sheet still shows around it.
-const MODEL_DIALOG_WIDTH: f32 = 720.0;
-const MODEL_DIALOG_HEIGHT_FRACTION: f32 = 0.68;
-const MODEL_DIALOG_MARGIN: f32 = 32.0;
 /// The settings rail column: the nav element's own 200px width, so the one
 /// grey column and its hairline edge line up exactly.
 const RAIL_WIDTH: f32 = 200.0;
@@ -71,9 +66,17 @@ pub fn build_environment_dialog(
             .finish();
     };
     let dispatch = actions.settings.dispatch.clone();
+    let window_width = if state.window_size.x > 0.0 {
+        state.window_size.x
+    } else {
+        1280.0
+    };
     Dialog::new(panel)
         .with_open(true)
-        .with_width(530.0)
+        .with_width(pages::overlay_kit::modal_width(window_width))
+        .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
+        .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
+        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::EnvCloseModal))
         .finish()
@@ -121,13 +124,11 @@ pub fn build_host_dialog(
     } else {
         1280.0
     };
-    let width = (window_width - MODEL_DIALOG_MARGIN * 2.0)
-        .max(320.0)
-        .min(560.0);
     Dialog::new(panel)
         .with_open(true)
-        .with_width(width)
-        .with_height_fraction(0.74)
+        .with_width(pages::overlay_kit::modal_width(window_width))
+        .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
+        .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
         .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseHost))
@@ -176,13 +177,11 @@ pub fn build_harness_dialog(
     } else {
         1280.0
     };
-    let width = (window_width - MODEL_DIALOG_MARGIN * 2.0)
-        .max(320.0)
-        .min(560.0);
     Dialog::new(panel)
         .with_open(true)
-        .with_width(width)
-        .with_height_fraction(0.74)
+        .with_width(pages::overlay_kit::modal_width(window_width))
+        .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
+        .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
         .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseHarness))
@@ -239,13 +238,11 @@ pub fn build_model_dialog(
     } else {
         1280.0
     };
-    let width = (window_width - MODEL_DIALOG_MARGIN * 2.0)
-        .max(320.0)
-        .min(MODEL_DIALOG_WIDTH);
     Dialog::new(panel)
         .with_open(true)
-        .with_width(width)
-        .with_height_fraction(MODEL_DIALOG_HEIGHT_FRACTION)
+        .with_width(pages::overlay_kit::modal_width(window_width))
+        .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
+        .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
         .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseModel))

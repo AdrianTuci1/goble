@@ -27,9 +27,6 @@ use super::snapshot::UiSnapshot;
 /// Width of the saved-host picker.
 pub const HOST_PICKER_WIDTH: f32 = 520.0;
 
-/// The "Open SSH Host" overlay's width; its sheet casing, padding, fields and
-/// buttons come from the shared overlay design system (same as Add model).
-const SSH_TARGET_WIDTH: f32 = 560.0;
 /// Parsed config hosts shown before the static "more hosts" line. The dialog
 /// has no persisted expansion flag in `UiSnapshot`, so the remainder stays an
 /// honest count instead of a row that would forget it was open next frame.
@@ -369,7 +366,10 @@ pub fn build_ssh_target_overlay(
     let on_close = actions.on_close_ssh_target.clone();
     Dialog::new(ssh_target_content(app, state, actions))
         .with_open(open)
-        .with_width(SSH_TARGET_WIDTH)
+        .with_width(overlay_kit::modal_width(state.window_size.x))
+        .with_height_fraction(overlay_kit::MODAL_HEIGHT_FRACTION)
+        .with_max_height(overlay_kit::MODAL_MAX_HEIGHT)
+        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (on_close.borrow_mut())())
         .finish()
@@ -538,8 +538,8 @@ fn ssh_target_content(
         .with_child(list.finish())
         .finish();
     children.push(config_section);
-    children.push(overlay_kit::gap(18.0));
 
+    let body = overlay_kit::modal_body(children);
     let can_connect = !state.ssh_target_draft.trim().is_empty();
     let close_dispatch = actions.on_close_ssh_target.clone();
     let cancel = overlay_kit::cancel_button("Cancel", move || (close_dispatch.borrow_mut())());
@@ -547,28 +547,13 @@ fn ssh_target_content(
     let connect = overlay_kit::primary_button_state(app, "Connect", !can_connect, move || {
         (on_connect.borrow_mut())()
     });
-    children.push(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(goble_ui::elements::MainAxisAlignment::End)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(10.0)
-            .with_child(cancel)
-            .with_child(connect)
-            .finish(),
-    );
-
-    let content = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_children(children)
-        .finish();
-    Container::new(content)
-        .with_padding(EdgeInsets::uniform(overlay_kit::MODAL_PADDING))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(overlay_kit::MODAL_RADIUS)
-        .finish()
+    let footer = overlay_kit::modal_footer(app, cancel, connect);
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        Rc::clone(&state.settings.sheet_scroll),
+    )
 }
 
 /// `~/.ssh/config` for the home directory, else the path itself.

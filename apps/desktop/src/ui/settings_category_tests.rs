@@ -812,7 +812,8 @@ fn model_overlay_scrollbar_is_flush_with_the_casing_edge() {
                 ..
             } if (*width - 1.0).abs() < 0.1
                 && (*corner_radius - 16.0).abs() < 0.1
-                && rect.width() > 600.0 =>
+                && rect.width() > 400.0
+                && rect.width() <= 480.0 =>
             {
                 Some(*rect)
             }
@@ -4831,7 +4832,11 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
             let mut panel = pages::environment::render_modal(&app, &state.settings, &actions)
                 .expect("the secret modal is open");
             let commands = render_element(&mut panel, vec2f(530.0, 1200.0), &app);
-            let radii = pill_radii(&commands, 482.0);
+            let radii = pill_radii(
+                &commands,
+                crate::ui::settings::pages::overlay_kit::MODAL_WIDTH
+                    - crate::ui::settings::pages::overlay_kit::MODAL_PADDING * 2.0,
+            );
             let pills = radii
                 .iter()
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
@@ -4856,7 +4861,11 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
             let actions = fixture.actions();
             let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
             let commands = render_element(&mut modal, vec2f(720.0, 1000.0), &app);
-            let radii = pill_radii(&commands, 660.0);
+            let radii = pill_radii(
+                &commands,
+                crate::ui::settings::pages::overlay_kit::MODAL_WIDTH
+                    - crate::ui::settings::pages::overlay_kit::MODAL_PADDING * 2.0,
+            );
             let pills = radii
                 .iter()
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
@@ -4878,7 +4887,11 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
             let actions = fixture.actions();
             let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
             let commands = render_element(&mut modal, vec2f(720.0, 1200.0), &app);
-            let radii = pill_radii(&commands, 660.0);
+            let radii = pill_radii(
+                &commands,
+                crate::ui::settings::pages::overlay_kit::MODAL_WIDTH
+                    - crate::ui::settings::pages::overlay_kit::MODAL_PADDING * 2.0,
+            );
             let pills = radii
                 .iter()
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)

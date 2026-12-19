@@ -448,6 +448,10 @@ pub struct SettingsSelect {
     focused: bool,
     disabled: bool,
     width: f32,
+    /// Fill the finite width a stretch parent gives instead of keeping the
+    /// fixed `width` (the compact overlay forms use this so a select matches
+    /// their narrower sheet).
+    fill_width: bool,
     swatch: Option<ColorU>,
     on_change: Option<CycleCallback>,
     on_open_change: Option<ToggleCallback>,
@@ -540,6 +544,7 @@ impl SettingsSelect {
             focused: false,
             disabled: false,
             width: SETTINGS_CONTROL_MIN_WIDTH,
+            fill_width: false,
             swatch: None,
             on_change: None,
             on_open_change: None,
@@ -570,6 +575,14 @@ impl SettingsSelect {
 
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = width.max(SETTINGS_CONTROL_MIN_WIDTH);
+        self
+    }
+
+    /// Stretch the trigger to the width its bounded parent offers, so a
+    /// control inside a narrow modal matches the form column instead of
+    /// overflowing it.
+    pub fn with_fill_width(mut self, fill: bool) -> Self {
+        self.fill_width = fill;
         self
     }
 
@@ -685,6 +698,9 @@ impl Element for SettingsSelect {
         // popup owns the panel and the rows, and the selected check must follow
         // a value the page changed since the last frame. The highlight and hover
         // rows are shared, so rebuilding does not lose the keyboard position.
+        if self.fill_width && constraint.max.x.is_finite() {
+            self.width = constraint.max.x.max(SETTINGS_CONTROL_MIN_WIDTH);
+        }
         self.build();
         let size = self.root.as_mut().unwrap().layout(constraint, ctx, app);
         self.size = Some(size);
@@ -787,6 +803,8 @@ pub struct SettingsSegmented {
     /// disabled and never selected; the owner prints its reason below.
     disabled_options: Vec<bool>,
     width: Option<f32>,
+    /// Stretch across the finite width a bounded parent offers (overlay forms).
+    fill_width: bool,
     /// The control's height (and, minus its 2pt gutter, the pill's). The
     /// Settings rows use the standard 32; a dialog can ask for a capsule.
     height: f32,
@@ -813,6 +831,7 @@ impl SettingsSegmented {
             disabled: false,
             disabled_options: Vec::new(),
             width: None,
+            fill_width: false,
             height: SETTINGS_CONTROL_HEIGHT,
             control_radius: SEGMENT_CONTROL_RADIUS,
             segment_radius: SEGMENT_RADIUS,
@@ -872,6 +891,13 @@ impl SettingsSegmented {
     /// control is as wide as the longest label needs.
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = Some(width.max(SEGMENT_MIN_WIDTH * 2.0));
+        self
+    }
+
+    /// Stretch the track to the width its bounded parent offers, so a compact
+    /// modal's segment switch matches the form column.
+    pub fn with_fill_width(mut self, fill: bool) -> Self {
+        self.fill_width = fill;
         self
     }
 
@@ -988,10 +1014,17 @@ impl SettingsSegmented {
 impl Element for SettingsSegmented {
     fn layout(
         &mut self,
-        _constraint: SizeConstraint,
+        constraint: SizeConstraint,
         _ctx: &mut LayoutContext,
         _app: &AppContext,
     ) -> Vector2F {
+        if self.fill_width && constraint.max.x.is_finite() {
+            let count = self.options.len().max(1) as f32;
+            let minimum = SEGMENT_MIN_WIDTH * count
+                + SEGMENT_GAP * (count - 1.0)
+                + SEGMENT_PADDING * 2.0;
+            self.width = Some(constraint.max.x.max(minimum));
+        }
         let size = vec2f(self.total_width(), self.height);
         self.size = Some(size);
         size

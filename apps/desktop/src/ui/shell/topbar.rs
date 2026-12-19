@@ -783,10 +783,18 @@ const CHORD: &str = "⌘";
 #[cfg(not(target_os = "macos"))]
 const CHORD: &str = "Ctrl+";
 
-/// The shortcut a tab advertises while the chord modifier is held: `⌘1` for the
-/// first tab on macOS, `Ctrl+1` for it elsewhere.
+/// The shifted chord's modifier symbol: `⇧` on macOS, the word elsewhere.
+#[cfg(target_os = "macos")]
+const SHIFT: &str = "⇧";
+#[cfg(not(target_os = "macos"))]
+const SHIFT: &str = "Shift+";
+
+/// The shortcut a tab advertises while the chord modifier is held: `⌘⇧1` for
+/// the first tab on macOS, `Ctrl+Shift+1` for it elsewhere. Workspace switching
+/// owns the shifted digit family because the plain Cmd/Ctrl+1..9 belongs to the
+/// sidebar's conversation cards.
 pub(super) fn tab_hint(index: usize) -> String {
-    format!("{CHORD}{index}")
+    format!("{CHORD}{SHIFT}{index}")
 }
 
 /// What a name cut down to its tab is marked with, at the end it lost.
@@ -1522,8 +1530,8 @@ fn label_clip(space: &Space, state: &UiSnapshot, index: usize) -> LabelClip {
 /// at the pointer.
 ///
 /// While the chord modifier is held (`command_held`), the tab's trailing slot
-/// carries the shortcut that selects it — `⌘1` on macOS, `Ctrl+1` elsewhere —
-/// in place of the "x".
+/// carries the shortcut that selects it — `⌘⇧1` on macOS, `Ctrl+Shift+1`
+/// elsewhere — in place of the "x".
 fn build_workspace_chip(
     app: &AppContext,
     actions: &UiActions,

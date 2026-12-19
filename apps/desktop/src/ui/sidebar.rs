@@ -761,12 +761,152 @@ fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
     }
 }
 
-/// The next visible conversation card's Command-digit shortcut, in visible
+/// The shortcut digit a conversation card advertises, read from the visible
 /// list order: `1` for the top card through `9` for the ninth. Cards past the
 /// ninth have no digit key and advertise no chip.
-fn next_shortcut_digit(counter: &mut usize) -> Option<u8> {
-    *counter += 1;
-    (*counter <= 9).then_some(*counter as u8)
+fn shortcut_digit_for(visible_ids: &[String], id: &str) -> Option<u8> {
+    visible_ids
+        .iter()
+        .position(|candidate| candidate == id)
+        .filter(|index| *index < 9)
+        .map(|index| (index + 1) as u8)
+}
+
+/// The conversation ids in the exact top-to-bottom order the sidebar's
+/// conversation view lists them for `selected_medium`: Starred, then the flat
+/// list or the project groups, then loose conversations, honoring the archived
+/// filter, collapsed groups and the flat-list card cap.
+///
+/// The Command-digit chips drawn by the sidebar and the root's Cmd/Ctrl+1..9
+/// shortcut action both read this one order, so what the chip promises and
+/// what the key selects cannot drift apart.
+pub(crate) fn visible_conversation_ids(
+    conversations: &[ConversationEntry],
+    is_starred: impl Fn(&str) -> bool,
+    is_collapsed: impl Fn(&str) -> bool,
+    filter: ArchivedFilter,
+    recent_first: bool,
+    flat_list: bool,
+    conversations_expanded: bool,
+    session_order: &std::collections::HashMap<String, Vec<String>>,
+    selected_medium: &str,
+) -> Vec<String> {
+    let passes_filter = |entry: &ConversationEntry| match filter {
+        ArchivedFilter::Default => !entry.archived,
+        ArchivedFilter::Show => true,
+        ArchivedFilter::Only => entry.archived,
+    };
+    let starred_now = |entry: &ConversationEntry| !entry.archived && is_starred(&entry.id);
+    let starred: Vec<&ConversationEntry> = conversations
+        .iter()
+        .filter(|entry| entry.has_agent_reply && passes_filter(entry) && starred_now(entry))
+        .collect();
+    let routing = crate::media::medium_routing(selected_medium);
+    let visible: Vec<&ConversationEntry> = conversations
+        .iter()
+        .filter(|entry| {
+            entry.has_agent_reply
+                && passes_filter(entry)
+                && entry.workspace_routing == routing
+                && !starred_now(entry)
+        })
+        .collect();
+
+    let mut ids = Vec::new();
+    // Starred first: the pinned block.
+    if !is_collapsed(STARRED_SECTION) {
+        let entries = ordered_entries(
+            &starred,
+            recent_first
+                .then(|| session_order.get(STARRED_SECTION))
+                .flatten(),
+        );
+        ids.extend(entries.into_iter().map(|entry| entry.id.clone()));
+    }
+
+    if flat_list {
+        let mut by_recency = visible.clone();
+        by_recency.sort_by(|left, right| {
+            right
+                .updated_at
+                .cmp(&left.updated_at)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        let entries = ordered_entries(
+            &by_recency,
+            if recent_first {
+                None
+            } else {
+                session_order.get("flat")
+            },
+        );
+        let shown = if conversations_expanded {
+            entries.len()
+        } else {
+            entries.len().min(COLLAPSED_CONVERSATIONS)
+        };
+        ids.extend(
+            entries
+                .into_iter()
+                .take(shown)
+                .map(|entry| entry.id.clone()),
+        );
+        return ids;
+    }
+
+    // Folder groups, ordered by their newest conversation's stamp. A stored
+    // Workspace with no conversations adds no row id, so it does not affect
+    // the conversation order.
+    let mut folders: Vec<String> = Vec::new();
+    for entry in &visible {
+        if !folders.iter().any(|folder| folder == &entry.folder) {
+            folders.push(entry.folder.clone());
+        }
+    }
+    folders.retain(|folder| folder != "Conversations");
+    let latest_stamp = |folder: &str| -> String {
+        visible
+            .iter()
+            .filter(|entry| entry.folder == folder)
+            .map(|entry| entry.timestamp.clone())
+            .max()
+            .unwrap_or_default()
+    };
+    folders.sort_by(|left, right| latest_stamp(right).cmp(&latest_stamp(left)));
+    for folder in folders {
+        let section = folder_section(&folder);
+        if is_collapsed(&section) {
+            continue;
+        }
+        let entries: Vec<&ConversationEntry> = visible
+            .iter()
+            .filter(|entry| entry.folder == folder)
+            .copied()
+            .collect();
+        let ordered = ordered_entries(
+            &entries,
+            if recent_first {
+                None
+            } else {
+                session_order.get(&section)
+            },
+        );
+        ids.extend(ordered.into_iter().map(|entry| entry.id.clone()));
+    }
+
+    // Loose conversations sit under the "Conversations" heading, newest first.
+    let mut loose: Vec<&ConversationEntry> = visible
+        .iter()
+        .filter(|entry| entry.folder == "Conversations")
+        .copied()
+        .collect();
+    loose.sort_by(|a, b| {
+        let a_key = a.updated_at.as_deref().unwrap_or(&a.timestamp);
+        let b_key = b.updated_at.as_deref().unwrap_or(&b.timestamp);
+        b_key.cmp(a_key)
+    });
+    ids.extend(loose.into_iter().map(|entry| entry.id.clone()));
+    ids
 }
 
 /// One conversation entry as a session row.
@@ -1035,7 +1175,7 @@ fn group_block(
     fixed_glyph: Option<&'static str>,
     contains_selected: bool,
     workspace: Option<&WorkspaceSection>,
-    shortcut_counter: &mut usize,
+    shortcut_ids: &[String],
 ) -> Box<dyn Element> {
     let collapsed = state.collapsed_sections.iter().any(|key| key == section);
     let key = group_hover_key(section);
@@ -1083,7 +1223,7 @@ fn group_block(
             if !shown_ids.contains(entry.id.as_str()) {
                 continue;
             }
-            let shortcut_digit = next_shortcut_digit(shortcut_counter);
+            let shortcut_digit = shortcut_digit_for(shortcut_ids, &entry.id);
             block = block.with_child(session_row(
                 app,
                 state,
@@ -1285,7 +1425,18 @@ fn workspaces_list(
     // The visible list order the Command-digit chips advertise: every card
     // actually drawn, top to bottom across Starred, projects and loose
     // conversations. Collapsed sections and filtered-out rows take no number.
-    let mut shortcut_counter = 0usize;
+    // The root's Cmd/Ctrl+1..9 shortcut reads the same order.
+    let shortcut_ids = visible_conversation_ids(
+        &state.conversations,
+        |id| state.starred.iter().any(|starred| starred == id),
+        |section| state.collapsed_sections.iter().any(|key| key == section),
+        filter,
+        recent_first,
+        flat_list,
+        state.conversations_expanded,
+        &order_cell,
+        selected_medium,
+    );
 
     // Starred first: the pinned block.
     if !starred.is_empty() {
@@ -1311,7 +1462,7 @@ fn workspaces_list(
             Some(SIDEBAR_ICON_PIN_FILL),
             contains_selected,
             None,
-            &mut shortcut_counter,
+            &shortcut_ids,
         ));
     }
 
@@ -1397,7 +1548,7 @@ fn workspaces_list(
             if !flat_shown.contains(entry.id.as_str()) {
                 continue;
             }
-            let shortcut_digit = next_shortcut_digit(&mut shortcut_counter);
+            let shortcut_digit = shortcut_digit_for(&shortcut_ids, &entry.id);
             flat_block = flat_block.with_child(session_row(
                 app,
                 state,
@@ -1463,7 +1614,7 @@ fn workspaces_list(
             // workspace icon, no three-dot menu, the label starts where the
             // leading icon used to be.
             (workspace.folder != "Conversations").then_some(workspace),
-            &mut shortcut_counter,
+            &shortcut_ids,
         ));
     }
 
@@ -1493,7 +1644,7 @@ fn workspaces_list(
                 .with_child(conversations_header(app, state, actions));
             let group_ids: Vec<String> = shown.iter().map(|entry| entry.id.clone()).collect();
             for entry in shown {
-                let shortcut_digit = next_shortcut_digit(&mut shortcut_counter);
+                let shortcut_digit = shortcut_digit_for(&shortcut_ids, &entry.id);
                 block = block.with_child(session_row(
                     app,
                     state,

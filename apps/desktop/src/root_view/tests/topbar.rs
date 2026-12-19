@@ -25,9 +25,24 @@ const CHORD: &str = "⌘";
 #[cfg(not(target_os = "macos"))]
 const CHORD: &str = "Ctrl+";
 
-/// The shortcut hint the tab at `index` (1-based) draws.
+/// The shortcut hint the tab at `index` (1-based) draws: the shifted family
+/// that leaves plain Cmd/Ctrl+1..9 to the sidebar's conversation cards.
+#[cfg(target_os = "macos")]
+const SHIFT: &str = "⇧";
+#[cfg(not(target_os = "macos"))]
+const SHIFT: &str = "Shift+";
+
 fn hint(index: usize) -> String {
-    format!("{CHORD}{index}")
+    format!("{CHORD}{SHIFT}{index}")
+}
+
+/// The chord modifier plus Shift, the workspace-tab digit chord.
+fn workspace_chord_modifier(held: bool) -> ModifiersState {
+    let mut modifiers = chord_modifier(held);
+    if held {
+        modifiers.shift = true;
+    }
+    modifiers
 }
 
 /// Every text run the topbar band drew, in paint order.
@@ -144,8 +159,9 @@ fn a_modifier_transition_asks_the_window_for_one_frame() {
     );
 }
 
-/// Cmd/Ctrl+3 selects the third workspace — the tab whose hint says `3` — and a
-/// digit the strip has no tab for does nothing at all.
+/// Cmd/Ctrl+Shift+3 selects the third workspace — the tab whose hint says `⇧3`
+/// — and a digit the strip has no tab for does nothing at all. Plain
+/// Cmd/Ctrl+3 belongs to the sidebar's conversation cards, not workspace tabs.
 #[test]
 fn a_chord_digit_selects_the_workspace_its_hint_names() {
     let (view, _bus, _dir) = root_with_bus();
@@ -162,7 +178,7 @@ fn a_chord_digit_selects_the_workspace_its_hint_names() {
     let mut root: Box<dyn Element> = Box::new(view);
     let chord = |key: &str| DispatchedEvent::KeyDown {
         key: key.to_string(),
-        modifiers: chord_modifier(true),
+        modifiers: workspace_chord_modifier(true),
     };
 
     // A bare digit is typing, not a chord.
@@ -179,10 +195,25 @@ fn a_chord_digit_selects_the_workspace_its_hint_names() {
         0,
         "a digit with no modifier leaves the tab strip alone"
     );
+    // Plain modifier+digit without Shift is the sidebar conversation chord and
+    // does not switch workspace tabs.
+    let _ = key(
+        &mut root,
+        &app,
+        DispatchedEvent::KeyDown {
+            key: "3".to_string(),
+            modifiers: chord_modifier(true),
+        },
+    );
+    assert_eq!(
+        state.borrow().active_space,
+        0,
+        "plain Cmd/Ctrl+3 leaves the workspace tabs alone"
+    );
 
     assert!(
         key(&mut root, &app, chord("3")),
-        "the chord belongs to the root"
+        "the shifted chord belongs to the root"
     );
     assert_eq!(
         state.borrow().active_space,

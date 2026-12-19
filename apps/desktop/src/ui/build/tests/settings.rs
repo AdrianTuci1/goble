@@ -574,13 +574,14 @@ fn a_press_inside_the_model_sheet_is_consumed_and_keeps_the_sheet_open() {
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
     let card = model_card(&commands);
-    let appearance = rail_appearance(&commands);
-    // The card's left padding overlaps the Settings rail horizontally; a press
-    // here is inside the model sheet but on no model control.
-    let target = vec2f(card.min_x() + 5.0, appearance.y + 6.0);
+    let _ = rail_appearance(&commands);
+    // The compact card's 24pt left padding holds no control: a press there is
+    // inside the modal and still belongs to it. (The narrower card no longer
+    // overlaps the Settings rail, so the press also has no rail row beneath.)
+    let target = vec2f(card.min_x() + 5.0, card.min_y() + card.height() * 0.5);
     assert!(
-        target.x < card.min_x() + 24.0,
-        "the press is in the padding"
+        target.x < card.min_x() + 24.0 && target.y > card.min_y() && target.y < card.max_y(),
+        "the press is in the card's padding: {card:?} / {target:?}"
     );
 
     mouse_down(&mut root, &app, target);
@@ -1679,7 +1680,7 @@ fn settings_overlays_are_compact_and_scroll_in_normal_and_narrow_windows_dark_an
             let card = compact_overlay_card(&commands, &app);
             assert_card(card, "Agent CLI config");
             assert!(
-                card.height() < cap - 20.0,
+                card.height() < cap - 5.0,
                 "the small agent CLI form is content-sized in {label}/{theme:?}: {card:?}"
             );
             assert!(

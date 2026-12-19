@@ -1198,9 +1198,11 @@ mod ui_tests {
             (window_size.x - panel.max_x() - 16.0).abs() < 0.5,
             "the card keeps the right margin: {panel:?}"
         );
+        // Settings has no composer band, so the card keeps the plain
+        // bottom-right window margin.
         assert!(
-            (window_size.y - panel.max_y() - 20.0).abs() < 0.5,
-            "the card keeps the bottom margin: {panel:?}"
+            (window_size.y - panel.max_y() - crate::ui::toast_stack::TOAST_MARGIN_Y).abs() < 0.5,
+            "the card keeps the bottom window margin over settings: {panel:?}"
         );
     }
 

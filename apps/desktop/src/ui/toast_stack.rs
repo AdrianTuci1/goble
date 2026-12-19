@@ -21,7 +21,8 @@ use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{vec2f, PointF, RectF, Size2F, Vector2F};
 use goble_ui::theme::ColorToken;
 
-use super::{UiActions, UiSnapshot};
+use super::snapshot::UiSnapshot;
+use super::{AppTab, UiActions};
 use crate::state::{InboxItem, InboxKind};
 
 /// The card's preferred width. Narrow windows clamp it to leave the margins.
@@ -39,6 +40,10 @@ pub const STACK_DY: f32 = 12.0;
 /// The close X control's hit box and glyph size.
 const CLOSE_SIZE: f32 = 22.0;
 const CLOSE_GLYPH: f32 = 12.0;
+/// The air between the stack's bottom and the composer band when the chat
+/// composer is on screen, so cards sit above the composer instead of covering
+/// its controls.
+pub const TOAST_COMPOSER_GAP: f32 = 16.0;
 
 /// The subtle tone a card's casing carries. Both tones stay close to the
 /// neutral raised surface; the error/success colour only tints the fill/border.
@@ -101,7 +106,10 @@ pub fn announcement_tone(kind: InboxKind) -> ToastTone {
 
 /// The card casing's fill and border for a tone: the raised surface with a
 /// small wash of the status colour, so success/error read subtly and neutrally.
-fn card_colors(app: &AppContext, tone: ToastTone) -> (goble_ui::color::ColorU, goble_ui::color::ColorU) {
+fn card_colors(
+    app: &AppContext,
+    tone: ToastTone,
+) -> (goble_ui::color::ColorU, goble_ui::color::ColorU) {
     let surface = app.theme.color(ColorToken::SurfaceRaised);
     let status = app.theme.color(tone.token());
     (surface.mix(&status, 0.04), surface.mix(&status, 0.26))
@@ -148,9 +156,18 @@ pub fn build_toast_stack(
             element: build_card(app, model, on_dismiss, on_activate),
         });
     }
-    Some(
-        ToastStack::new(cards, state.toast_stack_focused.clone()).finish(),
-    )
+    // On the chat workspace the composer occupies the bottom of the window, so
+    // the stack anchors above it. Other pages have no composer band and keep
+    // the plain bottom-right window margin.
+    let bottom_inset = if state.current_tab == AppTab::Chat
+        && !state.agent_dashboard.open
+        && !state.settings_overlay_open
+    {
+        goble_ui::elements::chat_composer::COMPOSER_CARD_RESERVED_HEIGHT + TOAST_COMPOSER_GAP
+    } else {
+        0.0
+    };
+    Some(ToastStack::new(cards, state.toast_stack_focused.clone(), bottom_inset).finish())
 }
 
 /// One natural-language card: wrapped body text and an X close button. No
@@ -194,15 +211,11 @@ fn build_card(
         None => Padding::new(row, padding).finish(),
     };
     let (fill, border) = card_colors(app, model.tone);
-    Container::new(
-        ConstrainedBox::new(body)
-            .with_width(TOAST_WIDTH)
-            .finish(),
-    )
-    .with_background(Fill::Solid(fill))
-    .with_border(Border::all(1.0).with_border_fill(border))
-    .with_corner_radius(TOAST_RADIUS)
-    .finish()
+    Container::new(ConstrainedBox::new(body).with_width(TOAST_WIDTH).finish())
+        .with_background(Fill::Solid(fill))
+        .with_border(Border::all(1.0).with_border_fill(border))
+        .with_corner_radius(TOAST_RADIUS)
+        .finish()
 }
 
 struct ToastCardElement {
@@ -217,6 +230,8 @@ struct ToastCardElement {
 struct ToastStack {
     cards: Vec<ToastCardElement>,
     focused: Rc<RefCell<bool>>,
+    /// Extra clearance above the window's bottom margin for the composer band.
+    bottom_inset: f32,
     size: Option<Vector2F>,
     origin: Option<Point>,
     expanded: bool,
@@ -229,10 +244,11 @@ struct ToastStack {
 }
 
 impl ToastStack {
-    fn new(cards: Vec<ToastCardElement>, focused: Rc<RefCell<bool>>) -> Self {
+    fn new(cards: Vec<ToastCardElement>, focused: Rc<RefCell<bool>>, bottom_inset: f32) -> Self {
         Self {
             cards,
             focused,
+            bottom_inset: bottom_inset.max(0.0),
             size: None,
             origin: None,
             expanded: false,
@@ -324,10 +340,8 @@ impl Element for ToastStack {
         // its own height rather than widening the stack.
         self.card_sizes.clear();
         for card in &mut self.cards {
-            let card_constraint = SizeConstraint::new(
-                vec2f(card_width, 0.0),
-                vec2f(card_width, f32::INFINITY),
-            );
+            let card_constraint =
+                SizeConstraint::new(vec2f(card_width, 0.0), vec2f(card_width, f32::INFINITY));
             let size = card.element.layout(card_constraint, ctx, app);
             self.card_sizes.push(vec2f(card_width, size.y));
         }
@@ -338,10 +352,11 @@ impl Element for ToastStack {
         } else {
             card_width + TOAST_MARGIN_X
         };
+        let bottom_inset = TOAST_MARGIN_Y + self.bottom_inset;
         let bottom = if win_h.is_finite() {
-            win_h - TOAST_MARGIN_Y
+            win_h - bottom_inset
         } else {
-            self.card_sizes[count - 1].y + TOAST_MARGIN_Y
+            self.card_sizes[count - 1].y + bottom_inset
         };
         let front_x = (right - card_width).max(TOAST_MARGIN_X);
         let front_size = self.card_sizes[count - 1];
@@ -367,7 +382,10 @@ impl Element for ToastStack {
         for depth in (1..=depth_count).rev() {
             let step = depth as f32;
             let rect = RectF::new(
-                PointF::new(front_rect.min_x() - dx * step, front_rect.min_y() - STACK_DY * step),
+                PointF::new(
+                    front_rect.min_x() - dx * step,
+                    front_rect.min_y() - STACK_DY * step,
+                ),
                 Size2F::new(card_width, front_size.y),
             );
             self.shells.push(rect);
@@ -422,8 +440,11 @@ impl Element for ToastStack {
                 let Some(rect) = self.expanded_rects.get(index) else {
                     continue;
                 };
-                card.element
-                    .paint(vec2f(rect.min_x() + origin.x, rect.min_y() + origin.y), ctx, app);
+                card.element.paint(
+                    vec2f(rect.min_x() + origin.x, rect.min_y() + origin.y),
+                    ctx,
+                    app,
+                );
             }
             return;
         }
@@ -548,11 +569,20 @@ mod tests {
         vec2f(1024.0, 768.0)
     }
 
+    /// The chat workspace lifts the stack above the composer band.
+    fn chat_bottom_margin() -> f32 {
+        TOAST_MARGIN_Y
+            + goble_ui::elements::chat_composer::COMPOSER_CARD_RESERVED_HEIGHT
+            + TOAST_COMPOSER_GAP
+    }
+
     fn root() -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
         root_with_theme(Theme::dark())
     }
 
-    fn root_with_theme(theme: Theme) -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
+    fn root_with_theme(
+        theme: Theme,
+    ) -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp thread-store dir");
         let desktop = Arc::new(DesktopState::new(
             Store::open_in_memory().expect("in-memory store"),
@@ -574,12 +604,12 @@ mod tests {
         (Box::new(view), state, dir)
     }
 
-    fn frame(
-        root: &mut Box<dyn Element>,
-        app: &AppContext,
-        size: Vector2F,
-    ) -> Vec<RenderCommand> {
-        let _ = root.layout(SizeConstraint::loose(size), &mut LayoutContext::default(), app);
+    fn frame(root: &mut Box<dyn Element>, app: &AppContext, size: Vector2F) -> Vec<RenderCommand> {
+        let _ = root.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            app,
+        );
         let mut paint = PaintContext::default();
         root.paint(vec2f(0.0, 0.0), &mut paint, app);
         paint
@@ -594,7 +624,12 @@ mod tests {
         surface.mix(&app.theme.color(tone.token()), 0.04)
     }
 
-    fn card_fills(commands: &[RenderCommand], app: &AppContext, tone: ToastTone, width: f32) -> Vec<RectF> {
+    fn card_fills(
+        commands: &[RenderCommand],
+        app: &AppContext,
+        tone: ToastTone,
+        width: f32,
+    ) -> Vec<RectF> {
         let color = card_fill(app, tone);
         commands
             .iter()
@@ -666,7 +701,11 @@ mod tests {
         size: Vector2F,
         at: Vector2F,
     ) -> bool {
-        let _ = root.layout(SizeConstraint::loose(size), &mut LayoutContext::default(), app);
+        let _ = root.layout(
+            SizeConstraint::loose(size),
+            &mut LayoutContext::default(),
+            app,
+        );
         let mut paint = PaintContext::default();
         root.paint(vec2f(0.0, 0.0), &mut paint, app);
         let mut ctx = EventContext::default();
@@ -695,13 +734,7 @@ mod tests {
         let (mut root, state, _dir) = root();
         {
             let mut s = state.borrow_mut();
-            s.raise_inbox(
-                1,
-                "c1",
-                InboxKind::Done,
-                "Turn finished",
-                "2 files changed",
-            );
+            s.raise_inbox(1, "c1", InboxKind::Done, "Turn finished", "2 files changed");
         }
         let commands = frame(&mut root, &app, window());
         assert!(
@@ -724,14 +757,20 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            card_icons.iter().map(|(name, _, _)| name.as_str()).collect::<Vec<_>>(),
+            card_icons
+                .iter()
+                .map(|(name, _, _)| name.as_str())
+                .collect::<Vec<_>>(),
             vec!["close"],
             "the only control/icon in the card is the close X"
         );
         assert!((card.width() - TOAST_WIDTH).abs() < 0.5);
         assert!((window().x - card.max_x() - TOAST_MARGIN_X).abs() < 0.5);
-        assert!((window().y - card.max_y() - TOAST_MARGIN_Y).abs() < 0.5);
-        assert!(card.min_y() > window().y / 2.0, "bottom-right, not top-center");
+        assert!((window().y - card.max_y() - chat_bottom_margin()).abs() < 0.5);
+        assert!(
+            card.min_y() > window().y / 2.0,
+            "bottom-right, not top-center"
+        );
     }
 
     #[test]
@@ -756,9 +795,19 @@ mod tests {
             &message,
         );
         assert!((card.min_x() - TOAST_MARGIN_X).abs() < 0.5, "{card:?}");
-        assert!((card.max_x() - (narrow.x - TOAST_MARGIN_X)).abs() < 0.5, "{card:?}");
-        assert!((card.max_y() - (narrow.y - TOAST_MARGIN_Y)).abs() < 0.5, "{card:?}");
+        assert!(
+            (card.max_x() - (narrow.x - TOAST_MARGIN_X)).abs() < 0.5,
+            "{card:?}"
+        );
+        assert!(
+            (card.max_y() - (narrow.y - chat_bottom_margin())).abs() < 0.5,
+            "{card:?}"
+        );
         assert!(card.min_y() >= TOAST_MARGIN_Y);
+        assert!(
+            card.max_y() < narrow.y - TOAST_MARGIN_Y,
+            "the card sits above the bottom edge/composer band"
+        );
         assert!(
             card.height() > 56.0,
             "the long message wraps instead of widening/overflowing: {card:?}"
@@ -767,7 +816,10 @@ mod tests {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawText {
-                    text, max_width, origin, ..
+                    text,
+                    max_width,
+                    origin,
+                    ..
                 } if text == &message => Some((*max_width, *origin)),
                 _ => None,
             })
@@ -785,9 +837,27 @@ mod tests {
         let third = "Third task finished — audit clean";
         {
             let mut s = state.borrow_mut();
-            s.raise_inbox(1, "c1", InboxKind::Done, "First turn finished", "one file changed");
-            s.raise_inbox(1, "c2", InboxKind::Error, "Second turn failed", "the model refused");
-            s.raise_inbox(1, "c3", InboxKind::Task, "Third task finished", "audit clean");
+            s.raise_inbox(
+                1,
+                "c1",
+                InboxKind::Done,
+                "First turn finished",
+                "one file changed",
+            );
+            s.raise_inbox(
+                1,
+                "c2",
+                InboxKind::Error,
+                "Second turn failed",
+                "the model refused",
+            );
+            s.raise_inbox(
+                1,
+                "c3",
+                InboxKind::Task,
+                "Third task finished",
+                "audit clean",
+            );
         }
         let commands = frame(&mut root, &app, window());
         let drawn = texts(&commands);
@@ -804,7 +874,7 @@ mod tests {
         );
         let front = rect_of_text(&commands, &app, ToastTone::Success, TOAST_WIDTH, third);
         assert!((window().x - front.max_x() - TOAST_MARGIN_X).abs() < 0.5);
-        assert!((window().y - front.max_y() - TOAST_MARGIN_Y).abs() < 0.5);
+        assert!((window().y - front.max_y() - chat_bottom_margin()).abs() < 0.5);
 
         // The two shells behind it use the depth-mixed neutral fill, are the
         // same size as the front card, and step up and left.
@@ -820,9 +890,7 @@ mod tests {
                         rect,
                         color: fill,
                         corner_radius,
-                    } if *fill == color
-                        && (*corner_radius - TOAST_RADIUS).abs() < 0.01 =>
-                    {
+                    } if *fill == color && (*corner_radius - TOAST_RADIUS).abs() < 0.01 => {
                         Some(*rect)
                     }
                     _ => None,
@@ -866,16 +934,17 @@ mod tests {
                         rect,
                         color: fill,
                         corner_radius,
-                    } if *fill == color
-                        && (*corner_radius - TOAST_RADIUS).abs() < 0.01 =>
-                    {
+                    } if *fill == color && (*corner_radius - TOAST_RADIUS).abs() < 0.01 => {
                         Some(*rect)
                     }
                     _ => None,
                 })
                 .expect("narrow shell drawn");
             assert!(shell.min_x() >= TOAST_MARGIN_X, "{shell:?}");
-            assert!(shell.max_x() <= narrow.x - TOAST_MARGIN_X + 0.5, "{shell:?}");
+            assert!(
+                shell.max_x() <= narrow.x - TOAST_MARGIN_X + 0.5,
+                "{shell:?}"
+            );
         }
     }
 
@@ -888,9 +957,27 @@ mod tests {
         let third = "Third task finished — audit clean";
         {
             let mut s = state.borrow_mut();
-            s.raise_inbox(1, "c1", InboxKind::Done, "First turn finished", "one file changed");
-            s.raise_inbox(1, "c2", InboxKind::Error, "Second turn failed", "the model refused");
-            s.raise_inbox(1, "c3", InboxKind::Task, "Third task finished", "audit clean");
+            s.raise_inbox(
+                1,
+                "c1",
+                InboxKind::Done,
+                "First turn finished",
+                "one file changed",
+            );
+            s.raise_inbox(
+                1,
+                "c2",
+                InboxKind::Error,
+                "Second turn failed",
+                "the model refused",
+            );
+            s.raise_inbox(
+                1,
+                "c3",
+                InboxKind::Task,
+                "Third task finished",
+                "audit clean",
+            );
         }
         // Find the collapsed front card, then put the pointer on it.
         let resting = frame(&mut root, &app, window());
@@ -902,7 +989,10 @@ mod tests {
         let commands = frame(&mut root, &app, window());
         let drawn = texts(&commands);
         for message in [first, second, third] {
-            assert!(drawn.iter().any(|text| text == message), "expanded list draws {message:?}: {drawn:?}");
+            assert!(
+                drawn.iter().any(|text| text == message),
+                "expanded list draws {message:?}: {drawn:?}"
+            );
         }
         let first_rect = rect_of_text(&commands, &app, ToastTone::Success, TOAST_WIDTH, first);
         let error_rect = rect_of_text(&commands, &app, ToastTone::Error, TOAST_WIDTH, second);
@@ -912,7 +1002,7 @@ mod tests {
         assert!(error_rect.max_y() < third_rect.min_y());
         assert!((error_rect.min_y() - first_rect.max_y() - TOAST_GAP).abs() < 0.5);
         assert!((third_rect.min_y() - error_rect.max_y() - TOAST_GAP).abs() < 0.5);
-        assert!((third_rect.max_y() - (window().y - TOAST_MARGIN_Y)).abs() < 0.5);
+        assert!((third_rect.max_y() - (window().y - chat_bottom_margin())).abs() < 0.5);
         assert!((third_rect.max_x() - (window().x - TOAST_MARGIN_X)).abs() < 0.5);
         for rect in [first_rect, error_rect, third_rect] {
             assert!((rect.width() - TOAST_WIDTH).abs() < 0.5);
@@ -968,14 +1058,32 @@ mod tests {
         }
         // Find the collapsed front card, then hover so both cards are visible.
         let resting = frame(&mut root, &app, window());
-        let front = rect_of_text(&resting, &app, ToastTone::Error, TOAST_WIDTH, failure_message);
+        let front = rect_of_text(
+            &resting,
+            &app,
+            ToastTone::Error,
+            TOAST_WIDTH,
+            failure_message,
+        );
         app.set_pointer_position(vec2f(
             (front.min_x() + front.max_x()) / 2.0,
             (front.min_y() + front.max_y()) / 2.0,
         ));
         let commands = frame(&mut root, &app, window());
-        let error_rect = rect_of_text(&commands, &app, ToastTone::Error, TOAST_WIDTH, failure_message);
-        let success_rect = rect_of_text(&commands, &app, ToastTone::Success, TOAST_WIDTH, success_message);
+        let error_rect = rect_of_text(
+            &commands,
+            &app,
+            ToastTone::Error,
+            TOAST_WIDTH,
+            failure_message,
+        );
+        let success_rect = rect_of_text(
+            &commands,
+            &app,
+            ToastTone::Success,
+            TOAST_WIDTH,
+            success_message,
+        );
 
         // Both tones stay close to the neutral raised surface; the border is a
         // muted status wash, not a saturated outline.
@@ -1056,8 +1164,12 @@ mod tests {
         }
         let commands = frame(&mut root, &app, window());
         let drawn = texts(&commands);
-        assert!(drawn.iter().any(|text| text == "Couldn’t copy the conversation ID."));
-        assert!(!drawn.iter().any(|text| text == "Turn finished — 2 files changed"));
+        assert!(drawn
+            .iter()
+            .any(|text| text == "Couldn’t copy the conversation ID."));
+        assert!(!drawn
+            .iter()
+            .any(|text| text == "Turn finished — 2 files changed"));
         let notice = rect_of_text(
             &commands,
             &app,
@@ -1066,7 +1178,7 @@ mod tests {
             "Couldn’t copy the conversation ID.",
         );
         assert!((window().x - notice.max_x() - TOAST_MARGIN_X).abs() < 0.5);
-        assert!((window().y - notice.max_y() - TOAST_MARGIN_Y).abs() < 0.5);
+        assert!((window().y - notice.max_y() - chat_bottom_margin()).abs() < 0.5);
         assert!(icons(&commands)
             .into_iter()
             .filter(|(_, origin, size)| {

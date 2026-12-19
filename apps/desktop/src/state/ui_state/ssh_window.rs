@@ -263,6 +263,18 @@ impl UiState {
         self.ensure_pane_controls();
         self.side_tabs.clear();
         self.active_side_tab = 0;
+        // A remote window is ONE pane: clear every local split/maximize/
+        // side-panel layout leftover so no stale second pane or split can
+        // survive into the connecting surface or the connected workspace.
+        self.maximized_pane = None;
+        self.pane_drag = None;
+        self.dragging_pane_id = None;
+        self.floating_drag.borrow_mut().take();
+        self.side_panel_maximized = false;
+        self.side_split_dragging = false;
+        self.side_split_ratio = 0.5;
+        self.agent_dashboard.open = false;
+        self.side_rail_open = false;
         self.right_sidebar_open = false;
         self.side_panel_anim = None;
         self.sidebar_workspaces.clear();

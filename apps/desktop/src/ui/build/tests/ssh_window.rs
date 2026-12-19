@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use goble_core::hosts::HostEntry;
 use goble_ui::elements::LayoutContext;
 use goble_ui::geometry::vec2f;
+use goble_ui::theme::Theme;
 
 use crate::root_view::RootView;
 use crate::ssh_remote::{SshConnectionState, SshRemoteReady, SshRemoteSession};
@@ -631,6 +632,204 @@ fn ssh_connect_phases_show_in_sidebar_and_surface_dark_and_light() {
                 theme.name
             );
         }
+    }
+}
+
+/// A remote SSH window is ONE pane: the connect surface fills the single
+/// workspace sheet (no split, no second empty pane), connecting from a split
+/// local layout resets to one Chat pane, and the connected workspace and local
+/// window stay single-pane too — dark and light.
+#[test]
+fn ssh_window_layout_is_one_pane_without_split_dark_and_light() {
+    fn assert_one_chat_pane(state: &UiState, label: &str) {
+        assert_eq!(
+            state.spaces.len(),
+            1,
+            "{label}: the window has one space, not a second split space"
+        );
+        match &state.spaces[0].root {
+            Pane::Leaf { id, kind } => {
+                assert_eq!(*id, 1, "{label}: the single pane keeps id 1");
+                assert!(matches!(kind, PaneKind::Chat), "{label}: one Chat pane");
+            }
+            Pane::Split { .. } => panic!("{label}: the window must not be split"),
+        }
+        let mut leaves = Vec::new();
+        state.spaces[0].root.leaves(&mut leaves);
+        assert_eq!(leaves.len(), 1, "{label}: the tree has exactly one leaf");
+        assert_eq!(state.active_pane_id, 1, "{label}: active pane is the single pane");
+        assert!(state.pane_sessions.contains_key(&1), "{label}: pane 1 session");
+        assert!(!state.right_sidebar_open, "{label}: no side panel split");
+        assert!(!state.side_panel_maximized, "{label}: side panel not maximized");
+        assert!(state.maximized_pane.is_none(), "{label}: no stale maximized pane");
+    }
+
+    fn assert_single_sheet(
+        commands: &[RenderCommand],
+        app: &AppContext,
+        theme: &Theme,
+        label: &str,
+    ) -> RectF {
+        let sheet = workspace_sheet(commands, app, window());
+        let available = window().y - sheet_top() - 2.0 * shell::WORKSPACE_MARGIN;
+        assert!(
+            sheet.height() > available * 0.85,
+            "{label}: the single workspace sheet spans the body, got {sheet:?} in {}",
+            theme.name
+        );
+        let content = theme
+            .secondary
+            .unwrap_or_else(|| theme.color(ColorToken::Surface));
+        let sheets: Vec<RectF> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == content
+                    && (*corner_radius - shell::WORKSPACE_RADIUS).abs() < 0.01
+                    && rect.width() > window().x * 0.4
+                    && rect.height() > 40.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sheets.len(),
+            1,
+            "{label}: exactly one workspace sheet / no second pane card in {}: {sheets:?}",
+            theme.name
+        );
+        sheet
+    }
+
+    fn composer_placeholders(commands: &[RenderCommand]) -> usize {
+        commands
+            .iter()
+            .filter(|command| {
+                matches!(command, RenderCommand::DrawText { text, .. } if text == "Ask anything...")
+            })
+            .count()
+    }
+
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let mut app = AppContext::default();
+        app.theme = theme.clone();
+        let desktop = Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().unwrap(),
+            ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+        ));
+
+        // The local window remains a single pane and a single full-height sheet.
+        let (mut local_root, local_state, _local_dir) = app_root_for(&app);
+        assert_one_chat_pane(&local_state.borrow(), "local");
+        let local_commands = render_element(&mut local_root, window(), &app);
+        assert_single_sheet(&local_commands, &app, &theme, "local");
+
+        // A remote window resets even a split local layout to ONE Chat pane
+        // before its connect surface or connected workspace is drawn.
+        let remote = MockRemote::connected();
+        let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
+        install_vertical_split(&state, 0.5);
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.enter_ssh_window_with_remote(
+                controlpanel(),
+                "controlpanel".to_string(),
+                remote,
+                false,
+            );
+        }
+        assert_one_chat_pane(&state.borrow(), "remote connected");
+        let remote_pane_ids: Vec<u64> = state
+            .borrow()
+            .pane_sessions
+            .keys()
+            .copied()
+            .filter(|id| *id != crate::state::SIDE_AGENT_PANE_ID)
+            .collect();
+        assert_eq!(
+            remote_pane_ids,
+            vec![1],
+            "resetting to the remote window drops the split's pane sessions"
+        );
+        let mut remote_root: Box<dyn Element> = Box::new(view);
+        let commands = render_element(&mut remote_root, window(), &app);
+        assert_single_sheet(&commands, &app, &theme, "remote connected");
+        assert_eq!(
+            composer_placeholders(&commands),
+            1,
+            "connected remote window shows one normal agent composer in {}",
+            theme.name
+        );
+        assert!(sidebar_text(&commands, "SSH: controlpanel").is_some());
+        assert!(sidebar_text(&commands, "Connected").is_some());
+        let remote_surface = remote_tint::remote_chrome_surface(&theme);
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == remote_surface
+                        && rect.min_x() == 0.0
+                        && rect.max_x() >= crate::ui::SIDEBAR_WIDTH - 1.0
+                        && rect.max_y() >= window().y - 0.5
+            )),
+            "the remote sidebar keeps its chrome tint during connect in {}",
+            theme.name
+        );
+
+        for state_value in [
+            SshConnectionState::Connecting,
+            SshConnectionState::InstallingGoble,
+            SshConnectionState::StartingServer,
+        ] {
+            state
+                .borrow()
+                .ssh_window
+                .as_ref()
+                .expect("session")
+                .set_state(state_value);
+            let commands = render_element(&mut remote_root, window(), &app);
+            assert_one_chat_pane(&state.borrow(), "remote connecting");
+            assert_single_sheet(&commands, &app, &theme, "remote connecting");
+            assert_eq!(
+                composer_placeholders(&commands),
+                0,
+                "no empty agent pane is drawn behind the connect surface in {}",
+                theme.name
+            );
+            assert!(sidebar_text(&commands, "SSH: controlpanel").is_some());
+        }
+
+        state
+            .borrow()
+            .ssh_window
+            .as_ref()
+            .expect("session")
+            .set_state(SshConnectionState::Failed(
+                "ssh: connection refused".to_string(),
+            ));
+        let commands = render_element(&mut remote_root, window(), &app);
+        assert_one_chat_pane(&state.borrow(), "remote error");
+        assert_single_sheet(&commands, &app, &theme, "remote error");
+        assert_eq!(
+            composer_placeholders(&commands),
+            0,
+            "the error state owns the single pane; no empty pane below in {}",
+            theme.name
+        );
+        assert!(sidebar_text(&commands, "SSH: controlpanel").is_some());
     }
 }
 

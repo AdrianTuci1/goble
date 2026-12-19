@@ -213,6 +213,10 @@ pub fn build_ssh_connect_surface(
         card = card.with_child(progress_card);
     }
 
+    // Fill the ONE workspace sheet top-to-bottom. The centered column takes
+    // the full available height, so the connect surface owns the whole single
+    // pane instead of collapsing to a short top card with an empty pane area
+    // below it.
     let centered = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::Center)

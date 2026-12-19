@@ -1747,30 +1747,27 @@ fn a_composerless_view_shows_no_input_line_and_hands_escape_to_its_handler() {
     );
 }
 
-/// The transcript's closing footer: the branch row (branch glyph + branch name,
-/// no `Fork`/`Branch` word) and the usage row (usage glyph + `490 tok`, no
-/// `Usage` word), both 28 px rows that rest without a band and band under the
-/// pointer, with the muted finish time trailing the same baseline. A press opens
-/// the standard details popover above the pill; the panel carries only the
-/// fields the provider reported and lists the Goble additions (Consumed = spend,
-/// Total = call size) rather than inventing DSH's routes, cache write or
-/// reasoning buckets.
+/// The transcript's closing footer: a left-aligned row inside the assistant
+/// text column, showing the Copy glyph, the Branch glyph and the muted finish
+/// time in that order. Token usage is gone from the footer entirely; both icon
+/// controls stay quiet at rest and only their own compact 28 pt band appears
+/// under the pointer.
 #[test]
-fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
+fn the_transcript_footer_shows_copy_branch_and_finish_time() {
     use crate::elements::interactive::contains;
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
+    use crate::elements::{LayoutContext, PaintContext, SizeConstraint};
     use crate::geometry::RectF;
     use crate::render::{RenderCommand, Renderer};
+    use crate::elements::chat_content::ToolCall;
+    use goble_core::harness::ToolCallStatus;
     use goble_core::llm::TokenUsage;
 
-    /// Lay the view out and paint it, optionally with the pointer at `cursor`,
-    /// returning the frame's commands.
     fn paint_with(
         view: &mut Box<dyn crate::elements::Element>,
         cursor: Option<Vector2F>,
         app: &AppContext,
+        size: Vector2F,
     ) -> Vec<RenderCommand> {
-        let size = vec2f(600.0, 800.0);
         let _ = view.layout(SizeConstraint::loose(size), &mut LayoutContext, app);
         let mut ctx = PaintContext::new(Renderer::new());
         if let Some(position) = cursor {
@@ -1784,8 +1781,6 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             .unwrap_or_default()
     }
 
-    /// The frame's last layer: the floating boxes queued during paint (the
-    /// usage panel rides this, above the transcript's clip).
     fn paint_layer(app: &AppContext) -> Vec<RenderCommand> {
         let mut ctx = PaintContext::new(Renderer::new());
         HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut ctx, app);
@@ -1849,8 +1844,6 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             .unwrap_or_else(|| panic!("the {name:?} icon is drawn: {:?}", icons(commands)))
     }
 
-    /// The fills that could be a row's band: the frame's own background and the
-    /// 1px rules are not candidates for a control's hover band.
     fn bands(commands: &[RenderCommand]) -> Vec<RectF> {
         fills(commands)
             .into_iter()
@@ -1858,9 +1851,6 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
             .collect()
     }
 
-    /// The band the pointer at `point` sits in: the frame draws a row-height
-    /// fill under it that the rest frame did not, and no band at all when the
-    /// pointer is over a control with no resting chrome.
     fn band_at(rest: &[RenderCommand], hovered: &[RenderCommand], point: Vector2F) -> RectF {
         let rest = bands(rest);
         let band = bands(hovered)
@@ -1871,996 +1861,363 @@ fn the_transcript_footer_shows_fork_and_the_reported_token_usage() {
 
     let app = AppContext::default();
     let finished_at = "2026-01-01T14:32:00Z";
+    let reply = "Fixed the cent rounding in checkout totals.";
+    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,4 @@\n one\n-two\n+two\n+three\n+four\n";
     let messages = vec![
-        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Hi")])
-            .with_timestamp(finished_at),
+        ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("Fix the checkout totals rounding.")],
+        ),
+        ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text(reply)])
+            .with_timestamp(finished_at)
+            .with_tool_calls(vec![ToolCall {
+                id: "edit-1".to_string(),
+                name: "edit_file".to_string(),
+                arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+                status: ToolCallStatus::Finished,
+                result: None,
+                diff: Some(diff.to_string()),
+                auto_approved_sensitive: false,
+            }]),
     ];
     let forked = std::rc::Rc::new(std::cell::RefCell::new(0usize));
     let forked_clone = forked.clone();
-    let open = std::rc::Rc::new(std::cell::RefCell::new(false));
+    let copied: std::rc::Rc<std::cell::RefCell<Vec<String>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let copied_clone = copied.clone();
     let mut view = ChatView::new()
         .with_messages(messages.clone())
         .with_composer_branch_label("feat/desktop-redesign")
+        // Deliberately supplied so the test proves the footer ignores token
+        // accounting instead of drawing it.
         .with_usage(TokenUsage {
             input: 1_234,
             cached: Some(800),
             output: 56,
         })
-        .with_usage_open(open.clone())
         .with_on_fork(move || *forked_clone.borrow_mut() += 1)
+        .with_on_action(move |action| {
+            if let crate::elements::chat_content::ChatAction::CopyText(text) = action {
+                copied_clone.borrow_mut().push(text);
+            }
+        })
         .finish();
+    let size = vec2f(640.0, 800.0);
 
-    // 1408: at rest the branch row is its glyph only and the usage pill is its
-    // value only, with the finish time trailing the same row. Neither the git
-    // branch name nor the old Fork label reaches the chrome.
-    let rest = paint_with(&mut view, None, &app);
+    let rest = paint_with(&mut view, None, &app, size);
     let drawn = texts(&rest);
     let drawn_icons = icons(&rest);
-    assert!(
-        !drawn.iter().any(|t| t == "feat/desktop-redesign"),
-        "the branch row draws no GitHub branch name: {drawn:?}"
-    );
-    assert!(
-        !drawn.iter().any(|t| t == "Fork" || t == "Branch"),
-        "the branch row carries no Fork/Branch word: {drawn:?}"
-    );
-    assert!(
-        drawn.iter().any(|t| t == "490 tok"),
-        "the usage pill is the value only: {drawn:?}"
-    );
-    assert!(
-        !drawn.iter().any(|t| t.starts_with("Usage ")),
-        "the usage row carries no Usage word: {drawn:?}"
-    );
     let clock = super::transcript::local_clock(finished_at).expect("the finish time parses");
-    assert!(
-        drawn.iter().any(|t| *t == clock),
-        "the footer shows the turn's local finish time {clock:?}: {drawn:?}"
-    );
-    assert!(
-        !drawn.iter().any(|t| t == "490 tokens"),
-        "the old accent readout is gone: {drawn:?}"
-    );
-    assert!(
-        !drawn
-            .iter()
-            .any(|t| t.contains("cached") || t.contains("Input")),
-        "the details panel stays closed until asked for: {drawn:?}"
-    );
-    assert!(
-        drawn_icons.iter().any(|name| name == "branch"),
-        "the Fork row carries the DSH branch glyph: {drawn_icons:?}"
-    );
-    assert!(
-        drawn_icons.iter().any(|name| name == "database"),
-        "the pill carries the usage glyph: {drawn_icons:?}"
-    );
-    assert!(
-        !drawn_icons.iter().any(|name| name == "activity"),
-        "the old activity glyph is gone from the footer: {drawn_icons:?}"
-    );
-    assert!(
-        !drawn_icons.iter().any(|name| name == "git-branch"),
-        "the git-graph glyph is not the fork mark: {drawn_icons:?}"
-    );
 
-    let fork_origin = icon_origin(&rest, "branch");
-    let usage_origin = text_origin(&rest, "490 tok");
-    let clock_origin = text_origin(&rest, &clock);
-    assert_eq!(
-        clock_origin.y, usage_origin.y,
-        "the finish time shares the usage baseline"
-    );
-    assert!(
-        clock_origin.x > usage_origin.x,
-        "the finish time trails the row: {clock_origin:?} against {usage_origin:?}"
-    );
-    let probe = |origin: Vector2F| origin + vec2f(1.0, 1.0);
-    let resting = bands(&rest);
-    assert!(
-        !resting
-            .iter()
-            .any(|band| contains(*band, probe(fork_origin))),
-        "a resting fork draws no band: {resting:?}"
-    );
-    assert!(
-        !resting
-            .iter()
-            .any(|band| contains(*band, probe(usage_origin))),
-        "a resting usage pill draws no band: {resting:?}"
-    );
-
-    // The pointer over one draws that one's 28 px band, and the other keeps none.
-    let _ = paint_layer(&app);
-    let over_fork = paint_with(&mut view, Some(probe(fork_origin)), &app);
-    let fork_band = band_at(&rest, &over_fork, probe(fork_origin));
-    assert!(
-        (fork_band.height() - 28.0).abs() < 0.05,
-        "the band is DSH's 28 px pill, got {}",
-        fork_band.height()
-    );
-    assert!(
-        !contains(fork_band, probe(usage_origin)),
-        "the band belongs to the fork row: {fork_band:?}"
-    );
-    assert_eq!(
-        bands(&over_fork)
-            .into_iter()
-            .find(|band| contains(*band, probe(usage_origin))),
-        None,
-        "the fork's band does not reach the usage pill"
-    );
-
-    let _ = paint_layer(&app);
-    let over_usage = paint_with(&mut view, Some(probe(usage_origin)), &app);
-    let usage_band = band_at(&rest, &over_usage, probe(usage_origin));
-    assert_eq!(usage_band.height(), 28.0);
-    assert!(
-        !contains(usage_band, probe(fork_origin)),
-        "the band belongs to the usage row: {usage_band:?}"
-    );
-
-    // Expanding the disclosure reveals DSH's accounting panel above the pill.
-    *open.borrow_mut() = true;
-    let _expanded = paint_with(&mut view, None, &app);
-    assert!(
-        app.hover_chips.borrow().len() == 1,
-        "the open panel queued itself for the frame's last layer"
-    );
-    let layer = paint_layer(&app);
-    assert!(
-        app.hover_chips.borrow().is_empty(),
-        "the last layer drains the queue every frame"
-    );
-    let drawn = texts(&layer);
-    for needle in [
-        "Session usage",
-        "Cache hit",
-        "64.8%",
-        "Input (uncached)",
-        "434",
-        "Cache read",
-        "800",
-        "Output",
-        "56",
-        "Session total",
-        "1,290",
-    ] {
+    // No token-usage text, no old Fork/Branch wording, and no usage glyph.
+    for gone in ["490 tok", "no usage yet", "Fork", "Branch", "Usage"] {
         assert!(
-            drawn.iter().any(|text| text == needle),
-            "the panel shows {needle:?}: {drawn:?}"
+            !drawn.iter().any(|text| text == gone || text.starts_with("Usage ")),
+            "the footer carries no {gone:?}: {drawn:?}"
         );
     }
-    // The panel hangs above the pill on the shared 6 px popover gap. The
-    // shadow layers are wider than the casing, so select the casing's own
-    // width rather than the outermost shadow.
-    let panel = fills(&layer)
-        .into_iter()
-        .find(|rect| {
-            (rect.width() - super::usage_popover::PANEL_WIDTH).abs() < 0.05 && rect.height() > 100.0
-        })
-        .expect("the panel's raised surface is drawn");
     assert!(
-        panel.max_y() <= usage_origin.y - 6.0,
-        "the panel opens above the pill on the shared 6 px gap: {panel:?} against {usage_origin:?}"
+        !drawn.iter().any(|text| text.contains("tok") || text.contains("tokens")),
+        "token usage is gone from the footer: {drawn:?}"
     );
     assert!(
-        panel.min_y() >= 0.0,
-        "and inside the pane's top edge: {panel:?}"
-    );
-    // A conversation whose provider has reported nothing keeps the slot and
-    // says so, with no number invented to fill it, and no disclosure to open.
-    let mut bare = ChatView::new()
-        .with_messages(messages)
-        .with_composer_branch_label("main")
-        .with_usage_open(std::rc::Rc::new(std::cell::RefCell::new(false)))
-        .with_on_fork(|| {})
-        .finish();
-    let rest = paint_with(&mut bare, None, &app);
-    let drawn = texts(&rest);
-    assert!(
-        !drawn.iter().any(|t| t == "main"),
-        "the branch row draws no branch name: {drawn:?}"
+        !drawn_icons.iter().any(|name| name == "database"),
+        "the old usage glyph is gone: {drawn_icons:?}"
     );
     assert!(
-        drawn.iter().any(|t| t == "no usage yet"),
-        "the usage slot states that nothing was reported: {drawn:?}"
-    );
-    assert!(
-        !drawn.iter().any(|t| t.contains("tok")),
-        "no fabricated zero: {drawn:?}"
-    );
-    let usage_origin = text_origin(&rest, "no usage yet");
-    let over_usage = paint_with(&mut bare, Some(probe(usage_origin)), &app);
-    assert_eq!(
-        bands(&over_usage)
-            .into_iter()
-            .find(|band| contains(*band, probe(usage_origin))),
-        None,
-        "the empty slot is a reading, not a control: no hover band"
-    );
-}
-
-/// 1402/1404: the closing row is icon + value/name only, all on one baseline,
-/// with the finish time muted at the trailing end. The exact "35.4K tok" form
-/// is the one the owner asked to see.
-#[test]
-fn the_footer_is_icon_only_with_a_35_4k_usage_and_a_finish_time() {
-    use crate::render::RenderCommand;
-    use crate::test_util::render_element;
-    use goble_core::llm::TokenUsage;
-
-    let app = AppContext::default();
-    let finished_at = "2026-01-01T14:32:00Z";
-    let mut view: Box<dyn Element> = ChatView::new()
-        .with_messages(vec![ChatMessage::new(
-            ChatRole::Assistant,
-            vec![ChatFragment::text("Done.")],
-        )
-        .with_timestamp(finished_at)])
-        .with_composer_branch_label("feat/desktop-redesign")
-        .with_usage(TokenUsage {
-            input: 30_000,
-            cached: Some(5_000),
-            output: 10_400,
-        })
-        .with_on_fork(|| {})
-        .finish();
-    let commands = render_element(&mut view, vec2f(640.0, 520.0), &app);
-    let texts: Vec<String> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    let origin = |needle: &str| -> Vector2F {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{needle:?} is drawn: {texts:?}"))
-    };
-
-    assert!(
-        !texts.iter().any(|text| text == "feat/desktop-redesign"),
-        "the branch row draws no branch name: {texts:?}"
-    );
-    assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawIcon { name, .. } if name == "branch"
-        )),
-        "the branch row is its glyph: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|text| text == "35.4K tok"),
-        "the usage row is the compact value only: {texts:?}"
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|text| text == "Fork" || text == "Branch" || text.starts_with("Usage ")),
-        "no Fork/Branch/Usage words on the row: {texts:?}"
-    );
-    let clock = super::transcript::local_clock(finished_at).expect("the finish time parses");
-    assert!(
-        texts.iter().any(|text| *text == clock),
-        "the footer shows the finish time {clock:?}: {texts:?}"
+        !drawn.iter().any(|text| text == "feat/desktop-redesign"),
+        "the branch name is not drawn as a label: {drawn:?}"
     );
 
-    let usage = origin("35.4K tok");
-    let finish = origin(&clock);
-    assert_eq!(finish.y, usage.y, "the finish time shares the baseline");
+    // Copy, branch, time — in that left-to-right order.
+    let copy_origin = icon_origin(&rest, "copy");
+    let branch_origin = icon_origin(&rest, "branch");
+    let clock_origin = text_origin(&rest, &clock);
     assert!(
-        finish.x > usage.x,
-        "the finish time trails the row: {finish:?} against {usage:?}"
+        copy_origin.x < branch_origin.x && branch_origin.x < clock_origin.x,
+        "order is copy, branch, timestamp: {copy_origin:?} {branch_origin:?} {clock_origin:?}"
     );
-    // The finish time is the muted ink, not the main text tier.
-    let finish_color = commands
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, color, .. } if text == &clock => Some(*color),
-            _ => None,
-        })
-        .expect("the finish time is drawn");
-    assert_eq!(
-        finish_color,
-        app.theme.color(ColorToken::Muted),
-        "the finish time is muted"
+
+    // The footer starts at the assistant text column's left edge and stays on
+    // the left instead of splitting usage/actions from a right-aligned clock.
+    let reply_origin = text_origin(&rest, reply);
+    assert!(
+        (copy_origin.x - reply_origin.x).abs() < 0.6,
+        "the footer's left limit matches the chat text column: copy {copy_origin:?} against reply {reply_origin:?}"
     );
-}
+    assert!(
+        clock_origin.x < size.x / 2.0,
+        "the timestamp stays left-aligned with the icon row instead of trailing the pane: {clock_origin:?}"
+    );
 
-/// 1403: a press on the usage value really opens the standard popover above
-/// the footer, with the shared casing/shadow and the aligned rows. A second
-/// press closes it again.
-#[test]
-fn a_press_on_the_usage_value_opens_the_standard_popover() {
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
-    use crate::event::DispatchedEvent;
-    use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
-
-    fn frame(
-        view: &mut Box<dyn Element>,
-        app: &AppContext,
-        cursor: Option<Vector2F>,
-    ) -> (Vec<RenderCommand>, Vec<RenderCommand>, Option<RectF>) {
-        let size = vec2f(640.0, 620.0);
-        let _ = view.layout(
-            SizeConstraint::loose(size),
-            &mut LayoutContext::default(),
-            app,
+    // At rest neither icon paints a band.
+    let resting = bands(&rest);
+    for origin in [copy_origin, branch_origin] {
+        let probe = origin + vec2f(2.0, 2.0);
+        assert!(
+            !resting.iter().any(|band| contains(*band, probe)),
+            "a resting footer icon draws no band: {resting:?}"
         );
-        let mut ctx = PaintContext::new(Renderer::new());
-        view.paint(vec2f(0.0, 0.0), &mut ctx, app);
-        let main = ctx
-            .renderer
-            .take()
-            .map(|renderer| renderer.commands().to_vec())
-            .unwrap_or_default();
-        let mut layer_ctx = PaintContext::new(Renderer::new());
-        if let Some(position) = cursor {
-            layer_ctx.cursor_inside = true;
-            layer_ctx.cursor_position = position;
-        }
-        HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, app);
-        let layer = layer_ctx
-            .renderer
-            .take()
-            .map(|renderer| renderer.commands().to_vec())
-            .unwrap_or_default();
-        let panel = layer
-            .iter()
-            .filter_map(|command| match command {
-                RenderCommand::FillRect { rect, color, .. }
-                    if *color == app.theme.color(ColorToken::Surface)
-                        && rect.width() > 300.0
-                        && rect.height() > 100.0 =>
-                {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())));
-        (main, layer, panel)
     }
 
-    let app = AppContext::default();
-    app.set_window_size(vec2f(640.0, 620.0));
-    let open = Rc::new(RefCell::new(false));
-    let mut view: Box<dyn Element> = ChatView::new()
-        .with_messages(vec![ChatMessage::new(
-            ChatRole::Assistant,
-            vec![ChatFragment::text("Done.")],
-        )
-        .with_timestamp("2026-01-01T14:32:00Z")])
-        .with_composer_branch_label("feat/desktop-redesign")
-        .with_usage(TokenUsage {
-            input: 30_000,
-            cached: Some(5_000),
-            output: 10_400,
-        })
-        .with_usage_open(open.clone())
-        .with_on_fork(|| {})
-        .finish();
-
-    let (main, layer, panel) = frame(&mut view, &app, None);
-    assert!(panel.is_none(), "a closed pill queues no panel");
+    // Each control's hover band is its own compact 28 pt pill, subtle around
+    // the glyph and never reaching its neighbour.
+    let copy_probe = copy_origin + vec2f(2.0, 2.0);
+    let over_copy = paint_with(&mut view, Some(copy_probe), &app, size);
+    let copy_band = band_at(&rest, &over_copy, copy_probe);
     assert!(
-        !layer
-            .iter()
-            .any(|command| matches!(command, RenderCommand::DrawText { text, .. } if text == "Session usage")),
-        "no details before the press"
+        (copy_band.height() - 28.0).abs() < 0.05,
+        "the copy band is 28 pt high, got {}",
+        copy_band.height()
     );
-    let usage = main
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "35.4K tok" => Some(*origin),
-            _ => None,
-        })
-        .expect("the usage value is drawn");
-    let press = usage + vec2f(2.0, 2.0);
+    assert!(
+        copy_band.width() <= 40.0,
+        "the copy hover stays subtle around its glyph: {copy_band:?}"
+    );
+    let branch_probe = branch_origin + vec2f(2.0, 2.0);
+    assert!(
+        !contains(copy_band, branch_probe),
+        "the copy band does not reach the branch control: {copy_band:?}"
+    );
+    let _ = paint_layer(&app);
+    let over_branch = paint_with(&mut view, Some(branch_probe), &app, size);
+    let branch_band = band_at(&rest, &over_branch, branch_probe);
+    assert!(
+        (branch_band.height() - 28.0).abs() < 0.05,
+        "the branch band is 28 pt high, got {}",
+        branch_band.height()
+    );
+    assert!(
+        branch_band.width() <= 40.0,
+        "the branch hover stays subtle around its glyph: {branch_band:?}"
+    );
+    assert!(
+        !contains(branch_band, copy_probe),
+        "the branch band does not reach the copy control: {branch_band:?}"
+    );
+
+    // The branch tooltip names the turn's workspace branch.
+    let _ = paint_layer(&app);
+    let _hover_tip = paint_with(&mut view, Some(branch_probe), &app, size);
+    let layer = paint_layer(&app);
+    let tip_texts = texts(&layer);
+    assert!(
+        tip_texts.iter().any(|text| text.contains("feat/desktop-redesign")),
+        "the branch tooltip reflects the workspace branch: {tip_texts:?}"
+    );
+
+    // Clicking copy hands the natural-language summary and changed files to
+    // the clipboard sink.
     let mut ctx = crate::elements::EventContext;
     for event in [
         DispatchedEvent::MouseDown {
-            position: press,
+            position: copy_origin + vec2f(2.0, 2.0),
             button: 0,
         },
         DispatchedEvent::MouseUp {
-            position: press,
+            position: copy_origin + vec2f(2.0, 2.0),
             button: 0,
         },
     ] {
         let _ = view.dispatch_event(&event, &mut ctx, &app);
     }
-    assert!(*open.borrow(), "the press on the value opens the popover");
+    let copied_text = copied.borrow().last().cloned().expect("copy fired");
+    assert!(
+        copied_text.contains(reply),
+        "the copy carries the reply text: {copied_text:?}"
+    );
+    assert!(
+        copied_text.contains("src/a.rs") && copied_text.contains("+3 -1"),
+        "the copy carries the changed files readably: {copied_text:?}"
+    );
+    assert!(
+        !copied_text.contains("\"path\"") && !copied_text.trim_start().starts_with('{'),
+        "the copy is readable text, not raw JSON: {copied_text:?}"
+    );
 
-    let (main, layer, panel) = frame(&mut view, &app, None);
-    let panel = panel.expect("the open popover paints its casing");
-    assert!(
-        panel.max_y() <= usage.y - 6.0,
-        "the popover opens above the footer: {panel:?} against {usage:?}"
-    );
-    assert!(
-        panel.min_x() >= 0.0 && panel.max_x() <= 640.0,
-        "the popover stays inside the window: {panel:?}"
-    );
-    let panel_texts: Vec<&str> = layer
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    for needle in [
-        "Session usage",
-        "40,400",
-        "Model",
-        "Input (uncached)",
-        "Output",
+    // Clicking the branch forks from it, through the existing host callback.
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: branch_origin + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: branch_origin + vec2f(2.0, 2.0),
+            button: 0,
+        },
     ] {
-        assert!(
-            panel_texts.iter().any(|text| *text == needle),
-            "the popover shows {needle:?}: {panel_texts:?}"
-        );
+        let _ = view.dispatch_event(&event, &mut ctx, &app);
     }
-    assert!(
-        layer.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. }
-                if color.a == 24
-        )),
-        "the standard soft shadow is painted under the casing"
-    );
-    assert!(
-        layer.iter().any(|command| matches!(
-            command,
-            RenderCommand::StrokeRect { rect, .. } if rect.width() > 300.0
-        )),
-        "the casing carries its 1 px border"
-    );
+    assert_eq!(*forked.borrow(), 1, "the branch click forks the conversation");
 
-    // The popover rows hover like every standard popover row: the pointer over
-    // the Model row paints the shared hover band.
-    let model = layer
-        .iter()
-        .find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text == "Model" => Some(*origin),
-            _ => None,
-        })
-        .expect("the Model row is drawn");
-    let (_, hovered_layer, _) = frame(&mut view, &app, Some(model + vec2f(2.0, 2.0)));
-    assert!(
-        hovered_layer.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. }
-                if *color == app.theme.color(ColorToken::SurfaceRaised)
-        )),
-        "a hovered popover row bands with the standard raised hover fill"
-    );
-
-    // A second press on the value closes it.
-    let _ = view.dispatch_event(
-        &DispatchedEvent::MouseDown {
-            position: press,
-            button: 0,
-        },
-        &mut ctx,
-        &app,
-    );
-    let _ = view.dispatch_event(
-        &DispatchedEvent::MouseUp {
-            position: press,
-            button: 0,
-        },
-        &mut ctx,
-        &app,
-    );
-    assert!(!*open.borrow(), "the second press closes the popover");
-}
-
-/// 1404/1405: in a narrow window the footer keeps its items on one baseline and
-/// the open popover stays inside the window instead of spilling past an edge.
-#[test]
-fn the_footer_and_open_popover_fit_a_narrow_window() {
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
-    use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
-
-    let app = AppContext::default();
-    let window = vec2f(360.0, 620.0);
-    app.set_window_size(window);
-    let open = Rc::new(RefCell::new(true));
-    let mut view: Box<dyn Element> = ChatView::new()
+    // A turn with no branch and no changed files still shows copy + time (no
+    // branch glyph, no changed-files section in the copied text).
+    let plain_copied: std::rc::Rc<std::cell::RefCell<Vec<String>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let plain_clone = plain_copied.clone();
+    let mut plain = ChatView::new()
         .with_messages(vec![ChatMessage::new(
             ChatRole::Assistant,
-            vec![ChatFragment::text("Done.")],
+            vec![ChatFragment::text("Plain reply.")],
         )
-        .with_timestamp("2026-01-01T14:32:00Z")])
-        .with_composer_branch_label("feat/desktop-redesign")
-        .with_usage(TokenUsage {
-            input: 30_000,
-            cached: Some(5_000),
-            output: 10_400,
-        })
-        .with_usage_open(open)
-        .with_on_fork(|| {})
-        .finish();
-    let _ = view.layout(
-        SizeConstraint::loose(window),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-    let main = ctx
-        .renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec())
-        .unwrap_or_default();
-    let mut layer_ctx = PaintContext::new(Renderer::new());
-    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
-    let layer = layer_ctx
-        .renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec())
-        .unwrap_or_default();
-
-    let text_origin = |commands: &[RenderCommand], needle: &str| -> Vector2F {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{needle:?} is drawn"))
-    };
-    let icon_origin = |commands: &[RenderCommand], name: &str| -> Vector2F {
-        commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawIcon {
-                    name: drawn,
-                    origin,
-                    ..
-                } if drawn == name => Some(*origin),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the {name:?} icon is drawn"))
-    };
-    let clock = super::transcript::local_clock("2026-01-01T14:32:00Z").expect("the clock parses");
-    let branch = icon_origin(&main, "branch");
-    let usage = text_origin(&main, "35.4K tok");
-    let finish = text_origin(&main, &clock);
-    assert!(
-        branch.x >= 0.0 && branch.x + 14.0 <= window.x,
-        "the icon-only branch row stays inside the narrow window: {branch:?}"
-    );
-    assert_eq!(finish.y, usage.y, "the finish time stays on the baseline");
-    assert!(finish.x > usage.x, "the finish time still trails the row");
-    assert!(
-        finish.x + 40.0 <= window.x,
-        "the finish time stays inside the narrow window: {finish:?}"
-    );
-
-    let panel = layer
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::FillRect { rect, color, .. }
-                if *color == app.theme.color(ColorToken::Surface)
-                    && rect.width() > 250.0
-                    && rect.height() > 100.0 =>
-            {
-                Some(*rect)
+        .with_timestamp(finished_at)])
+        .with_on_action(move |action| {
+            if let crate::elements::chat_content::ChatAction::CopyText(text) = action {
+                plain_clone.borrow_mut().push(text);
             }
-            _ => None,
         })
-        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
-        .expect("the open popover paints its casing");
+        .finish();
+    let plain_rest = paint_with(&mut plain, None, &app, size);
+    let plain_icons = icons(&plain_rest);
+    assert!(plain_icons.iter().any(|name| name == "copy"));
     assert!(
-        panel.min_x() >= 0.0 && panel.max_x() <= window.x,
-        "the popover is clamped inside the narrow window: {panel:?}"
+        !plain_icons.iter().any(|name| name == "branch" || name == "database"),
+        "no branch, no usage glyph: {plain_icons:?}"
+    );
+    let plain_copy = icon_origin(&plain_rest, "copy");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: plain_copy + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: plain_copy + vec2f(2.0, 2.0),
+            button: 0,
+        },
+    ] {
+        let _ = plain.dispatch_event(&event, &mut ctx, &app);
+    }
+    let plain_text = plain_copied.borrow().last().cloned().expect("plain copy fired");
+    assert_eq!(
+        plain_text, "Plain reply.",
+        "without changed files the copy is the natural reply alone"
     );
     assert!(
-        panel.min_y() >= 0.0 && panel.max_y() <= window.y,
-        "the popover is inside the window vertically: {panel:?}"
+        !plain_text.contains("Changed files"),
+        "no invented changed-files section: {plain_text:?}"
     );
-    assert!(
-        panel.max_y() <= usage.y - 6.0,
-        "and above the footer: {panel:?} against {usage:?}"
+
+    // A pane with a branch but no fork callback still reflects its branch: the
+    // glyph is quiet and copies the branch name through the supported copy
+    // action instead of inventing checkout.
+    let branch_copied: std::rc::Rc<std::cell::RefCell<Vec<String>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let branch_clone = branch_copied.clone();
+    let mut branch_only = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Branch reply.")],
+        )])
+        .with_composer_branch_label("release/1.2")
+        .with_on_action(move |action| {
+            if let crate::elements::chat_content::ChatAction::CopyText(text) = action {
+                branch_clone.borrow_mut().push(text);
+            }
+        })
+        .finish();
+    let branch_rest = paint_with(&mut branch_only, None, &app, size);
+    let branch_only_origin = icon_origin(&branch_rest, "branch");
+    for event in [
+        DispatchedEvent::MouseDown {
+            position: branch_only_origin + vec2f(2.0, 2.0),
+            button: 0,
+        },
+        DispatchedEvent::MouseUp {
+            position: branch_only_origin + vec2f(2.0, 2.0),
+            button: 0,
+        },
+    ] {
+        let _ = branch_only.dispatch_event(&event, &mut ctx, &app);
+    }
+    assert_eq!(
+        branch_copied.borrow().last().map(String::as_str),
+        Some("release/1.2"),
+        "the branch icon copies the workspace branch when no fork is available"
     );
 }
 
-/// The details panel names only the fields the provider actually reported: a
-/// provider with no cache accounting gets the plain `Input` label and no cache
-/// rows (unknown is not a miss), while a reported miss is drawn as `0%` / `0`.
+/// The footer's icon-only row shares one baseline and stays inside a narrow
+/// pane; its muted ink comes from theme tokens in both the dark and light
+/// themes.
 #[test]
-fn the_details_panel_names_only_the_fields_the_provider_reported() {
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
-    use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
+fn the_footer_items_share_a_baseline_in_dark_and_light() {
+    use crate::render::RenderCommand;
+    use crate::theme::Theme;
 
-    fn paint_panel(usage: TokenUsage) -> Vec<String> {
-        let app = AppContext::default();
-        let open = std::rc::Rc::new(std::cell::RefCell::new(true));
-        let mut view = ChatView::new()
+    let finished_at = "2026-01-01T14:32:00Z";
+    let clock = super::transcript::local_clock(finished_at).expect("the finish time parses");
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let width = 360.0;
+        let mut view: Box<dyn Element> = ChatView::new()
             .with_messages(vec![ChatMessage::new(
                 ChatRole::Assistant,
-                vec![ChatFragment::text("Hi")],
-            )])
-            .with_usage(usage)
-            .with_usage_open(open)
+                vec![ChatFragment::text("Done.")],
+            )
+            .with_timestamp(finished_at)])
+            .with_composer_branch_label("feat/desktop-redesign")
             .with_on_fork(|| {})
             .finish();
-        let size = vec2f(600.0, 800.0);
-        let _ = view.layout(SizeConstraint::loose(size), &mut LayoutContext, &app);
-        let mut ctx = PaintContext::new(Renderer::new());
-        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-        let mut layer_ctx = PaintContext::new(Renderer::new());
-        HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
-        layer_ctx
-            .renderer
-            .take()
-            .map(|renderer| {
-                renderer
-                    .commands()
-                    .iter()
-                    .filter_map(|command| match command {
-                        RenderCommand::DrawText { text, .. } => Some(text.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    let unknown = paint_panel(TokenUsage {
-        input: 1_234,
-        cached: None,
-        output: 56,
-    });
-    for needle in [
-        "Session usage",
-        "Input",
-        "1,234",
-        "Output",
-        "56",
-        "Session total",
-        "1,290",
-    ] {
-        assert!(
-            unknown.iter().any(|text| text == needle),
-            "the uncached panel shows {needle:?}: {unknown:?}"
-        );
-    }
-    for gone in [
-        "Cache hit",
-        "Cached input",
-        "Cache read",
-        "Uncached input",
-        "Cache write",
-        "Provider / model",
-    ] {
-        assert!(
-            !unknown.iter().any(|text| text == gone),
-            "the panel does not invent {gone:?}: {unknown:?}"
-        );
-    }
-
-    // A reported miss is a figure, not an omission.
-    let reported = paint_panel(TokenUsage {
-        input: 1_000,
-        cached: Some(0),
-        output: 10,
-    });
-    for needle in ["Cache hit", "0%", "Cache read"] {
-        assert!(
-            reported.iter().any(|text| text == needle),
-            "a reported cache miss shows {needle:?}: {reported:?}"
-        );
-    }
-}
-
-/// The pill and its panel are drawn from theme tokens, so the same anatomy
-/// reads on the light palette as on the default dark one.
-#[test]
-fn the_usage_dialog_shows_per_call_and_session_numbers() {
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
-    use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
-
-    let app = AppContext::default();
-    let open = Rc::new(RefCell::new(false));
-    let mut view = ChatView::new()
-        .with_messages(vec![ChatMessage::new(
-            ChatRole::User,
-            vec![ChatFragment::text("hello")],
-        )])
-        .with_usage(TokenUsage {
-            input: 900,
-            cached: Some(600),
-            output: 100,
-        })
-        .with_usage_detail(
-            Some(TokenUsage {
-                input: 500,
-                cached: Some(400),
-                output: 20,
-            }),
-            3,
-            Some(8_000),
-        )
-        .with_usage_open(open.clone())
-        .finish();
-    let _ = view.layout(
-        SizeConstraint::loose(vec2f(700.0, 800.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    *open.borrow_mut() = true;
-    let _ = view.layout(
-        SizeConstraint::loose(vec2f(700.0, 800.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-    let _ = ctx.renderer.take();
-    let mut layer_ctx = PaintContext::new(Renderer::new());
-    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
-    let layer = layer_ctx
-        .renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec())
-        .unwrap_or_default();
-    let drawn: Vec<String> = layer
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    for needle in [
-        "Session usage",
-        "Calls",
-        "3",
-        "Context",
-        "500 / 8K · 6.2%",
-        "Last call",
-        "Session total",
-        "1,000",
-    ] {
-        assert!(
-            drawn.iter().any(|text| text == needle),
-            "the dialog shows {needle:?}: {drawn:?}"
-        );
-    }
-    assert!(
-        drawn.iter().any(|text| text.contains("per model call")),
-        "the per-call attribution is stated: {drawn:?}"
-    );
-}
-
-#[test]
-fn the_usage_dialog_says_when_numbers_are_unknown() {
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
-    use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
-
-    let app = AppContext::default();
-    let open = Rc::new(RefCell::new(false));
-    let mut view = ChatView::new()
-        .with_messages(vec![ChatMessage::new(
-            ChatRole::User,
-            vec![ChatFragment::text("hello")],
-        )])
-        .with_usage(TokenUsage {
-            input: 10,
-            cached: None,
-            output: 2,
-        })
-        .with_usage_open(open.clone())
-        .finish();
-    let _ = view.layout(
-        SizeConstraint::loose(vec2f(700.0, 800.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    *open.borrow_mut() = true;
-    let _ = view.layout(
-        SizeConstraint::loose(vec2f(700.0, 800.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-    let _ = ctx.renderer.take();
-    let mut layer_ctx = PaintContext::new(Renderer::new());
-    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
-    let layer = layer_ctx
-        .renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec())
-        .unwrap_or_default();
-    let drawn: Vec<String> = layer
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        drawn.iter().filter(|text| *text == "—").count() >= 2,
-        "unknown model/context/calls read as an honest dash: {drawn:?}"
-    );
-    assert!(
-        drawn
+        let commands = crate::test_util::render_element(&mut view, vec2f(width, 620.0), &app);
+        let texts: Vec<String> = commands
             .iter()
-            .any(|text| text.contains("not reported") || text.contains("No model call")),
-        "the dialog names what the host does not report: {drawn:?}"
-    );
-}
-
-#[test]
-fn the_usage_area_follows_the_light_theme_too() {
-    use crate::elements::{HoverChipLayer, LayoutContext, PaintContext, SizeConstraint};
-    use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
-
-    let app = AppContext {
-        theme: crate::theme::Theme::light(),
-        ..AppContext::default()
-    };
-    let open = std::rc::Rc::new(std::cell::RefCell::new(true));
-    let mut view: Box<dyn Element> = ChatView::new()
-        .with_messages(vec![ChatMessage::new(
-            ChatRole::Assistant,
-            vec![ChatFragment::text("Hi")],
-        )])
-        .with_usage(TokenUsage {
-            input: 1_234,
-            cached: Some(800),
-            output: 56,
-        })
-        .with_usage_open(open)
-        .with_on_fork(|| {})
-        .finish();
-    let _ = view.layout(
-        SizeConstraint::loose(vec2f(600.0, 800.0)),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-    let _ = ctx
-        .renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec());
-
-    let mut layer_ctx = PaintContext::new(Renderer::new());
-    HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
-    let layer = layer_ctx
-        .renderer
-        .take()
-        .map(|renderer| renderer.commands().to_vec())
-        .unwrap_or_default();
-    let drawn: Vec<String> = layer
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == &clock),
+            "the footer shows the finish time {clock:?}: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("tok")),
+            "the footer shows no token usage: {texts:?}"
+        );
+        let origin = |needle: &str| -> Vector2F {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == needle => Some(*origin),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{needle:?} is drawn: {texts:?}"))
+        };
+        let finish = origin(&clock);
+        assert!(
+            finish.x + 40.0 <= width,
+            "the finish time stays inside the narrow window: {finish:?}"
+        );
+        let finish_color = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. } if text == &clock => Some(*color),
+                _ => None,
+            })
+            .expect("the finish time is drawn");
+        assert_eq!(
+            finish_color,
+            app.theme.color(ColorToken::Muted),
+            "the finish time is muted in this theme"
+        );
+        let copy = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "copy" => Some((*origin, *size)),
             _ => None,
-        })
-        .collect();
-    assert!(
-        drawn.iter().any(|text| text == "Session usage"),
-        "{drawn:?}"
-    );
-    assert!(drawn.iter().any(|text| text == "64.8%"), "{drawn:?}");
-    assert!(
-        layer.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. }
-                if *color == app.theme.color(ColorToken::Surface)
-        )),
-        "the light theme's standard popover surface is the panel fill"
-    );
-    assert!(
-        layer.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawText { color, .. } if *color == app.theme.color(ColorToken::Text)
-        )),
-        "the panel's values use the light theme's text colour"
-    );
-}
-
-/// The usage disclosure closes without a second press on the pill: an outside
-/// pointer press, Escape (consumed only while open) and a scroll of its anchor
-/// each put it away.
-#[test]
-fn the_usage_popover_closes_without_a_second_click() {
-    use crate::elements::{Element, EventContext, LayoutContext, PaintContext, SizeConstraint};
-    use crate::event::{DispatchedEvent, ModifiersState};
-    use crate::render::Renderer;
-    use goble_core::llm::TokenUsage;
-
-    let app = AppContext::default();
-    let open = std::rc::Rc::new(std::cell::RefCell::new(true));
-    let mut view: Box<dyn Element> = ChatView::new()
-        .with_messages(vec![ChatMessage::new(
-            ChatRole::Assistant,
-            vec![ChatFragment::text("Hi")],
-        )])
-        .with_usage(TokenUsage {
-            input: 1_234,
-            cached: Some(800),
-            output: 56,
-        })
-        .with_usage_open(open.clone())
-        .with_on_fork(|| {})
-        .finish();
-    let size = vec2f(600.0, 800.0);
-    let _ = view.layout(
-        SizeConstraint::loose(size),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut paint_ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
-    let mut ctx = EventContext;
-
-    // A press anywhere outside the panel and the pill closes it, and keeps its
-    // own meaning.
-    assert!(!view.dispatch_event(
-        &DispatchedEvent::MouseDown {
-            position: vec2f(10.0, 40.0),
-            button: 0,
-        },
-        &mut ctx,
-        &app,
-    ));
-    assert!(!*open.borrow(), "an outside press closes the panel");
-
-    *open.borrow_mut() = true;
-    let _ = view.layout(
-        SizeConstraint::loose(size),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut paint_ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
-    let handled = view.dispatch_event(
-        &DispatchedEvent::KeyDown {
-            key: "Escape".to_string(),
-            modifiers: ModifiersState::default(),
-        },
-        &mut ctx,
-        &app,
-    );
-    assert!(handled, "the open panel consumes Escape");
-    assert!(!*open.borrow(), "and closes itself");
-
-    *open.borrow_mut() = true;
-    let _ = view.layout(
-        SizeConstraint::loose(size),
-        &mut LayoutContext::default(),
-        &app,
-    );
-    let mut paint_ctx = PaintContext::new(Renderer::new());
-    view.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
-    let handled = view.dispatch_event(
-        &DispatchedEvent::Scroll {
-            delta: vec2f(0.0, -10.0),
-            precise: false,
-            position: None,
-        },
-        &mut ctx,
-        &app,
-    );
-    assert!(!handled, "the wheel keeps its own meaning");
-    assert!(!*open.borrow(), "the panel closes when its anchor scrolls");
+        }).expect("the copy glyph is drawn");
+        assert!((copy.1 - 14.0).abs() < 1e-5, "the copy glyph is 14 px");
+        assert!(copy.0.x >= 0.0 && copy.0.x + 14.0 <= width);
+        let branch = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "branch" => Some(*origin),
+            _ => None,
+        }).expect("the branch glyph is drawn");
+        assert!(branch.x >= 0.0 && branch.x + 14.0 <= width);
+        assert!(copy.0.x < branch.x && branch.x < finish.x);
+    }
 }
 
 /// The pure formatting helpers: DSH's compact counts and its cache-hit share,
@@ -2886,54 +2243,63 @@ fn usage_formatting_helpers_match_the_reference() {
 }
 
 /// The closing row waits for the turn: while the agent is still working, or
-/// suspended on a command decision, the conversation has no fork and no token
-/// count to read yet.
+/// suspended on a command decision, the conversation has no copy, branch or
+/// finish-time affordances yet.
 #[test]
 fn the_footer_waits_until_the_turn_finishes() {
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
-    use goble_core::llm::TokenUsage;
 
     let app = AppContext::default();
-    let usage = TokenUsage {
-        input: 1_234,
-        cached: Some(800),
-        output: 56,
-    };
+    let finished_at = "2026-01-01T14:32:00Z";
+    let clock = super::transcript::local_clock(finished_at).expect("the clock parses");
     let messages = vec![ChatMessage::new(
         ChatRole::Assistant,
         vec![ChatFragment::text("Working on it")],
-    )];
-    let drawn = |view: &mut Box<dyn Element>| -> Vec<String> {
+    )
+    .with_timestamp(finished_at)];
+    let frame = |view: &mut Box<dyn Element>| -> Vec<RenderCommand> {
         render_element(view, vec2f(600.0, 480.0), &app)
-            .into_iter()
+    };
+    let labels = |commands: &[RenderCommand]| -> Vec<String> {
+        commands
+            .iter()
             .filter_map(|command| match command {
-                RenderCommand::DrawText { text, .. } => Some(text),
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect()
+    };
+    let has_icon = |commands: &[RenderCommand], name: &str| -> bool {
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name: drawn, .. } if drawn == name
+        ))
     };
 
     let mut busy = ChatView::new()
         .with_messages(messages.clone())
         .with_composer_branch_label("main")
-        .with_usage(usage)
         .with_on_fork(|| {})
         .with_turn_status(TurnStatus::busy(TurnActivity::Thinking, None, 0))
         .finish();
-    let labels = drawn(&mut busy);
+    let busy_commands = frame(&mut busy);
+    let busy_labels = labels(&busy_commands);
     assert!(
-        !labels
+        !busy_labels
             .iter()
-            .any(|text| text == "main" || text.contains("tok")),
-        "a running turn draws no closing row: {labels:?}"
+            .any(|text| text == "main" || text == &clock || text.contains("tok")),
+        "a running turn draws no closing row: {busy_labels:?}"
+    );
+    assert!(
+        !has_icon(&busy_commands, "copy") && !has_icon(&busy_commands, "branch"),
+        "a running turn draws no closing controls"
     );
 
     let mut waiting = ChatView::new()
         .with_messages(messages.clone())
         .with_composer_branch_label("main")
-        .with_usage(usage)
         .with_on_fork(|| {})
         .with_command_proposal(Some(CommandProposalUi::new(
             "call-1",
@@ -2941,63 +2307,47 @@ fn the_footer_waits_until_the_turn_finishes() {
             "~/Projects/goble",
         )))
         .finish();
-    let labels = drawn(&mut waiting);
+    let waiting_commands = frame(&mut waiting);
+    let waiting_labels = labels(&waiting_commands);
     assert!(
-        !labels
+        !waiting_labels
             .iter()
-            .any(|text| text == "main" || text.contains("tok")),
-        "a pending decision draws no closing row: {labels:?}"
+            .any(|text| text == "main" || text == &clock || text.contains("tok")),
+        "a pending decision draws no closing row: {waiting_labels:?}"
     );
-
-    // A stale disclosure flag is put away while the footer is not drawn, so a
-    // turn that ends later does not open a panel nobody asked for.
-    let open = std::rc::Rc::new(std::cell::RefCell::new(true));
-    let mut busy = ChatView::new()
-        .with_messages(messages.clone())
-        .with_composer_branch_label("main")
-        .with_usage(usage)
-        .with_usage_open(open.clone())
-        .with_on_fork(|| {})
-        .with_turn_status(TurnStatus::busy(TurnActivity::Thinking, None, 0))
-        .finish();
-    let _ = drawn(&mut busy);
     assert!(
-        !*open.borrow(),
-        "a footer-less frame resets the disclosure flag"
+        !has_icon(&waiting_commands, "copy") && !has_icon(&waiting_commands, "branch"),
+        "a pending decision draws no closing controls"
     );
 
     let mut done = ChatView::new()
         .with_messages(messages)
         .with_composer_branch_label("main")
-        .with_usage(usage)
         .with_on_fork(|| {})
         .finish();
-    let labels = drawn(&mut done);
+    let done_commands = frame(&mut done);
+    let labels = labels(&done_commands);
     assert!(
-        labels.iter().any(|text| text == "490 tok"),
-        "once the turn is over the usage row is back: {labels:?}"
+        labels.iter().any(|text| text == &clock),
+        "once the turn is over the finish time is back: {labels:?}"
     );
     assert!(
         !labels.iter().any(|text| text == "main"),
         "the branch row keeps its icon but no branch name: {labels:?}"
     );
-    let branch_icon = render_element(&mut done, vec2f(600.0, 480.0), &app)
-        .iter()
-        .any(|command| {
-            matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "branch"
-            )
-        });
     assert!(
-        branch_icon,
-        "once the turn is over the icon-only branch row is back"
+        has_icon(&done_commands, "copy") && has_icon(&done_commands, "branch"),
+        "once the turn is over the copy and branch controls are back"
+    );
+    assert!(
+        !has_icon(&done_commands, "database"),
+        "the token-usage glyph stays gone"
     );
     assert!(
         !labels
             .iter()
-            .any(|text| text == "Fork" || text.starts_with("Usage ")),
-        "the row has no Fork/Usage words: {labels:?}"
+            .any(|text| text == "Fork" || text.starts_with("Usage ") || text.contains("tok")),
+        "the row has no Fork/Usage/token words: {labels:?}"
     );
 }
 
@@ -4376,7 +3726,6 @@ mod the_footers_place {
     use crate::elements::{LayoutContext, PaintContext, SizeConstraint};
     use crate::geometry::RectF;
     use crate::render::{RenderCommand, Renderer};
-    use goble_core::llm::TokenUsage;
 
     /// One user turn (so the last message paints a measurable row band), the
     /// repo's own fold/scroll state, and a footer with both affordances wired.
@@ -4385,14 +3734,10 @@ mod the_footers_place {
             .with_messages(vec![ChatMessage::new(
                 ChatRole::User,
                 vec![ChatFragment::text(last_message)],
-            )])
+            )
+            .with_timestamp("2026-01-01T14:32:00Z")])
             .with_composer_branch_label("main")
             .with_scroll_state(scroll)
-            .with_usage(TokenUsage {
-                input: 1_234,
-                cached: Some(800),
-                output: 56,
-            })
             .with_on_fork(|| {})
             .finish()
     }
@@ -4411,11 +3756,6 @@ mod the_footers_place {
             .with_messages(messages)
             .with_composer_branch_label("main")
             .with_scroll_state(scroll)
-            .with_usage(TokenUsage {
-                input: 1_234,
-                cached: Some(800),
-                output: 56,
-            })
             .with_on_fork(|| {})
             .finish()
     }
@@ -4541,14 +3881,18 @@ mod the_footers_place {
 
         let rest = frame(&mut view, size, &app, None);
         let fork = icon_origin(&rest, "branch");
-        let usage = text_origin(&rest, "490 tok");
-        assert!(
-            (fork.y - usage.y).abs() <= 8.0,
-            "the two affordances are one closing row: {fork:?} against {usage:?}"
+        let clock = text_origin(
+            &rest,
+            &super::transcript::local_clock("2026-01-01T14:32:00Z")
+                .expect("the finish time parses"),
         );
         assert!(
-            usage.x > fork.x,
-            "the usage disclosure follows the fork on that row: {usage:?} against {fork:?}"
+            (fork.y - clock.y).abs() <= 12.0,
+            "the controls and finish time are one closing row: {fork:?} against {clock:?}"
+        );
+        assert!(
+            clock.x > fork.x,
+            "the finish time follows the branch on that row: {clock:?} against {fork:?}"
         );
 
         let row = last_row(&rest, &app, fork.y);
@@ -4738,11 +4082,6 @@ mod the_footers_place {
         let mut view = ChatView::new()
             .with_scroll_state(scroll)
             .with_composer_branch_label("main")
-            .with_usage(TokenUsage {
-                input: 1_234,
-                cached: Some(800),
-                output: 56,
-            })
             .with_on_fork(|| {})
             .finish();
         let commands = frame(&mut view, vec2f(600.0, 520.0), &app, None);
@@ -4762,6 +4101,14 @@ mod the_footers_place {
                 .iter()
                 .any(|text| text.contains("tokens") || text.contains("usage")),
             "and no usage disclosure: {drawn:?}"
+        );
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. }
+                    if name == "copy" || name == "branch" || name == "database"
+            )),
+            "no footer controls on an empty transcript: {drawn:?}"
         );
     }
 }
@@ -5517,22 +4864,19 @@ fn the_notice_surfaces_draw_dsh_type() {
     use crate::elements::chat_typography;
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
-    use goble_core::llm::TokenUsage;
 
     let app = AppContext::default();
+    let finished_at = "2026-01-01T14:32:00Z";
+    let clock = super::transcript::local_clock(finished_at).expect("the clock parses");
     let messages = vec![ChatMessage::new(
         ChatRole::Assistant,
         vec![ChatFragment::text("Partial answer")],
-    )];
+    )
+    .with_timestamp(finished_at)];
     let mut view = ChatView::new()
         .with_messages(messages)
         .with_queued_messages(vec!["run the tests".to_string()])
         .with_turn_error(Some("Incorrect API key provided".to_string()))
-        .with_usage(TokenUsage {
-            input: 400,
-            cached: Some(100),
-            output: 90,
-        })
         .finish();
     let commands = render_chat_with_layer(&mut view, vec2f(600.0, 900.0), &app);
 
@@ -5584,21 +4928,28 @@ fn the_notice_surfaces_draw_dsh_type() {
     assert!((reason.1 - chat_typography::ROW_TIGHT_LH).abs() < 1e-5);
     assert_eq!(reason.2, app.theme.color(ColorToken::Muted));
 
-    // The usage pill: a 12 / 20 value and a 14 px glyph in a 28 px pill.
-    let label = run("390 tok");
+    // The footer: a 12 / 20 muted finish time and 14 px copy/branch glyphs,
+    // with no token-usage readout.
+    let label = run(&clock);
     assert_eq!(label.0, 12.0);
     assert!((label.1 - chat_typography::PILL_LH).abs() < 1e-5);
     assert_eq!(label.2, app.theme.color(ColorToken::Muted));
-    let icons: Vec<f32> = commands
+    let icons: Vec<&str> = commands
         .iter()
         .filter_map(|command| match command {
-            RenderCommand::DrawIcon { name, size, .. } if name == "database" => Some(*size),
+            RenderCommand::DrawIcon { name, size, .. } if (*size - 14.0).abs() < 1e-5 => {
+                Some(name.as_str())
+            }
             _ => None,
         })
         .collect();
     assert!(
-        icons.iter().any(|size| (*size - 14.0).abs() < 1e-5),
-        "the usage pill's glyph is 14 px, got {icons:?}"
+        icons.iter().any(|name| *name == "copy" || *name == "branch"),
+        "the footer's 14 px controls are drawn, got {icons:?}"
+    );
+    assert!(
+        !icons.iter().any(|name| *name == "database"),
+        "the old usage glyph is gone, got {icons:?}"
     );
 }
 
@@ -7062,14 +6413,10 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
     let mut view = ChatView::new()
         .with_messages(vec![
             ChatMessage::new(ChatRole::User, vec![ChatFragment::text("What changed?")]),
-            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("The diff.")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("The diff.")])
+                .with_timestamp("2026-01-01T14:32:00Z"),
         ])
         .with_composer_branch_label("main")
-        .with_usage(TokenUsage {
-            input: 100,
-            cached: None,
-            output: 20,
-        })
         .with_on_fork(|| {})
         .with_on_insert_into_main(move || *inserted_at.borrow_mut() += 1)
         .finish();
@@ -7081,12 +6428,19 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
             _ => None,
         })
         .collect();
+    for glyph in ["copy", "branch"] {
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == glyph
+            )),
+            "the side footer carries the {glyph} glyph: {texts:?}"
+        );
+    }
+    let clock = super::transcript::local_clock("2026-01-01T14:32:00Z").expect("the clock parses");
     assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            RenderCommand::DrawIcon { name, .. } if name == "branch"
-        )),
-        "the branch row keeps its icon, not its name: {texts:?}"
+        texts.iter().any(|text| *text == clock),
+        "the side footer carries the finish time: {texts:?}"
     );
     assert!(
         texts
@@ -7095,8 +6449,15 @@ fn the_side_transcript_footer_inserts_into_the_main_conversation() {
         "the footer's side-question action: {texts:?}"
     );
     assert!(
-        texts.iter().any(|text| *text == "120 tok"),
-        "the usage pill keeps its place beside the new action: {texts:?}"
+        !texts.iter().any(|text| text.contains("tok")),
+        "the side footer carries no token usage: {texts:?}"
+    );
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawIcon { name, .. } if name == "database"
+        )),
+        "the old usage glyph is gone from the side footer"
     );
     let insert = commands
         .iter()

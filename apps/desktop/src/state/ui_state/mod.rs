@@ -1054,6 +1054,14 @@ pub struct UiState {
     /// The remote SSH window's own session, when this window was opened for an
     /// SSH host. `None` in a local (This Computer) window.
     pub ssh_window: Option<SshWindowSession>,
+    /// The single interchangeable status line the main-window "Open SSH Host"
+    /// overlay shows while a connection is being prepared (`Preparing SSH
+    /// connection…` → `Installing Goble to remote host…` → `Starting Goble
+    /// server on remote…` → `Connected` / error). `None` when idle.
+    pub ssh_connect_progress: Option<crate::ssh_remote::SshConnectionState>,
+    /// The status-file channel shared with the launched remote window process
+    /// (only set by the real launcher; tests/previews drive the state above).
+    pub ssh_connect_status_file: Option<std::path::PathBuf>,
     /// The open state of the remote window's workspace selector popover.
     pub ssh_selector_menu_open: Rc<RefCell<bool>>,
     /// Every SSH-window launch the local window requested (recorded even when

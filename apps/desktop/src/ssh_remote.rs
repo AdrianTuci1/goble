@@ -87,14 +87,87 @@ impl SshConnectionState {
     pub fn label(&self) -> String {
         match self {
             Self::Connecting => "Connecting…".to_string(),
-            Self::InstallingGoble => "Installing Goble to remote host".to_string(),
-            Self::StartingServer => "Starting Goble server on remote...".to_string(),
+            Self::InstallingGoble => "Installing Goble to remote host…".to_string(),
+            Self::StartingServer => "Starting Goble server on remote…".to_string(),
             Self::Connected => "Connected".to_string(),
             Self::Stopping => "Stopping SSH server…".to_string(),
             Self::Stopped => "SSH server stopped".to_string(),
             Self::Failed(message) if message.trim().is_empty() => "Connection failed".to_string(),
             Self::Failed(message) => format!("Connection failed: {}", message.trim()),
         }
+    }
+}
+
+/// The one-line status message the main-window SSH overlay shows for `state`.
+pub fn ssh_connect_status_message(state: &SshConnectionState) -> String {
+    match state {
+        SshConnectionState::Connecting => "Preparing SSH connection…".to_string(),
+        SshConnectionState::InstallingGoble => "Installing Goble to remote host…".to_string(),
+        SshConnectionState::StartingServer => "Starting Goble server on remote…".to_string(),
+        SshConnectionState::Connected => "Connected".to_string(),
+        SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
+        SshConnectionState::Stopped => "SSH server stopped".to_string(),
+        SshConnectionState::Failed(message) if message.trim().is_empty() => {
+            "Connection failed".to_string()
+        }
+        SshConnectionState::Failed(message) => format!("Connection failed: {}", message.trim()),
+    }
+}
+
+/// A deterministic status file path shared by the local window that requested
+/// an SSH connection and the remote window process it launched. The file is
+/// the tiny IPC channel that lets the main-window overlay show the single
+/// changing status line while the remote window prepares the host.
+pub fn ssh_status_file_path(label: &str) -> PathBuf {
+    let mut slug = String::new();
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let name = if slug.is_empty() { "ssh" } else { slug };
+    let root = goble_core::app_home::home_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("goble-home"));
+    root.join("ssh-status").join(format!("{name}.status"))
+}
+
+/// Publish a connection state to the status file the local overlay polls.
+pub fn write_ssh_connection_status(path: &Path, state: &SshConnectionState) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = match state {
+        SshConnectionState::Connecting => "preparing".to_string(),
+        SshConnectionState::InstallingGoble => "installing".to_string(),
+        SshConnectionState::StartingServer => "starting".to_string(),
+        SshConnectionState::Connected => "connected".to_string(),
+        SshConnectionState::Stopping => "stopping".to_string(),
+        SshConnectionState::Stopped => "stopped".to_string(),
+        SshConnectionState::Failed(message) => {
+            format!("failed\t{}", message.trim().replace(['\n', '\r'], " "))
+        }
+    };
+    let _ = std::fs::write(path, text);
+}
+
+/// Read the latest connection state published by the remote window process.
+pub fn read_ssh_connection_status(path: &Path) -> Option<SshConnectionState> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    if let Some(message) = text.strip_prefix("failed\t") {
+        return Some(SshConnectionState::Failed(message.to_string()));
+    }
+    match text {
+        "preparing" => Some(SshConnectionState::Connecting),
+        "installing" => Some(SshConnectionState::InstallingGoble),
+        "starting" => Some(SshConnectionState::StartingServer),
+        "connected" => Some(SshConnectionState::Connected),
+        "stopping" => Some(SshConnectionState::Stopping),
+        "stopped" => Some(SshConnectionState::Stopped),
+        _ => None,
     }
 }
 
@@ -818,39 +891,49 @@ pub fn choose_runtime(
     }
 
     if let Some(local_candidate) = local {
-        let prefer_local = if dev_build {
-            true
-        } else {
-            match &release_best {
-                None => true,
-                Some(release_candidate) => {
-                    compare_runtime(local_candidate, release_candidate) == Ordering::Greater
+        // Reconnecting must not reinstall the runtime every time. Even in a
+        // development build, a remote host that already holds the same (or a
+        // newer) runtime version is kept and only its server is started; the
+        // local runtime is uploaded only when it is genuinely newer or missing.
+        if dev_build {
+            if let Some(installed) = &remote.installed {
+                if compare_runtime(local_candidate, installed) != Ordering::Greater {
+                    let reason = format!(
+                        "installed remote runtime is current ({}); skipping the local upload ({})",
+                        installed.describe(),
+                        local_candidate.describe()
+                    );
+                    return decision_for_release(installed, reason);
                 }
+            }
+            let reason = match &release_best {
+                Some(release_candidate) => format!(
+                    "development build pushes the newer local runtime ({}; release side: {})",
+                    local_candidate.describe(),
+                    release_candidate.describe()
+                ),
+                None => format!(
+                    "development build pushes the local runtime ({})",
+                    local_candidate.describe()
+                ),
+            };
+            return RuntimeDecision::new(RuntimeAction::Local(local_candidate.clone()), reason);
+        }
+        let prefer_local = match &release_best {
+            None => true,
+            Some(release_candidate) => {
+                compare_runtime(local_candidate, release_candidate) == Ordering::Greater
             }
         };
         if prefer_local {
-            let reason = if dev_build {
-                match &release_best {
-                    Some(release_candidate) => format!(
-                        "development build pushes the local runtime ({}; release side: {})",
-                        local_candidate.describe(),
-                        release_candidate.describe()
-                    ),
-                    None => format!(
-                        "development build pushes the local runtime ({})",
-                        local_candidate.describe()
-                    ),
-                }
-            } else {
-                format!(
-                    "local runtime is newer than the installed/release runtime ({} vs {})",
-                    local_candidate.describe(),
-                    release_best
-                        .as_ref()
-                        .map(RuntimeCandidate::describe)
-                        .unwrap_or_else(|| "none".to_string())
-                )
-            };
+            let reason = format!(
+                "local runtime is newer than the installed/release runtime ({} vs {})",
+                local_candidate.describe(),
+                release_best
+                    .as_ref()
+                    .map(RuntimeCandidate::describe)
+                    .unwrap_or_else(|| "none".to_string())
+            );
             return RuntimeDecision::new(RuntimeAction::Local(local_candidate.clone()), reason);
         }
         let release_candidate = release_best.expect("prefer_local is false only with release_best");
@@ -1400,6 +1483,25 @@ impl SshTunnelOpener for SystemSshTunnelOpener {
 // Production session
 // ---------------------------------------------------------------------------
 
+/// What a successful install in this connection session put on the remote
+/// host, so a retry/reconnect in the same session skips the upload/download.
+#[derive(Clone, Debug)]
+struct SessionInstall {
+    source: String,
+    version: Option<String>,
+    modified: Option<u64>,
+    size: Option<u64>,
+}
+
+fn host_session_key(host: &HostEntry) -> String {
+    format!(
+        "{}@{}:{}",
+        host.user.as_deref().unwrap_or(""),
+        host.host,
+        host.port.map(|port| port.to_string()).unwrap_or_default()
+    )
+}
+
 /// The production remote session: runs the scripts through `ssh`/`scp` and
 /// keeps the SSH tunnel open until `stop_server` closes it.
 pub struct RealSshRemote {
@@ -1407,6 +1509,7 @@ pub struct RealSshRemote {
     runtime: RuntimeConfig,
     tunnel_opener: Arc<dyn SshTunnelOpener>,
     tunnel: Arc<Mutex<Option<Arc<dyn SshTunnel>>>>,
+    installed_session: Arc<Mutex<BTreeMap<String, SessionInstall>>>,
 }
 
 impl Clone for RealSshRemote {
@@ -1416,6 +1519,7 @@ impl Clone for RealSshRemote {
             runtime: self.runtime.clone(),
             tunnel_opener: Arc::clone(&self.tunnel_opener),
             tunnel: Arc::clone(&self.tunnel),
+            installed_session: Arc::clone(&self.installed_session),
         }
     }
 }
@@ -1433,6 +1537,7 @@ impl RealSshRemote {
             runtime: RuntimeConfig::discover(),
             tunnel_opener: Arc::new(SystemSshTunnelOpener),
             tunnel: Arc::new(Mutex::new(None)),
+            installed_session: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -1444,6 +1549,7 @@ impl RealSshRemote {
             runtime: RuntimeConfig::disabled(),
             tunnel_opener: Arc::new(NoopTunnelOpener),
             tunnel: Arc::new(Mutex::new(None)),
+            installed_session: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -1457,6 +1563,7 @@ impl RealSshRemote {
             runtime,
             tunnel_opener: Arc::new(NoopTunnelOpener),
             tunnel: Arc::new(Mutex::new(None)),
+            installed_session: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -1479,6 +1586,13 @@ impl RealSshRemote {
         if let Some(tunnel) = taken {
             tunnel.close();
         }
+    }
+
+    fn remember_session_install(&self, host_key: &str, install: SessionInstall) {
+        self.installed_session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(host_key.to_string(), install);
     }
 
     fn release_meta_candidate(&self) -> Option<RuntimeCandidate> {
@@ -1521,13 +1635,48 @@ impl SshRemoteSession for RealSshRemote {
             true,
         );
         let release_meta = self.release_meta_candidate();
-        let decision = choose_runtime(
+        let mut decision = choose_runtime(
             &probe,
             local.as_ref(),
             bundled.as_ref(),
             self.runtime.dev_build,
             release_meta.as_ref(),
         );
+        let session_key = host_session_key(host);
+        let cached_install = self
+            .installed_session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&session_key)
+            .cloned();
+        let skip_install = match (&decision.action, &cached_install) {
+            (RuntimeAction::Local(c) | RuntimeAction::Bundled(c), Some(cached)) => {
+                cached.source == decision.source_label
+                    && cached.version == c.version
+                    && cached.modified == c.modified
+                    && cached.size == c.size
+            }
+            (RuntimeAction::Release, Some(cached)) => cached.source == "release",
+            _ => false,
+        };
+        if skip_install {
+            if let Some(cached) = cached_install {
+                let candidate = RuntimeCandidate {
+                    kind: RuntimeKind::RemoteInstalled,
+                    path: None,
+                    remote_path: Some(format!("{REMOTE_DIR}/{HARNESS_BINARY}")),
+                    version: cached.version.clone(),
+                    modified: cached.modified,
+                    size: cached.size,
+                    meta_source: Some(cached.source.clone()),
+                };
+                let reason = format!(
+                    "runtime was already installed in this session ({}); skipping install and starting the server",
+                    decision.source_label
+                );
+                decision = RuntimeDecision::new(RuntimeAction::KeepRemote(candidate), reason);
+            }
+        }
         let log_line = format!(
             "SSH {} runtime chosen: {} — {} (local={}, bundled={}, remote={})",
             host.host,
@@ -1560,6 +1709,15 @@ impl SshRemoteSession for RealSshRemote {
                 self.runner.copy(host, path, REMOTE_SCP_UPLOAD_PATH)?;
                 let script = install_uploaded_script(candidate, "local");
                 self.runner.run(host, &script)?;
+                self.remember_session_install(
+                    &session_key,
+                    SessionInstall {
+                        source: "local".to_string(),
+                        version: candidate.version.clone(),
+                        modified: candidate.modified,
+                        size: candidate.size,
+                    },
+                );
             }
             RuntimeAction::Bundled(candidate) => {
                 let path = candidate
@@ -1571,10 +1729,28 @@ impl SshRemoteSession for RealSshRemote {
                 self.runner.copy(host, path, REMOTE_SCP_UPLOAD_PATH)?;
                 let script = install_uploaded_script(candidate, "bundled");
                 self.runner.run(host, &script)?;
+                self.remember_session_install(
+                    &session_key,
+                    SessionInstall {
+                        source: "bundled".to_string(),
+                        version: candidate.version.clone(),
+                        modified: candidate.modified,
+                        size: candidate.size,
+                    },
+                );
             }
             RuntimeAction::Release => {
                 report(SshConnectionState::InstallingGoble);
                 self.runner.run(host, INSTALL_SCRIPT)?;
+                self.remember_session_install(
+                    &session_key,
+                    SessionInstall {
+                        source: "release".to_string(),
+                        version: self.runtime.release_version.clone(),
+                        modified: self.runtime.release_modified,
+                        size: None,
+                    },
+                );
             }
             RuntimeAction::KeepRemote(_) => {
                 // The remote already runs the right/newer runtime: keep it and
@@ -1738,8 +1914,11 @@ where
 /// local window is never navigated or replaced.
 pub fn spawn_ssh_window_process(host: &HostEntry, label: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| format!("locate Goble: {error}"))?;
+    let status_file = ssh_status_file_path(label);
+    write_ssh_connection_status(&status_file, &SshConnectionState::Connecting);
     Command::new(exe)
         .args(ssh_window_args(host, label))
+        .env("GOBLE_SSH_STATUS_FILE", &status_file)
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("open SSH window: {error}"))
@@ -1986,6 +2165,77 @@ mod tests {
         let states = states.lock().unwrap().clone();
         assert!(states.contains(&SshConnectionState::InstallingGoble));
         assert!(states.contains(&SshConnectionState::StartingServer));
+    }
+
+    #[test]
+    fn reconnecting_to_a_host_with_the_current_dev_runtime_skips_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let local_bin = temp_runtime(&dir, "goblin-local", "0.2.0", 1_000);
+        let probe = format!(
+            "GOBLE_PROBE_OS={}\nGOBLE_PROBE_ARCH={}\nGOBLE_HARNESS_READY\nGOBLE_INSTALLED=1\nGOBLE_INSTALLED_VERSION=goblin 0.2.0\nGOBLE_INSTALLED_MTIME=1000\nGOBLE_INSTALLED_META_source=local\nGOBLE_INSTALLED_META_version=0.2.0\nGOBLE_INSTALLED_META_modified=1000",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let runner = RecordingRunner::new(&[&probe, "GOBLE_SERVER_STARTED:321"]);
+        let config = RuntimeConfig::explicit(vec![local_bin], Vec::new(), true);
+        let remote = RealSshRemote::with_runner_and_runtime(runner.clone(), config);
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&states);
+        let ready = remote
+            .prepare_and_connect(&host(), &move |state| {
+                seen.lock().unwrap().push(state);
+            })
+            .expect("connected");
+        assert_eq!(ready.runtime_source, "remote-installed");
+        let scripts = runner.scripts();
+        assert_eq!(scripts.len(), 2, "probe + start only, no reinstall: {scripts:?}");
+        assert_eq!(scripts[0], PROBE_SCRIPT);
+        assert_eq!(scripts[1], START_SCRIPT);
+        assert!(runner.copies().is_empty(), "no scp upload on reconnect");
+        let states = states.lock().unwrap().clone();
+        assert!(states.contains(&SshConnectionState::Connecting));
+        assert!(states.contains(&SshConnectionState::StartingServer));
+        assert!(
+            !states.contains(&SshConnectionState::InstallingGoble),
+            "reconnect never shows Installing when runtime is current: {states:?}"
+        );
+    }
+
+    #[test]
+    fn an_install_completed_this_session_is_not_repeated_on_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let local_bin = temp_runtime(&dir, "goblin-local", "0.2.0", 1_000);
+        let missing = "GOBLE_HARNESS_MISSING\nGOBLE_INSTALLED=0";
+        let runner = RecordingRunner::new(&[
+            missing,
+            "GOBLE_REMOTE_DIR_READY",
+            "GOBLE_RUNTIME_INSTALLED:local",
+            "GOBLE_SERVER_STARTED:111",
+            missing,
+            "GOBLE_SERVER_STARTED:222",
+        ]);
+        let config = RuntimeConfig::explicit(vec![local_bin], Vec::new(), true);
+        let remote = RealSshRemote::with_runner_and_runtime(runner.clone(), config);
+        let first = remote.prepare_and_connect(&host(), &|_| {}).expect("first connect");
+        assert_eq!(first.runtime_source, "local");
+        assert_eq!(runner.copies().len(), 1, "first connect uploads the runtime");
+
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&states);
+        let second = remote
+            .prepare_and_connect(&host(), &move |state| {
+                seen.lock().unwrap().push(state);
+            })
+            .expect("reconnect");
+        assert_eq!(second.runtime_source, "remote-installed");
+        assert_eq!(runner.copies().len(), 1, "second connect in session skips scp");
+        let states = states.lock().unwrap().clone();
+        assert!(
+            !states.contains(&SshConnectionState::InstallingGoble),
+            "install completed in this session is not repeated: {states:?}"
+        );
+        assert!(states.contains(&SshConnectionState::StartingServer));
+        assert_eq!(runner.scripts().len(), 6, "second connect is probe + start only");
     }
 
     #[test]
@@ -2248,6 +2498,38 @@ mod tests {
         assert!(STOP_SCRIPT.contains("is_our_goblin"));
         assert!(!STOP_SCRIPT.contains("pkill -9 -f goblin"));
         assert!(STOP_SCRIPT.contains("sshd"));
+    }
+
+    #[test]
+    fn status_file_round_trips_the_single_overlay_status_phases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker2.status");
+        for state in [
+            SshConnectionState::Connecting,
+            SshConnectionState::InstallingGoble,
+            SshConnectionState::StartingServer,
+            SshConnectionState::Connected,
+            SshConnectionState::Failed("ssh: connection refused".to_string()),
+        ] {
+            write_ssh_connection_status(&path, &state);
+            assert_eq!(read_ssh_connection_status(&path), Some(state));
+        }
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::Connecting),
+            "Preparing SSH connection…"
+        );
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::InstallingGoble),
+            "Installing Goble to remote host…"
+        );
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::StartingServer),
+            "Starting Goble server on remote…"
+        );
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::Connected),
+            "Connected"
+        );
     }
 
     #[test]

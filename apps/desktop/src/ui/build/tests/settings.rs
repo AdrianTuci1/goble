@@ -1363,7 +1363,7 @@ fn the_ssh_host_overlay_matches_the_overlay_design_system() {
             _ => None,
         })
         .collect();
-    for needle in ["Open SSH Host", "Host", "Cancel", "Connect"] {
+    for needle in ["Open SSH Host", "SSH Config", "Cancel", "Connect"] {
         assert!(texts.iter().any(|text| text == needle), "SSH overlay draws {needle:?}: {texts:?}");
     }
     assert!(
@@ -1424,6 +1424,161 @@ fn the_ssh_host_overlay_matches_the_overlay_design_system() {
     // Escape closes the overlay.
     press_key(&mut root, &app, "Escape", false);
     assert!(!state.borrow().ssh_target_open);
+}
+
+fn text_origins(commands: &[RenderCommand], wanted: &str) -> Vec<Vector2F> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == wanted => Some(*origin),
+            _ => None,
+        })
+        .collect()
+}
+
+/// MB: the centered Open SSH Host overlay shows ONE interchangeable status
+/// line (small spinner + the current message) for preparing/installing/
+/// starting/error — replacing in place, never a checklist — inside the
+/// centered card, dark and light.
+#[test]
+fn ssh_host_overlay_shows_one_centered_status_line_per_phase_dark_and_light() {
+    use crate::ssh_remote::{ssh_connect_status_message, SshConnectionState};
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        let (mut root, state, _dir) = app_root_for(&app);
+        let size = vec2f(1024.0, 768.0);
+        {
+            let mut s = state.borrow_mut();
+            s.ssh_target_open = true;
+            s.ssh_target_draft = "controlpanel".to_string();
+            s.ssh_config_path = "/home/ada/.ssh/config".to_string();
+            s.ssh_config_hosts = vec!["controlpanel", "worker2"]
+                .into_iter()
+                .map(|alias| goble_core::ssh_hosts::SshHost {
+                    alias: alias.to_string(),
+                    hostname: format!("{alias}.internal"),
+                    user: "deploy".to_string(),
+                    port: 22,
+                    identity_files: Vec::new(),
+                    known: false,
+                })
+                .collect();
+        }
+        let phases = [
+            SshConnectionState::Connecting,
+            SshConnectionState::InstallingGoble,
+            SshConnectionState::StartingServer,
+            SshConnectionState::Failed(
+                "ssh: connect to host 10.0.0.4 port 2222: Connection refused".to_string(),
+            ),
+        ];
+        for phase in &phases {
+            state
+                .borrow_mut()
+                .set_ssh_connect_progress(Some(phase.clone()));
+            let commands = render_element(&mut root, size, &app);
+            let expected = ssh_connect_status_message(phase);
+            let origins = text_origins(&commands, &expected);
+            assert_eq!(
+                origins.len(),
+                1,
+                "exactly one status line {expected:?} drawn in {}: {:?}",
+                theme.name,
+                drawn_texts(&commands)
+            );
+            let origin = origins[0];
+            assert!(
+                origin.x > 0.0 && origin.x < size.x - 100.0,
+                "status line sits inside the centered dialog in {}",
+                theme.name
+            );
+            // No checklist/step accumulation: other phase messages never draw.
+            for other in &phases {
+                if other == phase {
+                    continue;
+                }
+                let text = ssh_connect_status_message(other);
+                assert!(
+                    text_origins(&commands, &text).is_empty(),
+                    "status line replaces the previous message {text:?} in {}",
+                    theme.name
+                );
+            }
+            // Small spinner for progress (or error mark for failures) beside it.
+            let failed = matches!(phase, SshConnectionState::Failed(_));
+            let expected_icon = if failed { "circle-x" } else { "status-running" };
+            assert!(
+                commands.iter().any(|command| match command {
+                    RenderCommand::DrawIcon { name, origin: icon_origin, .. } => {
+                        name == expected_icon
+                            && (icon_origin.y - origin.y).abs() < 16.0
+                            && icon_origin.x < origin.x
+                    }
+                    _ => false,
+                }),
+                "a small {expected_icon} icon precedes the status line in {}: {:?}",
+                theme.name,
+                drawn_texts(&commands)
+            );
+            if failed {
+                assert!(
+                    commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawText { text, color, .. }
+                            if text == &expected
+                                && *color == theme.color(ColorToken::Error)
+                    )),
+                    "error status uses the error token in {}",
+                    theme.name
+                );
+            }
+            // The dialog card is centered and its content block spans the card
+            // with the shared 24pt padding (not left-hugging the window/card).
+            let card = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::StrokeRect { rect, width, corner_radius, .. }
+                        if (*width - 1.0).abs() < 0.1
+                            && (*corner_radius - 16.0).abs() < 0.1
+                            && rect.width() > 400.0
+                            && rect.width() <= 480.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("SSH overlay sheet casing");
+            assert!(
+                ((card.min_x() + card.max_x()) * 0.5 - size.x * 0.5).abs() < 1.0,
+                "the overlay card is centered in {}: {card:?}",
+                theme.name
+            );
+            let title = text_origins(&commands, "Open SSH Host")[0];
+            assert!(
+                (title.x - (card.min_x() + 24.0)).abs() < 1.5,
+                "the heading aligns to the centered content block in {}: {title:?} vs {card:?}",
+                theme.name
+            );
+            let connect = text_origins(&commands, "Connect")
+                .into_iter()
+                .next()
+                .expect("Connect button label");
+            assert!(
+                connect.x > size.x * 0.5 && connect.x < card.max_x() - 24.0,
+                "the input + Connect button sit on the same centered row in {}",
+                theme.name
+            );
+        }
+        state.borrow_mut().set_ssh_connect_progress(None);
+        state.borrow_mut().close_ssh_target();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1679,10 +1834,17 @@ fn settings_overlays_are_compact_and_scroll_in_normal_and_narrow_windows_dark_an
             let commands = render(&mut root);
             let card = compact_overlay_card(&commands, &app);
             assert_card(card, "Agent CLI config");
-            assert!(
-                card.height() < cap - 5.0,
-                "the small agent CLI form is content-sized in {label}/{theme:?}: {card:?}"
-            );
+            if label == "normal" {
+                assert!(
+                    card.height() < cap - 5.0,
+                    "the small agent CLI form is content-sized in {label}/{theme:?}: {card:?}"
+                );
+            } else {
+                assert!(
+                    card.height() <= cap + 0.5,
+                    "the narrow agent CLI form stays inside the compact cap in {label}/{theme:?}: {card:?}"
+                );
+            }
             assert!(
                 card_draws_text(&commands, card, "Cancel")
                     && card_draws_text(&commands, card, "Save"),

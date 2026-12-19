@@ -332,12 +332,25 @@ fn agents_view(
 /// selector so "Connecting…", "Preparing harness…", "Connected" and failures
 /// are visible while the sidebar is open.
 fn ssh_status_row(app: &AppContext, ssh: &super::SshWindowSnapshot) -> Box<dyn Element> {
+    use crate::ssh_remote::SshConnectionState;
     let color = match &ssh.state {
-        crate::ssh_remote::SshConnectionState::Failed(_) => ColorToken::Error,
+        SshConnectionState::Failed(_) => ColorToken::Error,
         _ => ColorToken::Muted,
     };
+    // During connect/progress the remote window shows only the simple notice
+    // (`Connecting to <host>`); the single interchangeable step line lives in
+    // the main window's Open SSH Host overlay.
+    let label = match &ssh.state {
+        SshConnectionState::Connecting
+        | SshConnectionState::InstallingGoble
+        | SshConnectionState::StartingServer => format!("Connecting to {}…", ssh.host),
+        SshConnectionState::Connected => "Connected".to_string(),
+        SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
+        SshConnectionState::Stopped => "SSH server stopped".to_string(),
+        SshConnectionState::Failed(_) => "Connection failed".to_string(),
+    };
     Padding::new(
-        Text::new(ssh.status_label.clone())
+        Text::new(label)
             .with_font_size(11.0)
             .with_max_lines(1)
             .with_theme_color(color, app)
@@ -393,9 +406,9 @@ fn ssh_workspace_selector(
 
     let top_label = match &ssh.state {
         SshConnectionState::Connected => format!("Connected to {}", ssh.host),
-        SshConnectionState::Connecting => format!("Connecting to {}…", ssh.host),
-        SshConnectionState::InstallingGoble => "Installing Goble to remote host".to_string(),
-        SshConnectionState::StartingServer => "Starting Goble server on remote...".to_string(),
+        SshConnectionState::Connecting
+        | SshConnectionState::InstallingGoble
+        | SshConnectionState::StartingServer => format!("Connecting to {}…", ssh.host),
         SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
         SshConnectionState::Stopped => "SSH server stopped".to_string(),
         SshConnectionState::Failed(_) => "Connection failed".to_string(),

@@ -96,14 +96,18 @@ impl RootView {
         label: String,
     ) -> Self {
         let mut view = Self::new(app, desktop, event_bus);
-        view.state
-            .borrow_mut()
-            .enter_ssh_window_with_remote(
+        {
+            let mut state = view.state.borrow_mut();
+            state.enter_ssh_window_with_remote(
                 host,
                 label,
                 Arc::new(crate::ssh_remote::RealSshRemote::new()),
                 true,
             );
+            // The remote window's Projects are its own isolated list, never
+            // the local window's `ui.workspaces` rows.
+            state.refresh_workspaces(desktop);
+        }
         view.rebuild(app);
         view
     }
@@ -115,14 +119,18 @@ impl RootView {
             return;
         };
         let app = app.borrow().clone();
-        self.state
-            .borrow_mut()
-            .enter_ssh_window_with_remote(
+        {
+            let mut state = self.state.borrow_mut();
+            state.enter_ssh_window_with_remote(
                 host,
                 label,
                 Arc::new(crate::ssh_remote::RealSshRemote::new()),
                 true,
             );
+            if let Some(desktop) = self.desktop.clone() {
+                state.refresh_workspaces(desktop.as_ref());
+            }
+        }
         self.rebuild(&app);
     }
 
@@ -137,9 +145,13 @@ impl RootView {
         remote: Arc<dyn crate::ssh_remote::SshRemoteSession>,
         spawn: bool,
     ) {
-        self.state
-            .borrow_mut()
-            .enter_ssh_window_with_remote(host, label, remote, spawn);
+        {
+            let mut state = self.state.borrow_mut();
+            state.enter_ssh_window_with_remote(host, label, remote, spawn);
+            if let Some(desktop) = self.desktop.clone() {
+                state.refresh_workspaces(desktop.as_ref());
+            }
+        }
         self.rebuild(app);
     }
 

@@ -40,7 +40,6 @@ fn ssh_host_action(
             return;
         };
         state.note_ssh_recent(&alias, desktop.as_deref());
-        state.add_ssh_workspace(&alias, &alias, desktop.as_deref());
         if let Err(error) = state.request_ssh_window(host, alias.clone()) {
             log::warn!("{error}");
         }
@@ -114,6 +113,9 @@ impl RootView {
         // the panel has reached its final width.
         self.state.borrow_mut().advance_side_panel_animation();
         self.state.borrow_mut().advance_sidebar_animation();
+        // Poll the remote window process's status file for the single status
+        // line shown in the main-window SSH overlay.
+        self.state.borrow_mut().refresh_ssh_connect_progress();
         // Follow what every pane's own shell reports as its working directory
         // before anything reads a path: the rich input's directory pill, the tab
         // label that derives from it and the explorer all draw from the pane's
@@ -979,6 +981,8 @@ impl RootView {
                 ssh_config_path: s.ssh_config_path.clone(),
                 ssh_config_hosts: s.ssh_config_hosts.clone(),
                 ssh_target_error: s.ssh_target_error.clone(),
+                ssh_recent_hosts: s.ssh_recent_hosts.clone(),
+                ssh_connect_progress: s.ssh_connect_progress.clone(),
                 ssh_window: s.ssh_window.as_ref().map(|session| {
                     let state = session.state();
                     crate::ui::SshWindowSnapshot {

@@ -4,8 +4,8 @@
 //! notices share one surface: a bottom-right card anchored to the window's
 //! bottom-right margin (over the composer when one is on screen, since toasts
 //! are transient). One card sits fully visible; up to three additional live
-//! cards form a compact right-aligned stack peeking above it, each one
-//! progressively smaller and right-edge anchored. Hovering or focusing the
+//! cards form a compact centred stack peeking above it, each one
+//! progressively smaller on the same centre axis as the front card. Hovering or focusing the
 //! stack expands every card into a vertical list of full-size cards (oldest at
 //! the top, newest at the bottom); leaving collapses it back. Each card is
 //! natural-language text plus a close X only, tinted subtly by success/error.
@@ -38,8 +38,8 @@ pub const TOAST_RADIUS: f32 = 12.0;
 /// The vertical gap between cards in the expanded list.
 pub const TOAST_GAP: f32 = 8.0;
 /// How far each collapsed card behind the front one peeks upward. The shells
-/// stay right-aligned with the front card and only step upward, keeping the
-/// stack compact instead of fanning out to the left.
+/// shrink symmetrically on the front card's centre axis and only step upward,
+/// keeping the stack compact with equal left/right insets.
 pub const STACK_DY: f32 = 8.0;
 /// Maximum number of cards drawn in the collapsed stack: the front card plus
 /// three receding shells. Older live cards beyond this cap are not drawn until
@@ -370,9 +370,9 @@ impl Element for ToastStack {
 
         // Collapsed stack: at most four cards (front + three receding shells).
         // Each shell is progressively narrower and shorter than the one in
-        // front of it, keeps the front card's right edge anchored, and peeks
-        // upward by a small step, so the stack stays compact and recedes
-        // top-right instead of fanning out to the left.
+        // front of it, shares the front card's centre axis (equal left/right
+        // insets), and peeks upward by a small step, so the stack stays compact
+        // and recedes symmetrically above the front card.
         let depth_count = count
             .saturating_sub(1)
             .min(MAX_STACK_CARDS.saturating_sub(1));
@@ -384,7 +384,7 @@ impl Element for ToastStack {
             let shell_h = front_size.y * scale;
             let rect = RectF::new(
                 PointF::new(
-                    front_rect.max_x() - shell_w,
+                    front_rect.min_x() + (card_width - shell_w) / 2.0,
                     front_rect.min_y() - STACK_DY * step,
                 ),
                 Size2F::new(shell_w, shell_h),
@@ -901,16 +901,19 @@ mod tests {
         assert!((window().x - front.max_x() - TOAST_MARGIN_X).abs() < 0.5);
         assert!((window().y - front.max_y() - bottom_margin()).abs() < 0.5);
 
-        // The two shells behind it use the depth-mixed neutral fill, keep the
-        // front card's right edge, and shrink progressively in both width and
-        // height while stepping upward. No text/controls are painted on them.
+        // The two shells behind it use the depth-mixed neutral fill, share the
+        // front card's centre axis (equal left/right gap), and shrink
+        // progressively in both width and height while stepping upward. No
+        // text/controls are painted on them.
         let mid = shell_rect(&commands, &app, 1.0).expect("depth-1 shell drawn");
         let back = shell_rect(&commands, &app, 2.0).expect("depth-2 shell drawn");
         for (depth, shell) in [(1.0_f32, mid), (2.0, back)] {
             let scale = stack_scale(depth as usize);
+            let left_gap = shell.min_x() - front.min_x();
+            let right_gap = front.max_x() - shell.max_x();
             assert!(
-                (shell.max_x() - front.max_x()).abs() < 0.5,
-                "shells keep the front card's right edge: {shell:?} {front:?}"
+                (left_gap - right_gap).abs() < 0.5,
+                "shells shrink symmetrically on the front card's centre axis: {shell:?} {front:?}"
             );
             assert!(
                 (shell.width() - front.width() * scale).abs() < 0.5,
@@ -921,8 +924,8 @@ mod tests {
                 "depth {depth} is {scale} tall: {shell:?} {front:?}"
             );
             assert!(
-                shell.min_x() > front.min_x(),
-                "a narrower shell is inset from the left: {shell:?} {front:?}"
+                shell.min_x() > front.min_x() && shell.max_x() < front.max_x(),
+                "a narrower shell is inset from both sides: {shell:?} {front:?}"
             );
             assert!(shell.min_y() < front.min_y(), "{shell:?} {front:?}");
             assert!(
@@ -984,7 +987,12 @@ mod tests {
                 (shell.width() - front.width() * stack_scale(depth as usize)).abs() < 0.5,
                 "depth {depth} scale: {shell:?} {front:?}"
             );
-            assert!((shell.max_x() - front.max_x()).abs() < 0.5);
+            let left_gap = shell.min_x() - front.min_x();
+            let right_gap = front.max_x() - shell.max_x();
+            assert!(
+                (left_gap - right_gap).abs() < 0.5,
+                "depth {depth} shares the front centre axis: {shell:?} {front:?}"
+            );
         }
         let top = shell_rect(&resting, &app, 3.0).expect("depth-3 shell drawn");
         assert!(
@@ -1043,9 +1051,11 @@ mod tests {
                 shell.max_x() <= narrow.x - TOAST_MARGIN_X + 0.5,
                 "{shell:?}"
             );
+            let left_gap = shell.min_x() - front.min_x();
+            let right_gap = front.max_x() - shell.max_x();
             assert!(
-                (shell.max_x() - front.max_x()).abs() < 0.5,
-                "the narrow stack stays right-aligned with the front card: {shell:?} {front:?}"
+                (left_gap - right_gap).abs() < 0.5,
+                "the narrow stack stays centred on the front card: {shell:?} {front:?}"
             );
             assert!(
                 (shell.width() - front.width() * stack_scale(depth as usize)).abs() < 0.5,
@@ -1126,7 +1136,7 @@ mod tests {
             "every expanded card exposes its own X"
         );
 
-        // Leaving collapses back to the compact right-aligned stack: only the newest message.
+        // Leaving collapses back to the compact centred stack: only the newest message.
         app.set_pointer_position(vec2f(20.0, 20.0));
         let collapsed = frame(&mut root, &app, window());
         let collapsed_texts = texts(&collapsed);

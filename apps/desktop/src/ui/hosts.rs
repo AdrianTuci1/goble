@@ -392,7 +392,7 @@ fn ssh_target_content(
             app,
             "Enter [user@]host[:port], or pick a host from your SSH config. Then create the project in its window.",
         ),
-        overlay_kit::gap(18.0),
+        overlay_kit::gap(14.0),
     ];
 
     let on_change = actions.on_ssh_target_change.clone();
@@ -407,26 +407,103 @@ fn ssh_target_content(
         .with_on_focus_change(move |focused| (on_focus.borrow_mut())(focused))
         .with_on_submit(move || (on_submit.borrow_mut())())
         .finish();
-    children.push(overlay_kit::field_block(
-        app,
-        "Host",
-        field,
-        None,
-        state.ssh_target_error.clone(),
-    ));
-    children.push(overlay_kit::gap(18.0));
+    let can_connect = !state.ssh_target_draft.trim().is_empty();
+    let on_connect = actions.on_ssh_target_connect.clone();
+    let connect = overlay_kit::primary_button_state(app, "Connect", !can_connect, move || {
+        (on_connect.borrow_mut())()
+    });
+    // Reference layout: the Connect button sits beside the pill input on the
+    // same centred content block, not in a separate footer row.
+    let input_row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.0)
+        .with_child(Expanded::new(field).finish())
+        .with_child(connect)
+        .finish();
+    children.push(input_row);
+    if let Some(error) = &state.ssh_target_error {
+        children.push(overlay_kit::gap(6.0));
+        children.push(overlay_kit::error_line(app, error));
+    }
 
-    // `UiSnapshot` has no recent-host field, so there is nothing honest to
-    // list. Show the section with an empty line rather than inventing rows or
-    // borrowing the saved hosts from another file.
-    let recent = Flex::column()
+    // The single interchangeable status line: while a connection is in
+    // progress (or failed) this one line is replaced in place with the
+    // current phase — never a checklist or progress card.
+    if let Some(progress) = &state.ssh_connect_progress {
+        let failed = matches!(progress, crate::ssh_remote::SshConnectionState::Failed(_));
+        let icon = if failed { "circle-x" } else { "status-running" };
+        let color = if failed {
+            ColorToken::Error
+        } else {
+            ColorToken::Muted
+        };
+        let status = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(goble_ui::elements::MainAxisAlignment::Start)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.0)
+            .with_child(
+                Icon::new(icon)
+                    .with_size(12.0)
+                    .with_theme_color(color, app)
+                    .finish(),
+            )
+            .with_child(
+                Text::new(crate::ssh_remote::ssh_connect_status_message(progress))
+                    .with_font_size(12.0)
+                    .with_max_lines(2)
+                    .with_theme_color(color, app)
+                    .finish(),
+            )
+            .finish();
+        children.push(overlay_kit::gap(12.0));
+        children.push(status);
+    }
+    children.push(overlay_kit::gap(14.0));
+
+    // Recent hosts, as in the reference: the persisted aliases chosen before,
+    // or an honest empty line when none have been used yet.
+    let mut recent = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.0)
-        .with_child(overlay_kit::field_label(app, "Recent"))
-        .with_child(overlay_kit::hint_line(app, "No recent hosts yet."))
-        .finish();
-    children.push(recent);
+        .with_child(overlay_kit::field_label(app, "Recent"));
+    if state.ssh_recent_hosts.is_empty() {
+        recent = recent.with_child(overlay_kit::hint_line(app, "No recent hosts yet."));
+    } else {
+        for alias in state.ssh_recent_hosts.iter().take(3) {
+            let row = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(10.0)
+                .with_child(
+                    Icon::new("history")
+                        .with_size(14.0)
+                        .with_theme_color(ColorToken::Muted, app)
+                        .finish(),
+                )
+                .with_child(
+                    Text::new(alias.clone())
+                        .with_font_size(14.0)
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                )
+                .finish();
+            let mut item = HoverRow::new(row)
+                .with_padding(EdgeInsets::new(8.0, 6.0, 8.0, 6.0))
+                .with_corner_radius(8.0);
+            if let Some(index) = state
+                .ssh_config_hosts
+                .iter()
+                .position(|host| &host.alias == alias)
+            {
+                let pick = actions.on_ssh_pick_config_host.clone();
+                item = item.with_on_click(move || (pick.borrow_mut())(index));
+            }
+            recent = recent.with_child(item.finish());
+        }
+    }
+    children.push(recent.finish());
     children.push(overlay_kit::gap(14.0));
 
     let config_label = if state.ssh_config_path.ends_with("/.ssh/config") {
@@ -540,14 +617,23 @@ fn ssh_target_content(
     children.push(config_section);
 
     let body = overlay_kit::modal_body(children);
-    let can_connect = !state.ssh_target_draft.trim().is_empty();
     let close_dispatch = actions.on_close_ssh_target.clone();
     let cancel = overlay_kit::cancel_button("Cancel", move || (close_dispatch.borrow_mut())());
-    let on_connect = actions.on_ssh_target_connect.clone();
-    let connect = overlay_kit::primary_button_state(app, "Connect", !can_connect, move || {
-        (on_connect.borrow_mut())()
-    });
-    let footer = overlay_kit::modal_footer(app, cancel, connect);
+    let footer = Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(goble_ui::elements::MainAxisAlignment::End)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(cancel)
+            .finish(),
+    )
+    .with_padding(EdgeInsets::new(
+        overlay_kit::MODAL_PADDING,
+        0.0,
+        overlay_kit::MODAL_PADDING,
+        overlay_kit::MODAL_PADDING,
+    ))
+    .finish();
     overlay_kit::modal_shell(
         app,
         body,

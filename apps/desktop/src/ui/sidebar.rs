@@ -310,9 +310,15 @@ fn agents_view(
     // chevron) sits directly above Settings; the local window draws neither it
     // nor the connection-state line.
     if let Some(ssh) = &state.ssh_window {
-        column = column.with_child(
-            Padding::new(ssh_status_row(app, ssh), EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
-        );
+        // While the popover is open it carries the connection state in its
+        // first row; hiding the sidebar line keeps it from peeking out below
+        // the floating panel.
+        if !*state.ssh_selector_menu_open.borrow() {
+            column = column.with_child(
+                Padding::new(ssh_status_row(app, ssh), EdgeInsets::new(0.0, 0.0, 0.0, 2.0))
+                    .finish(),
+            );
+        }
         column = column.with_child(ssh_workspace_selector(app, state, actions, ssh));
     }
     // Settings sits a little above the window's bottom edge (owner request),
@@ -406,7 +412,7 @@ fn ssh_workspace_selector(
             .as_header()
             .with_separator_before(),
         PopupMenuItem::new("This Computer")
-            .with_icon("computer")
+            .with_icon("monitor")
             .with_on_select(move || (switch.borrow_mut())()),
         PopupMenuItem::new("Stop SSH Server...")
             .with_icon("stop")

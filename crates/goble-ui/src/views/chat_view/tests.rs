@@ -9029,95 +9029,103 @@ fn the_edge_bands_stay_inside_the_narrow_content_lane() {
     }
 }
 
-/// IU: a message sent while a tool chain is still running keeps its place
-/// after the chain. The live phase stays on the newest assistant row above it
-/// and is not duplicated as a placeholder below the newer user bubble.
+/// LQ: a new turn's live tool/thinking row lands BELOW the newest user
+/// prompt. The previous turn's assistant row above that prompt never hosts it,
+/// and the running phase is not duplicated.
 #[test]
-fn a_message_sent_during_a_tool_chain_stays_after_it() {
+fn a_new_turn_live_tool_row_lands_below_the_newest_user_message() {
     use std::time::Duration;
 
-    use crate::elements::chat_content::ToolCall;
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
-    use goble_core::harness::ToolCallStatus;
+    use crate::theme::Theme;
 
-    let app = AppContext::default();
     let size = vec2f(760.0, 700.0);
-    let first_prompt = ChatMessage::new(
-        ChatRole::User,
-        vec![ChatFragment::text("Run the suite and tell me what broke.")],
-    );
-    let running_chain =
-        ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![ToolCall {
-            id: "call-1".to_string(),
-            name: "read_file".to_string(),
-            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
-            status: ToolCallStatus::Running,
-            result: None,
-            diff: None,
-            auto_approved_sensitive: false,
-        }]);
-    let later_prompt = ChatMessage::new(
-        ChatRole::User,
-        vec![ChatFragment::text("One more thing: check the docs.")],
-    );
-    let status = TurnStatus::busy(
-        TurnActivity::Tool {
-            name: "read_file".to_string(),
-            arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
-        },
-        Some(Duration::from_secs(5)),
-        1,
-    );
-    let mut view = ChatView::new()
-        .without_composer()
-        .with_messages(vec![first_prompt, running_chain, later_prompt])
-        .with_turn_status(status)
-        .with_animations(false)
-        .finish();
-    let commands = render_element(&mut view, size, &app);
-    let origin = |needle: &str| {
-        commands.iter().find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
-                Some(*origin)
-            }
-            _ => None,
-        })
-    };
-    let live = origin("Reading files").expect("the chain paints its live phase");
-    let later = origin("One more thing").expect("the later message paints");
-    assert!(
-        later.y > live.y,
-        "the later message stays after the chain that preceded it: \
-         chain at {live:?}, message at {later:?}"
-    );
-    let live_rows = commands
-        .iter()
-        .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Reading files")))
-        .count();
-    assert_eq!(
-        live_rows, 1,
-        "the running phase is not duplicated below the later message"
-    );
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        let first_prompt = ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("Run the suite and tell me what broke.")],
+        );
+        let previous_assistant = ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("The earlier turn finished.")],
+        );
+        let later_prompt = ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("One more thing: check the docs.")],
+        );
+        let status = TurnStatus::busy(
+            TurnActivity::Tool {
+                name: "read_file".to_string(),
+                arguments: r#"{"path":"src/parser.rs"}"#.to_string(),
+            },
+            Some(Duration::from_secs(5)),
+            1,
+        );
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![first_prompt, previous_assistant, later_prompt])
+            .with_turn_status(status)
+            .with_animations(false)
+            .finish();
+        let commands = render_element(&mut view, size, &app);
+        let origin = |needle: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+        };
+        let earlier = origin("The earlier turn").expect("the earlier assistant reply paints");
+        let later = origin("One more thing").expect("the newest message paints");
+        let live = origin("Reading files 5s").expect("the new turn's live row paints");
+        assert!(
+            earlier.y < later.y && later.y < live.y,
+            "the new turn's live row lands below the newest prompt in {}: \
+             earlier {earlier:?}, newest {later:?}, live {live:?}",
+            theme.name
+        );
+        let live_rows = commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.starts_with("Reading files 5s")
+                )
+            })
+            .count();
+        assert_eq!(
+            live_rows, 1,
+            "the running phase is drawn once, below the newest message ({})",
+            theme.name
+        );
+    }
 }
 
-/// JA: a newly sent user message during the model's thinking appears BELOW
-/// the live thinking/working status, never above it. The header belongs to the
-/// assistant turn opened before that message, even before an assistant row has
-/// been persisted.
+/// LQ: a new turn's live thinking row lands BELOW the newest user prompt,
+/// never above it on the previous turn's row. Dark and light both paint it.
 #[test]
-fn a_new_user_message_during_thinking_stays_below_the_live_status() {
+fn new_turn_live_thinking_lands_below_the_newest_user_message() {
     use std::time::Duration;
 
     use crate::elements::{TurnActivity, TurnStatus};
     use crate::render::RenderCommand;
     use crate::test_util::render_element;
+    use crate::theme::Theme;
 
-    let app = AppContext::default();
     let first = ChatMessage::new(
         ChatRole::User,
         vec![ChatFragment::text("Run the suite and tell me what broke.")],
+    );
+    let earlier = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("The earlier turn finished.")],
     );
     let later = ChatMessage::new(
         ChatRole::User,
@@ -9128,36 +9136,46 @@ fn a_new_user_message_during_thinking_stays_below_the_live_status() {
         Some(Duration::from_secs(5)),
         0,
     );
-    let mut view = ChatView::new()
-        .without_composer()
-        .with_messages(vec![first, later])
-        .with_turn_status(status)
-        .with_animations(false)
-        .finish();
-    let commands = render_element(&mut view, vec2f(760.0, 700.0), &app);
-    let y = |needle: &str| {
-        commands.iter().find_map(|command| match command {
-            RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-    };
-    let live = y("Thinking 5s").expect("the live thinking status is drawn");
-    let first_y = y("Run the suite").expect("the first prompt is drawn");
-    let later_y = y("One more thing").expect("the later user message is drawn");
-    assert!(
-        first_y < live && live < later_y,
-        "the later user message stays below the live status: first {first_y}, live {live}, later {later_y}"
-    );
-    assert_eq!(
-        commands
-            .iter()
-            .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Thinking 5s")))
-            .count(),
-        1,
-        "the live status is drawn once, above the later message"
-    );
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        let mut view = ChatView::new()
+            .without_composer()
+            .with_messages(vec![first.clone(), earlier.clone(), later.clone()])
+            .with_turn_status(status.clone())
+            .with_animations(false)
+            .finish();
+        let commands = render_element(&mut view, vec2f(760.0, 700.0), &app);
+        let y = |needle: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text.starts_with(needle) => {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+        };
+        let first_y = y("Run the suite").expect("the first prompt is drawn");
+        let earlier_y = y("The earlier turn").expect("the earlier reply is drawn");
+        let later_y = y("One more thing").expect("the newest user message is drawn");
+        let live = y("Thinking 5s").expect("the live thinking status is drawn");
+        assert!(
+            first_y < earlier_y && earlier_y < later_y && later_y < live,
+            "the new turn's thinking lands below the newest prompt in {}: \
+             first {first_y}, earlier {earlier_y}, newest {later_y}, live {live}",
+            theme.name
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| matches!(command, RenderCommand::DrawText { text, .. } if text.starts_with("Thinking 5s")))
+                .count(),
+            1,
+            "the live status is drawn once, below the newest message ({})",
+            theme.name
+        );
+    }
 }
 
 /// IU: the closing running-work summary is the newest item only while the
@@ -9455,5 +9473,119 @@ fn chat_layout_context_indicator_ring_follows_real_usage_after_access_mode() {
             theme.name
         );
         assert_eq!(track.width(), CONTEXT_RING_SIZE);
+    }
+}
+
+/// LQ: an empty/new conversation draws no context ring at all, even with the
+/// indicator enabled and real usage already seeded. Once the conversation has a
+/// message the ring appears. Covers both themes and the side-panel-style view.
+#[test]
+fn empty_conversation_draws_no_context_ring_until_it_has_messages() {
+    use crate::elements::{
+        ApprovalMode, ContextUsage, Element, LayoutContext, PaintContext, SizeConstraint,
+        CONTEXT_RING_SIZE, CONTEXT_RING_STROKE,
+    };
+    use crate::geometry::vec2f;
+    use crate::render::{RenderCommand, Renderer};
+    use crate::theme::Theme;
+    use goble_core::llm::{ContextBreakdown, TokenUsage};
+
+    fn render(theme: Theme, messages: Vec<ChatMessage>, side_panel: bool) -> Vec<RenderCommand> {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let usage = ContextUsage::new(
+            718_000,
+            Some(1_048_576),
+            Some(ContextBreakdown {
+                system_tokens: 6_100,
+                tools_tokens: 9_300,
+                message_tokens: 515_000,
+            }),
+        );
+        let mut view = ChatView::new()
+            .with_messages(messages)
+            .with_composer_focused(true)
+            .with_composer_model_label("DeepSeek V4 Flash")
+            .with_composer_approval_mode(ApprovalMode::AlwaysApprove)
+            .with_on_select_approval_mode(|_| {})
+            .with_on_send(|_| {})
+            .with_usage(TokenUsage {
+                input: 718_000,
+                cached: None,
+                output: 40,
+            })
+            .with_usage_detail(Some(TokenUsage {
+                input: 718_000,
+                cached: None,
+                output: 40,
+            }), 1, Some(1_048_576))
+            .with_context_usage(usage)
+            .with_context_indicator(true);
+        if side_panel {
+            view = view.with_context_row(false);
+        }
+        let mut view = view.finish();
+        let _ = view.layout(
+            SizeConstraint::loose(vec2f(720.0, 640.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+        ctx.renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    }
+    let ring_track = |commands: &[RenderCommand]| -> bool {
+        commands.iter().any(|command| {
+            matches!(
+                command,
+                RenderCommand::StrokeRect {
+                    rect,
+                    width,
+                    corner_radius,
+                    ..
+                } if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                    && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001
+                    && (rect.width() - CONTEXT_RING_SIZE).abs() < 0.001
+                    && (rect.height() - CONTEXT_RING_SIZE).abs() < 0.001
+            )
+        })
+    };
+    let has_context_text = |commands: &[RenderCommand]| -> bool {
+        commands.iter().any(|command| {
+            matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text.contains("of context used")
+            )
+        })
+    };
+
+    for theme in [Theme::dark(), Theme::light()] {
+        for side_panel in [false, true] {
+            let empty = render(theme.clone(), Vec::new(), side_panel);
+            assert!(
+                !ring_track(&empty) && !has_context_text(&empty),
+                "an empty conversation draws no ring or popover ({}, side={side_panel})",
+                theme.name
+            );
+
+            let with_content = render(
+                theme.clone(),
+                vec![ChatMessage::new(
+                    ChatRole::User,
+                    vec![ChatFragment::text("Summarize what changed.")],
+                )],
+                side_panel,
+            );
+            assert!(
+                ring_track(&with_content),
+                "once the conversation has content the ring appears ({}, side={side_panel})",
+                theme.name
+            );
+        }
     }
 }

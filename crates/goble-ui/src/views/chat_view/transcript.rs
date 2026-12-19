@@ -2035,31 +2035,21 @@ impl ChatView {
                 .messages
                 .iter()
                 .rposition(|message| message.role == ChatRole::Assistant);
-            // The live phase only rides an assistant row that belongs to a turn
-            // opened by a user prompt. An assistant row from a prelude (or a
-            // different conversation) cannot host the new turn's thinking.
-            let has_any_user = self
+            let newest_user = self
                 .messages
                 .iter()
-                .any(|message| message.role == ChatRole::User);
-            let live_assistant = last_assistant.filter(|&index| {
-                !has_any_user
-                    || self.messages[..index]
-                        .iter()
-                        .any(|message| message.role == ChatRole::User)
-            });
-            let active_prompt = self
-                .messages
-                .iter()
-                .enumerate()
-                .skip(last_assistant.map(|index| index + 1).unwrap_or(0))
-                .find(|(_, message)| message.role == ChatRole::User)
-                .map(|(index, _)| index)
-                .or_else(|| {
-                    self.messages
-                        .iter()
-                        .rposition(|message| message.role == ChatRole::User)
-                });
+                .rposition(|message| message.role == ChatRole::User);
+            // A new turn's live tool/thinking rows belong only to an assistant
+            // row AFTER the newest user prompt, or to a fresh placeholder row
+            // appended after that prompt. A previous turn's assistant row sits
+            // above the newest prompt and must never host the new turn's live
+            // phase. Without any user prompt (a prelude-only transcript) the
+            // newest assistant row is all there is.
+            let live_assistant = match newest_user {
+                Some(prompt) => last_assistant.filter(|&index| index > prompt),
+                None => last_assistant,
+            };
+            let active_prompt = newest_user;
             let mut live_chain_drawn = false;
             let build_bubble = |message: &ChatMessage,
                                 live_turn: bool,
@@ -2696,7 +2686,10 @@ impl ChatView {
                 composer =
                     composer.with_on_select_approval_mode(move |mode| (cb.borrow_mut())(mode));
             }
-            if self.context_indicator {
+            // An empty/new conversation draws no ring: the indicator appears
+            // only once the conversation has content, and both the main and
+            // side-panel composers read this same transcript state.
+            if self.context_indicator && !self.messages.is_empty() {
                 let usage = self.context_usage.unwrap_or_else(|| {
                     ContextUsage::new(
                         self.usage_last_call

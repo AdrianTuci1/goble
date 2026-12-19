@@ -1,9 +1,10 @@
-//! Headless dark/light previews for the transcript chronology work (IU):
-//! a message sent while a tool chain is still running stays after that chain;
-//! queued prompts delivered one after another append in their run order; and
-//! the end-of-chat running-work summary is drawn only when the main thread is
-//! idle with the summary newest, hidden while a turn runs or a later prompt is
-//! unanswered, and back once that prompt is answered and the pane is idle.
+//! Headless dark/light previews for the transcript chronology work (IU/LQ):
+//! a new turn's live tool/thinking rows land below the newest user prompt,
+//! never on the previous turn's assistant row above it; queued prompts
+//! delivered one after another append in their run order; and the end-of-chat
+//! running-work summary is drawn only when the main thread is idle with the
+//! summary newest, hidden while a turn runs or a later prompt is unanswered,
+//! and back once that prompt is answered and the pane is idle.
 //!
 //! Usage: cargo run -p goble-app --example chronology_preview --no-default-features
 //! Output: /tmp/goble-work/out/{transcript,running-summary}-*.png
@@ -83,8 +84,8 @@ fn main() -> anyhow::Result<()> {
     let assets = raster::PreviewAssets::load(&assets_dir)?;
     let size = vec2f(920.0, 620.0);
 
-    // A prompt that arrives while the earlier chain is still running: the
-    // chain and its live phase stay above the new message.
+    // A new turn after the earlier chain: its live phase lands below the
+    // newest user message, never on the previous turn's assistant row.
     let during_chain = || {
         view(
             vec![

@@ -2975,25 +2975,30 @@ impl Element for ChatComposer {
         if self.context_usage.is_some() {
             let hit = Rc::clone(&self.context_hit);
             match event {
-                // Toggle on the press: the live window rebuilds the composer
-                // between the press and release, so any press flag stored on
-                // this element would already be gone on release.
                 DispatchedEvent::MouseDown { position, button } => {
                     if hit.borrow().trigger_contains(*position) {
+                        // Toggle on the press, not the release: the composer is
+                        // rebuilt every frame, so a press state kept on the
+                        // element would vanish before MouseUp arrives. The hit
+                        // rectangle already includes the ring's 6 pt pad.
                         if *button == crate::event::BUTTON_PRIMARY {
                             let now_open = !*self.context_menu_open.borrow();
                             *self.context_menu_open.borrow_mut() = now_open;
+                            return true;
                         }
-                        return true;
+                        return false;
                     }
                     if hit.borrow().panel_contains(*position) {
                         return true;
                     }
                 }
-                DispatchedEvent::MouseUp { position, .. } => {
-                    if hit.borrow().trigger_contains(*position)
-                        || hit.borrow().panel_contains(*position)
-                    {
+                DispatchedEvent::MouseUp { position, button } => {
+                    if hit.borrow().trigger_contains(*position) {
+                        // The press already toggled; consume its release so it
+                        // never reaches the editor underneath.
+                        return *button == crate::event::BUTTON_PRIMARY;
+                    }
+                    if hit.borrow().panel_contains(*position) {
                         return true;
                     }
                 }

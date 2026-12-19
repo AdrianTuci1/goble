@@ -71,8 +71,8 @@ pub use context_pill::{ContextPill, PillTraySide, CONTEXT_PILL_HEIGHT, CONTEXT_P
 pub use context_ring::{
     context_usage_fraction, format_context_tokens, ContextRing, ContextRingPopover, ContextUsage,
     CONTEXT_MESSAGES_COLOR, CONTEXT_PANEL_MAX_HEIGHT, CONTEXT_PANEL_MIN_WIDTH, CONTEXT_PANEL_WIDTH,
-    CONTEXT_RING_SIZE, CONTEXT_RING_STROKE, CONTEXT_SYSTEM_COLOR, CONTEXT_TOOLS_COLOR,
-    CONTEXT_USAGE_MENU_ID,
+    CONTEXT_RING_HIT_PAD, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE, CONTEXT_SYSTEM_COLOR,
+    CONTEXT_TOOLS_COLOR, CONTEXT_USAGE_MENU_ID,
 };
 pub use conversation_card::{ConversationCard, ConversationCardStatus, CARD_RAIL_WIDTH};
 pub use credential_card::{

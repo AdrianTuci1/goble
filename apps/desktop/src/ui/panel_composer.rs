@@ -188,7 +188,9 @@ pub(crate) fn build_fullscreen_panel_composer(
         }
     }
     composer = composer.with_clipboard(actions.clipboard.clone());
-    if state.context_quota_indicator {
+    // Empty side conversation: no ring until the conversation has content.
+    let side_has_messages = !session.messages.is_empty();
+    if state.context_quota_indicator && side_has_messages {
         composer = composer
             .with_context_usage(ContextUsage::new(
                 session

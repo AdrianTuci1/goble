@@ -393,11 +393,19 @@ shows it at the new end, `running-summary-hidden-working-*` and
 light.
 
 Transcript chronology (`transcript-message-during-chain-*`,
-`transcript-queued-autosend-order-*`): a message that arrives while a tool chain
-is still running stays after the chain it followed, with the chain's live phase
-above it and no duplicate placeholder below it. Queued prompts append after the
+`transcript-queued-autosend-order-*`, `tool-chain-ordering-*`,
+`tool-chain-new-turn-tool-*`): a new turn's live tool and thinking rows land
+below the newest user prompt, never on the previous turn's assistant row above
+that prompt and never above the message itself. Queued prompts append after the
 run they waited on, in send order, with each answer between its prompt and the
 next one.
+
+Context ring (`context-indicator-*`, `context-popover-*`): the composer ring
+follows real usage and opens its usage popover on a primary press in both the
+main and fullscreen-panel composers; an empty/new conversation draws no ring
+until it has content (`context-indicator-empty-main-*`,
+`context-indicator-empty-panel-*`, `context-popover-press-main-*`,
+`context-popover-press-panel-*`).
 
 The shared status-mark vocabulary (`status-marks-*`) is the real icon set used
 by the popover, the side-panel subagent strip and the Overview menu: a running

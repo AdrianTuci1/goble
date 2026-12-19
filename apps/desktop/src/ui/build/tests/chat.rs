@@ -680,18 +680,34 @@ fn the_main_chat_composer_rests_compact_until_it_is_focused() {
     );
 }
 
-/// LF (TODO 2288-2290): the composer context ring is clickable in both the
-/// main and fullscreen-panel composers, in dark and light themes. Clicking it
-/// opens the usage popover above the ring with the reference header, figures
-/// and breakdown rows; the popover paints on the top layer, and Escape closes
-/// it. When closed the composer stays ring-only (no percentage text).
+/// LF/LQ (TODO 2288-2290, 2326-2328): the composer context ring is pressable
+/// in both the main and fullscreen-panel composers, in dark and light themes.
+/// A primary press (MouseDown alone, before MouseUp, so it survives the per-frame
+/// composer rebuild) opens the usage popover above the ring with the reference
+/// header, figures and breakdown rows; the popover paints on the top layer, a
+/// press on its padded ring target toggles, and Escape closes it. When closed
+/// the composer stays ring-only (no percentage text).
 #[test]
 fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_light() {
     use goble_ui::elements::popover;
     use goble_ui::elements::{
-        COMPOSER_CARD_RADIUS, CONTEXT_PANEL_WIDTH, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE,
+        COMPOSER_CARD_RADIUS, CONTEXT_PANEL_WIDTH, CONTEXT_RING_HIT_PAD, CONTEXT_RING_SIZE,
+        CONTEXT_RING_STROKE,
     };
     use goble_ui::ContextBreakdown;
+
+    let press = |root: &mut Box<dyn Element>, app: &AppContext, at: goble_ui::geometry::Vector2F| {
+        let mut ctx = EventContext;
+        let handled = root.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            app,
+        );
+        assert!(handled, "the primary press is consumed by the composer");
+    };
 
     let size = vec2f(1280.0, 800.0);
     let breakdown = ContextBreakdown {
@@ -774,28 +790,38 @@ fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_
             ..AppContext::default()
         };
 
-        // Main composer.
-        let (mut root, state, dir) = app_root_for(&app);
+        // Main composer, over a real persisted conversation so a refresh
+        // never empties the transcript between the press and the next frame.
+        let (mut root, state, dir, desktop) = app_root_for_with_desktop(&app);
         let workspace = checkout_workspace(&dir);
+        let chat_id = desktop
+            .create_chat("Context usage", None, None)
+            .expect("create chat");
+        desktop
+            .add_chat_message(&chat_id, "user", "Show the context usage.")
+            .expect("user message");
+        desktop
+            .add_chat_message(&chat_id, "assistant", "The ring reads the latest call.")
+            .expect("assistant message");
         {
             let mut s = state.borrow_mut();
             s.context_quota_indicator = true;
             s.composer_focused = true;
             let active = s.active_pane_id;
-            s.pane_sessions.entry(active).or_default().path =
-                workspace.to_string_lossy().to_string();
-            let conversation = s
-                .pane_sessions
-                .get(&active)
-                .map(|session| session.conversation_id.clone())
-                .unwrap_or_default();
+            let session = s.pane_sessions.entry(active).or_default();
+            session.path = workspace.to_string_lossy().to_string();
+            session.conversation_id = chat_id.clone();
+            s.selected_id = Some(chat_id.clone());
             s.model_context_windows
                 .insert("Claude Sonnet 4.5".to_string(), 1_048_576);
             s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
             s.conversation_context_input
-                .insert(conversation.clone(), 718_000);
+                .insert(chat_id.clone(), 718_000);
             s.conversation_context_breakdown
-                .insert(conversation, breakdown);
+                .insert(chat_id, breakdown);
+            s.pane_context_open
+                .insert(active, Rc::new(RefCell::new(false)));
+            s.refresh_messages(&desktop);
         }
         let closed = render_element(&mut root, size, &app);
         let ring = ring_rect(&closed)
@@ -808,12 +834,33 @@ fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_
             theme.name
         );
         let center = vec2f(ring.min_x() + ring.width() / 2.0, ring.min_y() + ring.height() / 2.0);
-        click(&mut root, &app, center);
+        // Press only: no MouseUp is dispatched, proving the press itself opens
+        // the popover and the next rebuilt frame keeps it open.
+        press(&mut root, &app, center);
         let opened = render_element(&mut root, size, &app);
         assert_popover(
             &opened,
             &app,
             &format!("main composer ({})", theme.name),
+        );
+        // A press on the expanded hit target outside the painted ring toggles
+        // it closed, and a second press opens it again.
+        let padded = center + vec2f(CONTEXT_RING_SIZE / 2.0 + CONTEXT_RING_HIT_PAD - 1.0, 0.0);
+        press(&mut root, &app, padded);
+        let toggled_closed = render_element(&mut root, size, &app);
+        assert!(
+            !drawn_texts(&toggled_closed)
+                .iter()
+                .any(|text| text.contains("of context used")),
+            "a press on the padded target closes the main composer popover ({})",
+            theme.name
+        );
+        press(&mut root, &app, padded);
+        let reopened = render_element(&mut root, size, &app);
+        assert_popover(
+            &reopened,
+            &app,
+            &format!("main composer pressed target ({})", theme.name),
         );
         let mut ctx = EventContext;
         root.dispatch_event(
@@ -877,12 +924,166 @@ fn the_context_ring_opens_the_usage_popover_in_main_and_panel_composer_dark_and_
         let ring = ring_rect(&closed)
             .unwrap_or_else(|| panic!("panel composer ring is drawn in {}", theme.name));
         let center = vec2f(ring.min_x() + ring.width() / 2.0, ring.min_y() + ring.height() / 2.0);
-        click(&mut root, &app, center);
+        press(&mut root, &app, center);
         let opened = render_element(&mut root, size, &app);
         assert_popover(
             &opened,
             &app,
             &format!("panel composer ({})", theme.name),
+        );
+    }
+}
+
+/// LQ: an empty/new conversation draws no context ring in either the main or
+/// the fullscreen-panel composer, in dark and light themes, even when real
+/// usage and the Chat Layout indicator setting are present. Adding the first
+/// message brings the ring back.
+#[test]
+fn empty_conversation_draws_no_context_ring_in_main_and_panel_composer_dark_and_light() {
+    use goble_ui::elements::{CONTEXT_RING_SIZE, CONTEXT_RING_STROKE};
+    use goble_ui::ContextBreakdown;
+
+    let size = vec2f(1280.0, 800.0);
+    let breakdown = ContextBreakdown {
+        system_tokens: 6_100,
+        tools_tokens: 9_300,
+        message_tokens: 515_000,
+    };
+    let has_ring = |commands: &[RenderCommand]| -> bool {
+        commands.iter().any(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                width,
+                corner_radius,
+                ..
+            } if (*width - CONTEXT_RING_STROKE).abs() < 0.001
+                && (*corner_radius - CONTEXT_RING_SIZE / 2.0).abs() < 0.001
+                && (rect.width() - CONTEXT_RING_SIZE).abs() < 0.01
+                && (rect.height() - CONTEXT_RING_SIZE).abs() < 0.01 =>
+            {
+                true
+            }
+            _ => false,
+        })
+    };
+
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+
+        // Main composer with an empty transcript.
+        let (mut root, state, dir) = app_root_for(&app);
+        let workspace = checkout_workspace(&dir);
+        {
+            let mut s = state.borrow_mut();
+            s.context_quota_indicator = true;
+            s.composer_focused = true;
+            let active = s.active_pane_id;
+            s.pane_sessions.entry(active).or_default().path =
+                workspace.to_string_lossy().to_string();
+            let conversation = s
+                .pane_sessions
+                .get(&active)
+                .map(|session| session.conversation_id.clone())
+                .unwrap_or_default();
+            s.model_context_windows
+                .insert("Claude Sonnet 4.5".to_string(), 1_048_576);
+            s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
+            s.conversation_context_input
+                .insert(conversation.clone(), 718_000);
+            s.conversation_context_breakdown
+                .insert(conversation, breakdown);
+            s.pane_runtime.entry(active).or_default().messages.clear();
+            s.pane_context_open
+                .insert(active, Rc::new(RefCell::new(false)));
+        }
+        let empty = render_element(&mut root, size, &app);
+        assert!(
+            !has_ring(&empty),
+            "empty main conversation draws no context ring ({})",
+            theme.name
+        );
+        {
+            let mut s = state.borrow_mut();
+            let active = s.active_pane_id;
+            s.pane_runtime
+                .entry(active)
+                .or_default()
+                .messages
+                .push(ChatMessage::new(
+                    ChatRole::User,
+                    vec![ChatFragment::text("First prompt.")],
+                ));
+        }
+        let content = render_element(&mut root, size, &app);
+        assert!(
+            has_ring(&content),
+            "the main ring appears once the conversation has content ({})",
+            theme.name
+        );
+
+        // Fullscreen panel composer with an empty side conversation.
+        let (mut root, state, dir) = app_root_for(&app);
+        let workspace = checkout_workspace(&dir);
+        seed_fullscreen_panel(&state, &workspace, Vec::new(), true);
+        {
+            let mut s = state.borrow_mut();
+            s.context_quota_indicator = true;
+            s.side_composer_focused = true;
+            s.ensure_pane_controls();
+            let active = s.active_pane_id;
+            let side_conversation = s
+                .pane_sessions
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default()
+                .conversation_id
+                .clone();
+            s.model_context_windows
+                .insert("Claude Sonnet 4.5".to_string(), 1_048_576);
+            s.pane_controls_mut(active).model = "Claude Sonnet 4.5".to_string();
+            s.pane_controls_mut(crate::state::SIDE_AGENT_PANE_ID)
+                .model = "Claude Sonnet 4.5".to_string();
+            s.conversation_context_input
+                .insert(side_conversation.clone(), 718_000);
+            s.conversation_context_breakdown
+                .insert(side_conversation, breakdown);
+            s.pane_runtime
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default()
+                .messages
+                .clear();
+            s.pane_context_open.insert(
+                crate::state::SIDE_AGENT_PANE_ID,
+                Rc::new(RefCell::new(false)),
+            );
+        }
+        let empty = render_element(&mut root, size, &app);
+        assert!(
+            !has_ring(&empty),
+            "empty panel conversation draws no context ring ({})",
+            theme.name
+        );
+        {
+            let mut s = state.borrow_mut();
+            s.pane_runtime
+                .entry(crate::state::SIDE_AGENT_PANE_ID)
+                .or_default()
+                .messages
+                .push(ChatMessage::new(
+                    ChatRole::User,
+                    vec![ChatFragment::text("First side prompt.")],
+                ));
+        }
+        let content = render_element(&mut root, size, &app);
+        assert!(
+            has_ring(&content),
+            "the panel ring appears once the side conversation has content ({})",
+            theme.name
         );
     }
 }

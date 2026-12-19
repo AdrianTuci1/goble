@@ -508,24 +508,22 @@ pub(crate) fn overlay_in_flight(
         if found {
             continue;
         }
-        // The synthetic reasoning block is not a reply: an in-flight call
-        // belongs to the assistant row after it (or to a fresh one), or the
-        // call would be drawn inside the thinking block. It also belongs to
-        // the current turn only: an assistant row from an earlier turn, above
-        // the prompt the user just sent, must not adopt the new call (that is
-        // what made a new turn's tool start above the user's message).
-        let last_user = messages
+        // The synthetic reasoning block is not a reply, and a previous turn's
+        // assistant row above the newest user prompt must never host the new
+        // turn's call. Attach only to an assistant row after the newest user
+        // prompt (or a fresh row appended after that prompt), otherwise the
+        // call would be drawn inside the thinking block or above the prompt.
+        let turn_start = messages
             .iter()
-            .rposition(|m| m.role == ChatRole::User);
+            .rposition(|message| message.role == ChatRole::User)
+            .map(|index| index + 1)
+            .unwrap_or(0);
         let target = messages
-            .iter_mut()
+            .iter()
             .enumerate()
+            .skip(turn_start)
             .rev()
-            .find(|(index, m)| {
-                last_user.is_none_or(|user| *index > user)
-                    && m.role == ChatRole::Assistant
-                    && !is_reasoning_overlay(m)
-            })
+            .find(|(_, m)| m.role == ChatRole::Assistant && !is_reasoning_overlay(m))
             .map(|(index, _)| index);
         match target {
             Some(index) => {
@@ -552,12 +550,21 @@ pub(crate) fn overlay_in_flight(
     }
 }
 
-/// Where a live assistant row with no earlier assistant row of its own
-/// belongs: after the newest user prompt, which opened the turn that is
-/// running. A synthetic reasoning block was already anchored after that prompt,
-/// so appending the live row keeps it after the thinking block too.
+/// Where a fresh live assistant row belongs: immediately after the newest user
+/// prompt (and any live reasoning block already anchored there), never above
+/// that prompt or beside the previous turn's assistant row.
 fn live_assistant_insert_index(messages: &[ChatMessage]) -> usize {
-    messages.len()
+    let Some(prompt) = messages
+        .iter()
+        .rposition(|message| message.role == ChatRole::User)
+    else {
+        return messages.len();
+    };
+    let mut index = prompt + 1;
+    while index < messages.len() && is_reasoning_overlay(&messages[index]) {
+        index += 1;
+    }
+    index
 }
 
 /// Overlay a call's terminal transition on the transcript built from persisted
@@ -640,19 +647,16 @@ fn restamp_live_calls(message: &mut ChatMessage) {
 /// own block at the start of the turn.
 ///
 /// The harness plans first and executes after, so the block sits directly after
-/// the turn's user message instead of riding the trailing assistant message:
+/// the newest user message instead of riding the trailing assistant message:
 /// there it would migrate down the transcript on every execution step and end
 /// up under the tools it drove. The synthetic block is replaced on every call,
 /// so a live delta or a refresh never duplicates it.
 ///
-/// The block belongs to the turn that produced it, so it is anchored to the
-/// newest prompt that already has a reply, not blindly to the newest prompt.
-/// A message sent while the chain still runs arrived after the thinking that
-/// preceded it: anchoring to the newest user message would move the block below
-/// that message and make the message read as if it came before the chain. When
-/// a new turn starts, [`PaneRuntime::apply_reasoning`] replaces these rows and
-/// [`crate::state::UiState::begin_turn`] clears them, so the anchor moves to the
-/// new prompt then.
+/// The block belongs to the current turn opened by the newest user prompt,
+/// never to the previous turn's assistant row or above that prompt. When a new
+/// turn starts, [`PaneRuntime::apply_reasoning`] replaces these rows and
+/// [`crate::state::UiState::begin_turn`] clears them, so the anchor is always
+/// the newest prompt.
 ///
 /// Only the rows of the conversation on screen are drawn: a pane holds its own
 /// conversation and the children it spawned, and a child's thinking is that
@@ -689,10 +693,9 @@ pub(crate) fn overlay_reasoning(
     messages.insert(index, ChatMessage::new(ChatRole::Assistant, fragments));
 }
 
-/// The index after the newest user prompt: the turn the live thinking block
-/// belongs to. When that turn already has an assistant row, the block lands
-/// before it (and above the reply's own text); when it does not, the block
-/// lands after the prompt the user just sent, never above it.
+/// The index after the newest user prompt: the current turn's reasoning block
+/// always lands below the newest prompt, never on the previous turn's row or
+/// above a later user message.
 fn reasoning_anchor(messages: &[ChatMessage]) -> usize {
     messages
         .iter()

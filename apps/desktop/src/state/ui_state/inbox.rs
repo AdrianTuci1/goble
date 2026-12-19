@@ -18,6 +18,10 @@ use super::*;
 /// that it never becomes furniture. Each card carries its own deadline so a
 /// stack of announcements drains one card at a time.
 pub const ANNOUNCEMENT_LIFETIME: Duration = Duration::from_secs(6);
+/// How long the next-oldest card keeps its own visible time after the card in
+/// front of it leaves. Near-simultaneous announcements get staggered deadlines
+/// with at least this gap so a burst never vanishes as a group.
+pub const ANNOUNCEMENT_STAGGER: Duration = Duration::from_secs(2);
 
 /// One live announcement: the inbox report it names and the moment its card
 /// leaves the bottom-right stack on its own.
@@ -279,14 +283,22 @@ impl UiState {
     ///
     /// The newest report becomes the front card (the top of `announcements`);
     /// older live cards remain behind it until their own deadlines run out.
+    /// Its deadline is pushed at least [`ANNOUNCEMENT_STAGGER`] past the
+    /// latest live card's deadline so a burst of reports still expires one
+    /// card at a time, oldest first.
     pub fn announce(&mut self, id: &str) {
         let now = Instant::now();
         self.announcements.retain(|entry| entry.item_id != id);
+        let latest = self.announcements.iter().map(|entry| entry.until).max();
+        let until = match latest {
+            Some(latest) => (now + ANNOUNCEMENT_LIFETIME).max(latest + ANNOUNCEMENT_STAGGER),
+            None => now + ANNOUNCEMENT_LIFETIME,
+        };
         self.announcements.insert(
             0,
             AnnouncementEntry {
                 item_id: id.to_string(),
-                until: now + ANNOUNCEMENT_LIFETIME,
+                until,
                 shown_at: now,
             },
         );
@@ -311,15 +323,32 @@ impl UiState {
         self.clear_toast_stack_focus_if_empty();
     }
 
-    /// Drop each announcement once its own time is up. Called once a frame,
-    /// before the snapshot is taken, so the frame clock's own ticks are what
-    /// end the cards.
+    /// Drop the oldest announcement once its own time is up. Called once a
+    /// frame, before the snapshot is taken, so the frame clock's own ticks are
+    /// what end the cards.
+    ///
+    /// `announcements` is newest-first, so the oldest live card sits at the
+    /// back. Only that one card may leave in a frame; the next-oldest card is
+    /// kept for at least [`ANNOUNCEMENT_STAGGER`] so the shrinking stack stays
+    /// readable instead of collapsing through a frame stall.
     pub fn expire_announcement(&mut self) {
         let now = Instant::now();
         let inbox = &self.inbox;
-        self.announcements.retain(|entry| {
-            now < entry.until && inbox.iter().any(|item| item.id == entry.item_id)
-        });
+        self.announcements
+            .retain(|entry| inbox.iter().any(|item| item.id == entry.item_id));
+        if self
+            .announcements
+            .last()
+            .is_some_and(|entry| now >= entry.until)
+        {
+            self.announcements.pop();
+            if let Some(next) = self.announcements.last_mut() {
+                let earliest = now + ANNOUNCEMENT_STAGGER;
+                if next.until < earliest {
+                    next.until = earliest;
+                }
+            }
+        }
         self.clear_toast_stack_focus_if_empty();
     }
 
@@ -699,7 +728,8 @@ mod tests {
         assert_eq!(state.inbox.len(), 2, "the reports stay in the list");
 
         let third = state.raise_inbox(1, "c3", InboxKind::Error, "failed", "refused");
-        state.announcements[0].until = Instant::now();
+        // The oldest live card (`first`, now at the back) expires first.
+        state.announcements[1].until = Instant::now();
         state.expire_announcement();
         assert_eq!(
             state
@@ -707,14 +737,77 @@ mod tests {
                 .iter()
                 .map(|entry| entry.item_id.as_str())
                 .collect::<Vec<_>>(),
-            vec![first.as_str()],
-            "only the expired card leaves"
+            vec![third.as_str()],
+            "only the oldest expired card leaves"
         );
         assert_eq!(state.inbox.len(), 3);
 
         state.dismiss_all_announcements();
         assert!(state.announcements.is_empty());
         assert!(state.inbox.len() == 3, "clearing the stack keeps the inbox");
+    }
+
+    /// A burst of stacked announcements drains one at a time, oldest first,
+    /// and the remaining cards keep their own readable time after each leaves.
+    #[test]
+    fn stacked_announcements_expire_one_at_a_time_oldest_first() {
+        let mut state = UiState::mock();
+        let first = state.raise_inbox(1, "c1", InboxKind::Done, "first", "done");
+        let second = state.raise_inbox(1, "c2", InboxKind::Task, "second", "done");
+        let third = state.raise_inbox(1, "c3", InboxKind::Error, "third", "failed");
+        let ids = |state: &UiState| {
+            state
+                .announcements
+                .iter()
+                .map(|entry| entry.item_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&state),
+            vec![third.clone(), second.clone(), first.clone()]
+        );
+        {
+            let oldest = &state.announcements[2];
+            let middle = &state.announcements[1];
+            let newest = &state.announcements[0];
+            assert!(
+                middle.until.duration_since(oldest.until) >= ANNOUNCEMENT_STAGGER,
+                "near-simultaneous cards are staggered so they do not expire together"
+            );
+            assert!(
+                newest.until.duration_since(middle.until) >= ANNOUNCEMENT_STAGGER,
+                "the front card keeps its own visible time after the middle card"
+            );
+        }
+
+        // Even if several deadlines have already passed, a single call lets
+        // only the oldest card leave and gives the next one a readable window.
+        state.announcements[1].until = Instant::now();
+        state.announcements[2].until = Instant::now();
+        state.expire_announcement();
+        assert_eq!(ids(&state), vec![third.clone(), second.clone()]);
+        let next_until = state.announcements[1].until;
+        assert!(
+            next_until.duration_since(Instant::now())
+                >= ANNOUNCEMENT_STAGGER - Duration::from_millis(50),
+            "the card behind gets its own visible time after the oldest leaves"
+        );
+        state.expire_announcement();
+        assert_eq!(
+            ids(&state),
+            vec![third.clone(), second.clone()],
+            "the next card does not vanish in the same frame"
+        );
+
+        state.announcements[1].until = Instant::now() - Duration::from_millis(1);
+        state.expire_announcement();
+        assert_eq!(ids(&state), vec![third.clone()]);
+        assert!(state.announcements[0].until > Instant::now());
+
+        state.announcements[0].until = Instant::now() - Duration::from_millis(1);
+        state.expire_announcement();
+        assert!(state.announcements.is_empty());
+        assert_eq!(state.inbox.len(), 3, "the reports stay in the inbox");
     }
 
     /// Closing a pane removes only the announcement cards that pointed at its

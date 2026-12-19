@@ -1,12 +1,15 @@
-//! Headless dark+light previews of the bottom-right announcement/toast stack
-//! (TODO 2308-2311).
+//! Headless dark+light previews of the bottom-right announcement/toast stack.
 //!
 //! Every scene is the real app tree (`RootView` + production toast stack):
 //! - `toast-single-*`: one successful turn announcement bottom-right;
 //! - `toast-failure-*`: one failed turn announcement;
-//! - `toast-stack-*`: three live announcements collapsed into the staircase;
-//! - `toast-list-*`: the same three cards expanded on hover;
-//! - `toast-narrow-*`: a long failure wrapped and clamped on a narrow window.
+//! - `toast-stack2-*`: two live announcements collapsed into the right-aligned stack;
+//! - `toast-stack-*`: three live announcements collapsed into the right-aligned stack;
+//! - `toast-sequential-*`: the three-card stack after the oldest card's deadline
+//!   leaves it (the stack shrinks to two, one at a time, oldest first);
+//! - `toast-list-*`: the three cards expanded into the full vertical list on hover;
+//! - `toast-narrow-*`: a long failure wrapped and clamped on a narrow window;
+//! - `toast-narrow-stack-*`: three live cards clamped right-aligned on a narrow window.
 //!
 //! Usage: cargo run -p goble-app --example toast_stack_preview
 //! Output: docs/design/previews/toast-*.png (2x pixels).
@@ -19,6 +22,7 @@ use std::sync::Arc;
 
 use goble_app::root_view::RootView;
 use goble_app::state::InboxKind;
+use goble_app::ui::toast_stack::{TOAST_MARGIN_X, TOAST_MARGIN_Y, TOAST_WIDTH};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element};
@@ -91,7 +95,26 @@ fn build_scene(app: &AppContext, desktop: &Arc<DesktopState>, scene: &str) -> Bo
                     "the provider refused the request",
                 );
             }
-            "stack" | "list" => raise_stack(&mut s),
+            "stack2" => {
+                s.raise_inbox(1, "c1", InboxKind::Done, "Turn finished", "2 files changed");
+                s.raise_inbox(
+                    1,
+                    "c2",
+                    InboxKind::Error,
+                    "Turn failed",
+                    "the model refused the request",
+                );
+            }
+            "stack" | "list" | "narrow-stack" => raise_stack(&mut s),
+            "sequential" => {
+                raise_stack(&mut s);
+                // Let the oldest card's deadline run out first; the stack
+                // shrinks one card at a time while the newest stays in front.
+                if let Some(oldest) = s.announcements.last_mut() {
+                    oldest.until = std::time::Instant::now();
+                }
+                s.expire_announcement();
+            }
             "narrow" => {
                 s.raise_inbox(
                     1,
@@ -121,21 +144,31 @@ fn main() -> anyhow::Result<()> {
             Store::open_in_memory()?,
             ThreadStore::new(repo.path())?,
         ));
-        for scene in ["single", "failure", "stack", "list", "narrow"] {
+        for scene in [
+            "single",
+            "failure",
+            "stack2",
+            "stack",
+            "sequential",
+            "list",
+            "narrow",
+            "narrow-stack",
+        ] {
             let app = AppContext {
                 theme: theme.clone(),
                 ..AppContext::default()
             };
-            let (width, height) = if scene == "narrow" {
+            let narrow = scene.starts_with("narrow");
+            let (width, height) = if narrow {
                 (NARROW_W, NARROW_H)
             } else {
                 (WINDOW_W, WINDOW_H)
             };
-            // The chat composer band lifts the stack: its front card sits
-            // above the composer, so hover the middle of that card for `list`.
+            // Hover the front card near its bottom-right anchor for `list`; the
+            // stack now sits on the plain bottom margin over the composer.
             let list_cursor = vec2f(
-                WINDOW_W - 16.0 - 190.0,
-                WINDOW_H - 20.0 - 112.0 - 16.0 - 20.0,
+                WINDOW_W - TOAST_MARGIN_X - TOAST_WIDTH / 2.0,
+                WINDOW_H - TOAST_MARGIN_Y - 26.0,
             );
             if scene == "list" {
                 app.set_pointer_position(list_cursor);

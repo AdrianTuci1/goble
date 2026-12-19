@@ -1070,6 +1070,7 @@ mod ssh_workspace_tests {
         .unwrap();
         let (desktop, _repo) = desktop();
         let mut state = UiState::mock();
+        state.open_ssh_target();
         state.choose_ssh_config(path.to_string_lossy().to_string());
         let aliases: Vec<&str> = state
             .ssh_config_hosts
@@ -1123,6 +1124,7 @@ mod ssh_workspace_tests {
     #[test]
     fn a_typed_ssh_target_is_validated_before_it_creates_a_workspace() {
         let mut state = UiState::mock();
+        state.open_ssh_target();
         state.ssh_target_draft = "deploy@example.com:0".to_string();
         assert!(state.connect_ssh_target(None).is_none());
         assert!(state

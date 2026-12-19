@@ -2501,6 +2501,38 @@ mod tests {
     }
 
     #[test]
+    fn status_file_round_trips_the_single_overlay_status_phases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker2.status");
+        for state in [
+            SshConnectionState::Connecting,
+            SshConnectionState::InstallingGoble,
+            SshConnectionState::StartingServer,
+            SshConnectionState::Connected,
+            SshConnectionState::Failed("ssh: connection refused".to_string()),
+        ] {
+            write_ssh_connection_status(&path, &state);
+            assert_eq!(read_ssh_connection_status(&path), Some(state));
+        }
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::Connecting),
+            "Preparing SSH connection…"
+        );
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::InstallingGoble),
+            "Installing Goble to remote host…"
+        );
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::StartingServer),
+            "Starting Goble server on remote…"
+        );
+        assert_eq!(
+            ssh_connect_status_message(&SshConnectionState::Connected),
+            "Connected"
+        );
+    }
+
+    #[test]
     fn launch_args_round_trip_and_bad_flags_are_local() {
         let mut h = host();
         h.identity = Some("~/.ssh/id_prod".to_string());

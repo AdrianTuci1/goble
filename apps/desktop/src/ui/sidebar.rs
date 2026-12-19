@@ -347,12 +347,7 @@ fn ssh_status_row(app: &AppContext, ssh: &super::SshWindowSnapshot) -> Box<dyn E
         SshConnectionState::Connected => "Connected".to_string(),
         SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
         SshConnectionState::Stopped => "SSH server stopped".to_string(),
-        SshConnectionState::Failed(message) if message.trim().is_empty() => {
-            "Connection failed".to_string()
-        }
-        SshConnectionState::Failed(message) => {
-            format!("Connection failed: {}", message.trim())
-        }
+        SshConnectionState::Failed(_) => "Connection failed".to_string(),
     };
     Padding::new(
         Text::new(label)

@@ -355,7 +355,7 @@ fn an_ssh_window_has_its_own_session_and_shows_the_connection_state() {
     }
     let commands = render_element(&mut failed_root, window(), &app);
     assert!(
-        sidebar_text(&commands, "Connection failed: ssh: connection refused").is_some(),
+        sidebar_text(&commands, "Connection failed").is_some(),
         "the failed state is shown in the remote sidebar"
     );
 }
@@ -791,6 +791,26 @@ fn ssh_projects_are_isolated_between_local_and_remote_windows_dark_and_light() {
             theme.name,
             drawn_texts(&remote_commands)
         );
+        // A conversation in the remote project nests under the ordinary
+        // folder row exactly like a local project conversation.
+        remote_state.borrow_mut().conversations.push(
+            goble_ui::elements::ConversationEntry::new(
+                "remote-chat",
+                "Remote atlas chat",
+                "Working on the remote host",
+                "10:42",
+            )
+            .with_folder("atlas")
+            .with_has_agent_reply(true),
+        );
+        let remote_commands = render_element(&mut remote_root_view, window(), &app);
+        let nested = sidebar_text(&remote_commands, "Remote atlas chat")
+            .expect("remote conversation listed under the remote project");
+        assert!(
+            nested.y > atlas_origin.y,
+            "remote conversation nests under its project folder in {}: atlas={atlas_origin:?} nested={nested:?}",
+            theme.name
+        );
         assert!(!sidebar_commands_contain(&remote_commands, "local-app"));
         // Local window still lists only local-app.
         local_state.borrow_mut().refresh_from_desktop(&desktop);
@@ -1057,7 +1077,7 @@ fn ssh_error_state_offers_retry_and_retry_reconnects() {
     assert_eq!(remote.attempts(), 1);
     let commands = render_element(&mut root, window(), &app);
     assert!(
-        sidebar_text(&commands, "Connection failed: ssh: connection refused").is_some(),
+        sidebar_text(&commands, "Connection failed").is_some(),
         "sidebar shows the failure"
     );
     assert!(

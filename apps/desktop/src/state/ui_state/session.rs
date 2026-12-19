@@ -936,9 +936,11 @@ impl UiState {
                 }
             }
         }
-        // A fork is a new conversation, so its tokens start at zero; the
-        // source's totals stay with the source.
+        // A fork is a new conversation, so its tokens and context reading
+        // start empty; the source's accounting stays with the source.
         self.conversation_usage.remove(&forked);
+        self.conversation_context_input.remove(&forked);
+        self.conversation_context_breakdown.remove(&forked);
         Some(forked)
     }
 
@@ -1039,6 +1041,15 @@ impl UiState {
             .unwrap_or_else(|| Rc::new(RefCell::new(false)))
     }
 
+    /// Whether this pane's composer context-usage popover is open, creating
+    /// nothing if it has no entry yet (closed).
+    pub fn pane_context_open(&self, pane_id: u64) -> Rc<RefCell<bool>> {
+        self.pane_context_open
+            .get(&pane_id)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(RefCell::new(false)))
+    }
+
     /// This pane's running-work popover open state. `ensure_pane_controls`
     /// seeds an entry for every pane, so this is the same cell across frames; a
     /// pane that has none starts closed.
@@ -1097,10 +1108,11 @@ impl UiState {
                     composer_draft: session.draft.clone(),
                     composer_path: session.path.clone(),
                     composer_focused: if *pane_id == super::SIDE_AGENT_PANE_ID {
-                        // The Side Question is the panel's active surface while
-                        // its tab is up; starting focused makes click/caret/typing
-                        // work even though the reserved pane is not a leaf.
-                        true
+                        // The side panel's Agent tab and its floating composer
+                        // share the one side-composer focus flag: clicking or
+                        // opening the tab focuses it, and focusing the main
+                        // composer (or switching tabs) releases it.
+                        self.side_composer_focused
                     } else {
                         self.composer_focused && self.active_pane_id == *pane_id
                     },
@@ -1222,6 +1234,17 @@ impl UiState {
                         .get(&session.conversation_id)
                         .copied()
                         .unwrap_or(0),
+                    // The latest provider-reported prompt size for the context
+                    // ring, seeded from the store on restore or updated live.
+                    context_input: self
+                        .conversation_context_input
+                        .get(&session.conversation_id)
+                        .copied(),
+                    context_breakdown: self
+                        .conversation_context_breakdown
+                        .get(&session.conversation_id)
+                        .copied(),
+                    context_open: self.pane_context_open(*pane_id),
                     // The model configuration's declared window for this pane's
                     // model; unknown when the model has none declared.
                     usage_context_window: {
@@ -1387,6 +1410,9 @@ impl UiState {
                 .or_insert_with(|| Rc::new(RefCell::new(ScrollState::default())));
             // The usage disclosure starts collapsed and remembers its state.
             self.pane_usage_open
+                .entry(id)
+                .or_insert_with(|| Rc::new(RefCell::new(false)));
+            self.pane_context_open
                 .entry(id)
                 .or_insert_with(|| Rc::new(RefCell::new(false)));
             self.pane_running_work_open

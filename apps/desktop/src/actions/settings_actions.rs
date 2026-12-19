@@ -258,6 +258,18 @@ fn handle(
                 }
             }
         }
+        SettingsAction::OpenSystemNotificationSettings => {
+            match crate::state::open_system_notification_settings() {
+                Ok(()) => state.settings.set_status(
+                    StatusKind::Success,
+                    "Opened the system notification settings.",
+                ),
+                Err(error) => state.settings.set_status(
+                    StatusKind::Warning,
+                    format!("Could not open the system notification settings: {error}"),
+                ),
+            }
+        }
         SettingsAction::RefreshIntegrations => {
             // 1031: detection is a background pass; the page keeps the last
             // snapshot while the new one runs and the frame loop folds it in.
@@ -393,30 +405,47 @@ fn handle(
                 command,
                 args,
                 enabled,
+                errors: Default::default(),
+                status: None,
+                dirty: false,
             })));
             clear_form_drafts(state, "harness-form.");
             open_sheet(state);
+            focus_first_harness_field(state);
         }
         SettingsAction::HarnessFormText { field, value } => {
-            let id = match field {
-                HarnessFormField::Command => "harness-form.command",
-                HarnessFormField::Args => "harness-form.args",
-            }
-            .to_string();
+            let id = field.id().to_string();
             state.settings.set_draft(&id, value.clone());
             if let Some(SettingsForm::Harness(form)) = state.settings.form.as_mut() {
+                form.errors.remove(&id);
+                form.status = None;
+                form.dirty = true;
                 match field {
                     HarnessFormField::Command => form.command = value,
                     HarnessFormField::Args => form.args = value,
                 }
             }
         }
+        SettingsAction::HarnessFormFocus(field) => {
+            state.settings.focused_field = field.map(|field| field.id().to_string());
+        }
+        SettingsAction::HarnessFocusStep { backwards } => {
+            let next = match state.settings.form.as_ref() {
+                Some(SettingsForm::Harness(form)) => {
+                    form.cycle_focus(state.settings.focused_field.as_deref(), backwards)
+                }
+                _ => None,
+            };
+            state.settings.focused_field = next;
+        }
         SettingsAction::HarnessFormEnabled(enabled) => {
             if let Some(SettingsForm::Harness(form)) = state.settings.form.as_mut() {
                 form.enabled = enabled;
+                form.dirty = true;
             }
         }
         SettingsAction::SaveHarnessForm => save_harness_form(state, desktop),
+        SettingsAction::RequestCloseHarness => close_sheet(state),
         SettingsAction::SetDraft { id, value } => {
             state.settings.set_draft(&id, value.clone());
             // A form's draft lives in the drafts map too, so the form's own
@@ -2224,6 +2253,15 @@ fn focus_first_model_field(state: &mut UiState) {
     state.settings.focused_field = first;
 }
 
+/// Put the caret in the agent-CLI overlay's first editable field when it opens.
+fn focus_first_harness_field(state: &mut UiState) {
+    let first = match state.settings.form.as_ref() {
+        Some(SettingsForm::Harness(form)) => form.first_focus_field(),
+        _ => None,
+    };
+    state.settings.focused_field = first;
+}
+
 fn open_sheet(state: &mut UiState) {
     state.settings.region = crate::ui::settings::SettingsRegion::Sheet;
     state.settings.sheet_row = 0;
@@ -2495,6 +2533,12 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
             }
             return;
         }
+        "app.send_message_shortcut" => {
+            let value = if index == 1 { "cmd-enter" } else { "enter" };
+            let op = fields::select_op("app.send_message_shortcut", Some(value));
+            write_ops(state, desktop, ConfigFile::Config, vec![op]);
+            return;
+        }
         "remote.mode" => {
             let value = if index == 1 { "gateway" } else { "platform" };
             let op = fields::select_op("remote.mode", Some(value));
@@ -2600,6 +2644,7 @@ fn clear_all_form_drafts(state: &mut UiState) {
     clear_form_drafts(state, "model-form.");
     clear_form_drafts(state, "connector-form.");
     clear_form_drafts(state, "host-form.");
+    clear_form_drafts(state, "harness-form.");
     clear_form_drafts(state, "browser-rules.");
 }
 
@@ -3410,6 +3455,12 @@ fn save_harness_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
         return;
     };
     let Some(id) = form.editing.clone().filter(|id| !id.trim().is_empty()) else {
+        if let Some(SettingsForm::Harness(form)) = state.settings.form.as_mut() {
+            form.status = Some((
+                StatusKind::Error,
+                "A harness override needs a catalog id.".to_string(),
+            ));
+        }
         state
             .settings
             .set_status(StatusKind::Error, "A harness override needs a catalog id.");
@@ -3440,7 +3491,12 @@ fn save_harness_form(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
                 format!("Saved [harness.{id}] to config.toml."),
             );
         }
-        Err(error) => write_error(state, desktop, error),
+        Err(error) => {
+            if let Some(SettingsForm::Harness(form)) = state.settings.form.as_mut() {
+                form.status = Some((StatusKind::Error, error.notice()));
+            }
+            write_error(state, desktop, error);
+        }
     }
 }
 

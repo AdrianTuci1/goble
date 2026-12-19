@@ -542,3 +542,137 @@ fn refresh_messages_surfaces_tool_call_status() {
         "a row from an older build parses with the default status"
     );
 }
+
+/// End-to-end: a selected Antigravity model sends a turn through the
+/// Antigravity harness adapter (mock ACP `agy`), not through the native
+/// API/mock provider, even with no API key configured.
+#[test]
+fn antigravity_model_send_routes_through_harness_and_persists_reply() {
+    use goble_desktop_service::ModelGroup;
+    use goble_harness_types::HarnessModel;
+
+    let (desktop, dir) = common::desktop_state();
+    let script = dir.path().join("mock-agy");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+log = os.environ.get("MOCK_AGY_LOG")
+def record(entry):
+    if log:
+        with open(log, "a", encoding="utf-8") as h:
+            h.write(json.dumps(entry) + "\n")
+model = "claude-sonnet-4-5"
+thought = "medium"
+def options():
+    return [
+        {"configId": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": model, "options": [{"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"}]},
+        {"configId": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select",
+         "currentValue": thought, "options": [{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+    ]
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {}
+    record({"method": method, "params": params})
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 2, "authMethods": [{"id": "oauth-personal", "name": "Google"}], "agentInfo": {"name": "antigravity-acp", "version": "1.5.12"}}})
+    elif method == "authenticate":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "acp-e2e", "configOptions": options()}})
+    elif method == "session/set_config_option":
+        if params.get("configId") == "model":
+            model = params.get("value", model)
+        elif params.get("configId") == "thought_level":
+            thought = params.get("value", thought)
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": options()}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "acp-e2e", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Antigravity harness ran %s (%s)" % (model, thought)}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+    }
+    let log = dir.path().join("requests.jsonl");
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[harness.antigravity]\ncommand = {:?}\nargs = [\"acp\"]\n\n[harness.antigravity.env]\nMOCK_AGY_LOG = {:?}\n",
+            script.to_string_lossy(),
+            log.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    desktop.set_config_path(config_path.clone());
+    desktop.reload_config(&config_path).expect("load harness config");
+
+    let chat_id = desktop
+        .create_chat("Antigravity", None, None)
+        .expect("create chat");
+    let (state, actions) = build(&desktop);
+    let pane = state.borrow().active_pane_id;
+    {
+        let mut s = state.borrow_mut();
+        s.selected_id = Some(chat_id.clone());
+        s.pane_sessions.entry(pane).or_default().conversation_id = chat_id.clone();
+        s.settings_llm_api_key.clear();
+        s.settings_llm_provider = "openai".to_string();
+        s.integrations.clear();
+        s.model_groups = vec![ModelGroup {
+            harness: "antigravity".to_string(),
+            label: "Antigravity".to_string(),
+            models: vec![HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                .with_thinking(vec!["medium".to_string(), "high".to_string()])
+                .with_harness_backed(true)
+                .with_teamwork(false)],
+        }];
+        let controls = s.pane_controls_mut(pane);
+        controls.model = "gemini-4-hydrogen".to_string();
+        controls.thinking = "high".to_string();
+    }
+
+    let rt = tokio::runtime::Runtime::new().expect("build runtime");
+    let _guard = rt.enter();
+    (actions.on_composer_change.borrow_mut())("Say hi via Antigravity".to_string());
+    (actions.on_send_message.borrow_mut())("Say hi via Antigravity".to_string());
+    wait_for_messages(&desktop, &chat_id, 2);
+
+    let messages = desktop.list_chat_messages(&chat_id).expect("list messages");
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].content, "Say hi via Antigravity");
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(
+        messages[1].content,
+        "Antigravity harness ran gemini-4-hydrogen (high)",
+        "the turn ran through Antigravity with the selected variant, not the API/mock model"
+    );
+    let text = std::fs::read_to_string(&log).expect("mock agy request log");
+    let frames: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(frames.iter().any(|frame| {
+        frame["method"] == "session/set_config_option"
+            && frame["params"]["configId"] == "thought_level"
+            && frame["params"]["value"] == "high"
+    }));
+}

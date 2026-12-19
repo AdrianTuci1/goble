@@ -133,7 +133,9 @@ multipliers: compact 0.85, default 1.0, spacious 1.15.
 `sharp 0`, `default 8`, `rounded 14`. In practice: 6 pt key chips and small
 controls, 8 pt buttons/segmented segments/inputs, 10–12 pt cards and popovers,
 14 pt the Settings sheet and floating file panel, full pill (height/2) for tab
-chips and the composer.
+chips, the composer and every Settings selector trigger (`SettingsSelect`, the
+theme preset trigger and the colour-picker triggers; Settings inputs and
+segmented controls keep their own 8 px register).
 
 ### Elevation
 
@@ -151,7 +153,7 @@ ad-hoc widgets:
 | `SettingsSection` / `SettingsCard` | Section heading + grouped card |
 | `SettingsRow` | Label, hint, status, reset and trailing control |
 | `SettingsToggle` | Boolean switches (with disabled/focus states) |
-| `SettingsSelect` | App-owned dropdown; open flag keyed by settings path |
+| `SettingsSelect` | App-owned dropdown; full-pill trigger, open flag keyed by settings path |
 | `SettingsSegmented` | Queue / Send Immediately, two-or-more-way writes |
 | `SettingsSlider` | Numeric ranges (volume, font size) |
 | `SettingsTextField` | Text/hex entry, per-field drafts |
@@ -253,6 +255,12 @@ pin's old right-hand hover slot and its ellipsis popover with Pin session and
 Delete conversation in normal ink and the usual row hover
 (`sidebar-conversation-ellipsis-*`, `sidebar-conversation-ellipsis-menu-*`;
 generator `apps/desktop/examples/sidebar_ellipsis_preview.rs`, real `RootView`),
+the compact conversation-card ellipsis/archive cluster and the Command-held
+shortcut chips — `New conversation` carries the Command icon + `N`, each
+conversation card replaces its time with the Command icon + digit `1`..`9` in
+visible order, and a hovered card hides its archive/ellipsis actions instead of
+overlapping the chip (`sidebar-command-hold-*`, `sidebar-command-hold-hover-*`;
+same generator, real `RootView`),
 topbar with More open (plain, Split flyout, Copy flyout) and
 Overview open, the topbar More/Overview/side-panel icons at normal and narrow
 widths (`topbar-more-overview-{normal,narrow}-{dark,light}` plus the 4x
@@ -302,20 +310,39 @@ popovers/toasts: `composer-model-chip-*`, `composer-model-open-*`,
 `composer-model-first-*`, `composer-model-nested-*`,
 `composer-model-deepseek-*`, `composer-model-anthropic-*`,
 `composer-model-non-reasoning-*`, `composer-model-teamwork-*`,
-`composer-model-teamwork-off-*`, `composer-model-harness-*`, `composer-model-compact-normal-*`,
+`composer-model-teamwork-off-*`, `composer-model-harness-*` (Antigravity's
+default Medium selection and the picker/chip updated to High) and
+`composer-model-harness-high-*`, `composer-model-compact-normal-*`,
 `composer-model-compact-narrow-*`, `composer-model-many-*`,
 `composer-model-add-overlay-*`, `composer-model-zorder-*`,
-`popover-scale-model-*`) — and the permission tray, Settings
-(with an open select above later rows, integrations, General, Appearance in
-System/Light/Dark modes with the circular theme triple and mode-named palette
-section, the Appearance continuation with Code Preview open and the Chat
-Layout/Accessibility cards, Appearance with the colour palette open, Shortcuts,
-narrow; no general topbar, the muted "Settings" heading inside the one grey rail
-column, each page's title with a short muted description directly under it, and
-a floating close x over
+`popover-scale-model-*`), plus the Antigravity harness proof previews `antigravity-turn-*` (a turn whose reply proves the Antigravity harness ran `gemini-4-hydrogen` at `high` rather than an API fallback) and `antigravity-error-*` (a clear install/login failure block in the transcript); the ported-provider proof set covers every t3code harness (`harness-{antigravity,claude,codex,cursor,grok,kiro,fx,opencode,pi,acp-registry}-models-*` showing the model picker with inline variants and the current `· High` label, `-turn-*` showing a successful turn whose reply proves the selected harness/model/variant ran rather than an API fallback, `-error-*` showing the clear install/sign-in error block in the transcript, and `harness-muse-error-*` for the platform-blocked Muse MSP SDK path, all dark + light); the Settings Agent CLIs list and overlay previews (`models-agent-clis-list-*`, `models-agent-clis-lower-*`, `models-agent-cli-overlay-*`, `models-agent-cli-claude-overlay-*`) show real integration health/auth/model summaries for installed and missing providers — and the permission tray, Settings
+(with an open select above later rows, General including the Execution section's
+full-pill Queued Messages and Send message Enter/Cmd+Enter segments
+(`settings-wide-*`, `settings-execution-*`), Application with the Notifications
+card and pill Open System Preferences button, the single Enable Remote Control
+toggle, Version/app version and the collapsible Advanced Settings automatic
+update check (`settings-application-*`), About with its short muted workspace
+description (`settings-about-empty-*`), Appearance in System/Light/Dark modes
+with the circular theme triple and mode-named palette section, the Appearance
+continuation with Code Preview open and the Chat Layout/Accessibility cards,
+Appearance with the colour palette open, Shortcuts, narrow; no general topbar,
+the muted "Settings" heading inside the one grey rail column, each page's title
+with a short muted description directly under it, and a floating close x over
 the sheet's top-right corner; Settings → Environment is also captured empty, with
 both add overlays, the delete confirmation and saved masked rows, dark and
-light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`), the diff
+light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`;
+Settings lists use matching top/bottom and left/right insets with kept row
+spacing and section headers (`models-*`, `environment-*`, Hosts/Plugins previews,
+dark and light);
+SELECTOR PILLS: every selector trigger and segmented control across the
+Settings pages is a full pill in dark and light — General (`settings-wide-*`,
+`settings-select-open-*`), Application (`settings-application-*`), Appearance
+(`settings-wide-appearance-*`, including the preset trigger and colour pickers),
+Models (`models-*`, including the provider and API-protocol selects in the
+Add/Edit overlay), Browser (`settings-browser-*`), Environment
+(`environment-add-secret-*` Auth format select), Notifications
+(`settings-notifications-*`), Shortcuts, Hosts / About / project pages, and
+Plugins (`plugins-cua-*` and `plugins-search-*` selectors)), the diff
 reviewer, the floating file window (also over the sidebar and side panel, with
 no tiled duplicate) and the changed-files card. Next to them: the DSH-style right-aligned user bubble and
 inline image message (`chat-parity-*`), the `/` and `@` suggestion popovers
@@ -372,11 +399,19 @@ shows it at the new end, `running-summary-hidden-working-*` and
 light.
 
 Transcript chronology (`transcript-message-during-chain-*`,
-`transcript-queued-autosend-order-*`): a message that arrives while a tool chain
-is still running stays after the chain it followed, with the chain's live phase
-above it and no duplicate placeholder below it. Queued prompts append after the
+`transcript-queued-autosend-order-*`, `tool-chain-ordering-*`,
+`tool-chain-new-turn-tool-*`): a new turn's live tool and thinking rows land
+below the newest user prompt, never on the previous turn's assistant row above
+that prompt and never above the message itself. Queued prompts append after the
 run they waited on, in send order, with each answer between its prompt and the
 next one.
+
+Context ring (`context-indicator-*`, `context-popover-*`): the composer ring
+follows real usage and opens its usage popover on a primary press in both the
+main and fullscreen-panel composers; an empty/new conversation draws no ring
+until it has content (`context-indicator-empty-main-*`,
+`context-indicator-empty-panel-*`, `context-popover-press-main-*`,
+`context-popover-press-panel-*`).
 
 The shared status-mark vocabulary (`status-marks-*`) is the real icon set used
 by the popover, the side-panel subagent strip and the Overview menu: a running
@@ -646,6 +681,95 @@ edge, and a multi-line mono row, all at scale 2. The screenshots are
 between two words and after the final character), generated by
 `cargo run -p goble-ui --example composer_preview -- --scene
 composer-caret-mid --theme dark --scale 2`.
+
+## Model lists: iconless rows keep an empty icon slot
+
+In every model list (composer model popover, Settings → Models, and the
+Agent CLIs list), a provider heading or model row whose provider/harness has
+no known icon reserves the exact same leading icon slot width and leaves it
+empty: no generic fallback glyph (no `plug`/`harness-goble` substitution), no
+left shift, so labels stay aligned with iconed rows. The empty slot is kept in
+selected, hover/active and disabled states too (composer rows and Settings
+list rows). The Models previews mix DeepSeek's iconed rows with the iconless
+Local provider, the Agent CLIs previews mix Codex/Claude/Aider with the
+iconless Acme CLI, and the composer previews mix the iconed catalog providers
+with the iconless `Acme (custom)` group — dark and light:
+`composer-model-open-*`, `composer-model-many-*`, `popover-scale-model-open-*`,
+`models-list-*`, `models-add-closed-*`, `models-agent-clis-list-*`,
+`models-agent-cli-return-*`. Regression tests live in
+`goble_ui::elements::model_tray`, `goble_ui::elements::popup_menu` and
+`goble_app::ui::settings_category_tests`.
+
+## SSH workspace window
+
+Connecting a workspace over SSH opens a separate Goble window with its own
+session/state; the local window stays on This Computer. Connecting never adds a
+project row to either sidebar: the local window's Projects stay exactly as they
+were, and the remote window's Projects come only from its own isolated store
+(empty until remote projects exist). Remote projects are ordinary project
+folders (folder icon, nested conversations, add menu/select), never tagged or
+filtered as SSH/synthetic entries; local and remote project lists never mix in
+either direction. The remote window probes the host and picks the runtime: in
+development (or whenever the local runtime is newer by version/timestamp) it
+uploads the local `goblin` runtime with SCP; a release/bundled runtime or an
+already-current remote install is kept and only its server is started — an
+install completed in the same session is not repeated. The log records the
+chosen runtime and reason. While connecting the remote window shows only a
+simple notice (`Connecting to <host>`, no step/progress checklist card) and a
+failed attempt shows the error plus a clear `Retry` button that opens a fresh
+connection. The single interchangeable connection status line lives in the
+main window's centered `Open SSH Host` overlay: a small spinner plus
+`Preparing SSH connection…` → `Installing Goble to remote host…` → `Starting
+Goble server on remote…` → `Connected` (or the error), replacing the previous
+line in place; the overlay lays out its heading, description, input + Connect
+button, SSH config row and host list as one centered coherent block. The SSH
+window is always ONE pane: the notice fills the single workspace sheet (no
+split or extra empty pane) and the connected workspace is the normal single
+agent view; the local window also stays single-pane. Directly above Settings
+the workspace selector shows the terminal glyph, `SSH: <host>` and a chevron;
+the popover shows `Connected to <host>` with a check, separator, `Switch To` /
+`This Computer`, separator, and `Stop SSH Server...`. Stop kills only the remote
+Goble server process (never sshd/host), closes the SSH tunnel and closes the
+remote window; the local window stays open and reconnecting opens a fresh
+window/connection. Only the remote window's sidebar/topbar chrome takes the
+slightly tinted secondary surface (derived from the running theme tokens);
+content surfaces match the local window in dark and light. Previews:
+`ssh-window-local-*`, `ssh-window-remote-connected-*`,
+`ssh-window-remote-projects-empty-*`, `ssh-window-remote-popover-*`,
+`ssh-window-remote-preparing-*`, `ssh-window-remote-installing-*`,
+`ssh-window-remote-starting-*` and `ssh-window-remote-error-*`, plus the
+centered overlay and its one-line status `ssh-host-overlay-normal-*`,
+`ssh-host-overlay-narrow-*` and
+`ssh-host-overlay-status-{preparing,installing,starting,error}-*`, dark and
+light, generated by `apps/desktop/examples/ssh_window_preview.rs` and
+`apps/desktop/examples/workspace_ssh_preview.rs` from the real `RootView`.
+
+## Bottom-right announcement / toast stack
+
+Turn-finished and turn-failed reports from the global Inbox and the sidebar's
+session notices share one bottom-right stack anchored low to the window corner
+(16 pt side and 20 pt bottom margins, clamped on narrow windows; on chat it
+sits over the composer, which is acceptable for transient notices). Cards are
+340 pt wide with 15 pt vertical padding — slightly narrower and a bit taller
+than the earlier 380 pt card. One card sits fully visible; the collapsed stack
+caps at four cards total (front plus three behind), with older live cards held
+back from the stack. Each card behind is progressively smaller — 94%, 88% and
+82% of the front card's width and height — and right-edge anchored, peeking
+upward by a small step so the stack recedes compactly above the front card
+instead of fanning out to the left. The shrunk back cards are casing-only (no
+text or controls). Hovering or focusing the stack expands every live card into
+a vertical list of full-size cards (oldest at the top, newest at the bottom,
+each with its own close ✕); leaving collapses it back. Each card is
+natural-language text plus the close ✕ only — no status glyphs, titles or
+inline actions — with a subtle success/error tint on the neutral raised
+surface and wrapped long text. Announcements keep a 6-second base lifetime
+and, when stacked, expire one at a time oldest-first with a 2-second stagger so
+each remaining card stays readable as the stack shrinks with no gap. Previews:
+`toast-single-*`, `toast-failure-*`, `toast-stack2-*`, `toast-stack-*`,
+`toast-stack5-*`, `toast-sequential-*`, `toast-list-*`, `toast-narrow-*` and
+`toast-narrow-stack-*`, dark and light, generated by
+`apps/desktop/examples/toast_stack_preview.rs` from the real `RootView`.
+Regression tests live in `ui::toast_stack` and `state::ui_state::inbox`.
 
 ## Preview provenance
 

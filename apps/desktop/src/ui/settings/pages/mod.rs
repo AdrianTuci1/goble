@@ -5,8 +5,8 @@
 //! cannot drift. The pages are the DSH information architecture (the same one
 //! `goble_core::config::SettingsPage` enumerates); the rail lists ten of them:
 //!
-//! General · Appearance · Environment · Providers · Integrations · Connectors ·
-//! Agent · Environments · Shortcuts · About.
+//! General · Appearance · Environment · Providers · Connectors ·
+//! Application · Environments · Shortcuts · About.
 //!
 //! Updates and Advanced keep their page models and their place in the schema,
 //! so a saved settings pane or a deep link still opens them, but they are not
@@ -29,6 +29,7 @@ pub mod environment;
 mod environments;
 mod general;
 pub mod hosts;
+pub(crate) mod overlay_kit;
 pub mod project;
 mod providers;
 mod shortcuts;
@@ -40,7 +41,11 @@ use super::model::{ActionModel, ControlModel, RowModel, SectionModel};
 use super::state::{SettingsAction, SettingsForm, SettingsUiState, StatusKind};
 
 pub use super::model::{ActionStyle, PageModel};
-pub use providers::{render_model_modal, render_models_section, render_models_section_titled};
+pub use providers::{
+    render_agent_clis_section, render_harness_modal, render_model_modal, render_models_section,
+    render_models_section_titled,
+};
+pub use agent::ADVANCED_FOLD_ID as APPLICATION_ADVANCED_FOLD_ID;
 pub use shortcuts::REMAP_UNAVAILABLE;
 
 /// The page model for `page`, from the projection the state holds.
@@ -50,7 +55,6 @@ pub fn page_model(page: super::super::SettingsCategory, state: &SettingsUiState)
         C::General => general::page(state),
         C::Appearance => appearance::page(state),
         C::Providers => providers::page(state),
-        C::Integrations => providers::integrations_page(state),
         C::Connectors => browser::page(state),
         C::Agent => agent::page(state),
         C::Environments => environments::page(state),
@@ -75,7 +79,11 @@ pub fn toggle_row(
     hint: &str,
     default: bool,
 ) -> RowModel {
-    let value = super::fields::app_bool(state, last_segment(path), default);
+    let value = if path == "remote.enabled" {
+        super::fields::remote_enabled(state)
+    } else {
+        super::fields::app_bool(state, last_segment(path), default)
+    };
     let mut row = RowModel::new(path, label, hint).toggle(path, value);
     if !super::fields::is_default(state, path) {
         row = row.with_reset(SettingsAction::Reset {
@@ -276,7 +284,9 @@ pub fn form_section(state: &SettingsUiState) -> Option<SectionModel> {
 /// The form rendered as a docked side sheet. The model form is deliberately
 /// absent: it is a centred modal over the settings sheet, not a right sidebar.
 pub fn side_sheet_section(state: &SettingsUiState) -> Option<SectionModel> {
-    form_section(state).filter(|section| section.id != "model-form" && section.id != "host-form")
+    form_section(state).filter(|section| {
+        section.id != "model-form" && section.id != "host-form" && section.id != "harness-form"
+    })
 }
 
 /// The individual project page for `project`, drawn in the settings content

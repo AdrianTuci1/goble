@@ -1,24 +1,24 @@
 //! Settings → Providers: the provider accounts this build can really reach.
 //!
-//! Three layers, all file-backed:
+//! Two layers, all file-backed:
 //!
-//! - **Models** — the `[model.<slug>]` tables and the `[models] default` pick;
-//! - **Integrations** — the same provider/model list as Models (same entries,
-//!   icons, grouping and order), where clicking a row opens the provider
-//!   configuration overlay;
-//! - **Agent CLIs** — one foldable group per catalog harness, with its real
-//!   detection status, launch command and the `[harness.<id>]` override form.
+//! - **Models** — the `[model.<slug>]` tables and the `[models] default` pick,
+//!   with each row opening the provider configuration overlay;
+//! - **Agent CLIs** — one clickable list row per catalog harness with its
+//!   icon, running/configured state and launch command; a row click opens the
+//!   `[harness.<id>]` configuration overlay.
 //!
-//! The Add/Edit forms are side sheets (`state.form`); see `pages::form_section`.
-//! Every write goes through the same revision-fenced document editor.
+//! The Add/Edit model, host and agent-CLI forms are centred overlays over the
+//! list; the remaining forms are side sheets (`state.form`). Every write goes
+//! through the same revision-fenced document editor.
 
 use goble_core::config::{ConfigFile, HarnessView, ModelView};
 use goble_core::harness::HarnessStatus;
 
 use goble_ui::elements::{
     Axis, Border, Checkbox, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
-    Element, Expanded, Fill, Flex, HoverRow, Icon, MainAxisAlignment, MainAxisSize, Scrollable,
-    Text,
+    Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, MainAxisAlignment, MainAxisSize,
+    Scrollable, Text,
 };
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
@@ -29,8 +29,9 @@ use super::super::model::{ActionModel, PageBody, PageModel, RowModel, SectionMod
 use super::super::state::{HarnessForm, SettingsAction, SettingsUiState, StatusKind};
 use super::environment::{
     action_button, action_row, card, empty_card, gap, icon_button, muted_line,
-    section_header,
+    section_header, SETTINGS_LIST_INSET,
 };
+use super::overlay_kit;
 use super::{add_action, problem_section};
 
 pub fn page(state: &SettingsUiState) -> PageModel {
@@ -69,13 +70,10 @@ pub fn page(state: &SettingsUiState) -> PageModel {
 
     sections.push(model_list_section(state, "Models"));
 
-    // The agent CLIs are a stack of folds: one heading per CLI, its rows only
-    // while the fold is open (the open state lives in `settings.folds`).
-    sections.push(
-        SectionModel::new("harnesses", "Agent CLIs")
-            .with_description("Catalogued agent CLIs and their overrides."),
-    );
-    sections.extend(agent_cli_folds(state));
+    // Agent CLIs: the same one-card list interaction as Models.
+    // Rows are clickable and open the configuration overlay; the list carries
+    // each CLI's icon, running/configured state and no per-row action buttons.
+    sections.push(agent_cli_list_section(state));
 
     sections.push(
         SectionModel::new("files", "This file").with_row(super::open_file_row(
@@ -87,22 +85,9 @@ pub fn page(state: &SettingsUiState) -> PageModel {
     PageModel::new(sections).with_body(PageBody::Models)
 }
 
-/// Settings -> Integrations: the same provider/model list as Models, so both
-/// pages draw the identical entries, provider icons, grouping and order. A
-/// row click opens the provider configuration overlay through `EditModel`.
-pub fn integrations_page(state: &SettingsUiState) -> PageModel {
-    let mut sections = Vec::new();
-    if let Some(problems) = problem_section(state, ConfigFile::Config) {
-        sections.push(problems);
-    }
-    sections.push(model_list_section(state, "Integrations"));
-    PageModel::new(sections).with_body(PageBody::Models)
-}
-
-/// The page model for the provider/model list, shared by Models and
-/// Integrations. The rows stay in the keyboard model (one focus stop per
-/// model), while the rendered rows carry no action buttons: a row click opens
-/// the configuration overlay.
+/// The page model for the provider/model list. The rows stay in the keyboard
+/// model (one focus stop per model), while the rendered rows carry no action
+/// buttons: a row click opens the configuration overlay.
 fn model_list_section(state: &SettingsUiState, title: &str) -> SectionModel {
     let mut model_rows: Vec<RowModel> = Vec::new();
     for model in state.models() {
@@ -124,10 +109,12 @@ fn model_list_section(state: &SettingsUiState, title: &str) -> SectionModel {
         .with_rows(model_rows)
 }
 
-/// One provider group in the shared Models/Integrations list.
+/// One provider group in the Models list.
 struct ModelListGroup<'a> {
     label: String,
-    icon: &'static str,
+    /// `None` for a provider without a known icon: the heading and its rows
+    /// reserve the empty icon slot instead of drawing a fallback glyph.
+    icon: Option<&'static str>,
     models: Vec<&'a ModelView>,
 }
 
@@ -154,19 +141,16 @@ fn provider_label(route: &str) -> String {
     }
 }
 
-fn provider_icon(route: &str) -> &'static str {
+fn provider_icon(route: &str) -> Option<&'static str> {
     match route.trim().to_ascii_lowercase().as_str() {
-        "deepseek" => "harness-deepseek",
-        "" | "goble" => "harness-goble",
-        other => goble_core::harness::harness_for(other)
-            .map(|spec| spec.icon)
-            .unwrap_or("harness-goble"),
+        "deepseek" => Some("harness-deepseek"),
+        "" | "goble" => Some("harness-goble"),
+        other => goble_core::harness::harness_for(other).map(|spec| spec.icon),
     }
 }
 
-/// The shared provider/model grouping, in the config's provider order and each
-/// provider's explicit `order` (falling back to its config position). Both the
-/// Models and Integrations pages render this exact list.
+/// The provider/model grouping, in the config's provider order and each
+/// provider's explicit `order` (falling back to its config position).
 fn model_list_groups(settings: &SettingsUiState) -> Vec<ModelListGroup<'_>> {
     let mut groups: Vec<(String, Vec<(usize, &ModelView)>)> = Vec::new();
     for (index, model) in settings.models().iter().enumerate() {
@@ -215,24 +199,17 @@ fn model_list_detail(settings: &SettingsUiState, model: &ModelView) -> String {
 /// the same heading row with the count badge and blue action, the same muted
 /// explanation line and the same one-casing card. Rows carry the provider
 /// glyph and model copy only — no action buttons — and a row click opens the
-/// provider configuration overlay. Integrations reuses this exact renderer.
+/// provider configuration overlay.
 pub fn render_models_section(
     app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
-    let title = if settings.page == super::super::SettingsCategory::Integrations {
-        "Integrations"
-    } else {
-        "Models"
-    };
-    render_models_section_titled(app, settings, actions, title)
+    render_models_section_titled(app, settings, actions, "Models")
 }
 
-/// The shared provider/model list with an explicit heading. `render_page`
-/// passes the section model's own label so the heading follows the page model
-/// (`Models` on Models, `Integrations` on Integrations) even when a caller
-/// renders a page model without updating `settings.page` first.
+/// The provider/model list with an explicit heading. `render_page` passes the
+/// section model's own label so the heading follows the page model.
 pub fn render_models_section_titled(
     app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
@@ -274,24 +251,36 @@ pub fn render_models_section_titled(
         }
         children.push(super::environment::full_width(card(app, rows)));
     }
-    children.push(gap(36.0));
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_children(children)
         .finish()
 }
 
-fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: &'static str) -> Box<dyn Element> {
+fn icon_slot(
+    app: &goble_ui::elements::AppContext,
+    icon: Option<&'static str>,
+    size: f32,
+) -> Box<dyn Element> {
+    match icon {
+        Some(icon) => Icon::new(icon)
+            .with_size(size)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        // No fallback glyph: keep the exact slot width and leave it empty so
+        // labels stay aligned with iconed rows.
+        None => Empty::new()
+            .with_size(goble_ui::geometry::vec2f(size, size))
+            .finish(),
+    }
+}
+
+fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: Option<&'static str>) -> Box<dyn Element> {
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.0)
-        .with_child(
-            Icon::new(icon)
-                .with_size(14.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(icon_slot(app, icon, 14.0))
         .with_child(
             Text::new(label.to_string())
                 .with_font_size(12.0)
@@ -301,7 +290,7 @@ fn provider_heading(app: &goble_ui::elements::AppContext, label: &str, icon: &'s
         )
         .finish();
     Container::new(row)
-        .with_padding(EdgeInsets::new(16.0, 10.0, 12.0, 4.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, 10.0, SETTINGS_LIST_INSET, 4.0))
         .finish()
 }
 
@@ -309,7 +298,7 @@ fn model_row_env(
     app: &goble_ui::elements::AppContext,
     settings: &SettingsUiState,
     model: &ModelView,
-    icon: &'static str,
+    icon: Option<&'static str>,
     actions: &super::super::state::SettingsActions,
 ) -> Box<dyn Element> {
     let detail = model_list_detail(settings, model);
@@ -334,18 +323,13 @@ fn model_row_env(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(12.0)
-        .with_child(
-            Icon::new(icon)
-                .with_size(16.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(icon_slot(app, icon, 16.0))
         .with_child(Expanded::new(labels).finish())
         .finish();
     let dispatch = actions.dispatch.clone();
     let slug = model.slug.clone();
     HoverRow::new(content)
-        .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
         .with_corner_radius(12.0)
         .with_fill_width()
         .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::EditModel(slug.clone())))
@@ -353,332 +337,259 @@ fn model_row_env(
 }
 
 // ---------------------------------------------------------------------------
-// Agent CLIs (one fold per harness)
+// Agent CLIs (clickable list like Models)
 // ---------------------------------------------------------------------------
 
-/// One foldable group per agent CLI: heading = name + detection summary, body =
-/// the launch command, the enabled switch and the override/test actions.
-fn agent_cli_folds(state: &SettingsUiState) -> Vec<SectionModel> {
-    if state.harnesses.is_empty() {
-        let fallback: Vec<HarnessView> = state
-            .config
-            .as_ref()
-            .map(|view| view.sections.harnesses.clone())
-            .unwrap_or_default();
-        if fallback.is_empty() {
-            return vec![
-                SectionModel::new("harnesses-empty", "No agent CLIs").with_row(
-                    RowModel::new(
-                        "harnesses-empty.scan",
-                        "Detection has not run",
-                        "Scan PATH for the catalog CLIs.",
-                    )
-                    .buttons(vec![ActionModel::new(
-                        "Scan PATH",
-                        SettingsAction::RefreshHarnesses,
-                    )
-                    .with_icon("refresh")])
-                    .with_status(
-                        StatusKind::Muted,
-                        "The scan resolves each CLI on PATH; it installs nothing.",
-                    ),
-                ),
-            ];
-        }
-        return fallback
+/// One row in the Agent CLIs list, projected from either the live detection
+/// status or (before a scan) the `[harness.*]` override tables in the file.
+struct AgentCliRow {
+    id: String,
+    name: String,
+    /// `None` for a CLI without a catalog icon: the row keeps an empty icon
+    /// slot instead of drawing a generic fallback.
+    icon: Option<&'static str>,
+    detail: String,
+}
+
+fn harness_icon(id: &str) -> Option<&'static str> {
+    goble_core::harness::harness_by_id(id).map(|spec| spec.icon)
+}
+
+/// The list rows in the same order as the Models list: configured/detected
+/// entries first, the rest of the catalog after, preserving catalog order
+/// within each group.
+fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
+    let integration_for = |id: &str| {
+        state
+            .integrations
             .iter()
-            .map(|harness| harness_fold_from_config(state, harness))
-            .collect();
-    }
-    // 530: connected/installed integrations first; the rest of the catalog is
-    // one collapsed "More integrations" fold whose open state persists in
-    // `settings.folds`.
-    let mut connected = Vec::new();
-    let mut missing = Vec::new();
-    for harness in &state.harnesses {
-        let fold = harness_fold(state, harness);
-        if harness.installed || harness.configured {
-            connected.push(fold);
-        } else {
-            missing.push(fold);
-        }
-    }
-    if missing.is_empty() {
-        return connected;
-    }
-    let more_id = "harnesses.more";
-    let open = state.folds.contains(more_id);
-    connected.push(
-        SectionModel::new(more_id, "More integrations")
-            .with_description(format!(
-                "{} catalog integrations are not installed.",
-                missing.len()
-            ))
-            .with_fold(open, SettingsAction::ToggleFold(more_id.to_string())),
-    );
-    if open {
-        connected.extend(missing);
-    }
-    connected
-}
-
-fn harness_fold(state: &SettingsUiState, harness: &HarnessStatus) -> SectionModel {
-    let fold_id = format!("harness.{}", harness.id);
-    let summary = format!("{} · {}", harness_status_label(harness), harness.command);
-    let mut section = cli_section(
-        state,
-        &fold_id,
-        &harness.name,
-        &summary,
-        &harness.command,
-        &harness.args,
-        harness.installed,
-        harness.path.clone(),
-        harness.enabled,
-        harness.configured,
-        &format!("harness.{}", harness.id),
-        &harness.id,
-    );
-    // 465: the Agent CLIs fold is the T3 integration card: detection,
-    // auth/connect, real model list and config path, all from the adapter
-    // snapshot rather than a second hand-written state.
-    if let Some(integration) = state
-        .integrations
-        .iter()
-        .find(|integration| integration.id == harness.id)
-    {
-        let status = match integration.health {
-            goble_core::integration::IntegrationHealth::Connected => StatusKind::Success,
-            goble_core::integration::IntegrationHealth::Installed => StatusKind::Info,
-            goble_core::integration::IntegrationHealth::NotAuthenticated => StatusKind::Warning,
-            goble_core::integration::IntegrationHealth::NotFound => StatusKind::Error,
-            goble_core::integration::IntegrationHealth::Disabled => StatusKind::Muted,
-        };
-        section = section
-            .with_row(
-                RowModel::new(
-                    format!("harness.{}.identity", harness.id),
-                    harness.name.clone(),
-                    integration.detail.clone(),
-                )
-                .with_leading_icon(
-                    goble_core::harness::harness_by_id(&harness.id)
-                        .map(|spec| spec.icon)
-                        .unwrap_or("plug"),
-                )
-                .with_status(status, integration.health.label()),
-            )
-            .with_row(
-                RowModel::new(
-                    format!("harness.{}.auth", harness.id),
-                    "Authentication",
-                    "How this integration signs in.",
-                )
-                .read_only(integration.auth.clone())
-                .buttons(vec![ActionModel::new(
-                    if matches!(
-                        integration.health,
-                        goble_core::integration::IntegrationHealth::Connected
-                    ) {
-                        "Reconnect"
-                    } else {
-                        "Connect"
-                    },
-                    SettingsAction::IntegrationConnect(integration.id.clone()),
-                )
-                .with_icon("plug")]),
-            )
-            .with_row(
-                RowModel::new(
-                    format!("harness.{}.models", harness.id),
-                    "Models",
-                    "Models the integration reports at runtime.",
-                )
-                .read_only(if integration.models.is_empty() {
-                    "No models reported".to_string()
-                } else {
-                    integration.model_names().join(", ")
-                }),
-            )
-            .with_row(
-                RowModel::new(
-                    format!("harness.{}.config", harness.id),
-                    "Config",
-                    "Where this integration stores config.",
-                )
-                .read_only(
-                    integration
-                        .config_path
-                        .clone()
-                        .unwrap_or_else(|| "Not found".to_string()),
-                ),
-            )
-            .with_row(
-                RowModel::new(
-                    format!("harness.{}.refresh", harness.id),
-                    "Refresh integration",
-                    "Re-read install, sign-in and models.",
-                )
-                .buttons(vec![ActionModel::new(
-                    "Refresh",
-                    SettingsAction::RefreshIntegrations,
-                )
-                .with_icon("refresh")]),
-            );
-    }
-    if let Some(error) = harness.error.clone() {
-        if !error.is_empty() {
-            section = section.with_row(
-                RowModel::new(
-                    format!("harness.{}.error", harness.id),
-                    "Probe",
-                    "The last detection error from probing.",
-                )
-                .read_only(error.clone())
-                .with_status(StatusKind::Error, error),
-            );
-        }
-    }
-    // Put the integration identity/status/model card ahead of the launch
-    // controls, matching T3's provider card order.
-    let rank = |row: &RowModel| -> usize {
-        let suffix = row.id.rsplit('.').next().unwrap_or_default();
-        match suffix {
-            "identity" => 0,
-            "status" => 1,
-            "auth" => 2,
-            "models" => 3,
-            "config" => 4,
-            "refresh" => 5,
-            _ => 6,
-        }
+            .find(|integration| integration.id.eq_ignore_ascii_case(id))
     };
-    section.rows.sort_by_key(rank);
-    section
+    let integration_detail = |integration: &goble_core::integration::IntegrationSnapshot| {
+        let mut parts = vec![integration.health.label().to_string()];
+        if !integration.auth.trim().is_empty() {
+            parts.push(integration.auth.clone());
+        }
+        parts.push(format!("{} model(s)", integration.models.len()));
+        parts.join(" · ")
+    };
+    if !state.harnesses.is_empty() {
+        let mut harnesses = state.harnesses.clone();
+        harnesses.sort_by_key(|harness| !(harness.installed || harness.configured));
+        let mut rows: Vec<AgentCliRow> = harnesses
+            .iter()
+            .map(|harness| {
+                let mut detail = format!(
+                    "{} · {} · {}",
+                    harness_state_label(harness),
+                    harness.command,
+                    if harness.configured {
+                        "configured"
+                    } else {
+                        "catalog"
+                    }
+                );
+                if let Some(integration) = integration_for(&harness.id) {
+                    detail.push_str(" · ");
+                    detail.push_str(&integration_detail(integration));
+                }
+                if let Some((_, text)) = state
+                    .test_results
+                    .get(&format!("harness.{}", harness.id))
+                {
+                    detail.push_str(" · ");
+                    detail.push_str(text);
+                }
+                AgentCliRow {
+                    id: harness.id.clone(),
+                    name: harness.name.clone(),
+                    icon: harness_icon(&harness.id),
+                    detail,
+                }
+            })
+            .collect();
+        // Integrations that are not in the static CLI catalog (for example the
+        // shared ACP Registry adapter) still get a Settings row so their
+        // detection/auth/model state is visible.
+        for integration in &state.integrations {
+            if rows
+                .iter()
+                .any(|row| row.id.eq_ignore_ascii_case(&integration.id))
+            {
+                continue;
+            }
+            let icon = if goble_core::harness::harness_by_id(&integration.id).is_some() {
+                harness_icon(&integration.id)
+            } else {
+                None
+            };
+            rows.push(AgentCliRow {
+                id: integration.id.clone(),
+                name: integration.name.clone(),
+                icon,
+                detail: format!(
+                    "{} · {} · catalog",
+                    integration_detail(integration),
+                    integration.detail
+                ),
+            });
+        }
+        return rows;
+    }
+    // Before the first scan, the config's own harness tables are still honest
+    // rows: each carries its configured override and launch command.
+    let fallback: Vec<HarnessView> = state
+        .config
+        .as_ref()
+        .map(|view| view.sections.harnesses.clone())
+        .unwrap_or_default();
+    fallback
+        .iter()
+        .map(|harness| {
+            let command = harness
+                .command
+                .clone()
+                .unwrap_or_else(|| harness.name.clone());
+            let state_label = if harness.enabled {
+                "not scanned"
+            } else {
+                "disabled"
+            };
+            AgentCliRow {
+                id: harness.id.clone(),
+                name: harness.name.clone(),
+                icon: harness_icon(&harness.id),
+                detail: format!("{state_label} · {command} · configured"),
+            }
+        })
+        .collect()
 }
 
-fn harness_fold_from_config(state: &SettingsUiState, harness: &HarnessView) -> SectionModel {
-    let fold_id = format!("harness.{}", harness.id);
-    let summary = format!(
-        "{} · {}",
-        if harness.enabled {
-            "not scanned"
-        } else {
-            "disabled"
-        },
-        harness
-            .command
-            .clone()
-            .unwrap_or_else(|| harness.name.clone())
-    );
-    cli_section(
-        state,
-        &fold_id,
-        &harness.name,
-        &summary,
-        harness.command.as_deref().unwrap_or(&harness.name),
-        &harness.args,
-        false,
-        None,
-        harness.enabled,
-        harness.configured,
-        &format!("harness.{}", harness.id),
-        &harness.id,
-    )
-}
-
-fn harness_status_label(harness: &HarnessStatus) -> &'static str {
+fn harness_state_label(harness: &HarnessStatus) -> &'static str {
     if !harness.enabled {
         "disabled"
     } else if harness.installed {
-        "installed"
+        "running"
     } else {
         "not found"
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cli_section(
-    state: &SettingsUiState,
-    fold_id: &str,
-    name: &str,
-    summary: &str,
-    command: &str,
-    args: &[String],
-    installed: bool,
-    path: Option<String>,
-    enabled: bool,
-    configured: bool,
-    row_prefix: &str,
-    harness_id: &str,
-) -> SectionModel {
-    let open = state.folds.contains(fold_id);
-    let launch = if args.is_empty() {
-        command.to_string()
-    } else {
-        format!("{command} {}", args.join(" "))
-    };
-    let section = SectionModel::new(fold_id, name)
-        .with_description(summary)
-        .with_fold(open, SettingsAction::ToggleFold(fold_id.to_string()));
-    if !open {
-        return section;
+fn agent_cli_list_section(state: &SettingsUiState) -> SectionModel {
+    let rows = agent_cli_rows(state);
+    let mut model_rows: Vec<RowModel> = Vec::new();
+    for row in &rows {
+        let mut entry = RowModel::new(
+            format!("harness.{}", row.id),
+            row.name.clone(),
+            row.detail.clone(),
+        )
+        .read_only(String::new());
+        if let Some(icon) = row.icon {
+            entry = entry.with_leading_icon(icon);
+        }
+        model_rows.push(entry);
     }
-    let path_line = match path.as_deref() {
-        Some(path) if !path.is_empty() => format!("{path} · {launch}"),
-        _ => format!("catalog command · {launch}"),
-    };
-    let section_rows = vec![
-        RowModel::new(
-            format!("{row_prefix}.command"),
-            "Launch command",
-            if configured {
-                "Override from the config file."
-            } else {
-                "From the built-in catalog."
-            },
-        )
-        .read_only(launch.clone())
-        .with_status(StatusKind::Muted, path_line),
-        RowModel::new(
-            format!("{row_prefix}.enabled"),
-            "Enabled",
-            "Offer this CLI in the picker.",
-        )
-        .toggle(format!("{row_prefix}.enabled"), enabled),
-        RowModel::new(
-            format!("{row_prefix}.actions"),
-            "Actions",
-            "Test runs the version probe.",
-        )
-        .buttons(vec![
-            ActionModel::new("Test", SettingsAction::TestHarness(harness_id.to_string()))
-                .with_icon("plug"),
-            ActionModel::new(
-                "Configure",
-                SettingsAction::EditHarness(harness_id.to_string()),
+    if model_rows.is_empty() {
+        model_rows.push(
+            RowModel::new(
+                "harnesses-empty",
+                "No agent CLIs configured",
+                "Scan PATH to detect the catalog CLIs.",
             )
-            .with_icon("edit"),
-            ActionModel::new(
-                "Open config.toml",
-                SettingsAction::OpenFile(ConfigFile::Config),
-            )
-            .with_icon("file"),
-        ])
-        .with_status(
-            if installed {
-                StatusKind::Success
-            } else {
-                StatusKind::Muted
-            },
-            if installed {
-                "Detected on PATH."
-            } else {
-                "Not detected: install it or point [harness] command at it."
-            },
-        ),
+            .with_status(StatusKind::Muted, "Nothing is configured yet."),
+        );
+    }
+    SectionModel::new("harnesses", "Agent CLIs")
+        .with_description("Catalogued agent CLIs and their overrides.")
+        .with_header_action(ActionModel::new(
+            "Scan PATH",
+            SettingsAction::RefreshHarnesses,
+        ))
+        .with_rows(model_rows)
+}
+
+/// Render the Agent CLIs list with the Environment/Models list primitives: a
+/// 16pt heading with count badge and blue action, a muted explanation and one
+/// radius-14 card. Rows carry the CLI icon and copy only; clicking a row opens
+/// the configuration overlay and returns to this same list.
+pub fn render_agent_clis_section(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    actions: &super::super::state::SettingsActions,
+    title: &str,
+) -> Box<dyn Element> {
+    let rows = agent_cli_rows(settings);
+    let action = action_button(
+        app,
+        "Scan PATH",
+        SettingsAction::RefreshHarnesses,
+        actions,
+    );
+    let mut children: Vec<Box<dyn Element>> = vec![
+        section_header(app, title, rows.len(), action),
+        gap(8.0),
+        muted_line(app, "Catalogued agent CLIs and their overrides."),
+        gap(12.0),
     ];
-    section.with_rows(section_rows)
+    if rows.is_empty() {
+        children.push(super::environment::full_width(empty_card(
+            app,
+            "No agent CLIs configured yet.",
+        )));
+    } else {
+        let mut list: Vec<Box<dyn Element>> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                list.push(Divider::horizontal().finish());
+            }
+            list.push(agent_cli_row_env(app, row, actions));
+        }
+        children.push(super::environment::full_width(card(app, list)));
+    }
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_children(children)
+        .finish()
+}
+
+fn agent_cli_row_env(
+    app: &goble_ui::elements::AppContext,
+    row: &AgentCliRow,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    let labels = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_spacing(3.0)
+        .with_child(
+            Text::new(row.name.clone())
+                .with_font_size(14.0)
+                .with_weight(FontWeight::Medium)
+                .with_color(app.theme.color(ColorToken::Text))
+                .finish(),
+        )
+        .with_child(
+            Text::new(row.detail.clone())
+                .with_font_size(12.0)
+                .with_color(app.theme.color(ColorToken::Muted))
+                .finish(),
+        )
+        .finish();
+    let content = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(12.0)
+        .with_child(icon_slot(app, row.icon, 16.0))
+        .with_child(Expanded::new(labels).finish())
+        .finish();
+    let dispatch = actions.dispatch.clone();
+    let id = row.id.clone();
+    HoverRow::new(content)
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
+        .with_corner_radius(12.0)
+        .with_fill_width()
+        .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::EditHarness(id.clone())))
+        .finish()
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +767,179 @@ fn form_text(
 }
 
 // ---------------------------------------------------------------------------
+// Agent CLI configuration overlay
+// ---------------------------------------------------------------------------
+
+/// The agent-CLI configuration menu as the shared centred overlay: the same
+/// scrim/sheet/Cancel/Save pattern as Add model, with pill text fields,
+/// matching labels, hints, validation/error style and focus rings. Saving
+/// returns to the same Models/Agent CLIs list.
+pub fn render_harness_modal(
+    app: &goble_ui::elements::AppContext,
+    settings: &SettingsUiState,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    let Some(super::super::state::SettingsForm::Harness(form)) = settings.form.as_ref() else {
+        return Empty::new().finish();
+    };
+    let title = format!("Configure {}", form.name);
+    let close_dispatch = actions.dispatch.clone();
+    let mut children: Vec<Box<dyn Element>> = vec![
+        overlay_kit::modal_title(app, &title, move || {
+            (close_dispatch.borrow_mut())(SettingsAction::RequestCloseHarness);
+        }),
+        overlay_kit::gap(10.0),
+        overlay_kit::hint_line(
+            app,
+            "Override how this agent CLI launches. Empty fields fall back to the catalog.",
+        ),
+    ];
+    if let Some(integration) = form.editing.as_deref().and_then(|id| {
+        settings
+            .integrations
+            .iter()
+            .find(|integration| integration.id.eq_ignore_ascii_case(id))
+    }) {
+        let mut summary = format!(
+            "{} · {} · {} model(s)",
+            integration.health.label(),
+            integration.auth,
+            integration.models.len()
+        );
+        if let Some(version) = integration.version.as_deref() {
+            summary.push_str(&format!(" · {version}"));
+        }
+        if !integration.health.eq(&goble_core::integration::IntegrationHealth::Connected)
+            && !integration.detail.trim().is_empty()
+        {
+            summary.push_str(&format!(" · {}", integration.detail));
+        }
+        children.push(overlay_kit::gap(8.0));
+        children.push(overlay_kit::hint_line(app, &summary));
+    }
+    children.push(overlay_kit::gap(10.0));
+
+    let command_id = super::super::state::HarnessFormField::Command.id();
+    let command_value = settings.draft(command_id, &form.command).to_string();
+    let command_focused = settings.focused_field.as_deref() == Some(command_id);
+    let change_dispatch = actions.dispatch.clone();
+    let focus_dispatch = actions.dispatch.clone();
+    let submit_dispatch = actions.dispatch.clone();
+    let command_field = goble_ui::elements::settings::SettingsTextField::new()
+        .with_value(command_value)
+        .with_placeholder("claude")
+        .with_focused(command_focused)
+        .with_pill()
+        .with_on_change(move |value| {
+            (change_dispatch.borrow_mut())(SettingsAction::HarnessFormText {
+                field: super::super::state::HarnessFormField::Command,
+                value,
+            });
+        })
+        .with_on_focus_change(move |focused| {
+            (focus_dispatch.borrow_mut())(SettingsAction::HarnessFormFocus(if focused {
+                Some(super::super::state::HarnessFormField::Command)
+            } else {
+                None
+            }));
+        })
+        .with_on_submit(move || {
+            (submit_dispatch.borrow_mut())(SettingsAction::SaveHarnessForm);
+        })
+        .finish();
+    children.push(overlay_kit::field_block(
+        app,
+        "Launch command",
+        command_field,
+        Some("Empty restores the catalog command.".to_string()),
+        form.errors.get(command_id).cloned(),
+    ));
+    children.push(overlay_kit::gap(12.0));
+
+    let args_id = super::super::state::HarnessFormField::Args.id();
+    let args_value = settings.draft(args_id, &form.args).to_string();
+    let args_focused = settings.focused_field.as_deref() == Some(args_id);
+    let change_dispatch = actions.dispatch.clone();
+    let focus_dispatch = actions.dispatch.clone();
+    let submit_dispatch = actions.dispatch.clone();
+    let args_field = goble_ui::elements::settings::SettingsTextField::new()
+        .with_value(args_value)
+        .with_placeholder("--acp")
+        .with_focused(args_focused)
+        .with_pill()
+        .with_on_change(move |value| {
+            (change_dispatch.borrow_mut())(SettingsAction::HarnessFormText {
+                field: super::super::state::HarnessFormField::Args,
+                value,
+            });
+        })
+        .with_on_focus_change(move |focused| {
+            (focus_dispatch.borrow_mut())(SettingsAction::HarnessFormFocus(if focused {
+                Some(super::super::state::HarnessFormField::Args)
+            } else {
+                None
+            }));
+        })
+        .with_on_submit(move || {
+            (submit_dispatch.borrow_mut())(SettingsAction::SaveHarnessForm);
+        })
+        .finish();
+    children.push(overlay_kit::field_block(
+        app,
+        "Arguments",
+        args_field,
+        Some("Space-separated arguments; empty uses the catalog arguments.".to_string()),
+        form.errors.get(args_id).cloned(),
+    ));
+    children.push(overlay_kit::gap(12.0));
+
+    let toggle_dispatch = actions.dispatch.clone();
+    let enabled = form.enabled;
+    let toggle = goble_ui::elements::settings::SettingsToggle::new(enabled)
+        .with_on_change(move || {
+            (toggle_dispatch.borrow_mut())(SettingsAction::HarnessFormEnabled(!enabled));
+        })
+        .finish();
+    let toggle_labels = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_spacing(3.0)
+        .with_child(overlay_kit::field_label(app, "Enabled"))
+        .with_child(overlay_kit::hint_line(app, "Offer this CLI in the picker."))
+        .finish();
+    children.push(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(toggle_labels)
+            .with_child(toggle)
+            .finish(),
+    );
+    if let Some((kind, text)) = form.status.as_ref() {
+        children.push(overlay_kit::gap(12.0));
+        children.push(overlay_kit::status_line(app, *kind, text));
+    }
+    children.push(overlay_kit::gap(4.0));
+
+    let body = overlay_kit::modal_body(children);
+    let cancel_dispatch = actions.dispatch.clone();
+    let cancel = overlay_kit::cancel_button("Cancel", move || {
+        (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseHarness);
+    });
+    let save_dispatch = actions.dispatch.clone();
+    let save = overlay_kit::primary_button(app, "Save", move || {
+        (save_dispatch.borrow_mut())(SettingsAction::SaveHarnessForm);
+    });
+    let footer = overlay_kit::modal_footer(app, cancel, save);
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Add/Edit model overlay
 // ---------------------------------------------------------------------------
 
@@ -931,10 +1015,11 @@ fn hint_line(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Elemen
 /// The mode switch's own hint is a single line: the copy is clipped rather than
 /// allowed to push the form down.
 fn one_line_hint(app: &goble_ui::elements::AppContext, text: &str) -> Box<dyn Element> {
+    // Wraps on a compact sheet instead of clipping the sentence; the body
+    // scroll absorbs any extra line on a narrow window.
     Text::new(text.to_string())
         .with_font_size(12.0)
         .with_line_height(1.4)
-        .with_max_lines(1)
         .with_color(app.theme.color(ColorToken::Muted))
         .finish()
 }
@@ -1152,7 +1237,7 @@ fn render_provider_form(
         busy || catalog_block.is_some(),
         busy || custom_block.is_some(),
     ])
-    .with_width(660.0)
+    .with_fill_width(true)
     .with_on_change(move |index| {
         (mode_dispatch.borrow_mut())(SettingsAction::ModelSetMode(index));
     })
@@ -1195,7 +1280,7 @@ fn render_provider_form(
             let select = goble_ui::elements::settings::SettingsSelect::new(labels)
                 .with_selected(selected)
                 .with_disabled(busy || editing)
-                .with_width(660.0)
+                .with_fill_width(true)
                 .with_on_change(move |index| {
                     if let Some(provider) = INSTALLED_PROVIDERS.get(index) {
                         (dispatch.borrow_mut())(SettingsAction::ModelSetCatalogProvider(
@@ -1283,7 +1368,7 @@ fn render_provider_form(
         )
         .with_selected(selected)
         .with_disabled(busy)
-        .with_width(660.0)
+        .with_fill_width(true)
         .with_on_change(move |index| {
             (dispatch.borrow_mut())(SettingsAction::ModelSetProtocol(index));
         })
@@ -1399,25 +1484,17 @@ fn render_provider_form(
             .with_children(children)
             .finish(),
     )
-    .with_padding(EdgeInsets::new(24.0, 24.0, 24.0, 24.0))
+    .with_padding(EdgeInsets::uniform(24.0))
     .finish();
-    let scroll = Scrollable::new(body, Axis::Vertical)
-        .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
-        .with_scrollbar(true)
-        .finish();
     let footer = Container::new(model_footer(app, actions, editing, busy))
         .with_padding(EdgeInsets::new(24.0, 0.0, 24.0, 24.0))
         .finish();
-    let mut panel = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    panel = panel.with_child(Expanded::new(scroll).finish());
-    panel = panel.with_child(footer);
-    Container::new(panel.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(16.0)
-        .finish()
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
+    )
 }
 
 fn render_model_rows(
@@ -1779,7 +1856,6 @@ fn render_fetch_picker(
         children.push(gap(6.0));
         children.push(error_line(app, "Keep at least one model checked."));
     }
-    children.push(gap(14.0));
     let cancel_dispatch = actions.dispatch.clone();
     let cancel = goble_ui::elements::settings::SettingsButton::new("Cancel")
         .with_height(32.0)
@@ -1796,27 +1872,15 @@ fn render_fetch_picker(
             (apply_dispatch.borrow_mut())(SettingsAction::ModelFetchApply);
         })
         .finish();
-    children.push(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::End)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(10.0)
-            .with_child(cancel)
-            .with_child(apply)
-            .finish(),
-    );
     let _ = ModelFormField::ApiKey;
-    let body = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_children(children)
-        .finish();
-    Container::new(body)
-        .with_padding(EdgeInsets::uniform(24.0))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(16.0)
-        .finish()
+    let body = overlay_kit::modal_body(children);
+    let footer = overlay_kit::modal_footer(app, cancel, apply);
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
+    )
 }
 
 fn model_footer(

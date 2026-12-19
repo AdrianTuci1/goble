@@ -24,7 +24,7 @@ use super::types::AppTab;
 use super::{
     agent_dashboard, chat, chrome, connectors, crons, customizations, hosts, inbox, media,
     model_form, new_project, onboarding, panel_composer, panes, session_menu, settings, shell,
-    shortcuts_help, sidebar, vault, CONNECTORS_WIDTH,
+    shortcuts_help, sidebar, toast_stack, vault, CONNECTORS_WIDTH,
 };
 
 #[cfg(test)]
@@ -172,6 +172,15 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     };
     let sidebar_shown = sidebar_fraction > 0.001;
     let sidebar_left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
+    // A remote window still preparing/installing/starting (or failed with a
+    // Retry offer) shows the SSH connect surface in the main pane while the
+    // sidebar keeps its selector/status row visible.
+    let main: Box<dyn Element> = match crate::ui::ssh_connect::build_ssh_connect_surface(
+        app, state, actions,
+    ) {
+        Some(surface) => surface,
+        None => main,
+    };
     let panel_surface = state.current_tab == AppTab::Chat && !dashboard_shown;
     let main: Box<dyn Element> = if !panel_surface {
         // Flat: the workspace sheet carries the only edge; no 1 px outline.
@@ -188,7 +197,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             panel
         };
-        shell::build_workspace_surface(app, panel, sidebar_left_inset)
+        shell::build_workspace_surface(app, state, panel, sidebar_left_inset)
     } else {
         let row: Box<dyn Element> = if side_split {
             let panel = chrome::build_side_panel(app, state, actions);
@@ -205,7 +214,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         } else {
             main
         };
-        shell::build_workspace_surface(app, row, sidebar_left_inset)
+        shell::build_workspace_surface(app, state, row, sidebar_left_inset)
     };
     // 682-685: Automations replaces the workspace + side panel as a full
     // content page; the sidebar stays visible and usable. Customizations is
@@ -339,6 +348,8 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     let model_dialog = settings::overlay::build_model_dialog(app, state, actions);
     // Conversations -> Add/Edit host is the same centred modal over the sheet.
     let host_dialog = settings::overlay::build_host_dialog(app, state, actions);
+    // Agent CLIs -> Configure is the same centred modal over the sheet.
+    let harness_dialog = settings::overlay::build_harness_dialog(app, state, actions);
     // Create Project: one window-level modal for the composer pill, the
     // Conversations "+" and the Workspaces "+". It is inert while closed and
     // takes the window's pointer and keyboard while open.
@@ -394,6 +405,7 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         chrome::TopLayer::new(environment_dialog).finish(),
         chrome::TopLayer::new(model_dialog).finish(),
         chrome::TopLayer::new(host_dialog).finish(),
+        chrome::TopLayer::new(harness_dialog).finish(),
         // Create Project sits above the workspace and the sheets, below the
         // spotlight and the window edge.
         chrome::TopLayer::new(new_project_dialog).finish(),
@@ -419,17 +431,12 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     ]);
     let mut stack = Stack::new().with_children(children);
 
-    // A finished turn is announced here, at the window's top layer, so the
-    // banner reads the same over the workspace, over settings and over every
-    // other page, and shifts nothing it is drawn above.
-    if let Some(banner) = inbox::build_announcement(app, state, actions) {
-        stack = stack.with_overlay(banner, vec2f(0.0, 0.0));
-    }
-    // The session menu's notice hangs in the same top layer: a copy or archive
-    // result reads over the workspace, over settings and over the sheets, and
-    // shifts nothing it is drawn above.
-    if let Some(toast) = session_menu::build_toast_surface(app, state, actions) {
-        stack = stack.with_overlay(toast, vec2f(0.0, 0.0));
+    // Finished/failed turns and session notices share one bottom-right stack:
+    // it floats above every page and sheet without shifting them, shows the
+    // newest card fully with older cards stepped behind it, and expands to a
+    // vertical list while hovered/focused.
+    if let Some(toasts) = toast_stack::build_toast_stack(app, state, actions) {
+        stack = stack.with_overlay(toasts, vec2f(0.0, 0.0));
     }
     // The inbox panel is anchored, so it is placed by its own element against
     // the rect the topbar's control recorded. It is the last of the two, so it

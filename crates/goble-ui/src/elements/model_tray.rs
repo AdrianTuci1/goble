@@ -69,8 +69,8 @@ pub struct ModelTrayHarness {
     pub harness: String,
     pub label: String,
     pub models: Vec<ModelTrayModel>,
-    /// An optional configured provider icon; `None` derives the icon from the
-    /// harness/provider metadata.
+    /// An optional configured provider icon; `None` uses the known provider
+    /// mark or, for an unknown provider, leaves the icon slot empty.
     pub icon: Option<&'static str>,
     /// Whether this whole group is imported from an external harness. This is
     /// metadata, not a provider-name check: individual models may also carry
@@ -124,7 +124,8 @@ pub struct ModelTrayModel {
     pub harness_backed: bool,
     /// Whether the model/harness supports Goble's Agent teamwork toggle.
     pub teamwork: bool,
-    /// An optional configured provider icon for this model row.
+    /// An optional configured provider icon for this model row. `None` falls
+    /// back to the group/provider mark or leaves the slot empty.
     pub icon: Option<&'static str>,
 }
 
@@ -181,9 +182,19 @@ impl ModelTrayModel {
 /// What a thinking level is called in the popover. The harness reports the ids
 /// it runs; the row spells them the way a person reads them.
 pub fn level_label(level: &str) -> String {
-    match level {
+    match level.trim().to_ascii_lowercase().as_str() {
         "off" => "Off".to_string(),
         "on" => "On".to_string(),
+        "none" => "None".to_string(),
+        "minimal" => "Minimal".to_string(),
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        "xhigh" | "x-high" | "extra-high" => "Extra High".to_string(),
+        "max" | "maximum" => "Max".to_string(),
+        "auto" => "Auto".to_string(),
+        "ultracode" => "Ultracode".to_string(),
+        "ultrathink" => "Ultrathink".to_string(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -192,6 +203,56 @@ pub fn level_label(level: &str) -> String {
             }
         }
     }
+}
+
+/// A known reasoning/variant label, normalized to its machine id.
+fn reasoning_variant_id(label: &str) -> Option<String> {
+    let normalized = label
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_'], "-");
+    let id = match normalized.as_str() {
+        "off" => "off",
+        "none" => "none",
+        "minimal" => "minimal",
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "extra-high" | "xhigh" | "x-high" => "xhigh",
+        "max" | "maximum" => "max",
+        "on" => "on",
+        "auto" => "auto",
+        "ultracode" => "ultracode",
+        "ultrathink" => "ultrathink",
+        _ => return None,
+    };
+    Some(id.to_string())
+}
+
+/// The display name a model row shows: a stale reasoning parenthetical the
+/// integration may have baked into the name (for example `Gemini 4 Hydrogen
+/// (Medium)`) is removed, because the row reports the current variant through
+/// its own trailing label and selection state instead.
+fn clean_model_name(name: &str, thinking: &[String]) -> String {
+    let trimmed = name.trim();
+    if let Some(open) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') && open + 1 < trimmed.len() {
+            let inner = &trimmed[open + 1..trimmed.len() - 1];
+            let is_variant = reasoning_variant_id(inner).is_some_and(|variant| {
+                thinking.is_empty()
+                    || thinking
+                        .iter()
+                        .any(|level| level.eq_ignore_ascii_case(&variant))
+            });
+            if is_variant {
+                let base = trimmed[..open].trim_end();
+                if !base.is_empty() {
+                    return base.to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 /// Which stage of the legacy card is showing. Normal opening always uses
@@ -368,6 +429,7 @@ pub fn model_tray_display_label(
         .iter()
         .find(|group| group.models.iter().any(|candidate| candidate.id == base.id))
         .is_some_and(|group| group.harness_backed);
+    let base_name = clean_model_name(&base.name, &base.thinking);
     if (base.harness_backed || group_backed) && !base.thinking.is_empty() {
         let level = if base.thinking.iter().any(|candidate| candidate == level) {
             level.to_string()
@@ -376,12 +438,12 @@ pub fn model_tray_display_label(
         };
         let label = level_label(&level);
         if label.is_empty() {
-            Some(base.name.clone())
+            Some(base_name)
         } else {
-            Some(format!("{} · {}", base.name, label))
+            Some(format!("{} · {}", base_name, label))
         }
     } else {
-        Some(base.name.clone())
+        Some(base_name)
     }
 }
 
@@ -398,7 +460,7 @@ struct FlatModel {
     /// model row.
     variant: Option<String>,
     harness_backed: bool,
-    icon: &'static str,
+    icon: Option<&'static str>,
 }
 
 /// Whether a catalogue row is a real model the picker may offer. The host marks
@@ -419,10 +481,11 @@ fn model_rows_for_group(group: &ModelTrayHarness, model: &ModelTrayModel) -> Vec
     let icon = model
         .icon
         .or(group.icon)
-        .unwrap_or_else(|| provider_icon(&group.harness));
+        .or_else(|| provider_icon(&group.harness));
+    let clean_name = clean_model_name(&model.name, &model.thinking);
     let base = |variant: Option<String>| FlatModel {
         id: model.id.clone(),
-        name: model.name.clone(),
+        name: clean_name.clone(),
         thinking: model.thinking.clone(),
         harness: group.harness.clone(),
         label: group.label.clone(),
@@ -502,21 +565,21 @@ fn model_by_id<'a>(harnesses: &'a [ModelTrayHarness], id: &str) -> Option<&'a Mo
 
 /// The provider glyph a group/model row carries, where the app knows one. The
 /// DeepSeek mark is its own asset, matching the Anthropic/OpenAI/Google rows.
-pub fn provider_icon(harness: &str) -> &'static str {
+/// `None` means the provider has no icon: callers reserve an empty icon slot
+/// instead of substituting a generic glyph.
+pub fn provider_icon(harness: &str) -> Option<&'static str> {
     match harness.trim().to_ascii_lowercase().as_str() {
-        "antigravity" => "harness-antigravity",
-        "anthropic" | "claude" => "harness-claude",
-        "openai" | "codex" => "harness-codex",
-        "google" | "gemini" => "harness-gemini",
-        "deepseek" | "octomus" => "harness-deepseek",
-        "xai" | "x-ai" | "grok" => "harness-grok",
-        "kimi" | "moonshot" => "harness-kimi",
-        "mistral" => "harness-mistral-vibe",
-        "qwen" | "alibaba" => "harness-qwen-code",
-        "goble" => "harness-goble",
-        _ => goble_core::harness::harness_for(harness)
-            .map(|spec| spec.icon)
-            .unwrap_or("plug"),
+        "antigravity" => Some("harness-antigravity"),
+        "anthropic" | "claude" => Some("harness-claude"),
+        "openai" | "codex" => Some("harness-codex"),
+        "google" | "gemini" => Some("harness-gemini"),
+        "deepseek" | "octomus" => Some("harness-deepseek"),
+        "xai" | "x-ai" | "grok" => Some("harness-grok"),
+        "kimi" | "moonshot" => Some("harness-kimi"),
+        "mistral" => Some("harness-mistral-vibe"),
+        "qwen" | "alibaba" => Some("harness-qwen-code"),
+        "goble" => Some("harness-goble"),
+        _ => goble_core::harness::harness_for(harness).map(|spec| spec.icon),
     }
 }
 
@@ -702,20 +765,24 @@ fn selector_rows(
     }
     let mut flat_index = 0usize;
     for group in groups {
-        // A provider heading with its glyph is the list's section label.
-        let group_icon = group.icon.unwrap_or_else(|| provider_icon(&group.harness));
-        items.push(
-            PopupMenuItem::new(group.label.clone())
-                .with_icon(group_icon)
-                .as_header(),
-        );
+        // A provider heading keeps the icon slot even when the provider has no
+        // icon, so every heading's label starts on the same pen.
+        let group_icon = group.icon.or_else(|| provider_icon(&group.harness));
+        let mut heading = PopupMenuItem::new(group.label.clone()).with_icon_slot();
+        if let Some(icon) = group_icon {
+            heading = heading.with_icon(icon);
+        }
+        items.push(heading.as_header());
         actions.push(None);
         for model in group.models.iter().filter(|model| is_usable_model(model)) {
             for flat in model_rows_for_group(group, model) {
                 let selected = flat_model_selected(&flat, current_model, current_level);
                 let mut item = PopupMenuItem::new(flat.name.clone())
-                    .with_icon(flat.icon)
+                    .with_icon_slot()
                     .selected_if(selected);
+                if let Some(icon) = flat.icon {
+                    item = item.with_icon(icon);
+                }
                 if let Some(variant) = flat.variant.as_ref() {
                     let label = level_label(variant);
                     if !label.is_empty() {
@@ -767,6 +834,7 @@ fn selector_rows(
             switch_tray.take(Some(&RowAction::Teamwork));
         });
     let teamwork_row = PopupMenuItem::new("Agent teamwork")
+        .with_icon_slot()
         .with_trailing(state_label)
         .with_separator_before()
         .with_submenu_width(TEAMWORK_PANE_WIDTH)
@@ -1512,11 +1580,22 @@ mod tests {
             .collect()
     }
 
+    fn text_origin(commands: &[RenderCommand], label: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("row {label:?} paints"))
+    }
+
     #[test]
     fn deepseek_rows_carry_the_deepseek_logo_at_the_shared_icon_size() {
-        assert_eq!(provider_icon("deepseek"), "harness-deepseek");
-        assert_eq!(provider_icon("DeepSeek"), "harness-deepseek");
-        assert_ne!(provider_icon("deepseek"), "sparkle");
+        assert_eq!(provider_icon("deepseek"), Some("harness-deepseek"));
+        assert_eq!(provider_icon("DeepSeek"), Some("harness-deepseek"));
+        assert_ne!(provider_icon("deepseek"), Some("sparkle"));
+        assert_eq!(provider_icon("acme"), None, "unknown providers have no generic fallback");
 
         let catalogue = harnesses();
         let state = Rc::new(RefCell::new(ModelTrayState {
@@ -1565,6 +1644,79 @@ mod tests {
             "provider row icons share the same leading alignment"
         );
         assert_eq!(size, MODEL_MENU_ICON_SIZE);
+    }
+
+    #[test]
+    fn iconless_providers_and_models_keep_the_same_empty_icon_slot_and_aligned_labels() {
+        let catalogue = vec![
+            ModelTrayHarness::new("deepseek", "DeepSeek").with_models(vec![
+                ModelTrayModel::new("deepseek-flash", "DeepSeek Flash").with_teamwork(false),
+            ]),
+            ModelTrayHarness::new("acme", "Acme (custom)").with_models(vec![
+                ModelTrayModel::new("acme-1", "Acme-1").with_teamwork(false),
+                ModelTrayModel::new("acme-2", "Acme-2").with_teamwork(false),
+            ]),
+        ];
+        let state = Rc::new(RefCell::new(ModelTrayState {
+            seeded: true,
+            ..ModelTrayState::default()
+        }));
+        let tray = ComposerModelTray::new(
+            catalogue.clone(),
+            state,
+            Rc::new(RefCell::new(true)),
+        )
+        .with_current("acme-1", "")
+        .with_teamwork(false);
+        let actions = tray.actions();
+        let (items, _) = selector_rows(&catalogue, "acme-1", "", false, &actions);
+        assert_eq!(item(&items, "DeepSeek").icon, Some("harness-deepseek"));
+        assert_eq!(item(&items, "DeepSeek Flash").icon, Some("harness-deepseek"));
+        let acme_heading = item(&items, "Acme (custom)");
+        assert_eq!(acme_heading.icon, None, "an unknown provider has no fallback icon");
+        assert!(acme_heading.reserve_icon_slot, "its heading keeps the icon slot");
+        let selected_iconless = item(&items, "Acme-1");
+        assert_eq!(selected_iconless.icon, None);
+        assert!(selected_iconless.reserve_icon_slot);
+        assert!(selected_iconless.selected);
+        let other_iconless = item(&items, "Acme-2");
+        assert_eq!(other_iconless.icon, None);
+        assert!(other_iconless.reserve_icon_slot);
+
+        let (commands, _) = paint_menu(&tray, vec2f(20.0, 700.0), vec2f(900.0, 900.0), None);
+        let heading_x = text_origin(&commands, "DeepSeek").x;
+        assert!(
+            (text_origin(&commands, "Acme (custom)").x - heading_x).abs() < 0.01,
+            "iconless provider headings align with iconed headings"
+        );
+        let model_x = text_origin(&commands, "DeepSeek Flash").x;
+        let selected_x = text_origin(&commands, "Acme-1").x;
+        assert!(
+            (selected_x - model_x).abs() < 0.01,
+            "a selected iconless model keeps the iconed row's label pen"
+        );
+        assert!(
+            (text_origin(&commands, "Acme-2").x - model_x).abs() < 0.01,
+            "an unselected iconless model keeps the iconed row's label pen"
+        );
+        for fallback in ["plug", "harness-goble"] {
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, .. } if *name == fallback
+                )),
+                "no generic fallback glyph {fallback} is drawn"
+            );
+        }
+
+        // Hovering the selected iconless row keeps the same empty slot.
+        let hover = text_origin(&commands, "Acme-1") + vec2f(20.0, 4.0);
+        let (hovered, _) =
+            paint_menu(&tray, vec2f(20.0, 700.0), vec2f(900.0, 900.0), Some(hover));
+        assert!(
+            (text_origin(&hovered, "Acme-1").x - selected_x).abs() < 0.01,
+            "hover/active state keeps the reserved icon slot"
+        );
     }
 
     #[test]
@@ -1686,6 +1838,76 @@ mod tests {
             row.children.iter().map(|c| &c.label).collect::<Vec<_>>()
         );
         assert!(row.children.is_empty());
+    }
+
+    #[test]
+    fn harness_variant_label_tracks_default_and_updated_selection_without_stale_parentheses() {
+        let catalogue = vec![ModelTrayHarness::new("antigravity", "Antigravity")
+            .with_harness_backed(true)
+            .with_models(vec![ModelTrayModel::new(
+                "gemini-4-hydrogen",
+                "Gemini 4 Hydrogen (Medium)",
+            )
+            .with_thinking(vec!["medium".to_string(), "high".to_string()])])];
+        let state = Rc::new(RefCell::new(ModelTrayState::default()));
+        let open = Rc::new(RefCell::new(true));
+        let tray_default = ComposerModelTray::new(catalogue.clone(), state.clone(), open.clone())
+            .with_current("gemini-4-hydrogen", "");
+        assert_eq!(
+            tray_default.current_label().as_deref(),
+            Some("Gemini 4 Hydrogen · Medium"),
+            "an unset level resolves to the model's default variant"
+        );
+        let actions = tray_default.actions();
+        let (items, _) = selector_rows(&catalogue, "gemini-4-hydrogen", "", false, &actions);
+        let rows: Vec<&PopupMenuItem> = items
+            .iter()
+            .filter(|row| row.label == "Gemini 4 Hydrogen")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].trailing.as_deref(), Some("Medium"));
+        assert_eq!(rows[1].trailing.as_deref(), Some("High"));
+        assert!(rows[0].selected, "the default variant is the current entry");
+        assert!(!rows[1].selected);
+        assert!(
+            items.iter().all(|row| !row.label.contains('(')),
+            "no stale parenthetical variant label is rendered: {:?}",
+            items.iter().map(|row| &row.label).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            tray_default.current_selection(),
+            Some(ModelTraySelection {
+                model_id: "gemini-4-hydrogen".to_string(),
+                variant: Some("medium".to_string()),
+            })
+        );
+
+        let tray_high = ComposerModelTray::new(
+            catalogue.clone(),
+            Rc::new(RefCell::new(ModelTrayState::default())),
+            Rc::new(RefCell::new(true)),
+        )
+        .with_current("gemini-4-hydrogen", "high");
+        assert_eq!(
+            tray_high.current_label().as_deref(),
+            Some("Gemini 4 Hydrogen · High"),
+            "changing the variant updates the selected label"
+        );
+        let actions = tray_high.actions();
+        let (items, _) = selector_rows(&catalogue, "gemini-4-hydrogen", "high", false, &actions);
+        let rows: Vec<&PopupMenuItem> = items
+            .iter()
+            .filter(|row| row.label == "Gemini 4 Hydrogen")
+            .collect();
+        assert!(!rows[0].selected);
+        assert!(rows[1].selected, "the picker's current entry matches the running variant");
+        assert_eq!(
+            tray_high.current_selection(),
+            Some(ModelTraySelection {
+                model_id: "gemini-4-hydrogen".to_string(),
+                variant: Some("high".to_string()),
+            })
+        );
     }
 
     #[test]
@@ -2039,22 +2261,40 @@ mod tests {
     }
 
     #[test]
-    fn compact_model_scale_shrinks_the_model_chain_only() {
+    fn compact_model_scale_is_larger_type_with_one_point_more_vertical_padding() {
         let compact = PopupMenuStyle::compact_model();
         let popover = PopupMenuStyle::popover();
         let default = PopupMenuStyle::default();
-        assert_eq!(compact.label_size, popover.label_size - 2.0);
-        assert_eq!(compact.description_size, popover.description_size - 2.0);
+        assert_eq!(
+            compact.label_size,
+            13.0,
+            "rows, provider headings, submenu options and footer rows are one step up from 12pt"
+        );
+        assert_eq!(
+            compact.description_size, 11.0,
+            "descriptions move up one step from 10pt with the labels"
+        );
+        assert_eq!(
+            compact.label_size, popover.label_size - 1.0,
+            "compact model type is now one step below the shared popover, not two"
+        );
+        assert_eq!(compact.description_size, popover.description_size - 1.0);
         assert_eq!(
             compact.indicator_size, 14.0 - 2.0,
-            "check/disclosure icons shrink by 2pt too"
+            "check/disclosure icons keep their compact 12pt size"
         );
         assert_eq!(MODEL_MENU_ICON_SIZE, 14.0 - 2.0);
         assert_eq!(compact.row_height, Some(18.0));
-        assert!(compact.row_height.unwrap() < 20.0, "rows are tightened for the shorter picker");
+        assert!(compact.row_height.unwrap() < 20.0, "rows stay compact and single-line");
         assert!(compact.header_with_icon_height < 23.0);
         assert!(compact.header_height < 20.0);
         assert!(compact.description_row_height < popover.description_row_height);
+        assert_eq!(compact.panel_padding, 4.0, "horizontal card padding stays 4pt");
+        assert_eq!(
+            compact.panel_padding_y, 5.0,
+            "card top and bottom padding grows by 1pt to 5pt"
+        );
+        assert_eq!(compact.panel_padding_y, compact.panel_padding + 1.0);
         assert!(compact.panel_padding < popover.panel_padding);
         assert!(compact.item_spacing < popover.item_spacing);
         assert!(compact.separator_height < popover.separator_height);
@@ -2065,8 +2305,10 @@ mod tests {
         assert!(MODEL_MENU_RADIUS < popover::RADIUS);
         assert_eq!(popover.label_size, 14.0);
         assert_eq!(popover.description_size, 12.0);
+        assert_eq!(popover.panel_padding_y, popover::PADDING);
         assert_eq!(default.label_size, popover::LABEL_SIZE);
         assert_eq!(default.panel_padding, popover::PADDING);
+        assert_eq!(default.panel_padding_y, popover::PADDING);
         assert_eq!(default.row_radius, None);
     }
 
@@ -2138,8 +2380,8 @@ mod tests {
             .collect();
         assert!(row_text_sizes.len() >= 2);
         assert!(
-            row_text_sizes.iter().all(|size| (*size - 12.0).abs() < 0.01),
-            "model popover labels are 12pt: {row_text_sizes:?}"
+            row_text_sizes.iter().all(|size| (*size - 13.0).abs() < 0.01),
+            "model popover labels are 13pt: {row_text_sizes:?}"
         );
     }
 

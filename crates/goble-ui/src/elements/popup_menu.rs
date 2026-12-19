@@ -87,6 +87,21 @@ thread_local! {
     /// time, so keying the timer by the menu's shared id is enough.
     static SUBMENU_GRACES: RefCell<HashMap<MenuId, GraceState>> =
         RefCell::new(HashMap::new());
+    /// Whether a hover/keyboard-driven submenu change still needs the frame
+    /// that lays out and paints its flyout. The flyout is built during layout
+    /// from the shared submenu cell, while hover is decided during paint; when
+    /// paint opens or swaps a flyout, the window must schedule one more frame
+    /// even if the pointer has come to rest. Cleared by the next layout of the
+    /// open menu (or when it closes).
+    static SUBMENU_LAYOUT_PENDING: Cell<bool> = Cell::new(false);
+}
+
+fn mark_submenu_relayout() {
+    SUBMENU_LAYOUT_PENDING.with(|pending| pending.set(true));
+}
+
+fn clear_submenu_relayout() {
+    SUBMENU_LAYOUT_PENDING.with(|pending| pending.set(false));
 }
 
 fn clear_grace(id: MenuId) {
@@ -126,12 +141,13 @@ fn poll_grace(id: MenuId) -> Option<(Option<usize>, bool)> {
 /// the pointer has come to rest (an idle window would otherwise not paint the
 /// frame that applies it).
 pub fn hover_grace_pending() -> bool {
-    SUBMENU_GRACES.with(|graces| {
-        graces
-            .borrow()
-            .values()
-            .any(|state| state.pending.is_some())
-    })
+    SUBMENU_LAYOUT_PENDING.with(|pending| pending.get())
+        || SUBMENU_GRACES.with(|graces| {
+            graces
+                .borrow()
+                .values()
+                .any(|state| state.pending.is_some())
+        })
 }
 
 /// Drop every ephemeral interaction state this module keeps for its menus:
@@ -146,6 +162,7 @@ pub fn hover_grace_pending() -> bool {
 #[doc(hidden)]
 pub fn reset_menu_interactions() {
     SUBMENU_GRACES.with(|graces| graces.borrow_mut().clear());
+    clear_submenu_relayout();
     MENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().clear());
     SUBMENU_SCROLLS.with(|scrolls| scrolls.borrow_mut().clear());
 }
@@ -184,8 +201,10 @@ pub struct PopupMenuStyle {
     pub shadow: bool,
     /// The width a submenu flyout asks for; `None` keeps the shared 80% cap.
     pub submenu_width: Option<f32>,
-    /// The panel casing's inset around its rows.
+    /// The panel casing's horizontal inset around its rows.
     pub panel_padding: f32,
+    /// The panel casing's vertical inset (top and bottom) around its rows.
+    pub panel_padding_y: f32,
     /// The vertical gap between adjacent rows/separators.
     pub item_spacing: f32,
     /// The height of a pane separator rule in the row flow.
@@ -227,6 +246,7 @@ impl PopupMenuStyle {
             shadow: true,
             submenu_width: None,
             panel_padding: popover::PADDING,
+            panel_padding_y: popover::PADDING,
             item_spacing: POPUP_ITEM_SPACING,
             separator_height: POPUP_SEPARATOR_HEIGHT,
             separator_padding_y: 4.0,
@@ -241,24 +261,26 @@ impl PopupMenuStyle {
         }
     }
 
-    /// The composer MODEL popover chain's compact scale: text and icon sizes
-    /// are 2pt smaller than the popover scale (14→12, 12→10, 14→12) and the
-    /// card's row heights, padding, gaps, separators, width and radii derive
-    /// from the same shrink. The rows, headers, casing inset and spacing are
-    /// also tightened so the picker paints about 30% shorter than the earlier
-    /// 26pt-row compact card (even with the two-row Agent teamwork/Add model
-    /// footer). Only the model tray asks for this; every other menu keeps the
-    /// shared popover/default scale unchanged.
+    /// The composer MODEL popover chain's compact scale: text is one step up
+    /// from the original compact sizing (13pt labels, 11pt descriptions, with
+    /// 12pt icons/indicators) and the card's row heights, padding, gaps,
+    /// separators, width and radii derive from that scale. The rows, headers,
+    /// casing inset and spacing stay tightened so the picker keeps its compact
+    /// height cap, while the card adds one point of vertical padding top and
+    /// bottom (5pt) over its 4pt horizontal padding. Only the model tray asks
+    /// for this; every other menu keeps the shared popover/default scale
+    /// unchanged.
     pub fn compact_model() -> Self {
         let base = Self::popover();
         Self {
-            label_size: 12.0,
-            description_size: 10.0,
+            label_size: 13.0,
+            description_size: 11.0,
             row_height: Some(18.0),
             row_radius: Some(6.0),
             description_row_height: 28.0,
             submenu_width: Some(168.0),
             panel_padding: 4.0,
+            panel_padding_y: 5.0,
             item_spacing: 1.0,
             separator_height: 5.0,
             separator_padding_y: 2.0,
@@ -296,6 +318,7 @@ impl Default for PopupMenuStyle {
             shadow: false,
             submenu_width: None,
             panel_padding: POPUP_PANEL_PADDING,
+            panel_padding_y: POPUP_PANEL_PADDING,
             item_spacing: POPUP_ITEM_SPACING,
             separator_height: POPUP_SEPARATOR_HEIGHT,
             separator_padding_y: 4.0,
@@ -381,6 +404,9 @@ pub struct PopupMenuDiff {
 pub struct PopupMenuItem {
     pub label: String,
     pub icon: Option<&'static str>,
+    /// Reserve the leading icon slot even when `icon` is `None`, so an iconless
+    /// row keeps its label aligned with iconed rows in the same list.
+    pub reserve_icon_slot: bool,
     pub selected: bool,
     pub disabled: bool,
     /// The file's line counts, right-aligned on the row. `None` for a plain
@@ -443,6 +469,7 @@ impl std::fmt::Debug for PopupMenuItem {
         f.debug_struct("PopupMenuItem")
             .field("label", &self.label)
             .field("icon", &self.icon)
+            .field("reserve_icon_slot", &self.reserve_icon_slot)
             .field("selected", &self.selected)
             .field("disabled", &self.disabled)
             .field("shortcut", &self.shortcut)
@@ -461,6 +488,7 @@ impl PopupMenuItem {
         Self {
             label: label.into(),
             icon: None,
+            reserve_icon_slot: false,
             selected: false,
             disabled: false,
             diff: None,
@@ -488,6 +516,13 @@ impl PopupMenuItem {
 
     pub fn with_icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Keep the leading icon slot reserved when this row has no icon, so its
+    /// label stays aligned with iconed rows in the same list.
+    pub fn with_icon_slot(mut self) -> Self {
+        self.reserve_icon_slot = true;
         self
     }
 
@@ -1296,7 +1331,7 @@ impl PopupMenu {
         // keep the anchor clear; leave the panel at the window cap rather than
         // laying out a zero-height body.
         let cap = room.max(0.0);
-        if cap < self.style.panel_padding * 2.0 {
+        if cap < self.style.panel_padding_y * 2.0 {
             return;
         }
         self.panel_max_height = cap;
@@ -1404,7 +1439,7 @@ impl PopupMenu {
     /// submenu flyout of a different width.
     fn height_for_width(&self, item: &PopupMenuItem, content_width: f32) -> f32 {
         if item.header {
-            return if item.icon.is_some() {
+            return if item.icon.is_some() || item.reserve_icon_slot {
                 self.style.header_with_icon_height
             } else {
                 self.style.header_height
@@ -1412,7 +1447,7 @@ impl PopupMenu {
         }
         if item.description_wrap {
             if let Some(description) = item.description.as_deref() {
-                let indent = if item.icon.is_some() {
+                let indent = if item.icon.is_some() || item.reserve_icon_slot {
                     self.icon_size + self.style.content_gap
                 } else {
                     0.0
@@ -1504,13 +1539,14 @@ impl PopupMenu {
     fn row_bounds(&self, index: usize, _app: &AppContext) -> Option<RectF> {
         let origin = self.origin?;
         let panel_size = self.panel_size?;
-        let padding = self.style.panel_padding;
-        let x = origin.x() + self.panel_origin.x + padding;
-        let width = (panel_size.x - padding * 2.0).max(0.0);
+        let padding_x = self.style.panel_padding;
+        let padding_y = self.style.panel_padding_y;
+        let x = origin.x() + self.panel_origin.x + padding_x;
+        let width = (panel_size.x - padding_x * 2.0).max(0.0);
         let height = self.item_height(index);
         if let Some(offset) = self.footer_row_offset(index) {
             let y = origin.y() + self.panel_origin.y + panel_size.y
-                - padding
+                - padding_y
                 - self.footer_items_height
                 + offset;
             return Some(RectF::new(PointF::new(x, y), Size2F::new(width, height)));
@@ -1527,13 +1563,13 @@ impl PopupMenu {
             if visible_height <= 0.0 {
                 return None;
             }
-            let y = origin.y() + self.panel_origin.y + padding + visible_top;
+            let y = origin.y() + self.panel_origin.y + padding_y + visible_top;
             return Some(RectF::new(
                 PointF::new(x, y),
                 Size2F::new(width, visible_height),
             ));
         }
-        let y = origin.y() + self.panel_origin.y + padding + top;
+        let y = origin.y() + self.panel_origin.y + padding_y + top;
         Some(RectF::new(PointF::new(x, y), Size2F::new(width, height)))
     }
 
@@ -1597,16 +1633,16 @@ impl PopupMenu {
         let row_top = if let Some(start) = self.footer_start {
             if anchor_index >= start {
                 self.panel_origin.y + panel_size.y
-                    - self.style.panel_padding
+                    - self.style.panel_padding_y
                     - self.footer_items_height
                     + self.footer_row_offset(anchor_index).unwrap_or(0.0)
             } else {
-                self.panel_origin.y + self.style.panel_padding
+                self.panel_origin.y + self.style.panel_padding_y
                     + self.item_top(anchor_index)
                     - self.scroll_offset()
             }
         } else {
-            self.panel_origin.y + self.style.panel_padding
+            self.panel_origin.y + self.style.panel_padding_y
                 + self.item_top(anchor_index)
                 - self.scroll_offset()
         };
@@ -1728,6 +1764,7 @@ impl PopupMenu {
                 highlight.clone(),
                 child.label.clone(),
                 child.icon,
+                child.reserve_icon_slot,
                 child.selected,
                 disabled,
                 child.diff,
@@ -1772,7 +1809,7 @@ impl PopupMenu {
             0.0
         };
         let body_cap =
-            (self.panel_max_height - self.style.panel_padding * 2.0 - search_height - gaps).max(0.0);
+            (self.panel_max_height - self.style.panel_padding_y * 2.0 - search_height - gaps).max(0.0);
         let scrollable = natural > body_cap + 0.01;
         self.submenu_scroll = scrollable.then(|| shared_submenu_scroll(self.menu_id, index));
         let rows: Box<dyn Element> = if scrollable {
@@ -1798,7 +1835,12 @@ impl PopupMenu {
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
-            .with_padding(EdgeInsets::uniform(self.style.panel_padding))
+            .with_padding(EdgeInsets::new(
+                self.style.panel_padding,
+                self.style.panel_padding_y,
+                self.style.panel_padding,
+                self.style.panel_padding_y,
+            ))
             .finish()
     }
 
@@ -1863,6 +1905,16 @@ impl PopupMenu {
                 self.corner_radius + expand,
             );
         }
+    }
+
+    /// Drop this frame's laid-out tray so a submenu state change decided at
+    /// paint time cannot leave the previous flyout (or a stale copy) painted.
+    /// The next layout builds the flyout that matches the shared state.
+    fn clear_tray(&mut self) {
+        self.tray = None;
+        self.tray_size = None;
+        self.tray_is_submenu = false;
+        self.submenu_scroll = None;
     }
 
     /// Open `index`'s flyout, resetting its keyboard row. `keyboard` marks a
@@ -1957,8 +2009,15 @@ impl PopupMenu {
                 };
                 if expired {
                     match target {
-                        Some(index) => self.open_submenu(index, false),
-                        None => self.close_submenu(),
+                        Some(index) => {
+                            self.open_submenu(index, false);
+                            self.clear_tray();
+                            mark_submenu_relayout();
+                        }
+                        None => {
+                            self.close_submenu();
+                            self.clear_tray();
+                        }
                     }
                 }
                 return;
@@ -1966,6 +2025,8 @@ impl PopupMenu {
             // No flyout yet: hover intent opens a parent row immediately.
             if self.items[index].has_children() {
                 self.open_submenu(index, false);
+                self.clear_tray();
+                mark_submenu_relayout();
             } else {
                 clear_grace(self.menu_id);
             }
@@ -1985,6 +2046,7 @@ impl PopupMenu {
             };
             if expired {
                 self.close_submenu();
+                self.clear_tray();
             }
         } else {
             clear_grace(self.menu_id);
@@ -2283,6 +2345,11 @@ impl PopupMenu {
 
     fn rebuild(&mut self, app: &AppContext) {
         if !*self.open.borrow() {
+            // A closed menu must not wipe the hover-grace timer or pending
+            // relayout of the one open menu that shares its id (the main and
+            // side-panel composers both use `composer.model`). Only clear the
+            // shared cells when this element was the one that was open.
+            let was_open = self.panel.is_some() || self.tray.is_some();
             self.panel = None;
             self.panel_size = None;
             self.tray = None;
@@ -2291,7 +2358,10 @@ impl PopupMenu {
             *self.highlight_index.borrow_mut() = None;
             *self.submenu_index.borrow_mut() = None;
             self.submenu_keyboard.set(false);
-            clear_grace(self.menu_id);
+            if was_open {
+                clear_grace(self.menu_id);
+                clear_submenu_relayout();
+            }
             if self.panel_scroll.is_none() {
                 // A closed menu opens at the top next time. The host that owns
                 // its own offset resets it on the open transition instead.
@@ -2347,6 +2417,7 @@ impl PopupMenu {
             .unwrap_or_else(|| self.corner_radius.min(POPUP_ITEM_RADIUS));
         let label = item.label.clone();
         let icon = item.icon;
+        let reserve_icon_slot = item.reserve_icon_slot;
         let selected = item.selected;
         let disabled = item.disabled;
         let is_open = open.clone();
@@ -2372,6 +2443,7 @@ impl PopupMenu {
             highlight.clone(),
             label,
             icon,
+            reserve_icon_slot,
             selected,
             disabled,
             diff,
@@ -2478,7 +2550,7 @@ impl PopupMenu {
         let extra_gaps = self.style.item_spacing
             * (usize::from(title.is_some()) + usize::from(has_footer)) as f32;
         let max_body = (self.panel_max_height
-            - self.style.panel_padding * 2.0
+            - self.style.panel_padding_y * 2.0
             - self.title_height
             - self.footer_height
             - extra_gaps)
@@ -2549,7 +2621,12 @@ impl PopupMenu {
             .with_background(Fill::Solid(app.theme.color(self.style.panel_fill)))
             .with_border(app.theme.color(ColorToken::Border).into())
             .with_corner_radius(self.corner_radius)
-            .with_padding(EdgeInsets::uniform(self.style.panel_padding))
+            .with_padding(EdgeInsets::new(
+                self.style.panel_padding,
+                self.style.panel_padding_y,
+                self.style.panel_padding,
+                self.style.panel_padding_y,
+            ))
             .finish()
     }
 
@@ -2612,6 +2689,14 @@ impl PopupMenu {
         ctx.enter_menu_surface();
         self.fit_panel_to_room(origin, app);
         self.place_panel_in_window(origin, app);
+        // Place the tray in the window before resolving hover, so hit-testing
+        // follows the flipped/clamped tray the frame actually paints.
+        self.place_tray_in_window(origin, app);
+        // Resolve pointer hover before painting the panel and tray: a hover
+        // that opens, swaps or closes the flyout then shows the right row state
+        // in this frame and cannot leave the previous flyout's commands in the
+        // captured last-layer list.
+        self.track_hover(ctx, app);
         if self.style.shadow {
             self.paint_panel_shadow(ctx, app);
         }
@@ -2619,41 +2704,44 @@ impl PopupMenu {
             panel.paint(origin + self.panel_origin, ctx, app);
         }
         if let Some(tray) = self.tray.as_mut() {
-            // The tray's absolute placement also needs the window, which
-            // only paint has. Flip it left of the panel when it would run
-            // past the window's right edge, then move it up/down until its
-            // whole height is inside: a nested pane is never clipped.
-            let window = app.window_size();
-            let limit = self.window_width.or_else(|| window.map(|window| window.x));
-            if let (Some(limit), Some(tray_size), Some(panel_size)) =
-                (limit, self.tray_size, self.panel_size)
-            {
-                let margin = popover::EDGE_MARGIN;
-                let gap = if self.tray_is_submenu {
-                    SUBMENU_GAP
-                } else {
-                    TRAY_GAP
-                };
-                let right = origin.x + self.panel_origin.x + panel_size.x + gap;
-                let left = origin.x + self.panel_origin.x - gap - tray_size.x;
-                let x = if right + tray_size.x <= limit - margin {
-                    right
-                } else {
-                    left
-                }
-                .clamp(margin, (limit - tray_size.x - margin).max(margin));
-                self.tray_origin.x = x - origin.x;
-            }
-            if let (Some(window), Some(tray_size)) = (window, self.tray_size) {
-                let margin = popover::EDGE_MARGIN;
-                let y = (origin.y + self.tray_origin.y)
-                    .clamp(margin, (window.y - tray_size.y - margin).max(margin));
-                self.tray_origin.y = y - origin.y;
-            }
             tray.paint(origin + self.tray_origin, ctx, app);
         }
-        self.track_hover(ctx, app);
         ctx.leave_menu_surface();
+    }
+
+    /// Place the laid-out tray beside the panel in window coordinates: flip it
+    /// left when it would run past the right edge, then clamp it vertically so
+    /// a nested pane is never clipped. Done before hover tracking so the
+    /// pointer hit-tests the same rect that is painted.
+    fn place_tray_in_window(&mut self, origin: Vector2F, app: &AppContext) {
+        let Some(tray_size) = self.tray_size else {
+            return;
+        };
+        let window = app.window_size();
+        let limit = self.window_width.or_else(|| window.map(|window| window.x));
+        if let (Some(limit), Some(panel_size)) = (limit, self.panel_size) {
+            let margin = popover::EDGE_MARGIN;
+            let gap = if self.tray_is_submenu {
+                SUBMENU_GAP
+            } else {
+                TRAY_GAP
+            };
+            let right = origin.x + self.panel_origin.x + panel_size.x + gap;
+            let left = origin.x + self.panel_origin.x - gap - tray_size.x;
+            let x = if right + tray_size.x <= limit - margin {
+                right
+            } else {
+                left
+            }
+            .clamp(margin, (limit - tray_size.x - margin).max(margin));
+            self.tray_origin.x = x - origin.x;
+        }
+        if let Some(window) = window {
+            let margin = popover::EDGE_MARGIN;
+            let y = (origin.y + self.tray_origin.y)
+                .clamp(margin, (window.y - tray_size.y - margin).max(margin));
+            self.tray_origin.y = y - origin.y;
+        }
     }
 }
 
@@ -2695,7 +2783,7 @@ impl Element for PopupMenu {
             // window then scrolls the rows instead of painting past the edge.
             panel_max_height = panel_max_height.min(popover::max_height(window.y)).min(
                 (window.y - popover::EDGE_MARGIN * 2.0 - POPUP_GAP - trigger_size.y)
-                    .max(self.style.panel_padding * 2.0),
+                    .max(self.style.panel_padding_y * 2.0),
             );
         }
         available_width = available_width.min(self.max_width).max(0.0);
@@ -2783,6 +2871,11 @@ impl Element for PopupMenu {
             // it takes part in the same edge clamp as the trigger.
             self.panel_origin = vec2f(x, y);
             self.reveal_highlighted_row();
+        }
+        if *self.open.borrow() {
+            // This layout has built the flyout (if any) from the current
+            // submenu cell; any paint-driven request for a relayout is done.
+            clear_submenu_relayout();
         }
         self.build_tray(constraint, ctx, app);
         trigger_size
@@ -3093,6 +3186,7 @@ struct PopupMenuItemView {
     highlight: Rc<RefCell<Option<usize>>>,
     label: String,
     icon: Option<&'static str>,
+    reserve_icon_slot: bool,
     selected: bool,
     disabled: bool,
     diff: Option<PopupMenuDiff>,
@@ -3147,6 +3241,7 @@ impl PopupMenuItemView {
         highlight: Rc<RefCell<Option<usize>>>,
         label: String,
         icon: Option<&'static str>,
+        reserve_icon_slot: bool,
         selected: bool,
         disabled: bool,
         diff: Option<PopupMenuDiff>,
@@ -3176,6 +3271,7 @@ impl PopupMenuItemView {
             highlight,
             label,
             icon,
+            reserve_icon_slot,
             selected,
             disabled,
             diff,
@@ -3217,7 +3313,8 @@ impl PopupMenuItemView {
         // primary ink, while a quiet section label ("Recent", "SSH Config") is
         // muted. Neither takes a hover band or a selected stamp.
         if self.header {
-            let heading_color = if self.icon.is_some() {
+            let has_icon_slot = self.icon.is_some() || self.reserve_icon_slot;
+            let heading_color = if has_icon_slot {
                 ColorToken::Text
             } else {
                 ColorToken::Muted
@@ -3233,9 +3330,15 @@ impl PopupMenuItemView {
                         .with_theme_color(ColorToken::Muted, app)
                         .finish(),
                 );
+            } else if self.reserve_icon_slot {
+                line = line.with_child(
+                    Empty::new()
+                        .with_size(vec2f(self.icon_size, self.icon_size))
+                        .finish(),
+                );
             }
             let size = self.label_size;
-            let weight = if self.icon.is_some() {
+            let weight = if has_icon_slot {
                 FontWeight::Medium
             } else {
                 FontWeight::SemiBold
@@ -3285,6 +3388,23 @@ impl PopupMenuItemView {
                 icon
             };
             line = line.with_child(icon);
+        } else if self.reserve_icon_slot {
+            // Iconless rows keep the exact leading slot so their labels stay
+            // aligned with iconed rows; selected/hover/disabled all use this
+            // same build, so the slot never collapses.
+            let slot = Empty::new()
+                .with_size(vec2f(self.icon_size, self.icon_size))
+                .finish();
+            let slot = if self.description.is_some() {
+                crate::elements::Padding::new(
+                    slot,
+                    crate::elements::EdgeInsets::new(0.0, 8.0, 0.0, 0.0),
+                )
+                .finish()
+            } else {
+                slot
+            };
+            line = line.with_child(slot);
         }
         match self.diff {
             // A changed file's row keeps the path on the left and its counts
@@ -3367,7 +3487,7 @@ impl PopupMenuItemView {
             // and folds across as many lines as the card's width needs.
             // The description starts on the label's pen: past the icon and
             // its gap, not at the row's own left padding.
-            let indent = if self.icon.is_some() {
+            let indent = if self.icon.is_some() || self.reserve_icon_slot {
                 self.icon_size + self.style.content_gap
             } else {
                 0.0
@@ -3862,6 +3982,71 @@ mod tests {
             app,
         );
         menu.paint(origin, &mut paint_ctx, app);
+    }
+
+    /// A paint-time hover open must request the frame that lays out and paints
+    /// the flyout, so a resting pointer still gets its submenu.
+    #[test]
+    fn hover_opening_a_flyout_schedules_the_layout_frame() {
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let (mut menu, _open, submenu, _highlight, _keyboard) =
+            menu_with_a_submenu(Rc::clone(&fired));
+        let app = AppContext::default();
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        clear_submenu_relayout();
+        let row = menu.row_bounds(1, &app).expect("parent row bounds");
+        let point = vec2f(row.min_x() + 8.0, row.min_y() + row.height() / 2.0);
+        let mut ctx = PaintContext::default();
+        ctx.cursor_position = point;
+        ctx.cursor_inside = true;
+        menu.paint(at, &mut ctx, &app);
+        assert_eq!(*submenu.borrow(), Some(1), "paint-time hover opens the submenu state");
+        assert!(
+            hover_grace_pending(),
+            "the flyout layout frame stays scheduled even with the pointer at rest"
+        );
+        menu.layout(
+            SizeConstraint::loose(vec2f(600.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(
+            !hover_grace_pending(),
+            "the next layout fulfils the relayout request and the window can idle"
+        );
+        assert!(menu.tray.is_some(), "that layout built the flyout");
+    }
+
+    #[test]
+    fn compact_model_card_uses_five_point_vertical_and_four_point_horizontal_padding() {
+        let app = AppContext::default();
+        let items = vec![
+            PopupMenuItem::new("First"),
+            PopupMenuItem::new("Second"),
+        ];
+        let mut menu = PopupMenu::new(trigger(), items)
+            .with_open(Rc::new(RefCell::new(true)))
+            .with_style(PopupMenuStyle::compact_model())
+            .with_position(PopupMenuPosition::Below);
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        let panel = menu.panel_bounds().expect("panel bounds");
+        let first = menu.row_bounds(0, &app).expect("first row bounds");
+        let last = menu.row_bounds(1, &app).expect("last row bounds");
+        assert!(
+            (first.min_x() - panel.min_x() - 4.0).abs() < 0.01
+                && (panel.max_x() - first.max_x() - 4.0).abs() < 0.01,
+            "horizontal casing padding stays 4pt: panel {panel:?}, row {first:?}"
+        );
+        assert!(
+            (first.min_y() - panel.min_y() - 5.0).abs() < 0.01,
+            "top casing padding is 5pt: panel {panel:?}, row {first:?}"
+        );
+        assert!(
+            (panel.max_y() - last.max_y() - 5.0).abs() < 0.01,
+            "bottom casing padding is 5pt: panel {panel:?}, row {last:?}"
+        );
     }
 
     #[test]
@@ -4775,6 +4960,81 @@ mod tests {
             "the description line is one ellipsized line under the label: {commands:?}"
         );
     }
+    #[test]
+    fn reserved_icon_slot_keeps_iconless_labels_aligned_across_selected_disabled_and_hover() {
+        let items = vec![
+            PopupMenuItem::new("Iconed").with_icon("cloud"),
+            PopupMenuItem::new("Iconless").with_icon_slot(),
+            PopupMenuItem::new("Selected empty")
+                .with_icon_slot()
+                .selected(),
+            PopupMenuItem::new("Disabled empty")
+                .with_icon_slot()
+                .disabled(),
+        ];
+        let mut menu =
+            PopupMenu::new(trigger(), items).with_open(Rc::new(RefCell::new(true)));
+        let app = AppContext::default();
+        let at = vec2f(30.0, 40.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        let row = menu.row_bounds(1, &app).expect("the iconless row bounds");
+        let mut element = menu.finish();
+        let commands = render_element(&mut element, vec2f(600.0, 400.0), &app);
+        let x = |label: &str| -> f32 {
+            commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == label => {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("row {label:?} paints: {commands:?}"))
+        };
+        let iconed = x("Iconed");
+        for label in ["Iconless", "Selected empty", "Disabled empty"] {
+            assert!(
+                (x(label) - iconed).abs() < 0.01,
+                "iconless row {label:?} aligns with the iconed row"
+            );
+        }
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, .. } if name == "plug"
+            )),
+            "reserved slot draws no fallback glyph"
+        );
+
+        // Hovering the iconless row does not change its label pen.
+        let hover = vec2f(row.min_x() + 20.0, row.min_y() + 8.0);
+        let mut hovered = PopupMenu::new(
+            trigger(),
+            vec![
+                PopupMenuItem::new("Iconed").with_icon("cloud"),
+                PopupMenuItem::new("Iconless").with_icon_slot(),
+            ],
+        )
+        .with_open(Rc::new(RefCell::new(true)));
+        lay_out_open(&mut hovered, &app, 600.0, at);
+        move_pointer(&mut hovered, hover, &app, 600.0, at);
+        let mut element = hovered.finish();
+        let hovered_commands = render_element(&mut element, vec2f(600.0, 400.0), &app);
+        let hovered_x = hovered_commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Iconless" => {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .expect("the hovered iconless row paints");
+        assert!(
+            (hovered_x - iconed).abs() < 0.01,
+            "hover keeps the reserved icon slot"
+        );
+    }
+
     /// The selected label's ink is the menu's own choice: the shared casing keeps
     /// `Accent` (so the composer menus are untouched), while a menu that asks for
     /// another token draws the selected label in it — the Workspaces view options

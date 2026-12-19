@@ -20,6 +20,7 @@ use goble_app::ui::settings::state::{
     SettingsForm, StatusKind,
 };
 use goble_app::ui::SettingsCategory;
+use goble_core::harness::HarnessStatus;
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
@@ -99,6 +100,12 @@ fn render_scene(
     dark: bool,
     mutate: impl FnOnce(&mut UiState),
 ) -> anyhow::Result<()> {
+    if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
+        let only = only.to_string_lossy();
+        if !only.split(',').any(|name| name == scene) {
+            return Ok(());
+        }
+    }
     let app_context = Rc::new(RefCell::new(AppContext::default()));
     let view = RootView::new(&app_context.borrow(), desktop, None)
         .with_app_context(Rc::clone(&app_context));
@@ -130,6 +137,192 @@ fn render_scene(
     raster::render_element_to_png(&assets, &app, &mut root, size.x, size.y, SCALE, None, &out)?;
     println!("{scene} · {theme} · {texts} text runs · {}", out.display());
     Ok(())
+}
+
+fn seed_agent_clis(state: &mut UiState) {
+    use goble_core::integration::{IntegrationHealth, IntegrationModel, IntegrationSnapshot};
+    let harness = |id: &str, name: &str, installed: bool, command: &str, configured: bool| HarnessStatus {
+        id: id.to_string(),
+        name: name.to_string(),
+        installed,
+        path: installed.then(|| format!("/usr/local/bin/{command}")),
+        version: installed.then(|| format!("{command} 1.0.0")),
+        command: command.to_string(),
+        args: Vec::new(),
+        enabled: true,
+        configured,
+        error: None,
+    };
+    state.settings.harnesses = vec![
+        harness("antigravity", "Antigravity", true, "agy", true),
+        harness("claude", "Claude Code", true, "claude", false),
+        harness("codex", "Codex", true, "codex", true),
+        harness("cursor", "Cursor", true, "cursor-agent", false),
+        harness("grok", "Grok", true, "grok", false),
+        harness("kiro", "Kiro", false, "kiro-cli", false),
+        harness("fx", "fx", true, "fx", false),
+        harness("opencode", "OpenCode", false, "opencode", false),
+        harness("pi", "Pi", false, "pi", false),
+        harness("acp-registry", "ACP Registry", true, "acp-registry", true),
+        harness("muse", "Muse Code", false, "muse", false),
+    ];
+    let snap = |id: &str, name: &str, icon: &str, installed: bool, health: IntegrationHealth, auth: &str, models: Vec<IntegrationModel>, detail: &str| {
+        IntegrationSnapshot {
+            id: id.to_string(),
+            name: name.to_string(),
+            icon: icon.to_string(),
+            installed,
+            version: installed.then(|| "1.0.0".to_string()),
+            path: installed.then(|| format!("/usr/local/bin/{id}")),
+            health,
+            auth: auth.to_string(),
+            models,
+            config_path: None,
+            detail: detail.to_string(),
+        }
+    };
+    let model = |id: &str, name: &str, efforts: &[&str]| IntegrationModel {
+        id: id.to_string(),
+        name: name.to_string(),
+        efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+    };
+    let snapshots = vec![
+        snap(
+            "antigravity",
+            "Antigravity",
+            "harness-antigravity",
+            true,
+            IntegrationHealth::Connected,
+            "sign-in not checked",
+            vec![
+                model("gemini-4-hydrogen", "Gemini 4 Hydrogen", &["medium", "high"]),
+                model("claude-sonnet-4-5", "Claude Sonnet 4.5", &[]),
+            ],
+            "`agy` is connected and reports 2 model(s).",
+        ),
+        snap(
+            "claude",
+            "Claude Code",
+            "harness-claude",
+            true,
+            IntegrationHealth::Connected,
+            "authenticated · API key",
+            vec![
+                model(
+                    "claude-opus-5-5",
+                    "Claude Opus 5.5",
+                    &["low", "medium", "high", "xhigh", "max"],
+                ),
+                model(
+                    "claude-sonnet-5-5",
+                    "Claude Sonnet 5.5",
+                    &["low", "medium", "high", "max"],
+                ),
+            ],
+            "`claude` is connected and reports 2 model(s).",
+        ),
+        snap(
+            "codex",
+            "Codex",
+            "harness-codex",
+            true,
+            IntegrationHealth::Connected,
+            "authenticated · ChatGPT Plus",
+            vec![model(
+                "gpt-6-astra",
+                "GPT-6 Astra",
+                &["low", "medium", "high", "xhigh"],
+            )],
+            "`codex` is connected and reports 1 model(s).",
+        ),
+        snap(
+            "cursor",
+            "Cursor",
+            "harness-cursor",
+            true,
+            IntegrationHealth::Connected,
+            "authenticated · Cursor API key",
+            vec![model("composer-2", "Composer 2", &["low", "medium", "high", "max"])],
+            "`cursor-agent` is connected and reports 1 model(s).",
+        ),
+        snap(
+            "grok",
+            "Grok",
+            "harness-grok",
+            true,
+            IntegrationHealth::Connected,
+            "authenticated · Grok account",
+            vec![model("grok-4.5", "Grok 4.5", &["low", "medium", "high", "xhigh", "max"])],
+            "`grok` is connected and reports 1 model(s).",
+        ),
+        snap(
+            "kiro",
+            "Kiro",
+            "harness-kiro",
+            false,
+            IntegrationHealth::NotFound,
+            "not installed",
+            Vec::new(),
+            "`kiro-cli` was not found on PATH. Install Kiro CLI and run `kiro-cli login`.",
+        ),
+        snap(
+            "fx",
+            "fx",
+            "harness-fx",
+            true,
+            IntegrationHealth::Connected,
+            "authenticated · github",
+            vec![model(
+                "default",
+                "Default (claude-sonnet-4.6)",
+                &["auto", "low", "medium", "high", "xhigh", "max"],
+            )],
+            "`fx` is connected and reports 1 model(s).",
+        ),
+        snap(
+            "opencode",
+            "OpenCode",
+            "harness-opencode",
+            false,
+            IntegrationHealth::NotFound,
+            "not installed",
+            Vec::new(),
+            "`opencode` was not found on PATH. Install OpenCode and run `opencode auth login`.",
+        ),
+        snap(
+            "pi",
+            "Pi",
+            "harness-pi",
+            false,
+            IntegrationHealth::NotFound,
+            "not installed",
+            Vec::new(),
+            "`pi` was not found on PATH. Install Pi and configure a model in `~/.pi/agent`.",
+        ),
+        snap(
+            "acp-registry",
+            "ACP Registry",
+            "plug",
+            true,
+            IntegrationHealth::Connected,
+            "CLI manages its own sign-in",
+            vec![model("mock-model", "Mock Model", &["low", "medium", "high"])],
+            "The configured ACP agent is connected and reports 1 model(s).",
+        ),
+        snap(
+            "muse",
+            "Muse Code",
+            "plug",
+            false,
+            IntegrationHealth::NotFound,
+            "not installed",
+            Vec::new(),
+            "`muse` was not found on PATH. Install Muse Code and sign in with `muse login`.",
+        ),
+    ];
+    state.integrations = snapshots.clone();
+    state.settings.integrations = snapshots.clone();
+    goble_core::integration::install_snapshot_cache(snapshots);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -191,12 +384,6 @@ fn main() -> anyhow::Result<()> {
 
     for dark in [true, false] {
         render_scene(&assets, &desktop, &preview_dir, size, "list", dark, |_| {})?;
-        // KE: Integrations renders the shared provider/model list (same entries,
-        // icons, grouping and order as Models), with no row action buttons.
-        render_scene(&assets, &desktop, &preview_dir, size, "integrations-list", dark, |s| {
-            s.settings_set_page(SettingsCategory::Integrations);
-            s.settings.region = goble_app::ui::settings::SettingsRegion::Rail;
-        })?;
         // KE: clicking a model row opens the provider configuration overlay
         // (provider/model settings with Cancel/Save) over the same list.
         render_scene(&assets, &desktop, &preview_dir, size, "config-overlay", dark, |s| {
@@ -538,6 +725,111 @@ fn main() -> anyhow::Result<()> {
             "add-closed",
             dark,
             |_| {},
+        )?;
+        // Agent CLIs: the same clickable card list as Models, with icons and
+        // running/configured state, scrolled into view.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-clis-list",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+            },
+        )?;
+        // Clicking an agent CLI row opens its configuration overlay over the
+        // same list (scrim, centred sheet, pill fields, Cancel/Save).
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-cli-overlay",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+                s.settings.form = Some(SettingsForm::Harness(Box::new(
+                    goble_app::ui::settings::state::HarnessForm {
+                        editing: Some("codex".to_string()),
+                        name: "Codex".to_string(),
+                        command: "codex".to_string(),
+                        args: "--acp".to_string(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                )));
+                s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
+                s.settings.focused_field = Some("harness-form.command".to_string());
+            },
+        )?;
+        // Cancel/Save returns to the same Agent CLIs list, overlay closed.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-cli-return",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+                s.settings.form = None;
+                s.settings.region = goble_app::ui::settings::SettingsRegion::Page;
+            },
+        )?;
+        // The lower half of the Agent CLIs list: remaining provider rows and
+        // their integration health/auth/model summaries.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-clis-lower",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(760.0, false);
+            },
+        )?;
+        // Overlay for a ported provider: the configuration sheet shows the
+        // detected integration state alongside the launch fields.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-cli-claude-overlay",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings.form = Some(SettingsForm::Harness(Box::new(
+                    goble_app::ui::settings::state::HarnessForm {
+                        editing: Some("claude".to_string()),
+                        name: "Claude Code".to_string(),
+                        command: "claude".to_string(),
+                        args: "--print --output-format stream-json".to_string(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                )));
+                s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
+            },
         )?;
     }
 

@@ -421,7 +421,7 @@ pub fn build_agent_chat(
         {
             continue;
         }
-        let mut models: Vec<goble_harness_types::HarnessModel> = integration
+        let models: Vec<goble_harness_types::HarnessModel> = integration
             .models
             .iter()
             .map(|model| {
@@ -431,33 +431,9 @@ pub fn build_agent_chat(
                     .with_teamwork(false)
             })
             .collect();
-        // 549: the primary CLI adapters run the provider catalog their harness
-        // owns; if the CLI exposes no `models` command, borrow the configured
-        // provider's real models instead of inventing any.
-        if models.is_empty() {
-            let provider = match integration.id.as_str() {
-                "claude" => Some("anthropic"),
-                "codex" => Some("openai"),
-                "gemini" => Some("google"),
-                _ => None,
-            };
-            if let Some(provider) = provider {
-                if let Some(group) = state.model_groups.iter().find(|group| {
-                    group.harness == provider || group.label.eq_ignore_ascii_case(provider)
-                }) {
-                    // Borrowed provider models still run through the CLI
-                    // harness, so carry the harness metadata with them.
-                    models = group
-                        .models
-                        .iter()
-                        .cloned()
-                        .map(|model| {
-                            model.with_harness_backed(true).with_teamwork(false)
-                        })
-                        .collect();
-                }
-            }
-        }
+        // Each adapter reports its own real runtime model catalog; an
+        // integration with no discovered models stays Settings-only instead of
+        // borrowing invented rows from another provider.
         if models.is_empty() {
             continue;
         }
@@ -491,8 +467,10 @@ pub fn build_agent_chat(
                 })
                 .collect();
             (!models.is_empty()).then(|| {
+                let harness_backed = group.models.iter().all(|model| model.harness_backed);
                 ModelTrayHarness::new(group.harness.clone(), group.label.clone())
                     .with_models(models)
+                    .with_harness_backed(harness_backed)
             })
         })
         .collect();
@@ -749,8 +727,16 @@ pub fn build_agent_chat(
         // The clipboard is the pane's own: a copy, a cut and a paste in the
         // rich input read it, and the vim registers share the same handle.
         .with_composer_clipboard(actions.clipboard.clone())
-        // The transcript's own fold key (`e`) is the active pane's too.
-        .with_pane_active(active)
+        // The transcript's own keys (`e`, arrows, selection chords) belong to
+        // the active pane only while it owns the keyboard. While the side
+        // panel's side-question composer holds focus, the main pane must not
+        // steal those keys from it — typing an `e` into the side question has
+        // to reach its draft, not fold the main transcript.
+        .with_pane_active(
+            active
+                && (pane_id == crate::state::SIDE_AGENT_PANE_ID
+                    || !state.side_composer_focused),
+        )
         .with_composer_ssh_session(ssh_session)
         .with_composer_attachments(session.composer_attachments.clone())
         .with_composer_stop_visible(session.agent_busy)
@@ -972,7 +958,16 @@ pub fn build_agent_chat(
             .with_composer_approval_mode(controls.approval_mode)
             .with_composer_approval_menu_open(controls.approval_menu_open.clone())
             .with_composer_approval_menu_highlight(controls.approval_menu_highlight.clone())
-            .with_context_indicator(state.context_quota_indicator);
+            .with_context_indicator(state.context_quota_indicator)
+            .with_context_usage(goble_ui::ContextUsage::new(
+                session
+                    .context_input
+                    .or_else(|| session.usage_last_call.map(|usage| usage.input))
+                    .unwrap_or(0),
+                session.usage_context_window,
+                session.context_breakdown,
+            ))
+            .with_context_menu_open(session.context_open.clone());
     } else if session.worker.is_none() {
         // A custom harness owns the agent turn: its mark names what answers,
         // where the native agent would draw its model and approval controls.
@@ -986,9 +981,9 @@ pub fn build_agent_chat(
         chat = chat.with_composer_vim(controls.vim.clone(), actions.clipboard.clone());
     }
 
-    // The transcript's own footer: DSH's usage pill (what this conversation
-    // has spent, from the provider's token counts — never a price) with its
-    // click-open details panel, and the fork into a new one.
+    // The transcript's own footer: the left-aligned Copy, Branch and finish
+    // time row (no token-usage text). The branch glyph forks into a new
+    // conversation through the existing host action.
     {
         let on_fork = actions.on_fork_conversation.clone();
         chat = chat
@@ -1131,6 +1126,9 @@ pub fn build_agent_chat(
     if let Some(on_escape) = on_escape {
         chat = chat.with_on_escape(move || (on_escape.borrow_mut())());
     }
+    // Execution -> Send message: Enter sends by default; Cmd+Enter inserts a
+    // newline instead and sends through the same normal send path.
+    let chat = chat.with_composer_enter_submits(!state.settings.send_with_cmd_enter);
     // The right "agent panel" (routines + scheduled tasks) is now a floating
     // overlay layered over the whole app in `build_ui`, not a docked sidebar
     // that shrinks the pane. It is toggled from the chat header's "Toggle

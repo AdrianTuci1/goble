@@ -516,10 +516,46 @@ impl UiState {
                 output: payload.usage.output,
             },
         );
+        // The latest prompt size is also the context occupancy the ring shows;
+        // it updates even for hosts that never report a composition breakdown.
+        self.conversation_context_input
+            .insert(payload.chat_id.clone(), payload.usage.input);
         *self
             .conversation_usage_calls
             .entry(payload.chat_id.clone())
             .or_default() += 1;
+    }
+
+    /// Fold one `chat:context` event: the latest call's request composition
+    /// and (when present) its prompt size. The ring and popover read this so a
+    /// live turn updates both as usage changes.
+    pub fn apply_context_usage(&mut self, payload: &crate::state::ContextUsagePayload) {
+        self.conversation_context_input
+            .insert(payload.chat_id.clone(), payload.context.input);
+        if let Some(breakdown) = payload.context.breakdown {
+            self.conversation_context_breakdown
+                .insert(payload.chat_id.clone(), breakdown);
+        }
+    }
+
+    /// Seed a conversation's persisted context reading on restore, unless a
+    /// live event has already supplied one.
+    pub fn seed_conversation_context(
+        &mut self,
+        conversation_id: &str,
+        context: Option<goble_desktop_service::ContextUsageEvent>,
+    ) {
+        let Some(context) = context else {
+            return;
+        };
+        self.conversation_context_input
+            .entry(conversation_id.to_string())
+            .or_insert(context.input);
+        if let Some(breakdown) = context.breakdown {
+            self.conversation_context_breakdown
+                .entry(conversation_id.to_string())
+                .or_insert(breakdown);
+        }
     }
 
     /// Seed a conversation's token total from the store: what its model calls

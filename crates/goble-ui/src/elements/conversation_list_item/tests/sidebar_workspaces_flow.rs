@@ -111,7 +111,7 @@ fn the_title_cell_gives_its_trailing_room_to_the_hover_strip() {
             // ellipsis tray trigger, so the hover strip is two buttons; the
             // tray-open row keeps the same strip (the menu holds the row's
             // hover state, DSH's menuOpen).
-            let strip = sidebar_quick_strip_width(session_quick_buttons(false));
+            let strip = session_quick_strip_width(session_quick_buttons(false));
             let hover_expected = (284.0
                 - 2.0 * SIDEBAR_PAINT_INSET
                 - SIDEBAR_ROW_PADDING_START
@@ -139,11 +139,11 @@ fn the_title_cell_gives_its_trailing_room_to_the_hover_strip() {
     }
 }
 
-/// The hover action is still a 24pt hit target even though its layout
-/// footprint shrank to the 16pt glyph: a press 2pt inside the box's trailing
-/// edge (outside the glyph) opens the tray; 2pt outside the box does not.
+/// The hover action keeps a 20pt hit target (the 16pt glyph slot plus the 4pt
+/// gap to its neighbour): a press 2pt inside the box's trailing edge (outside
+/// the glyph) opens the tray; 2pt outside the box does not.
 #[test]
-fn the_hover_action_keeps_its_twenty_four_point_target() {
+fn the_hover_action_keeps_its_twenty_point_target() {
     let app = app();
     let ui = Rc::new(RefCell::new(AgentCardUi::default()));
     let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
@@ -155,12 +155,12 @@ fn the_hover_action_keeps_its_twenty_four_point_target() {
         .map(|_| ());
     let _ = size;
     let action = rectf(
-        284.0 - SIDEBAR_PAINT_INSET - SIDEBAR_ROW_PADDING_END - SIDEBAR_ACTION_BUTTON,
-        (SIDEBAR_ROW_HEIGHT - SIDEBAR_ACTION_BUTTON) / 2.0,
-        SIDEBAR_ACTION_BUTTON,
-        SIDEBAR_ACTION_BUTTON,
+        284.0 - SIDEBAR_PAINT_INSET - SIDEBAR_ROW_PADDING_END - SIDEBAR_SESSION_QUICK_HIT,
+        (SIDEBAR_ROW_HEIGHT - SIDEBAR_SESSION_QUICK_HIT) / 2.0,
+        SIDEBAR_SESSION_QUICK_HIT,
+        SIDEBAR_SESSION_QUICK_HIT,
     );
-    // Inside the 24pt box, outside the 16pt glyph box the row lays out.
+    // Inside the 20pt box, outside the 16pt glyph box the row lays out.
     let inside = vec2f(action.max_x() - 2.0, action.min_y() + 11.0);
     let mut event_ctx = EventContext::default();
     for event in [
@@ -177,7 +177,7 @@ fn the_hover_action_keeps_its_twenty_four_point_target() {
     }
     assert!(
         ui.borrow().menu_open,
-        "the 24pt target extends past the 16pt glyph footprint"
+        "the 20pt target extends past the 16pt glyph footprint"
     );
 
     // Two points further out is outside the target: no tray.
@@ -202,7 +202,7 @@ fn the_hover_action_keeps_its_twenty_four_point_target() {
     }
     assert!(
         !ui.borrow().menu_open,
-        "a press outside the 24pt target leaves the tray closed"
+        "a press outside the 20pt target leaves the tray closed"
     );
 }
 
@@ -1247,4 +1247,281 @@ fn the_conversation_popover_pin_and_delete_use_normal_ink_dark_and_light() {
             app.theme.name
         );
     }
+}
+
+/// LW (TODOs 2353-2354): the conversation card's archive and vertical
+/// ellipsis controls sit as one compact pair — the archive glyph is closer to
+/// the ellipsis than the old 13pt workspace gap, and their hit boxes still
+/// meet without overlapping.
+#[test]
+fn the_session_card_actions_are_one_compact_cluster() {
+    let app = app();
+    let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
+        .with_hovered(true)
+        .with_on_quick_archive(|| {})
+        .finish();
+    let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
+    let icon = |name: &str| {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name => Some((*origin, *size)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the row draws {name:?}: {commands:?}"))
+    };
+    let (archive, archive_size) = icon(SIDEBAR_ICON_ARCHIVE);
+    let (ellipsis, ellipsis_size) = icon(SIDEBAR_ICON_ELLIPSIS_VERTICAL);
+    assert!(
+        ellipsis.x > archive.x,
+        "archive stays left of the ellipsis trigger: {archive:?} / {ellipsis:?}"
+    );
+    let origin_gap = ellipsis.x - archive.x;
+    assert!(
+        origin_gap < 22.0,
+        "the two actions read as one compact cluster: origin gap {origin_gap}"
+    );
+    let centre_gap =
+        (ellipsis.x + ellipsis_size / 2.0) - (archive.x + archive_size / 2.0);
+    assert!(
+        (centre_gap - 20.0).abs() < 0.01,
+        "the slots are 16pt plus the compact 4pt gap: centre gap {centre_gap}"
+    );
+    assert!(
+        SIDEBAR_QUICK_SLOT + SIDEBAR_SESSION_QUICK_GAP >= SIDEBAR_SESSION_QUICK_HIT,
+        "the compact hit targets do not overlap"
+    );
+    assert!(
+        (session_quick_strip_width(2)
+            - (2.0 * SIDEBAR_QUICK_SLOT + SIDEBAR_SESSION_QUICK_GAP))
+            .abs()
+            < 0.01
+    );
+}
+
+/// LW (TODOs 2354-2355): while Command is held a conversation card shows its
+/// Command-digit shortcut chip — the Command glyph immediately followed by the
+/// digit, no `+`, no gap — in place of the time, and its hover actions are not
+/// drawn. Releasing Command restores the time / regular action strip.
+#[test]
+fn a_command_held_card_shows_its_digit_chip_and_hides_its_actions() {
+    use crate::theme::Theme;
+
+    let chip = |commands: &[RenderCommand]| {
+        let command = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name,
+                    origin,
+                    size,
+                    color,
+                    ..
+                } if name == "key-command" => Some((*origin, *size, *color)),
+                _ => None,
+            })
+            .expect("the Command shortcut chip draws its glyph");
+        let digit = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text, origin, color, ..
+                } if text == "3" => Some((*origin, *color)),
+                _ => None,
+            })
+            .expect("the Command shortcut chip draws its digit");
+        (command, digit)
+    };
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let render = |held: bool, hovered: bool| {
+            let mut row: Box<dyn Element> = SidebarSessionRow::new("c1", "Work", "4min")
+                .with_on_quick_archive(|| {})
+                .with_command_held(held)
+                .with_shortcut_digit(3)
+                .with_hovered(hovered)
+                .finish();
+            render_element(&mut row, vec2f(284.0, 1000.0), &app)
+        };
+
+        // Resting while Command is held: the chip replaces the time.
+        let held = render(true, false);
+        let ((command_at, command_size, command_ink), (digit_at, digit_ink)) = chip(&held);
+        assert_eq!(
+            command_ink,
+            app.theme.color(ColorToken::Muted),
+            "the chip uses the quiet muted ink"
+        );
+        assert_eq!(digit_ink, command_ink);
+        assert!(
+            (digit_at.x - (command_at.x + command_size)).abs() < 0.01,
+            "the Command icon and key glyph have no gap between them: icon {command_at:?}+{command_size}, digit {digit_at:?}"
+        );
+        assert!(
+            !texts(&held).iter().any(|(text, _)| text == "4min"),
+            "the time is replaced by the shortcut chip: {:?}",
+            texts(&held)
+        );
+        assert!(
+            !texts(&held).iter().any(|(text, _)| text.contains('+')),
+            "the shortcut chip draws no plus sign: {:?}",
+            texts(&held)
+        );
+        let command_icons = icons(&held)
+            .iter()
+            .filter(|name| *name == "key-command")
+            .count();
+        assert_eq!(command_icons, 1, "one Command icon per card chip");
+
+        // Hovering while Command is held keeps the chip and hides both actions.
+        let held_hover = render(true, true);
+        assert!(
+            icons(&held_hover).iter().any(|name| name == "key-command"),
+            "the shortcut chip stays visible under the pointer"
+        );
+        let hover_icons = icons(&held_hover);
+        assert!(
+            !hover_icons.iter().any(|name| name == SIDEBAR_ICON_ARCHIVE),
+            "Archive is not rendered while Command is held: {hover_icons:?}"
+        );
+        assert!(
+            !hover_icons
+                .iter()
+                .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL),
+            "the ellipsis is not rendered while Command is held: {hover_icons:?}"
+        );
+        assert!(
+            !hover_icons
+                .iter()
+                .any(|name| name == SIDEBAR_ICON_PIN_FILL),
+            "the resting pin is replaced by the chip too: {hover_icons:?}"
+        );
+
+        // Release with the pointer still on the card: regular actions return.
+        let released_hover = render(false, true);
+        let released_icons = icons(&released_hover);
+        assert!(
+            released_icons.iter().any(|name| name == SIDEBAR_ICON_ARCHIVE),
+            "releasing Command restores Archive: {released_icons:?}"
+        );
+        assert!(
+            released_icons
+                .iter()
+                .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL),
+            "releasing Command restores the ellipsis: {released_icons:?}"
+        );
+        assert!(
+            !released_icons.iter().any(|name| name == "key-command"),
+            "the shortcut chip is gone after release: {released_icons:?}"
+        );
+        assert!(
+            !texts(&released_hover).iter().any(|(text, _)| text == "3"),
+            "no shortcut digit remains after release"
+        );
+
+        // Release at rest: the time is restored.
+        let released = render(false, false);
+        assert!(
+            texts(&released).iter().any(|(text, _)| text == "4min"),
+            "releasing Command restores the time: {:?}",
+            texts(&released)
+        );
+        assert!(
+            !icons(&released).iter().any(|name| name == "key-command"),
+            "no chip at rest without Command"
+        );
+    }
+}
+
+/// LW (TODO 2354): the New conversation row advertises its Command+N shortcut
+/// as a chip at the trailing edge with no `+` sign and no gap between the
+/// Command icon and the `N`.
+#[test]
+fn the_new_conversation_row_shows_command_n_without_plus_or_gap() {
+    use crate::theme::Theme;
+
+    for theme in [Theme::dark(), Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let mut row: Box<dyn Element> =
+            SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
+                .with_paint_inset(0.0)
+                .with_selected(true)
+                .with_shortcut("N")
+                .finish();
+        let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
+        let command_at = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name, origin, size, ..
+                } if name == "key-command" => Some((*origin, *size)),
+                _ => None,
+            })
+            .expect("the New conversation row draws the Command icon");
+        let label_at = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "New conversation" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("the New conversation row draws its label");
+        let n_at = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "N" => Some(*origin),
+                _ => None,
+            })
+            .expect("the New conversation row draws the N shortcut key");
+        assert!(
+            (n_at.x - (command_at.0.x + command_at.1)).abs() < 0.01,
+            "the Command icon and N have no gap: icon {command_at:?}, N {n_at:?}"
+        );
+        assert!(
+            n_at.x > label_at.x,
+            "the shortcut chip sits at the trailing end of the row"
+        );
+        assert!(
+            !texts(&commands).iter().any(|(text, _)| text.contains('+')),
+            "the shortcut chip draws no plus sign: {:?}",
+            texts(&commands)
+        );
+        assert!(
+            !icons(&commands)
+                .iter()
+                .filter(|name| *name == "key-command")
+                .count()
+                > 1,
+            "one Command glyph for the row's chip"
+        );
+    }
+
+    // Without Command the row draws no shortcut chip.
+    let app = app();
+    let mut plain: Box<dyn Element> =
+        SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
+            .with_paint_inset(0.0)
+            .finish();
+    let commands = render_element(&mut plain, vec2f(284.0, 1000.0), &app);
+    assert!(
+        !icons(&commands).iter().any(|name| name == "key-command"),
+        "no Command chip with Command released"
+    );
+    assert!(
+        !texts(&commands).iter().any(|(text, _)| text == "N"),
+        "no N shortcut key with Command released"
+    );
 }

@@ -9,8 +9,10 @@
 //!   answers (grep/rg no-match is success), never a failed chain.
 //! * `tool-chain-planner-before/after-*` — the same plan card updating its
 //!   step statuses in place as the planner advances.
-//! * `tool-chain-ordering-*` — a newly sent user message sits BELOW the live
-//!   thinking status instead of above it.
+//! * `tool-chain-ordering-*` — a new turn's live thinking row sits BELOW the
+//!   newest user message, never on the previous turn's assistant row above it.
+//! * `tool-chain-new-turn-tool-*` — a new turn's live tool row sits BELOW the
+//!   newest user message too.
 //! * `tool-chain-command-labels-*` — complete command labels with arguments,
 //!   workdir and unwrapped shell wrappers (no repeated literal `sh` rows).
 //! * `tool-chain-failed-normal-*` — a non-zero exit draws as an ordinary tool
@@ -299,13 +301,63 @@ fn planner_scene(
 
 fn ordering_scene() -> (Vec<ChatMessage>, TurnStatus) {
     let first = user("Run the suite and tell me what broke.");
+    let earlier_reply = ChatMessage::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::text("The earlier turn finished.")],
+    );
     let later = user("One more thing: check the docs too.");
     let status = TurnStatus::busy(
         TurnActivity::WaitingForResponse,
         Some(std::time::Duration::from_secs(5)),
         0,
     );
-    (vec![first, later], status)
+    (vec![first, earlier_reply, later], status)
+}
+
+fn new_turn_tool_scene() -> (
+    Vec<ChatMessage>,
+    Rc<RefCell<HashMap<String, ToolDisplayMode>>>,
+    TurnStatus,
+) {
+    let started = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    let calls = vec![call(
+        "new-turn-read",
+        "read_file",
+        r#"{"path":"src/composer.rs"}"#,
+        ToolCallStatus::Running,
+        None,
+    )];
+    let live = assistant(
+        calls.clone(),
+        "",
+        "Read 1 file.",
+        started,
+    );
+    let folds = fold(&[
+        (open_work(&calls), ToolDisplayMode::Expanded),
+        (open_phase(&calls, 0), ToolDisplayMode::Expanded),
+    ]);
+    let status = TurnStatus::busy(
+        TurnActivity::Tool {
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"src/composer.rs"}"#.to_string(),
+        },
+        Some(std::time::Duration::from_secs(6)),
+        1,
+    );
+    (
+        vec![
+            user("Run the suite and tell me what broke."),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("The earlier turn finished.")],
+            ),
+            user("One more thing: check the docs."),
+            live,
+        ],
+        folds,
+        status,
+    )
 }
 
 fn command_label_scene() -> (
@@ -480,6 +532,14 @@ fn main() -> anyhow::Result<()> {
             &mut view(messages, fold(&[]), status, false),
             920.0,
             360.0,
+        )?;
+
+        let (messages, folds, status) = new_turn_tool_scene();
+        render(
+            "new-turn-tool",
+            &mut view(messages, folds, status, false),
+            920.0,
+            420.0,
         )?;
 
         let (messages, folds, status) = command_label_scene();

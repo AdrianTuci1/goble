@@ -2,14 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::band::BandCard;
+use crate::elements::context_ring::ContextPopoverHit;
 use super::hints_row::ComposerHintsRow;
 use super::proposal::CommandProposalUi;
 use super::proposal::DecisionOutcome;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
-    ConstrainedBox, Container, ContextPill, ContextRing, CrossAxisAlignment, DiffSummary, EdgeInsets,
-    Element,
+    ConstrainedBox, Container, ContextPill, ContextRing, ContextRingPopover, ContextUsage,
+    CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
     Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem,
@@ -366,8 +367,21 @@ pub struct ChatComposer {
     /// with the real `0..=1` usage fraction; `None` leaves the composer with no
     /// indicator and no reserved gap.
     context_progress: Option<f32>,
+    /// The full context reading behind the ring: when present the ring opens
+    /// the usage popover anchored above it.
+    context_usage: Option<ContextUsage>,
+    /// Whether that popover is open; app-owned so it survives the per-frame
+    /// rebuild, like every other menu flag.
+    context_menu_open: Rc<RefCell<bool>>,
+    /// The ring/popover hit rectangles painted this frame, shared with the
+    /// popover so the composer can route presses before the editor blurs.
+    context_hit: Rc<RefCell<ContextPopoverHit>>,
     pub(super) on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_send: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+    /// Whether plain Enter submits the draft. False when the Send message
+    /// preference is Cmd+Enter: Enter inserts a newline and Cmd+Enter sends
+    /// through the normal `on_send` path.
+    enter_submits: bool,
     /// Cmd/Ctrl+Enter submit: start a NEW agent conversation (warp-new). The
     /// host decides what "new conversation" means; the composer only reports
     /// the keybinding.
@@ -562,6 +576,7 @@ impl ChatComposer {
             stop_visible: false,
             on_change: None,
             on_send: None,
+            enter_submits: true,
             on_cmd_enter: None,
             on_send_to_cloud: None,
             on_attach: None,
@@ -621,6 +636,9 @@ impl ChatComposer {
             approval_menu_highlight: Rc::new(RefCell::new(None)),
             on_select_approval_mode: None,
             context_progress: None,
+            context_usage: None,
+            context_menu_open: Rc::new(RefCell::new(false)),
+            context_hit: Rc::new(RefCell::new(ContextPopoverHit::default())),
             root: None,
             size: None,
             origin: None,
@@ -1243,6 +1261,13 @@ impl ChatComposer {
         self
     }
 
+    /// Choose which key sends: true keeps Enter as the send key; false makes
+    /// Enter insert a newline and Cmd/Ctrl+Enter the send gesture.
+    pub fn with_enter_submits(mut self, enter_submits: bool) -> Self {
+        self.enter_submits = enter_submits;
+        self
+    }
+
     /// Cmd/Ctrl+Enter submits the draft as a NEW agent conversation (warp-new).
     pub fn with_on_cmd_enter<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
         self.on_cmd_enter = Some(Rc::new(RefCell::new(callback)));
@@ -1386,6 +1411,22 @@ impl ChatComposer {
     /// absent, so the footer's controls close up.
     pub fn with_context_indicator(mut self, progress: f32) -> Self {
         self.context_progress = Some(progress.clamp(0.0, 1.0));
+        self
+    }
+
+    /// The full context reading behind the indicator: the ring renders its
+    /// usage fraction and clicking it opens the popover with the percentage,
+    /// used/window figures and the three-colour breakdown.
+    pub fn with_context_usage(mut self, usage: ContextUsage) -> Self {
+        self.context_progress = Some(usage.fraction());
+        self.context_usage = Some(usage);
+        self
+    }
+
+    /// Share the context popover's open state with the host, so it survives the
+    /// per-frame rebuild.
+    pub fn with_context_menu_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.context_menu_open = open;
         self
     }
 
@@ -2224,8 +2265,19 @@ impl ChatComposer {
                 children.push(self.approval_control(app, mode));
                 if let Some(progress) = self.context_progress {
                     // Immediately after the access-mode control, centred in the
-                    // same row. Ring only: no tooltip, label or percentage.
-                    children.push(ContextRing::new(progress).finish());
+                    // same row. Ring only: no tooltip, label or percentage; a
+                    // click opens the context usage popover when the host wired
+                    // the full reading behind it.
+                    let ring = ContextRing::new(progress).finish();
+                    if let Some(usage) = self.context_usage {
+                        children.push(
+                            ContextRingPopover::new(ring, usage, self.context_menu_open.clone())
+                                .with_hit_state(self.context_hit.clone())
+                                .finish(),
+                        );
+                    } else {
+                        children.push(ring);
+                    }
                 }
             }
         }
@@ -2344,6 +2396,7 @@ impl ChatComposer {
         let value_for_send = self.value.clone();
         let on_send = self.on_send.clone();
         let on_cmd_enter = self.on_cmd_enter.clone();
+        let enter_submits = self.enter_submits;
         // A narrow pane's mini composer has no send control either: Enter is
         // still the gesture, and while the mini is eligible the submit also
         // drops the composer's focus so the sent turn lands on the not-focused
@@ -2352,7 +2405,7 @@ impl ChatComposer {
         Rc::new(RefCell::new(move |modifiers: ModifiersState| {
             let text = value_for_send.borrow().clone();
             let agent_submit = (modifiers.command || modifiers.ctrl) && !modifiers.shift;
-            if agent_submit {
+            if agent_submit && enter_submits {
                 // Cmd/Ctrl+Enter is the way into the agent, not only a submit:
                 // the host opens the pane's agent view even with an empty draft
                 // (warp-new's gesture), so the callback fires either way. An
@@ -2364,7 +2417,8 @@ impl ChatComposer {
             } else {
                 // An empty submit is the host's own gesture: while a prompt is
                 // queued it is the second Enter that sends it now, and every
-                // other host treats it as a no-op.
+                // other host treats it as a no-op. When Cmd+Enter is the send
+                // shortcut it goes through this same normal send path.
                 if let Some(cb) = on_send.as_ref() {
                     (cb.borrow_mut())(text.clone());
                 }
@@ -2397,6 +2451,7 @@ impl ChatComposer {
             *self.model_menu_open.borrow_mut() = false;
             *self.approval_menu_open.borrow_mut() = false;
             *self.attach_menu_open.borrow_mut() = false;
+            *self.context_menu_open.borrow_mut() = false;
             if let Some(tray) = self.model_tray.as_ref() {
                 *tray.open.borrow_mut() = false;
             }
@@ -2410,6 +2465,7 @@ impl ChatComposer {
             *self.model_menu_open.borrow_mut() = false;
             *self.approval_menu_open.borrow_mut() = false;
             *self.attach_menu_open.borrow_mut() = false;
+            *self.context_menu_open.borrow_mut() = false;
             if let Some(tray) = self.model_tray.as_ref() {
                 *tray.open.borrow_mut() = false;
             }
@@ -2478,6 +2534,7 @@ impl ChatComposer {
             .with_vim_opt(self.vim.clone())
             .with_clipboard_opt(self.clipboard.clone())
             .with_anchor_opt(self.anchor.clone())
+            .with_enter_submits(self.enter_submits)
             .with_on_change(move |text| {
                 *value.borrow_mut() = text.clone();
                 // The draft is the menu's query: the host re-filters the
@@ -2593,6 +2650,7 @@ impl ChatComposer {
         if self.disabled {
             *self.model_menu_open.borrow_mut() = false;
             *self.approval_menu_open.borrow_mut() = false;
+            *self.context_menu_open.borrow_mut() = false;
             if let Some(tray) = self.model_tray.as_ref() {
                 *tray.open.borrow_mut() = false;
             }
@@ -2627,6 +2685,7 @@ impl ChatComposer {
             .with_vim_opt(self.vim.clone())
             .with_clipboard_opt(self.clipboard.clone())
             .with_anchor_opt(self.anchor.clone())
+            .with_enter_submits(self.enter_submits)
             .with_on_change(move |text| {
                 *value.borrow_mut() = text.clone();
                 if let Some(cb) = on_change.as_ref() {
@@ -2697,6 +2756,7 @@ impl ChatComposer {
             .with_vim_opt(self.vim.clone())
             .with_clipboard_opt(self.clipboard.clone())
             .with_anchor_opt(self.anchor.clone())
+            .with_enter_submits(self.enter_submits)
             .with_on_change(move |text| {
                 *value.borrow_mut() = text.clone();
                 if let Some(cb) = on_change.as_ref() {
@@ -2908,6 +2968,45 @@ impl Element for ChatComposer {
         // allowed to take focus, open a menu or submit a draft.
         if self.disabled {
             return false;
+        }
+        // The context ring is a press target of its own: route it before the
+        // editor sees the event, so clicking the ring or its open panel does
+        // not blur the composer and collapse it before the popover opens.
+        if self.context_usage.is_some() {
+            let hit = Rc::clone(&self.context_hit);
+            match event {
+                DispatchedEvent::MouseDown { position, button } => {
+                    if hit.borrow().trigger_contains(*position) {
+                        // Toggle on the press, not the release: the composer is
+                        // rebuilt every frame, so a press state kept on the
+                        // element would vanish before MouseUp arrives. The hit
+                        // rectangle already includes the ring's 6 pt pad.
+                        if *button == crate::event::BUTTON_PRIMARY {
+                            let now_open = !*self.context_menu_open.borrow();
+                            *self.context_menu_open.borrow_mut() = now_open;
+                            return true;
+                        }
+                        return false;
+                    }
+                    if hit.borrow().panel_contains(*position) {
+                        return true;
+                    }
+                }
+                DispatchedEvent::MouseUp { position, button } => {
+                    if hit.borrow().trigger_contains(*position) {
+                        // The press already toggled; consume its release so it
+                        // never reaches the editor underneath.
+                        return *button == crate::event::BUTTON_PRIMARY;
+                    }
+                    if hit.borrow().panel_contains(*position) {
+                        return true;
+                    }
+                }
+                DispatchedEvent::MouseMove { position } if hit.borrow().panel_contains(*position) => {
+                    return true;
+                }
+                _ => {}
+            }
         }
         if self.handle_send_to_cloud_key(event) {
             return true;

@@ -39,6 +39,7 @@ mod reviewer;
 mod session;
 mod session_menu;
 mod settings;
+mod ssh_window;
 mod spaces;
 mod title;
 mod work_dock;
@@ -48,7 +49,9 @@ mod workspace_rows;
 pub use agents::{side_question_context, PaneAgentState, TurnOutcome};
 pub use file_menu::{FileMenu, FileRevertTarget};
 pub use file_spotlight::{is_markdown_file, is_skill_document};
-pub use inbox::{InboxItem, InboxKind};
+pub use inbox::{
+    AnnouncementEntry, InboxItem, InboxKind, ANNOUNCEMENT_LIFETIME, ANNOUNCEMENT_STAGGER,
+};
 pub use onboarding::{ONBOARDING_STEPS, ONBOARDING_USAGE};
 pub use pane_move::{PaneDrag, PaneDrop, PaneMove};
 pub use preview::{
@@ -62,6 +65,7 @@ pub use responsive::{
 };
 pub use reviewer::{review_for, DiffReviewState, DiffViewMode};
 pub use session_menu::{ArchiveConfirm, SidebarRename, ToastKind, ToastNotice};
+pub use ssh_window::SshWindowSession;
 pub use title::{deterministic_subject, generate_and_store_title, spawn_title_generation};
 pub use workspace_rows::{SidebarWorkspace, SidebarWorkspaceRename};
 
@@ -645,6 +649,14 @@ pub struct UiState {
     /// beside the session total; the host reports per call, not per turn.
     pub conversation_last_usage: HashMap<String, goble_ui::TokenUsage>,
     pub conversation_usage_calls: HashMap<String, u64>,
+    /// The latest provider-reported prompt size per conversation, persisted in
+    /// the store and updated by every live `chat:usage` event. The composer
+    /// context ring reads this against the model's configured window.
+    pub conversation_context_input: HashMap<String, u64>,
+    /// The latest model request's estimated system/tools/messages composition
+    /// per conversation, updated by `chat:context` and loaded from the store on
+    /// restore; the context popover's breakdown rows and bar segments read it.
+    pub conversation_context_breakdown: HashMap<String, goble_core::llm::ContextBreakdown>,
     /// Each configured model's declared context window, keyed by both its
     /// slug and model id. The composer's context ring reads the same window
     /// the turn compactor does, and unknown/unconfigured models stay absent.
@@ -832,10 +844,14 @@ pub struct UiState {
     pub sidebar_group_ui: Rc<RefCell<HashMap<String, Rc<RefCell<SidebarGroupUi>>>>>,
     /// The open stop-and-archive confirmation, if any.
     pub archive_confirm: Option<ArchiveConfirm>,
-    /// The transient notice at the top of the window, if one is up.
+    /// The transient notice in the bottom-right stack, if one is up.
     pub toast: Option<ToastNotice>,
     /// When the notice above stops being drawn on its own.
     pub toast_until: Option<std::time::Instant>,
+    /// Whether the bottom-right toast stack is focused/expanded independently
+    /// of pointer hover (clicking it focuses it; clicking away or leaving it
+    /// blurs back to the collapsed staircase).
+    pub toast_stack_focused: Rc<RefCell<bool>>,
     /// Monotonic id source for the toasts, so the surface can tell one from the
     /// next.
     pub next_toast_seq: u64,
@@ -1035,6 +1051,26 @@ pub struct UiState {
     /// `ui.ssh_recents` setting so it survives a restart.
     pub ssh_recent_hosts: Vec<String>,
     pub ssh_target_error: Option<String>,
+    /// The remote SSH window's own session, when this window was opened for an
+    /// SSH host. `None` in a local (This Computer) window.
+    pub ssh_window: Option<SshWindowSession>,
+    /// The single interchangeable status line the main-window "Open SSH Host"
+    /// overlay shows while a connection is being prepared (`Preparing SSH
+    /// connection…` → `Installing Goble to remote host…` → `Starting Goble
+    /// server on remote…` → `Connected` / error). `None` when idle.
+    pub ssh_connect_progress: Option<crate::ssh_remote::SshConnectionState>,
+    /// The status-file channel shared with the launched remote window process
+    /// (only set by the real launcher; tests/previews drive the state above).
+    pub ssh_connect_status_file: Option<std::path::PathBuf>,
+    /// The open state of the remote window's workspace selector popover.
+    pub ssh_selector_menu_open: Rc<RefCell<bool>>,
+    /// Every SSH-window launch the local window requested (recorded even when
+    /// no OS launcher is installed, so tests/previews observe the request).
+    pub ssh_window_launch_requests: Vec<(HostEntry, String)>,
+    /// The host-window launcher. `main` installs the real process spawner; a
+    /// test/preview leaves it unset and records the request only.
+    pub ssh_window_launcher:
+        Option<Rc<RefCell<dyn FnMut(&HostEntry, &str) -> Result<(), String>>>>,
     /// Whether the Workspaces header's add menu is up.
     pub sidebar_add_menu_open: Rc<RefCell<bool>>,
     /// Whether the Conversations header's add menu is up.
@@ -1200,6 +1236,10 @@ pub struct UiState {
     pub side_swipe_accum: Rc<RefCell<f32>>,
     /// Send a prompt immediately while a turn runs instead of queueing it.
     pub send_immediately: bool,
+    /// Whether Cmd+Enter (rather than Enter) sends a message from the composer.
+    pub send_with_cmd_enter: bool,
+    /// Whether remote control is enabled in `[remote] enabled`.
+    pub remote_enabled: bool,
     /// Settings → General → Interface layout. Software Engineering is the
     /// default; Knowledge Work draws the stored work summary instead of the
     /// tool chain.
@@ -1238,6 +1278,9 @@ pub struct UiState {
     /// pane id. Owned here for the same reason as the scroll offset: the element
     /// tree is rebuilt every frame.
     pub pane_usage_open: HashMap<u64, Rc<RefCell<bool>>>,
+    /// Per-pane open state of the composer context-usage popover, keyed by pane
+    /// id and owned here so it survives the per-frame element rebuild.
+    pub pane_context_open: HashMap<u64, Rc<RefCell<bool>>>,
     /// Per-pane open state of the transcript's running-work popover, keyed by
     /// pane id. Owned here for the same reason as the usage disclosure: the
     /// element tree is rebuilt every frame.
@@ -1296,12 +1339,11 @@ pub struct UiState {
     /// itself. The panel is a window-level popover hung from that rect, one
     /// frame behind it — the same seam the settings model menu uses.
     pub inbox_anchor: Rc<RefCell<Option<goble_ui::RectF>>>,
-    /// The id of the inbox item being announced at the top of the window, and
-    /// when that banner stops being drawn on its own. Set where the item is
-    /// raised, so it names a report this run produced and never one read back
-    /// from the store at startup.
-    pub announcement: Option<String>,
-    pub announcement_until: Option<std::time::Instant>,
+    /// The live announcements in the bottom-right stack, newest first. Each
+    /// entry names an inbox item and carries its own deadline; set where the
+    /// item is raised, so every card names a report this run produced and
+    /// never one read back from the store at startup.
+    pub announcements: Vec<AnnouncementEntry>,
     /// Monotonic id source for event-derived inbox items.
     pub next_inbox_id: u64,
     /// The agent-management panel (the topbar's dashboard): whether it is up,

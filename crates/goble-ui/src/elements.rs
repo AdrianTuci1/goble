@@ -69,7 +69,10 @@ pub use content_lane::{
 };
 pub use context_pill::{ContextPill, PillTraySide, CONTEXT_PILL_HEIGHT, CONTEXT_PILL_LABEL_SIZE};
 pub use context_ring::{
-    context_usage_fraction, ContextRing, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE,
+    context_usage_fraction, format_context_tokens, ContextRing, ContextRingPopover, ContextUsage,
+    CONTEXT_MESSAGES_COLOR, CONTEXT_PANEL_MAX_HEIGHT, CONTEXT_PANEL_MIN_WIDTH, CONTEXT_PANEL_WIDTH,
+    CONTEXT_RING_HIT_PAD, CONTEXT_RING_SIZE, CONTEXT_RING_STROKE, CONTEXT_SYSTEM_COLOR,
+    CONTEXT_TOOLS_COLOR, CONTEXT_USAGE_MENU_ID,
 };
 pub use conversation_card::{ConversationCard, ConversationCardStatus, CARD_RAIL_WIDTH};
 pub use credential_card::{
@@ -138,6 +141,7 @@ pub use settings::{
     SETTINGS_GROUP_RADIUS, SETTINGS_NAV_ROW_HEIGHT, SETTINGS_PAGE_MAX_WIDTH, SETTINGS_PAGE_PADDING,
     SETTINGS_RAIL_WIDTH, SETTINGS_ROW_HINT_LINE_HEIGHT, SETTINGS_ROW_HINT_SIZE,
     SETTINGS_ROW_H_PADDING, SETTINGS_ROW_LABEL_SIZE, SETTINGS_ROW_V_PADDING, SETTINGS_SECTION_GAP,
+    SETTINGS_SELECT_RADIUS,
 };
 pub use sheet::{Sheet, SHEET_DEFAULT_WIDTH};
 pub use shell::{ActiveView, SettingsTab, ShellState, ShellView, SidebarMode};

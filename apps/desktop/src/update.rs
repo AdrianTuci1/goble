@@ -428,6 +428,10 @@ pub struct UpdateService {
     checking: AtomicBool,
     installing: AtomicBool,
     started: AtomicBool,
+    /// The Settings → Application → Advanced Settings preference. When off,
+    /// the periodic startup/six-hour checks are skipped; a manual check still
+    /// runs.
+    automatic_checks: AtomicBool,
 }
 
 struct Inner {
@@ -508,6 +512,7 @@ impl UpdateService {
             checking: AtomicBool::new(false),
             installing: AtomicBool::new(false),
             started: AtomicBool::new(false),
+            automatic_checks: AtomicBool::new(true),
         }))
     }
 
@@ -531,6 +536,17 @@ impl UpdateService {
         &self.running_version
     }
 
+    /// Turn the periodic automatic check on or off. A manual check from the
+    /// app menu/Updates page still works while this is off.
+    pub fn set_automatic_checks(&self, enabled: bool) {
+        self.automatic_checks.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Whether the periodic automatic check is enabled.
+    pub fn automatic_checks_enabled(&self) -> bool {
+        self.automatic_checks.load(Ordering::SeqCst)
+    }
+
     /// Start the startup check and the six-hour clock. Called once.
     pub fn start(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::SeqCst) {
@@ -542,7 +558,7 @@ impl UpdateService {
         }
         let service = Arc::clone(self);
         spawn("goble-update-check", move || loop {
-            if service.check_due() {
+            if service.automatic_checks.load(Ordering::SeqCst) && service.check_due() {
                 service.check_once();
             }
             std::thread::sleep(CHECK_TICK);

@@ -15,8 +15,8 @@ pub(super) struct PanelsBindings {
     pub on_inbox_ack_all: Rc<RefCell<dyn FnMut()>>,
     pub on_inbox_jump: Rc<RefCell<dyn FnMut()>>,
     pub on_inbox_jump_to: Rc<RefCell<dyn FnMut(usize)>>,
-    pub on_announcement_jump: Rc<RefCell<dyn FnMut()>>,
-    pub on_announcement_dismiss: Rc<RefCell<dyn FnMut()>>,
+    pub on_announcement_jump: Rc<RefCell<dyn FnMut(String)>>,
+    pub on_announcement_dismiss: Rc<RefCell<dyn FnMut(String)>>,
     pub on_agent_dashboard: Rc<RefCell<dyn FnMut(AgentDashboardAction)>>,
     pub on_toggle_sidebar: Rc<RefCell<dyn FnMut()>>,
     pub on_nav_back: Rc<RefCell<dyn FnMut()>>,
@@ -263,11 +263,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                 state.inbox_open = false;
             }
         })),
-        on_announcement_jump: Rc::new(RefCell::new(move || {
-            on_announcement_jump.borrow_mut().jump_to_announcement();
+        on_announcement_jump: Rc::new(RefCell::new(move |id: String| {
+            on_announcement_jump.borrow_mut().jump_to_announcement(&id);
         })),
-        on_announcement_dismiss: Rc::new(RefCell::new(move || {
-            on_announcement_dismiss.borrow_mut().dismiss_announcement();
+        on_announcement_dismiss: Rc::new(RefCell::new(move |id: String| {
+            on_announcement_dismiss.borrow_mut().dismiss_announcement(&id);
         })),
         // The agent-management panel: a roster of conversations with the
         // peek/reply box and the dispatch box grok-build's dashboard has. The
@@ -1168,13 +1168,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         state.show_toast(crate::state::ToastKind::RemoteUnavailable);
                         return;
                     };
-                    let media = media_sidebar_workspace_new_session.borrow();
-                    open_ssh_host_pane(
-                        &mut state,
-                        desktop_sidebar_workspace_new_session.as_ref(),
-                        &media,
-                        &host,
-                    );
+                    let _ = &media_sidebar_workspace_new_session;
+                    let _ = &desktop_sidebar_workspace_new_session;
+                    let label = target
+                        .strip_prefix("ssh:")
+                        .unwrap_or(&host.name)
+                        .to_string();
+                    if let Err(error) = state.request_ssh_window(host, label) {
+                        log::warn!("{error}");
+                    }
                     return;
                 }
                 create_conversation_space(

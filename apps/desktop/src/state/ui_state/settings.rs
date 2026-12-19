@@ -216,6 +216,18 @@ impl UiState {
         self.refresh_settings_files(desktop);
         self.send_immediately =
             crate::ui::settings::fields::app_bool(&self.settings, "send_immediately", false);
+        self.send_with_cmd_enter =
+            crate::ui::settings::fields::app_text(&self.settings, "send_message_shortcut")
+                == "cmd-enter";
+        self.settings.send_with_cmd_enter = self.send_with_cmd_enter;
+        self.remote_enabled = crate::ui::settings::fields::remote_enabled(&self.settings);
+        if let Some(service) = &self.update {
+            service.set_automatic_checks(crate::ui::settings::fields::app_bool(
+                &self.settings,
+                "automatic_update_check",
+                true,
+            ));
+        }
         // The Interface Layout cards follow the file: an absent key keeps the
         // product default (Software Engineering), a stored value wins.
         self.settings.interface_layout =
@@ -404,6 +416,7 @@ impl UiState {
             .iter()
             .map(|(name, agent)| RemoteAgentEntry::from_config(name, agent))
             .collect();
+        self.remote_enabled = config.remote.enabled();
         self.remote_mode = config.remote.mode;
         self.remote_gateway_url = config.remote.gateway_url().unwrap_or_default().to_string();
         self.remote_gateway_token = config.remote.worker_token().unwrap_or_default().to_string();
@@ -421,6 +434,9 @@ impl UiState {
     /// Whether Remote has somewhere to run: a gateway that is named and
     /// tokened, a ready `[remote_agents.<name>]` table, or a paired worker.
     pub fn remote_configured(&self) -> bool {
+        if !self.remote_enabled {
+            return false;
+        }
         if self.remote_mode == RemoteMode::Gateway
             && !self.remote_gateway_url.trim().is_empty()
             && !self.remote_gateway_token.trim().is_empty()
@@ -452,6 +468,9 @@ impl UiState {
     }
 
     fn remote_config_line(&self) -> String {
+        if !self.remote_enabled {
+            return "Remote control is off.".to_string();
+        }
         if self.remote_mode == RemoteMode::Gateway {
             return if self.remote_gateway_url.trim().is_empty() {
                 "Gateway server · not configured".to_string()
@@ -523,7 +542,7 @@ impl UiState {
         )
         .interactive_rows()
         .iter()
-        .position(|row| row.id == "remote.mode")
+        .position(|row| row.id == "remote.enabled")
         {
             self.settings.region = SettingsRegion::Page;
             self.settings.row_index = index;

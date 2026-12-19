@@ -22,8 +22,8 @@
 use goble_ui::elements::chat_composer::{ChatComposer, AGENT_COMPOSER_BOTTOM_GUTTER};
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    context_usage_fraction, ApprovalMode, Element, EventContext, LayoutContext, PaintContext,
-    Point, SizeConstraint, TurnActivity, TurnStatus, TurnStatusFooter,
+    ApprovalMode, ContextUsage, Element, EventContext, LayoutContext, PaintContext, Point,
+    SizeConstraint, TurnActivity, TurnStatus, TurnStatusFooter,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -119,6 +119,14 @@ pub(crate) fn build_fullscreen_panel_composer(
         .map(|controls| controls.attach_menu_highlight.clone())
         .unwrap_or_default();
 
+    // The editor's caret, selection anchor and modal state are per-pane like
+    // the main composer's. Sharing them is what keeps fast typing and clicks
+    // in place across the per-frame rebuild: a private local caret would reset
+    // to zero every frame and prepend each new character.
+    let side_caret = side_controls.map(|controls| controls.caret.clone());
+    let side_anchor = side_controls.map(|controls| controls.selection_anchor.clone());
+    let side_vim = side_controls.map(|controls| controls.vim.clone());
+
     let on_side = actions.on_side_chat.clone();
     let on_side_change = on_side.clone();
     let on_side_focus = on_side.clone();
@@ -135,6 +143,7 @@ pub(crate) fn build_fullscreen_panel_composer(
         // The floating panel composer must rest as the small unfocused pill
         // too; without this it always drew the full card even while blurred.
         .with_compact_rest(true)
+        .with_enter_submits(!state.settings.send_with_cmd_enter)
         .with_model_label(model)
         .with_approval_mode(approval_mode)
         .with_approval_menu_open(approval_open)
@@ -167,11 +176,31 @@ pub(crate) fn build_fullscreen_panel_composer(
         .with_on_select_approval_mode(move |mode| {
             (on_select_approval.borrow_mut())(SIDE_AGENT_PANE_ID, mode);
         });
-    if state.context_quota_indicator {
-        composer = composer.with_context_indicator(context_usage_fraction(
-            session.usage_last_call.map(|usage| usage.input),
-            session.usage_context_window,
-        ));
+    if let Some(caret) = side_caret {
+        composer = composer.with_caret(caret);
+    }
+    if let Some(anchor) = side_anchor {
+        composer = composer.with_anchor(anchor);
+    }
+    if state.vim_mode {
+        if let Some(vim) = side_vim {
+            composer = composer.with_vim(vim);
+        }
+    }
+    composer = composer.with_clipboard(actions.clipboard.clone());
+    // Empty side conversation: no ring until the conversation has content.
+    let side_has_messages = !session.messages.is_empty();
+    if state.context_quota_indicator && side_has_messages {
+        composer = composer
+            .with_context_usage(ContextUsage::new(
+                session
+                    .context_input
+                    .or_else(|| session.usage_last_call.map(|usage| usage.input))
+                    .unwrap_or(0),
+                session.usage_context_window,
+                session.context_breakdown,
+            ))
+            .with_context_menu_open(session.context_open.clone());
     }
     composer.finish()
 }

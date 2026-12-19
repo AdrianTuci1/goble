@@ -167,7 +167,7 @@ fn folders_card(
     if project.folders.is_empty() {
         rows.push(
             Container::new(muted_line(app, "No folders are attached to this project."))
-                .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 13.0, 16.0, 13.0))
+                .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
                 .finish(),
         );
     }
@@ -213,7 +213,7 @@ fn folders_card(
             .finish();
         rows.push(
             Container::new(content)
-                .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 11.0, 12.0, 11.0))
+                .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
                 .finish(),
         );
     }
@@ -232,7 +232,7 @@ fn folders_card(
             )
             .finish(),
     )
-    .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 11.0, 16.0, 11.0))
+    .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
     .with_fill_width()
     .with_corner_radius(10.0)
     .with_on_click(move || (add_dispatch.borrow_mut())(SettingsAction::ProjectAddFolder))
@@ -477,7 +477,7 @@ fn plugins_section(
     if project.plugins.is_empty() {
         rows.push(
             Container::new(muted_line(app, "No plugins are attached to this project."))
-                .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 13.0, 16.0, 13.0))
+                .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
                 .finish(),
         );
     }
@@ -606,7 +606,7 @@ fn plugin_row(
         .with_child(actions_row)
         .finish();
     Container::new(row)
-        .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
         .finish()
 }
 
@@ -653,7 +653,7 @@ fn danger_card(
         .with_child(button)
         .finish();
     Container::new(row)
-        .with_padding(goble_ui::elements::EdgeInsets::new(16.0, 13.0, 16.0, 13.0))
+        .with_padding(goble_ui::elements::EdgeInsets::uniform(12.0))
         .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
         .with_corner_radius(14.0)
         .finish()

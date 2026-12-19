@@ -879,6 +879,14 @@ pub struct TokenUsagePayload {
     pub usage: goble_desktop_service::TokenUsageEvent,
 }
 
+/// One `chat:context` event as the app receives it: which conversation's
+/// latest model call reported this context occupancy and request composition.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ContextUsagePayload {
+    pub chat_id: String,
+    pub context: goble_desktop_service::ContextUsageEvent,
+}
+
 /// The rich-input controls of one pane.
 ///
 /// The workspace is only a container: everything the composer shows for one

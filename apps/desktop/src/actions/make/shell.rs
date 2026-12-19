@@ -85,6 +85,9 @@ pub(super) struct ShellBindings {
     pub on_ssh_host_pick: Rc<RefCell<dyn FnMut(usize)>>,
     pub on_ssh_reconnect: Rc<RefCell<dyn FnMut()>>,
     pub on_ssh_reconnect_dismiss: Rc<RefCell<dyn FnMut()>>,
+    pub on_ssh_switch_to_this_computer: Rc<RefCell<dyn FnMut()>>,
+    pub on_ssh_stop_server: Rc<RefCell<dyn FnMut()>>,
+    pub on_ssh_retry: Rc<RefCell<dyn FnMut()>>,
 }
 
 pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
@@ -158,6 +161,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
     let on_ssh_host_pick = Rc::clone(&state);
     let on_ssh_reconnect = Rc::clone(&state);
     let on_ssh_reconnect_dismiss = Rc::clone(&state);
+    let on_ssh_switch_to_this_computer = Rc::clone(&state);
+    let on_ssh_stop_server = Rc::clone(&state);
+    let on_ssh_retry = Rc::clone(&state);
     let on_onboarding_state = Rc::clone(&state);
     let on_open_models_settings = Rc::clone(&state);
     let on_add_model = Rc::clone(&state);
@@ -178,6 +184,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
     let desktop_ssh_host = desktop.clone();
     let desktop_ssh_target = desktop.clone();
     let desktop_ssh_reconnect = desktop.clone();
+    let desktop_ssh_switch = desktop.clone();
     let media_split_right = Rc::clone(&media);
     let media_split_down = Rc::clone(&media);
     let media_ssh_host = Rc::clone(&media);
@@ -289,6 +296,14 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         on_toggle_side_panel_maximized: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_side_panel_maximized.borrow_mut();
             state.side_panel_maximized = !state.side_panel_maximized;
+            // Restoring the split hides the floating side composer (when the
+            // panel is not on the Side Question tab); release its focus so the
+            // main pane's keyboard is not left locked out.
+            if !state.side_panel_maximized
+                && state.active_side_tab_kind() != crate::state::SideTabKind::Agent
+            {
+                state.side_composer_focused = false;
+            }
         })),
         // The side panel's tab strip. Selecting, closing, adding and the
         // horizontal swipe all land here; the state machine keeps the strip
@@ -476,6 +491,10 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
             // opens on, whichever tab was showing when it was collapsed.
             if state.right_sidebar_open {
                 state.open_side_panel();
+            } else {
+                // Closing the panel hides its composer: it must not keep the
+                // keyboard captured from the main panes.
+                state.side_composer_focused = false;
             }
             state.start_side_panel_animation();
         })),
@@ -725,6 +744,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                 state.right_sidebar_open = false;
                 state.side_panel_maximized = false;
                 state.side_panel_anim = None;
+                state.side_composer_focused = false;
             }
             // The new pane is an agent *and* a terminal: a terminal leaf whose
             // harness is open. A chat leaf has no shell to return to, so the
@@ -889,23 +909,25 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         })),
         on_ssh_target_connect: {
             let desktop = desktop_ssh_target.clone();
-            let media = Rc::clone(&media_ssh_target);
             Rc::new(RefCell::new(move || {
                 let mut state = on_ssh_target_connect.borrow_mut();
                 if let Some(host) = state.connect_ssh_target(desktop.as_deref()) {
-                    let media = media.borrow();
-                    open_ssh_host_pane(&mut state, desktop.as_ref(), &media, &host);
+                    let label = state.ssh_target_label(&host);
+                    if let Err(error) = state.request_ssh_window(host, label) {
+                        log::warn!("{error}");
+                    }
                 }
             }))
         },
         on_ssh_pick_config_host: {
             let desktop = desktop_ssh_target.clone();
-            let media = Rc::clone(&media_ssh_target);
             Rc::new(RefCell::new(move |index: usize| {
                 let mut state = on_ssh_pick_config_host.borrow_mut();
                 if let Some(host) = state.pick_ssh_config_host(index, desktop.as_deref()) {
-                    let media = media.borrow();
-                    open_ssh_host_pane(&mut state, desktop.as_ref(), &media, &host);
+                    let label = host.name.clone();
+                    if let Err(error) = state.request_ssh_window(host, label) {
+                        log::warn!("{error}");
+                    }
                 }
             }))
         },
@@ -925,9 +947,13 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
             let mut state = on_ssh_host_pick.borrow_mut();
             let host = state.ssh_host_entries.get(index).cloned();
             state.ssh_host_picker_open = false;
+            let _ = &desktop_ssh_host;
+            let _ = &media_ssh_host;
             if let Some(host) = host {
-                let media = media_ssh_host.borrow();
-                open_ssh_host_pane(&mut state, desktop_ssh_host.as_ref(), &media, &host);
+                let label = host.name.clone();
+                if let Err(error) = state.request_ssh_window(host, label) {
+                    log::warn!("{error}");
+                }
             }
         })),
         // The reconnect offer: restart the pane's dead shell and run its host's
@@ -947,6 +973,20 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         })),
         on_ssh_reconnect_dismiss: Rc::new(RefCell::new(move || {
             on_ssh_reconnect_dismiss.borrow_mut().ssh_reconnect_prompt = None;
+        })),
+        on_ssh_switch_to_this_computer: {
+            let desktop = desktop_ssh_switch.clone();
+            Rc::new(RefCell::new(move || {
+                on_ssh_switch_to_this_computer
+                    .borrow_mut()
+                    .switch_ssh_to_this_computer(desktop.as_deref());
+            }))
+        },
+        on_ssh_stop_server: Rc::new(RefCell::new(move || {
+            on_ssh_stop_server.borrow_mut().stop_ssh_server();
+        })),
+        on_ssh_retry: Rc::new(RefCell::new(move || {
+            on_ssh_retry.borrow_mut().retry_ssh_connection();
         })),
         // A line typed straight into the grid reaches the shell without the
         // rich input bar, so the SSH binding is read here too. A line that names

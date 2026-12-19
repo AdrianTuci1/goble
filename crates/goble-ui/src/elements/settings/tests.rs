@@ -7,9 +7,9 @@ use crate::color::ColorU;
 use crate::elements::settings::{
     row::SettingsRowStatus, SettingsButton, SettingsFold, SettingsNav, SettingsNavGroup,
     SettingsNavItem, SettingsNotice, SettingsRow, SettingsSecretField, SettingsSection,
-    SettingsSelect, SettingsSlider, SettingsTextField, SettingsToggle, SETTINGS_GROUP_RADIUS,
-    SETTINGS_RAIL_WIDTH, SETTINGS_ROW_HINT_SIZE, SETTINGS_ROW_LABEL_SIZE, SETTINGS_TOGGLE_HEIGHT,
-    SETTINGS_TOGGLE_WIDTH,
+    SettingsSelect, SettingsSlider, SettingsTextField, SettingsToggle, SETTINGS_CONTROL_HEIGHT,
+    SETTINGS_GROUP_RADIUS, SETTINGS_RAIL_WIDTH, SETTINGS_ROW_HINT_SIZE, SETTINGS_ROW_LABEL_SIZE,
+    SETTINGS_SELECT_RADIUS, SETTINGS_TOGGLE_HEIGHT, SETTINGS_TOGGLE_WIDTH,
 };
 use crate::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint, Text};
 use crate::event::DispatchedEvent;
@@ -383,6 +383,34 @@ fn a_text_field_draws_its_value_inside_a_bordered_control() {
         ),
         "the field is an 8px-radius 1px control"
     );
+    // An overlay's fields opt into the 100% pill register; both the fill and
+    // the focus stroke use half the 32px control height.
+    for app in [dark(), light()] {
+        let mut field: Box<dyn Element> = Box::new(
+            SettingsTextField::new()
+                .with_value("deepseek")
+                .with_focused(true)
+                .with_pill()
+                .with_width(240.0),
+        );
+        let commands = layout_and_paint(&mut field, &app, vec2f(300.0, 40.0));
+        let border = strokes(&commands)
+            .into_iter()
+            .find(|(_, _, width, _)| (*width - 1.0).abs() < 0.01)
+            .expect("the pill field stroke");
+        assert!(
+            (border.3 - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+            "the overlay field is a full pill in {}: {}",
+            app.theme.name,
+            border.3
+        );
+        assert_eq!(
+            border.1,
+            app.theme.color(ColorToken::Focus),
+            "the focused pill keeps the focus-ring token in {}",
+            app.theme.name
+        );
+    }
 }
 
 /// The select opens an anchored menu on a press: every option draws, the
@@ -464,6 +492,112 @@ fn the_select_follows_the_keyboard_and_dismisses_outside() {
     let _ = layout_and_paint(&mut select, &app, vec2f(400.0, 300.0));
     let _ = press(&mut select, &app, vec2f(390.0, 290.0));
     assert!(!*open.borrow(), "a press outside the panel dismisses it");
+}
+
+/// Every selector trigger is a full pill in both themes and in closed, open,
+/// focused and disabled states, while its label and chevron stay inside the
+/// pill with no clipping.
+#[test]
+fn selector_triggers_are_full_pills_in_every_state() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for app in [dark(), light()] {
+        let states: Vec<(&str, SettingsSelect)> = vec![
+            (
+                "closed",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_width(180.0),
+            ),
+            (
+                "focused",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_focused(true)
+                    .with_width(180.0),
+            ),
+            (
+                "open",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_width(180.0)
+                    .with_open(Rc::new(RefCell::new(true))),
+            ),
+            (
+                "disabled",
+                SettingsSelect::new(["Default", "Turbo"])
+                    .with_selected(0)
+                    .with_disabled(true)
+                    .with_width(180.0),
+            ),
+        ];
+        for (label, select) in states {
+            let mut select: Box<dyn Element> = Box::new(select);
+            let commands = layout_and_paint(&mut select, &app, vec2f(400.0, 300.0));
+            let trigger = strokes(&commands)
+                .into_iter()
+                .find(|(rect, _, width, _)| {
+                    (rect.height() - SETTINGS_CONTROL_HEIGHT).abs() < 0.5
+                        && (rect.width() - 180.0).abs() < 0.5
+                        && (*width - 1.0).abs() < 0.01
+                })
+                .unwrap_or_else(|| panic!("{label}: the select trigger stroke draws"));
+            assert!(
+                (trigger.3 - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                "{label} in {}: trigger stroke radius is height/2, got {}",
+                app.theme.name,
+                trigger.3
+            );
+            let fill = fills(&commands)
+                .into_iter()
+                .find(|(rect, _, _)| {
+                    (rect.height() - SETTINGS_CONTROL_HEIGHT).abs() < 0.5
+                        && (rect.width() - 180.0).abs() < 0.5
+                })
+                .unwrap_or_else(|| panic!("{label}: the select trigger fill draws"));
+            assert!(
+                (fill.2 - SETTINGS_SELECT_RADIUS).abs() < 0.01,
+                "{label} in {}: trigger fill radius is height/2, got {}",
+                app.theme.name,
+                fill.2
+            );
+            // Label and chevron sit inside the pill, not over its curved edge.
+            let bounds = trigger.0;
+            let label_origin = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. } if text == "Default" => {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: the trigger label draws"));
+            assert!(
+                label_origin.x >= bounds.min_x() && label_origin.x < bounds.max_x(),
+                "{label}: label starts inside the pill: {label_origin:?} in {bounds:?}"
+            );
+            let (chevron_origin, chevron_size) = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        ..
+                    } if name == "chevron-down" || name == "chevron-up" => {
+                        Some((*origin, *size))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: the trigger chevron draws"));
+            assert!(
+                chevron_origin.x + chevron_size <= bounds.max_x()
+                    && chevron_origin.x >= bounds.min_x(),
+                "{label}: chevron stays inside the pill: {chevron_origin:?}+{chevron_size} in {bounds:?}"
+            );
+        }
+    }
 }
 
 /// A notice is a tinted card with its sentence, and an unavailable status line
@@ -565,6 +699,33 @@ fn a_row_body_draws_under_its_label() {
         })
         .expect("the body draws");
     assert!(inner.y > label.y + 20.0, "the body sits under the label");
+}
+
+
+/// KY: a list row's top/bottom inset matches its left/right inset, so list
+/// cards do not get a taller blank band above the first row or below the last.
+#[test]
+fn a_row_uses_matching_horizontal_and_vertical_insets() {
+    let app = dark();
+    let mut row: Box<dyn Element> = SettingsRow::new(&app, "List row", "").finish();
+    let commands = layout_and_paint(&mut row, &app, vec2f(700.0, 200.0));
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "List row" => Some(*origin),
+            _ => None,
+        })
+        .expect("the row label draws");
+    let size = row.size().expect("the row lays out");
+    let bottom = size.y - (origin.y - 0.0) - 20.0;
+    assert!(
+        (origin.x - 12.0).abs() < 0.01 && (origin.y - 12.0).abs() < 0.01,
+        "the row insets are 12pt on the left and top: origin {origin:?}"
+    );
+    assert!(
+        (bottom - 12.0).abs() < 0.5,
+        "the row's bottom inset matches the horizontal one: size {size:?}, origin {origin:?}, bottom {bottom}"
+    );
 }
 
 /// A focused row draws its 2px ring at the group's radius.

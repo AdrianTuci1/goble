@@ -7,7 +7,7 @@ use crate::elements::{
     EventContext, Flex, LayoutContext, MainAxisSize, PaintContext, Point, ScrollState,
     SizeConstraint, Stack, Text, TextSpan,
 };
-use crate::event::{DispatchedEvent, ModifiersState};
+use crate::event::{printable_key_text, DispatchedEvent, ModifiersState};
 use crate::geometry::{rectf, PointF, RectF, Vector2F};
 use crate::platform::text_atlas::{
     advance_width, measure_text_family, mono_advance, row_starts, wrapped_lines, FontWeight,
@@ -112,6 +112,10 @@ pub struct TextArea {
     on_change: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_focus_change: Option<Rc<RefCell<dyn FnMut(bool) + 'static>>>,
     on_submit: Option<Rc<RefCell<dyn FnMut(ModifiersState) + 'static>>>,
+    /// Whether a plain Enter submits instead of inserting a newline. When
+    /// false, only Cmd/Ctrl+Enter submits and plain Enter is a newline (the
+    /// Send message: Cmd+Enter preference).
+    enter_submits: bool,
     /// Whether a one-line field folds its text at its own width instead of
     /// running past it. Off by default: a search or a rename field is one line
     /// by definition. The rich input turns it on, so a long draft stays inside
@@ -152,6 +156,7 @@ impl TextArea {
             on_change: None,
             on_focus_change: None,
             on_submit: None,
+            enter_submits: true,
             wrapping: false,
             wrap_width: f32::INFINITY,
             size: None,
@@ -345,6 +350,13 @@ impl TextArea {
     /// (submit to agent).
     pub fn with_on_submit<F: FnMut(ModifiersState) + 'static>(mut self, callback: F) -> Self {
         self.on_submit = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// When false, plain Enter inserts a newline and only Cmd/Ctrl+Enter
+    /// submits; default true keeps Enter as the submit key.
+    pub fn with_enter_submits(mut self, enter_submits: bool) -> Self {
+        self.enter_submits = enter_submits;
         self
     }
 
@@ -1030,17 +1042,19 @@ impl TextArea {
                 Some(true)
             }
             _ => {
-                if modifiers.alt || key.len() != 1 {
+                // A chord is a shortcut the buffer does not model. Ctrl+Alt is
+                // AltGr on Windows/Linux layouts: its character is printable
+                // text, not a chord, so it takes the text path.
+                let command = modifiers.command
+                    || (modifiers.ctrl && !(modifiers.alt && !modifiers.command));
+                if command {
                     return None;
                 }
+                let text = printable_key_text(key)?;
                 self.replace_selection();
                 let caret = self.caret_index();
-                insert_char(
-                    Rc::make_mut(&mut self.value),
-                    caret,
-                    key.chars().next().unwrap(),
-                );
-                self.set_caret_index(caret + 1);
+                insert_str(Rc::make_mut(&mut self.value), caret, text);
+                self.set_caret_index(caret + text.chars().count());
                 Some(true)
             }
         }
@@ -1932,7 +1946,13 @@ impl Element for TextArea {
                         }
                     }
                     "Enter" => {
-                        if !modifiers.shift {
+                        let command_enter = modifiers.command || modifiers.ctrl;
+                        let submits = if self.enter_submits {
+                            !modifiers.shift
+                        } else {
+                            command_enter && !modifiers.shift
+                        };
+                        if submits {
                             if let Some(cb) = self.on_submit.as_ref() {
                                 (cb.borrow_mut())(*modifiers);
                                 return true;
@@ -1941,25 +1961,30 @@ impl Element for TextArea {
                         insert_char(Rc::make_mut(&mut self.value), caret, '\n');
                         self.set_caret_index(caret + 1);
                     }
-                    // One typed character is inserted where the beam is, not
-                    // appended: a named key the editor does not model is left
-                    // to the rest of the app.
+                    // One typed character — or a composed / IME / dead-key
+                    // text run — is inserted where the beam is, not appended:
+                    // a named key the editor does not model is left to the
+                    // rest of the app.
                     _ => {
                         // A chorded key is a shortcut the field does not model:
                         // the "s" of Cmd+S saves the file instead of being
                         // typed into the line as well. Enter stays the
                         // field's: Cmd/Ctrl+Enter is a submit the host routes
                         // (a new conversation), and it must reach the arm
-                        // above with its modifiers intact.
-                        if key.len() != 1 || modifiers.command || modifiers.ctrl {
+                        // above with its modifiers intact. Ctrl+Alt is AltGr
+                        // on Windows/Linux layouts and produces printable text.
+                        let command = modifiers.command
+                            || (modifiers.ctrl && !(modifiers.alt && !modifiers.command));
+                        if command {
                             return false;
                         }
-                        insert_char(
-                            Rc::make_mut(&mut self.value),
-                            caret,
-                            key.chars().next().unwrap(),
-                        );
-                        self.set_caret_index(caret + 1);
+                        let Some(text) = printable_key_text(key) else {
+                            return false;
+                        };
+                        self.replace_selection();
+                        let caret = self.caret_index();
+                        insert_str(Rc::make_mut(&mut self.value), caret, text);
+                        self.set_caret_index(caret + text.chars().count());
                     }
                 }
                 if let Some(cb) = self.on_change.as_ref() {
@@ -4390,5 +4415,130 @@ mod tests {
         let mut ctx = EventContext::default();
         assert!(!area.dispatch_event(&command_key("v"), &mut ctx, &app));
         assert_eq!(area.value(), "draft");
+    }
+
+    /// Every printable character the platform can produce reaches the draft:
+    /// letters, Unicode scalars, composed dead-key text and an IME commit are
+    /// inserted whole at the beam; named keys and control characters are not.
+    #[test]
+    fn printable_text_including_unicode_and_composed_runs_lands_at_the_beam() {
+        let app = app();
+        let caret = Rc::new(RefCell::new(0));
+        let mut area = TextArea::new()
+            .with_focused(true)
+            .with_caret(caret.clone());
+        let mut ctx = EventContext::default();
+        let mut press = |area: &mut TextArea, key: &str, modifiers| {
+            area.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: key.to_string(),
+                    modifiers,
+                },
+                &mut ctx,
+                &app,
+            )
+        };
+        for key in ["e", "é", "ñ", "中", "😀"] {
+            assert!(press(&mut area, key, Default::default()), "inserts {key:?}");
+        }
+        // A dead-key fallback can deliver the dead character plus the base in
+        // one OS text run; an IME commit likewise delivers a whole word.
+        assert!(press(&mut area, "´e", Default::default()));
+        assert!(press(&mut area, "你好", Default::default()));
+        assert_eq!(area.value(), "eéñ中😀´e你好");
+        assert_eq!(*caret.borrow(), 9, "the beam advances by characters");
+        assert!(
+            !press(&mut area, "Tab", Default::default()),
+            "a named navigation key is not text"
+        );
+        assert!(
+            !press(&mut area, "\u{7}", Default::default()),
+            "a control character is not printable text"
+        );
+        assert_eq!(area.value(), "eéñ中😀´e你好", "neither changed the draft");
+    }
+
+    /// AltGr reports Ctrl+Alt on Windows/Linux while producing a printable
+    /// character; the character lands in the draft rather than being dropped
+    /// as a chord.
+    #[test]
+    fn altgr_printable_text_is_inserted_while_chords_stay_shortcuts() {
+        let app = app();
+        let mut area = TextArea::new().with_focused(true);
+        let mut ctx = EventContext::default();
+        let altgr = ModifiersState {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        assert!(area.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "€".to_string(),
+                modifiers: altgr,
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert_eq!(area.value(), "€");
+        assert!(
+            !area.dispatch_event(
+                &DispatchedEvent::KeyDown {
+                    key: "s".to_string(),
+                    modifiers: ModifiersState {
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                },
+                &mut ctx,
+                &app,
+            ),
+            "Ctrl+S stays a shortcut"
+        );
+        assert_eq!(area.value(), "€");
+    }
+
+    /// A Unicode / multi-line paste keeps its characters and lands at the beam
+    /// in a one-line draft (folded to spaces), replacing a selection.
+    #[test]
+    fn unicode_paste_replaces_the_selection_at_the_shared_caret() {
+        let app = app();
+        let clipboard = FakeClipboard::new("héllo\n世界");
+        let caret = Rc::new(RefCell::new(2));
+        let anchor = Rc::new(RefCell::new(Some(0)));
+        let mut area = TextArea::new()
+            .with_value("abcd")
+            .with_focused(true)
+            .with_caret(caret.clone())
+            .with_anchor(anchor.clone())
+            .with_clipboard(clipboard.handle());
+        let mut ctx = EventContext::default();
+        assert!(area.dispatch_event(&command_key("v"), &mut ctx, &app));
+        assert_eq!(area.value(), "héllo 世界cd", "the paste replaces the selection");
+        assert_eq!(*caret.borrow(), 8, "the beam lands after the pasted chars");
+    }
+
+    /// Typing over a selection replaces it in a one-line field too, the same
+    /// as it does in a multi-line buffer.
+    #[test]
+    fn typing_over_a_selection_replaces_it_in_a_single_line_field() {
+        let app = app();
+        let caret = Rc::new(RefCell::new(4));
+        let anchor = Rc::new(RefCell::new(Some(1)));
+        let mut area = TextArea::new()
+            .with_value("abcd")
+            .with_focused(true)
+            .with_caret(caret.clone())
+            .with_anchor(anchor.clone());
+        let mut ctx = EventContext::default();
+        assert!(area.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "X".to_string(),
+                modifiers: Default::default(),
+            },
+            &mut ctx,
+            &app,
+        ));
+        assert_eq!(area.value(), "aX");
+        assert_eq!(*caret.borrow(), 2);
     }
 }

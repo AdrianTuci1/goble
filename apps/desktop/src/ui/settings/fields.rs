@@ -83,6 +83,7 @@ pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
         "auto_approve" => app.auto_approve.unwrap_or(default),
         "vim_mode" => app.vim_mode.unwrap_or(default),
         "send_immediately" => app.send_immediately.unwrap_or(default),
+        "automatic_update_check" => app.automatic_update_check.unwrap_or(default),
         "seasonal_touches" => app.seasonal_touches.unwrap_or(default),
         "context_quota_indicator" => app.context_quota_indicator.unwrap_or(default),
         "screen_reader_mode" => app.screen_reader_mode.unwrap_or(default),
@@ -102,6 +103,9 @@ pub fn app_text(state: &SettingsUiState, key: &str) -> String {
         "interface_layout" => app
             .interface_layout
             .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
+        "send_message_shortcut" => app
+            .send_message_shortcut
+            .unwrap_or_else(|| "enter".to_string()),
         "font_family" => app.font_family.unwrap_or_else(|| "Google Sans".to_string()),
         "conversation_width" => app
             .conversation_width
@@ -175,6 +179,20 @@ pub fn remote_worker_token_set(state: &SettingsUiState) -> bool {
     remote(state).worker_token.set
 }
 
+/// Whether Remote control is enabled; an absent key means the product
+/// default, on.
+pub fn remote_enabled(state: &SettingsUiState) -> bool {
+    remote(state).enabled
+}
+
+/// The Send message segment: 0 Enter (default), 1 Cmd+Enter.
+pub fn send_message_shortcut_index(state: &SettingsUiState) -> usize {
+    match app_text(state, "send_message_shortcut").as_str() {
+        "cmd-enter" => 1,
+        _ => 0,
+    }
+}
+
 /// The `[models] default` slug.
 pub fn default_model(state: &SettingsUiState) -> String {
     state
@@ -192,7 +210,9 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
     match section {
         "app" => match key {
             "friendly_name" | "usage" | "approval_mode" | "interface_layout" | "font_family"
-            | "conversation_width" | "web_search_mode" => Some(app_text(state, key)),
+            | "conversation_width" | "web_search_mode" | "send_message_shortcut" => {
+                Some(app_text(state, key))
+            }
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
             "max_subagent_depth" => Some(app_i64(state, key, 1).to_string()),
             "subagent_parallelism" => Some(app_i64(state, key, 8).to_string()),
@@ -207,6 +227,7 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
             | "auto_approve"
             | "vim_mode"
             | "send_immediately"
+            | "automatic_update_check"
             | "seasonal_touches"
             | "context_quota_indicator"
             | "screen_reader_mode" => {
@@ -222,6 +243,7 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
         "theme" => {
             theme_text(state, key).or_else(|| Some(theme_bool(state, key, false).to_string()))
         }
+        "remote" if key == "enabled" => Some(remote_enabled(state).to_string()),
         "remote" => Some(remote_text(state, key)),
         "models" if key == "default" => Some(default_model(state)),
         _ => None,

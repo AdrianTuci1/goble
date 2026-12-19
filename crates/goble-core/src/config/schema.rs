@@ -346,6 +346,24 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         secret: false,
     },
     ConfigFieldSpec {
+        path: &["app", "send_message_shortcut"],
+        label: "Send message",
+        description: "Choose which key sends messages.",
+        kind: FieldKind::Enum(&["enter", "cmd-enter"]),
+        default: Some("enter"),
+        page: SettingsPage::General,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "automatic_update_check"],
+        label: "Automatic check for updates",
+        description: "Automatically prompt you to restart the app when a new update is available. When disabled, you can check for updates manually from the app menu.",
+        kind: FieldKind::Bool,
+        default: Some("true"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
+    ConfigFieldSpec {
         path: &["app", "interface_layout"],
         label: "Interface layout",
         description: "The simplified Knowledge Work or full Software Engineering interface.",
@@ -724,7 +742,16 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         page: SettingsPage::Providers,
         secret: false,
     },
-    // [remote] — Agent / Remote
+    // [remote] — Application / Remote control
+    ConfigFieldSpec {
+        path: &["remote", "enabled"],
+        label: "Enable Remote Control",
+        description: "Work with local agents from another device.",
+        kind: FieldKind::Bool,
+        default: Some("true"),
+        page: SettingsPage::Agent,
+        secret: false,
+    },
     ConfigFieldSpec {
         path: &["remote", "mode"],
         label: "Remote mode",
@@ -1490,6 +1517,7 @@ pub fn redacted_view(
         harnesses: harness_views(&typed),
         mcp: mcp_views(&typed),
         remote: RemoteView {
+            enabled: typed.remote.enabled(),
             mode: match typed.remote.mode {
                 crate::config::RemoteMode::Platform => "platform".to_string(),
                 crate::config::RemoteMode::Gateway => "gateway".to_string(),
@@ -1557,6 +1585,8 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         auto_approve: app.auto_approve,
         vim_mode: app.vim_mode,
         send_immediately: app.send_immediately,
+        send_message_shortcut: app.send_message_shortcut.clone(),
+        automatic_update_check: app.automatic_update_check,
         interface_layout: app.interface_layout.clone(),
         reduce_motion: app.reduce_motion,
         font_family: app.font_family.clone(),

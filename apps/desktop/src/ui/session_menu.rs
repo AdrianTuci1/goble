@@ -1,5 +1,6 @@
-//! The sidebar session menu's surfaces: the "Rename conversation" dialog, the
-//! stop-and-archive confirmation, and the transient toast notice.
+//! The sidebar session menu's surfaces: the "Rename conversation" dialog and
+//! the stop-and-archive confirmation. The transient notice itself lives in the
+//! shared bottom-right toast stack (see [`super::toast_stack`]).
 //!
 //! The builders take plain values and callbacks (no `UiState`/`UiSnapshot`), so
 //! the surfaces can be composed and tested on their own; the root view mounts
@@ -9,64 +10,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use goble_ui::elements::{
-    AppContext, Button, ButtonVariant, ConstrainedBox, Container, CrossAxisAlignment, Dialog,
-    EdgeInsets, Element, Empty, Expanded, Fill, Flex, Icon, KeyHandler, MainAxisAlignment,
-    MainAxisSize, Modal, Spacer, Text, TextInput, DIALOG_DEFAULT_WIDTH,
+    AppContext, Button, ButtonVariant, Container, CrossAxisAlignment, Dialog, EdgeInsets,
+    Element, Empty, Expanded, Fill, Flex, KeyHandler, MainAxisAlignment, MainAxisSize, Modal,
+    Spacer, Text, TextInput, DIALOG_DEFAULT_WIDTH,
 };
 use goble_ui::theme::{ColorToken, SpacingToken};
 
-use super::top_overlay::TopBanner;
-use super::types::ArchivedFilter;
 use super::{UiActions, UiSnapshot};
-
-/// The toast's widest casing: DSH's toast caps at 640 and the window's edges
-/// take it down from there.
-pub(crate) const TOAST_MAX_WIDTH: f32 = 640.0;
-
-/// The transient notice's tone: a circled check for a success, the info glyph
-/// for a warning (DSH's two toast faces).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToastTone {
-    Success,
-    Warning,
-}
-
-impl ToastTone {
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Success => "check",
-            Self::Warning => "info",
-        }
-    }
-
-    fn color(self) -> ColorToken {
-        match self {
-            Self::Success => ColorToken::Success,
-            Self::Warning => ColorToken::Warning,
-        }
-    }
-}
-
-/// Box a plain closure as a toast action's run callback.
-fn toast_run(action: impl FnMut() + 'static) -> Rc<RefCell<dyn FnMut()>> {
-    Rc::new(RefCell::new(action))
-}
-
-/// One inline action a toast offers ("undo", "filter archived conversations").
-pub(crate) struct ToastAction {
-    pub label: String,
-    pub run: Rc<RefCell<dyn FnMut()>>,
-}
-
-#[cfg(test)]
-impl ToastAction {
-    pub(crate) fn new(label: impl Into<String>, run: impl FnMut() + 'static) -> Self {
-        Self {
-            label: label.into(),
-            run: toast_run(run),
-        }
-    }
-}
 
 /// Everything the Rename dialog needs to draw and act: the draft, whether the
 /// field has the keyboard focus, an inline error, and the three callbacks.
@@ -320,64 +270,6 @@ pub(crate) fn build_archive_confirm(
         .finish()
 }
 
-/// The transient notice at the top of the window: one sentence, an optional
-/// row of inline actions, and the success/warning glyph. It holds no room in
-/// the tree (see [`TopBanner`]) and expires on the app's clock.
-pub(crate) fn build_toast(
-    app: &AppContext,
-    message: &str,
-    tone: ToastTone,
-    actions: &[ToastAction],
-) -> Box<dyn Element> {
-    let sm = app.theme.spacing_px(SpacingToken::Sm);
-    let md = app.theme.spacing_px(SpacingToken::Md);
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(sm)
-        .with_child(
-            Icon::new(tone.icon())
-                .with_size(16.0)
-                .with_theme_color(tone.color(), app)
-                .finish(),
-        )
-        .with_child(
-            Expanded::new(
-                Text::new(message.to_string())
-                    .with_font_size(13.0)
-                    .with_line_height(20.0 / 13.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            )
-            .finish(),
-        );
-    for action in actions {
-        let run = Rc::clone(&action.run);
-        row = row.with_child(
-            Button::new(
-                Text::new(action.label.clone())
-                    .with_theme_color(ColorToken::Focus, app)
-                    .finish(),
-            )
-            .with_variant(ButtonVariant::Ghost)
-            .with_on_click(move || (run.borrow_mut())())
-            .finish(),
-        );
-    }
-    let card = Container::new(row.finish())
-        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-        .with_border(app.theme.color(ColorToken::Border).into())
-        .with_corner_radius(12.0)
-        .with_padding(EdgeInsets::new(md, 12.0, md, 12.0))
-        .finish();
-    let card = ConstrainedBox::new(card)
-        .with_max_width(TOAST_MAX_WIDTH)
-        .finish();
-    TopBanner::new(card)
-        .with_max_width(TOAST_MAX_WIDTH)
-        .finish()
-}
-
 /// The Rename dialog as the root view mounts it: an inert, zero-size dialog
 /// unless the state holds one.
 pub(crate) fn build_rename_dialog_surface(
@@ -455,51 +347,6 @@ pub(crate) fn build_archive_confirm_surface(
             on_cancel: actions.on_archive_cancel.clone(),
         },
     )
-}
-
-/// The notice as the root view mounts it, or `None` while none is up. The
-/// archive/store notices carry their inline actions: undo, and — while the
-/// archived filter is still the default — the filter that shows archived rows.
-pub(crate) fn build_toast_surface(
-    app: &AppContext,
-    state: &UiSnapshot,
-    actions: &UiActions,
-) -> Option<Box<dyn Element>> {
-    let notice = state.toast.as_ref()?;
-    let kind = &notice.kind;
-    let tone = if kind.is_warning() {
-        ToastTone::Warning
-    } else {
-        ToastTone::Success
-    };
-    let mut toast_actions: Vec<ToastAction> = Vec::new();
-    if let Some(id) = kind.archived_id() {
-        let unarchive = actions.on_unarchive_conversation.clone();
-        let dismiss = actions.on_toast_dismiss.clone();
-        let id = id.to_string();
-        toast_actions.push(ToastAction {
-            label: "undo".to_string(),
-            run: toast_run(move || {
-                (unarchive.borrow_mut())(id.clone());
-                (dismiss.borrow_mut())();
-            }),
-        });
-        // DSH offers the filter switch only while the archived filter is the
-        // default: once the user shows archived rows the action would do
-        // nothing.
-        if state.sidebar_archived_filter == ArchivedFilter::Default {
-            let filter = actions.on_archived_filter_change.clone();
-            let dismiss = actions.on_toast_dismiss.clone();
-            toast_actions.push(ToastAction {
-                label: "filter archived conversations".to_string(),
-                run: toast_run(move || {
-                    (filter.borrow_mut())(ArchivedFilter::Show);
-                    (dismiss.borrow_mut())();
-                }),
-            });
-        }
-    }
-    Some(build_toast(app, &kind.message(), tone, &toast_actions))
 }
 
 #[cfg(test)]
@@ -632,50 +479,5 @@ mod tests {
         assert!(labels
             .iter()
             .any(|text| text == "Couldn’t archive the conversation."));
-    }
-
-    /// The toast is the top-center notice: its message, the tone's glyph and
-    /// its inline actions. Success carries the check, a warning the info glyph.
-    #[test]
-    fn the_toast_reports_its_message_tone_and_actions() {
-        let app = app();
-        let ran = Rc::new(RefCell::new(0usize));
-        let undo = Rc::clone(&ran);
-        let actions = vec![ToastAction::new("undo", move || *undo.borrow_mut() += 1)];
-        let mut toast = build_toast(
-            &app,
-            "Conversation archived. You can undo.",
-            ToastTone::Success,
-            &actions,
-        );
-        let drawn = render_element(&mut toast, vec2f(1024.0, 768.0), &app);
-        let labels = texts(&drawn);
-        assert!(labels
-            .iter()
-            .any(|text| text == "Conversation archived. You can undo."));
-        assert!(labels.iter().any(|text| text == "undo"));
-        assert!(
-            drawn.iter().any(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "check"
-            )),
-            "a success toast carries the check"
-        );
-        // Above the topbar, centered.
-        let message_origin = drawn.iter().find_map(|command| match command {
-            RenderCommand::DrawText { origin, .. } => Some(*origin),
-            _ => None,
-        });
-        assert!(message_origin.is_some_and(|origin| origin.y > 0.0));
-
-        let mut warning = build_toast(&app, "Copy failed.", ToastTone::Warning, &[]);
-        let drawn = render_element(&mut warning, vec2f(1024.0, 768.0), &app);
-        assert!(
-            drawn.iter().any(|command| matches!(
-                command,
-                RenderCommand::DrawIcon { name, .. } if name == "info"
-            )),
-            "a warning toast carries the info glyph"
-        );
     }
 }

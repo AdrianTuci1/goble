@@ -2779,6 +2779,57 @@ fn plain_enter_on_the_focused_composer_sends_the_draft() {
     );
 }
 
+/// LA: with the Send message preference set to Cmd+Enter, plain Enter inserts
+/// a newline while Cmd+Enter sends through the normal send path.
+#[test]
+fn cmd_enter_send_shortcut_makes_enter_a_newline_and_cmd_enter_send() {
+    let app = AppContext::default();
+    let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let alternate: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = sent.clone();
+    let alt_sink = alternate.clone();
+    let mut composer = ChatComposer::new()
+        .with_value("ship it")
+        .with_caret(Rc::new(RefCell::new("ship it".len())))
+        .with_focused(true)
+        .with_enter_submits(false)
+        .with_on_send(move |text| sink.borrow_mut().push(text))
+        .with_on_cmd_enter(move |text| alt_sink.borrow_mut().push(text));
+    let _ = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    assert!(
+        composer.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "Enter".to_string(),
+                modifiers: ModifiersState::none(),
+            },
+            &mut crate::elements::EventContext::default(),
+            &app,
+        ),
+        "plain Enter is consumed by the editor as a newline"
+    );
+    assert_eq!(composer.value(), "ship it\n", "Enter inserts a newline");
+    assert!(sent.borrow().is_empty(), "plain Enter does not send");
+    let _ = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    assert!(composer.dispatch_event(
+        &DispatchedEvent::KeyDown {
+            key: "Enter".to_string(),
+            modifiers: ModifiersState {
+                command: true,
+                ..ModifiersState::none()
+            },
+        },
+        &mut crate::elements::EventContext::default(),
+        &app,
+    ));
+    assert_eq!(
+        sent.borrow().as_slice(),
+        ["ship it\n".to_string()],
+        "Cmd+Enter sends through the normal send path"
+    );
+    assert!(alternate.borrow().is_empty());
+    assert_eq!(composer.value(), "");
+}
+
 /// The rich input draws **no send control**: the owner removed the circular
 /// send button, so the footer paints no send glyph and no 32pt `Selected`
 /// circle, and a press anywhere on the bar never submits. The keyboard is the

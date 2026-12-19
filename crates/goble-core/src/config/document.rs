@@ -741,6 +741,8 @@ pub struct AppView {
     pub auto_approve: Option<bool>,
     pub vim_mode: Option<bool>,
     pub send_immediately: Option<bool>,
+    pub send_message_shortcut: Option<String>,
+    pub automatic_update_check: Option<bool>,
     pub interface_layout: Option<String>,
     pub reduce_motion: Option<bool>,
     pub font_family: Option<String>,
@@ -839,11 +841,23 @@ impl McpView {
 }
 
 /// `[remote]` as the UI reads it, with the worker token redacted.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteView {
+    pub enabled: bool,
     pub mode: String,
     pub gateway_url: Option<String>,
     pub worker_token: SecretState,
+}
+
+impl Default for RemoteView {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: String::new(),
+            gateway_url: None,
+            worker_token: SecretState::default(),
+        }
+    }
 }
 
 /// One `[remote_agents.<name>]` row, with credentials redacted.

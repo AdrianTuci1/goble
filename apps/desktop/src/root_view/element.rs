@@ -160,9 +160,9 @@ impl Element for RootView {
         if state.side_panel_animating() || state.sidebar_animating() {
             return true;
         }
-        // A finished turn's banner is put away by its own deadline, which is
-        // only reached on a frame: keep the clock running until it has gone.
-        if state.announcement.is_some() {
+        // Announcement cards are put away by their own deadlines, which are
+        // only reached on a frame: keep the clock running while any remain.
+        if !state.announcements.is_empty() {
             return true;
         }
         // The session menu's toast is put away by its own deadline the same
@@ -308,6 +308,19 @@ impl Element for RootView {
                         if let Some(actions) = &self.actions {
                             (actions.settings.dispatch.borrow_mut())(
                                 crate::ui::settings::state::SettingsAction::RequestCloseHost,
+                            );
+                        }
+                        self.redraw_requested = true;
+                        return true;
+                    }
+                    if matches!(
+                        state.settings.form.as_ref(),
+                        Some(crate::ui::settings::SettingsForm::Harness(_))
+                    ) {
+                        drop(state);
+                        if let Some(actions) = &self.actions {
+                            (actions.settings.dispatch.borrow_mut())(
+                                crate::ui::settings::state::SettingsAction::RequestCloseHarness,
                             );
                         }
                         self.redraw_requested = true;
@@ -785,13 +798,11 @@ fn workspace_digit(key: &str) -> Option<usize> {
 }
 
 /// Whether `modifiers` reports the platform's chord modifier down: Command on
-/// macOS, Ctrl everywhere else — the two the tab hints spell out.
+/// macOS, Ctrl everywhere else — the two the tab hints spell out. Either key
+/// counts so the sidebar/tab hints follow the same chords the root's own
+/// shortcuts accept (`has_ctrl_cmd = ctrl || command`).
 fn chord_modifier_down(modifiers: &goble_ui::event::ModifiersState) -> bool {
-    if cfg!(target_os = "macos") {
-        modifiers.command
-    } else {
-        modifiers.ctrl
-    }
+    modifiers.command || modifiers.ctrl
 }
 
 impl RootView {

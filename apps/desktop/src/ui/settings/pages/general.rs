@@ -82,15 +82,15 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             )
             .with_row(
                 RowModel::new(
-                    "execution.shortcuts",
-                    "Keyboard shortcuts",
-                    "The shortcuts this build answers.",
+                    "execution.send_message",
+                    "Send message",
+                    "Choose which key sends messages.",
                 )
-                .buttons(vec![ActionModel::new(
-                    "Open",
-                    SettingsAction::Navigate(super::super::super::SettingsCategory::Shortcuts),
-                )
-                .with_icon("keyboard")]),
+                .segmented(
+                    "app.send_message_shortcut",
+                    vec!["Enter".to_string(), "Cmd+Enter".to_string()],
+                    usize::from(state.send_with_cmd_enter),
+                ),
             ),
     );
     sections.push(
@@ -227,6 +227,38 @@ mod tests {
             other => panic!("Queue/Send Immediately is a Segmented, got {other:?}"),
         }
         state.send_immediately = true;
+        match row(&state).control {
+            ControlModel::Segmented { selected, .. } => assert_eq!(selected, 1),
+            other => panic!("the row keeps the selected state: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn send_message_is_the_real_segmented_control() {
+        let mut state = SettingsUiState::default();
+        let row = |state: &SettingsUiState| {
+            page(state)
+                .sections
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .find(|row| row.id == "execution.send_message")
+                .cloned()
+                .expect("the send message row")
+        };
+        match row(&state).control {
+            ControlModel::Segmented {
+                path,
+                options,
+                selected,
+                ..
+            } => {
+                assert_eq!(path, "app.send_message_shortcut");
+                assert_eq!(options, vec!["Enter", "Cmd+Enter"]);
+                assert_eq!(selected, 0);
+            }
+            other => panic!("Enter/Cmd+Enter is a Segmented, got {other:?}"),
+        }
+        state.send_with_cmd_enter = true;
         match row(&state).control {
             ControlModel::Segmented { selected, .. } => assert_eq!(selected, 1),
             other => panic!("the row keeps the selected state: {other:?}"),

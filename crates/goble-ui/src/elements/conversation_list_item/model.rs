@@ -339,6 +339,39 @@ pub fn sidebar_quick_strip_width(buttons: usize) -> f32 {
     let n = buttons.max(1) as f32;
     n * SIDEBAR_QUICK_SLOT + (n - 1.0) * SIDEBAR_QUICK_GAP
 }
+/// LW (TODOs 2354): the conversation card's Archive and vertical-ellipsis
+/// controls read as one compact cluster, so their gap is tighter than the
+/// workspace row's DSH-measured 13pt. The 20pt hit boxes still touch without
+/// overlapping: 20 = 16pt slot + 4pt gap.
+pub const SIDEBAR_SESSION_QUICK_GAP: f32 = 4.0;
+/// The hit target of a session row's quick control: the 16pt slot plus the
+/// 4pt gap it shares with its neighbour, so the two targets meet cleanly.
+pub const SIDEBAR_SESSION_QUICK_HIT: f32 = 20.0;
+/// The conversation card's hover-strip width for `buttons` controls.
+pub fn session_quick_strip_width(buttons: usize) -> f32 {
+    let n = buttons.max(1) as f32;
+    n * SIDEBAR_QUICK_SLOT + (n - 1.0) * SIDEBAR_SESSION_QUICK_GAP
+}
+/// The Command-key shortcut chip's metrics: a small bordered keycap holding
+/// the Command glyph and the shortcut key with no space between them.
+pub const SIDEBAR_SHORTCUT_ICON: f32 = 11.0;
+pub const SIDEBAR_SHORTCUT_KEY_SIZE: f32 = 11.0;
+pub const SIDEBAR_SHORTCUT_KEY_LINE: f32 = 14.0;
+pub const SIDEBAR_SHORTCUT_CHIP_PAD_X: f32 = 4.0;
+pub const SIDEBAR_SHORTCUT_CHIP_PAD_Y: f32 = 1.0;
+pub const SIDEBAR_SHORTCUT_CHIP_RADIUS: f32 = 4.0;
+/// The shortcut chip's layout width for `key` (`"N"` or `"1"`..`"9"`).
+pub fn sidebar_shortcut_chip_width(key: &str) -> f32 {
+    2.0 * SIDEBAR_SHORTCUT_CHIP_PAD_X
+        + SIDEBAR_SHORTCUT_ICON
+        + measure_text(
+            key,
+            SIDEBAR_SHORTCUT_KEY_SIZE,
+            SIDEBAR_SHORTCUT_KEY_LINE / SIDEBAR_SHORTCUT_KEY_SIZE,
+            f32::INFINITY,
+        )
+        .x
+}
 /// One session row's hover strip: Archive (or Unarchive), then the vertical
 /// ellipsis tray trigger. An archived row's archive control is the restore, so
 /// every session strip carries the same two controls; Pin/Unpin lives in the
@@ -745,6 +778,9 @@ pub struct SidebarActionRow {
     pub(super) label: String,
     pub(super) label_token: ColorToken,
     pub(super) selected: bool,
+    /// The key glyph drawn in the Command shortcut chip at the row's trailing
+    /// edge while Command is held (`None` draws no chip).
+    pub(super) shortcut: Option<String>,
     /// How far the painted card is inset from the row's own box on each side.
     pub(super) paint_inset: f32,
     pub(super) hovered: bool,
@@ -810,6 +846,13 @@ pub struct SidebarSessionRow {
     pub(super) selected: bool,
     pub(super) hovered: bool,
     pub(super) focus: bool,
+    /// Whether the platform's chord modifier is held. While it is, the row
+    /// draws its `shortcut_digit` chip in place of the time and hides the
+    /// hover strip so the shortcut chip and the actions never share the slot.
+    pub(super) command_held: bool,
+    /// The 1-based position of this card in the visible list order, when it
+    /// advertises a Command-digit shortcut. Only `1..=9` render a chip.
+    pub(super) shortcut_digit: Option<u8>,
     pub(super) hover_key: Option<(Rc<RefCell<Option<String>>>, String)>,
     pub(super) drag: Option<Rc<RefCell<SidebarDrag>>>,
     pub(super) drop_handler: Option<Rc<RefCell<dyn FnMut(&str, &str, bool)>>>,

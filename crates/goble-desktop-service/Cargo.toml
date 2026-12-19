@@ -23,6 +23,11 @@ goble-daemon-protocol = { path = "../goble-daemon-protocol" }
 goble-harness-protocol = { path = "../goble-harness-protocol" }
 goble-harness-types = { path = "../goble-harness-types" }
 goble-harness-runtime = { path = "../goble-harness-runtime" }
+goble-harness-antigravity = { path = "../goble-harness-antigravity" }
+goble-harness-acp = { path = "../goble-harness-acp" }
+goble-harness-claude = { path = "../goble-harness-claude" }
+goble-harness-codex = { path = "../goble-harness-codex" }
+goble-harness-pi = { path = "../goble-harness-pi" }
 goble-harness-internal = { path = "../goble-harness-internal" }
 goble-replay = { path = "../goble-replay" }
 goble-persistence = { path = "../goble-persistence" }

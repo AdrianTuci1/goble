@@ -14,7 +14,7 @@ use goble_ui::ScrollState;
 use crate::state::{
     ArchiveConfirm, BackgroundTaskRecord, InboxItem, PaneAttach, PaneControls, PaneDrag,
     PaneWorkItem, Responsive, SideTabKind, SidebarRename, SidebarWorkspace, SidebarWorkspaceRename,
-    SpaceMenu, ToastNotice, WorkerPaneSession,
+    SpaceMenu, WorkerPaneSession,
 };
 use crate::terminal::TerminalRegistry;
 use crate::ui::settings::SettingsUiState;
@@ -22,6 +22,7 @@ use crate::ui::FloatingDrag;
 
 use super::color_picker;
 use super::pane::Space;
+use super::toast_stack::ToastCardModel;
 use super::types::{
     AgentDashboardState, AppTab, ArchivedFilter, CostEntry, CronEntry, ExecutionEntry, ExplorerRow,
     HarnessEntry, LlmFormField, McpSearchEntry, McpServerEntry, RemoteAgentEntry, SearchRow,
@@ -215,6 +216,14 @@ pub struct PaneChatSnapshot {
     pub usage_last_call: Option<goble_ui::TokenUsage>,
     /// How many model calls have reported usage for this conversation.
     pub usage_calls: u64,
+    /// The latest provider-reported prompt size for the context ring, seeded
+    /// from the store on restore or updated live.
+    pub context_input: Option<u64>,
+    /// The latest request's estimated system/tools/messages composition.
+    pub context_breakdown: Option<goble_ui::ContextBreakdown>,
+    /// Whether the composer context-usage popover is open. App-owned so it
+    /// survives the per-frame rebuild.
+    pub context_open: Rc<RefCell<bool>>,
     /// The model's context window, when this host's configuration states one.
     pub usage_context_window: Option<u64>,
     /// Whether the usage disclosure is expanded. App-owned so it survives the
@@ -276,6 +285,22 @@ pub struct ComposerContext {
     pub diff: Option<DiffSummary>,
     pub diff_menu_open: Rc<RefCell<bool>>,
     pub diff_menu_scroll: PanelScroll,
+}
+
+
+/// The remote SSH window's selector/connection state, as one frame sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshWindowSnapshot {
+    /// The host label (`SSH: <host>`, `Connected to <host>`).
+    pub host: String,
+    /// The concrete destination (`user@host:port`) the session connects to.
+    pub address: String,
+    /// The live connection lifecycle state.
+    pub state: crate::ssh_remote::SshConnectionState,
+    /// The one-line connection state the sidebar status row shows.
+    pub status_label: String,
+    /// Whether the remote harness is ready and the server is running.
+    pub connected: bool,
 }
 
 /// Plain snapshot of the main UI state used to build the tree. Owned by the
@@ -830,6 +855,19 @@ pub struct UiSnapshot {
     pub ssh_config_path: String,
     pub ssh_config_hosts: Vec<goble_core::ssh_hosts::SshHost>,
     pub ssh_target_error: Option<String>,
+    /// Recently chosen SSH host aliases, most recent first, drawn under
+    /// "Recent" in the Open SSH Host overlay.
+    pub ssh_recent_hosts: Vec<String>,
+    /// The single interchangeable status line the main-window "Open SSH Host"
+    /// overlay shows while a connection is connecting/installing/starting or
+    /// has failed. `None` when idle.
+    pub ssh_connect_progress: Option<crate::ssh_remote::SshConnectionState>,
+    /// The remote SSH window's host and live connection state, when this
+    /// window is an SSH workspace. `None` in a local This Computer window, so
+    /// only the remote window draws the SSH workspace selector and tint.
+    pub ssh_window: Option<SshWindowSnapshot>,
+    /// The remote window's workspace selector popover open flag.
+    pub ssh_selector_menu_open: Rc<RefCell<bool>>,
     /// A saved host whose session ended, with the pane it ran in.
     pub ssh_reconnect_prompt: Option<(u64, String)>,
     /// The focused leaf pane (target for splits/closes, highlighted).
@@ -879,8 +917,12 @@ pub struct UiSnapshot {
     /// The rect the topbar's inbox control painted at: the popover hangs from
     /// it, one frame behind the control's own paint.
     pub inbox_anchor: Rc<RefCell<Option<goble_ui::RectF>>>,
-    /// The item announced at the top of the window, if one is out.
-    pub announcement: Option<InboxItem>,
+    /// The live bottom-right toast cards, oldest first so the newest card is
+    /// last (the front of the collapsed stack and the bottom of the expanded
+    /// list).
+    pub toast_cards: Vec<ToastCardModel>,
+    /// Whether the bottom-right stack is focused/expanded beyond pointer hover.
+    pub toast_stack_focused: Rc<RefCell<bool>>,
     /// The agent-management panel's own state: its open flag, the roster's
     /// filter and grouping, its cursor, the drafts and the rename field.
     pub agent_dashboard: AgentDashboardState,
@@ -930,8 +972,6 @@ pub struct UiSnapshot {
     >,
     /// The open stop-and-archive confirmation, if any.
     pub archive_confirm: Option<ArchiveConfirm>,
-    /// The transient notice at the top of the window, if one is up.
-    pub toast: Option<ToastNotice>,
 }
 
 impl UiSnapshot {

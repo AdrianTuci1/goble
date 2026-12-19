@@ -508,12 +508,20 @@ pub(crate) fn overlay_in_flight(
         if found {
             continue;
         }
-        // The synthetic reasoning block is not a reply: an in-flight call
-        // belongs to the assistant row after it (or to a fresh one), or the
-        // call would be drawn inside the thinking block.
+        // The synthetic reasoning block is not a reply, and a previous turn's
+        // assistant row above the newest user prompt must never host the new
+        // turn's call. Attach only to an assistant row after the newest user
+        // prompt (or a fresh row appended after that prompt), otherwise the
+        // call would be drawn inside the thinking block or above the prompt.
+        let turn_start = messages
+            .iter()
+            .rposition(|message| message.role == ChatRole::User)
+            .map(|index| index + 1)
+            .unwrap_or(0);
         let target = messages
-            .iter_mut()
+            .iter()
             .enumerate()
+            .skip(turn_start)
             .rev()
             .find(|(_, m)| m.role == ChatRole::Assistant && !is_reasoning_overlay(m))
             .map(|(index, _)| index);
@@ -542,27 +550,21 @@ pub(crate) fn overlay_in_flight(
     }
 }
 
-/// Where a live assistant row with no earlier assistant of its own belongs:
-/// inside the active turn, before any newer user message that arrived while the
-/// turn was still working. A synthetic reasoning block already marks the turn's
-/// start, so the live row follows it.
+/// Where a fresh live assistant row belongs: immediately after the newest user
+/// prompt (and any live reasoning block already anchored there), never above
+/// that prompt or beside the previous turn's assistant row.
 fn live_assistant_insert_index(messages: &[ChatMessage]) -> usize {
-    if let Some(index) = messages.iter().rposition(is_reasoning_overlay) {
-        return index + 1;
-    }
-    let last_assistant = messages
+    let Some(prompt) = messages
         .iter()
-        .rposition(|message| message.role == ChatRole::Assistant);
-    let start = last_assistant.map(|index| index + 1).unwrap_or(0);
-    if let Some((index, _)) = messages
-        .iter()
-        .enumerate()
-        .skip(start)
-        .find(|(_, message)| message.role == ChatRole::User)
-    {
-        return index + 1;
+        .rposition(|message| message.role == ChatRole::User)
+    else {
+        return messages.len();
+    };
+    let mut index = prompt + 1;
+    while index < messages.len() && is_reasoning_overlay(&messages[index]) {
+        index += 1;
     }
-    messages.len()
+    index
 }
 
 /// Overlay a call's terminal transition on the transcript built from persisted
@@ -645,19 +647,16 @@ fn restamp_live_calls(message: &mut ChatMessage) {
 /// own block at the start of the turn.
 ///
 /// The harness plans first and executes after, so the block sits directly after
-/// the turn's user message instead of riding the trailing assistant message:
+/// the newest user message instead of riding the trailing assistant message:
 /// there it would migrate down the transcript on every execution step and end
 /// up under the tools it drove. The synthetic block is replaced on every call,
 /// so a live delta or a refresh never duplicates it.
 ///
-/// The block belongs to the turn that produced it, so it is anchored to the
-/// newest prompt that already has a reply, not blindly to the newest prompt.
-/// A message sent while the chain still runs arrived after the thinking that
-/// preceded it: anchoring to the newest user message would move the block below
-/// that message and make the message read as if it came before the chain. When
-/// a new turn starts, [`PaneRuntime::apply_reasoning`] replaces these rows and
-/// [`crate::state::UiState::begin_turn`] clears them, so the anchor moves to the
-/// new prompt then.
+/// The block belongs to the current turn opened by the newest user prompt,
+/// never to the previous turn's assistant row or above that prompt. When a new
+/// turn starts, [`PaneRuntime::apply_reasoning`] replaces these rows and
+/// [`crate::state::UiState::begin_turn`] clears them, so the anchor is always
+/// the newest prompt.
 ///
 /// Only the rows of the conversation on screen are drawn: a pane holds its own
 /// conversation and the children it spawned, and a child's thinking is that
@@ -694,39 +693,13 @@ pub(crate) fn overlay_reasoning(
     messages.insert(index, ChatMessage::new(ChatRole::Assistant, fragments));
 }
 
-/// The index after the prompt whose turn the reasoning block belongs to: the
-/// newest user message that already has an assistant row after it, or the
-/// newest user message when nothing has answered yet (the first turn's plan
-/// lands before its own reply).
+/// The index after the newest user prompt: the current turn's reasoning block
+/// always lands below the newest prompt, never on the previous turn's row or
+/// above a later user message.
 fn reasoning_anchor(messages: &[ChatMessage]) -> usize {
-    let mut newest_prompt = None;
-    let mut answered_prompt = None;
-    let mut last_assistant = None;
-    for (index, message) in messages.iter().enumerate() {
-        match message.role {
-            ChatRole::User => newest_prompt = Some(index),
-            ChatRole::Assistant => {
-                last_assistant = Some(index);
-                if newest_prompt.is_some() {
-                    answered_prompt = newest_prompt;
-                }
-            }
-            _ => {}
-        }
-    }
-    // When no prompt has an assistant row yet (a message arrived while the
-    // model was still thinking, before the first reply row was persisted), the
-    // thinking block belongs to the turn opened by the first prompt of that
-    // trailing user run — above the newer message, never dragged below it.
-    let first_unanswered_prompt = messages
+    messages
         .iter()
-        .enumerate()
-        .skip(last_assistant.map(|index| index + 1).unwrap_or(0))
-        .find(|(_, message)| message.role == ChatRole::User)
-        .map(|(index, _)| index);
-    answered_prompt
-        .or(first_unanswered_prompt)
-        .or(newest_prompt)
+        .rposition(|message| message.role == ChatRole::User)
         .map(|index| index + 1)
         .unwrap_or(0)
 }

@@ -1,5 +1,5 @@
-//! Integration tests for the agent-led setup: Settings → Agent & Approval opens
-//! a conversation of its own for Remote or the hub, and the brief it starts
+//! Integration tests for the agent-led setup: the setup actions open a
+//! conversation of its own for Remote or the hub, and the brief it starts
 //! from is the one `goble-cli setup brief` prints.
 //!
 //! The turn itself needs a model the machine may not have, so these tests
@@ -100,10 +100,11 @@ fn setting_up_the_hub_opens_its_own_conversation() {
     assert_eq!(title, "Hub setup");
 }
 
-/// The two setup rows are on the Agent page and are focus stops, in the order
-/// the page draws them, so the keyboard can reach the agent-led path.
+/// LB: the Application page no longer carries the old Environments / Setup
+/// with the agent / This file sections; its focus order is the new reference
+/// controls (OS notification button, Remote control toggle, update toggle).
 #[test]
-fn the_setup_rows_are_in_the_agent_page_focus_order() {
+fn the_application_page_focus_order_is_the_reference_composition() {
     let (desktop, _dir) = common::desktop_state();
     let (state, _actions) = build(&desktop);
     {
@@ -124,13 +125,16 @@ fn the_setup_rows_are_in_the_agent_page_focus_order() {
         .iter()
         .map(|row| row.id.as_str())
         .collect();
-    let remote = ids
-        .iter()
-        .position(|id| *id == "setup.remote")
-        .expect("the Remote setup row is a focus stop");
-    let hub = ids
-        .iter()
-        .position(|id| *id == "setup.hub")
-        .expect("the hub setup row is a focus stop");
-    assert_eq!(hub, remote + 1, "Remote, then the hub");
+    assert_eq!(
+        ids,
+        vec![
+            "notifications.system",
+            "remote.enabled",
+            "app.automatic_update_check"
+        ],
+        "Application exposes the notification button, remote toggle and update toggle"
+    );
+    for gone in ["setup.remote", "setup.hub", "remote.mode", "open-file"] {
+        assert!(!ids.contains(&gone), "{gone} is gone from Application: {ids:?}");
+    }
 }

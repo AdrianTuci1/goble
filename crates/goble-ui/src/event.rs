@@ -30,6 +30,50 @@ pub const MULTI_CLICK_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// still be the same gesture, in logical pixels.
 pub const MULTI_CLICK_SLOP: f32 = 4.0;
 
+/// Whether a key string names a non-text key the platform reports by name
+/// (`Enter`, `ArrowLeft`, `F1`, ...) rather than printable text.
+///
+/// Text events can be several characters long — a composed dead key, an IME
+/// commit, a layout's AltGr symbol — so a length check cannot tell them apart
+/// from the named keys the platform uses for navigation and editing.
+pub(crate) fn is_named_key(key: &str) -> bool {
+    if matches!(
+        key,
+        "Backspace"
+            | "Enter"
+            | "Tab"
+            | "Escape"
+            | "Delete"
+            | "ArrowLeft"
+            | "ArrowRight"
+            | "ArrowUp"
+            | "ArrowDown"
+            | "Home"
+            | "End"
+            | "PageUp"
+            | "PageDown"
+            | "Insert"
+    ) {
+        return true;
+    }
+    key.strip_prefix('F')
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|number| (1..=35).contains(&number))
+}
+
+/// The text a key press inserts into a text field, when it is printable text.
+///
+/// Empty strings, named editing keys and control characters are not text. Any
+/// other string is: one ASCII or Unicode scalar, or a multi-character sequence
+/// produced by a dead key, an IME commit or a keyboard layout.
+pub(crate) fn printable_key_text(key: &str) -> Option<&str> {
+    if key.is_empty() || is_named_key(key) || key.chars().any(char::is_control) {
+        None
+    } else {
+        Some(key)
+    }
+}
+
 /// An OS-level event wrapped for dispatch in the element tree.
 #[derive(Clone, Debug)]
 pub enum DispatchedEvent {

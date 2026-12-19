@@ -90,8 +90,9 @@ pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 896.0;
 /// The page's own padding, all four sides (T3's `px-5 pt-6 pb-12` at desktop
 /// is 24/24/24/48; goble uses 24 uniformly, which the parity doc allows).
 pub const SETTINGS_PAGE_PADDING: f32 = 24.0;
-/// The gap between two sections on a page (T3's `gap-8`).
-pub const SETTINGS_SECTION_GAP: f32 = 32.0;
+/// The gap between two sections on a page: the same 24pt as the page's
+/// left/right padding so lists do not gain an oversized vertical band.
+pub const SETTINGS_SECTION_GAP: f32 = 24.0;
 /// A section header's line box (`min-h-7`).
 pub const SETTINGS_SECTION_HEADER_HEIGHT: f32 = 28.0;
 /// A section header's type size (`text-base font-semibold`).
@@ -110,8 +111,9 @@ pub const SETTINGS_SHEET_WIDTH: f32 = 380.0;
 /// The side sheet's inner padding.
 pub const SETTINGS_SHEET_PADDING: f32 = 16.0;
 
-/// A row's horizontal padding (`px-3 sm:px-4` = 16).
-pub const SETTINGS_ROW_H_PADDING: f32 = 16.0;
+/// A row's horizontal padding; it matches the 12pt vertical inset so a list's
+/// first/last rows never get a taller blank band than its side gap.
+pub const SETTINGS_ROW_H_PADDING: f32 = 12.0;
 /// A row's vertical padding (`py-3` = 12).
 pub const SETTINGS_ROW_V_PADDING: f32 = 12.0;
 /// A row's label size (`text-sm font-medium` = 14).
@@ -135,8 +137,14 @@ pub const SETTINGS_ROW_TEXT_GAP: f32 = 4.0;
 
 /// A control's height: T3's compact trigger is 32px; goble's fields sit here.
 pub const SETTINGS_CONTROL_HEIGHT: f32 = 32.0;
-/// A control's corner radius (`rounded-lg` = 8).
+/// A control's corner radius (`rounded-lg` = 8). Inputs, text fields and
+/// buttons keep this register; selector triggers use [`SETTINGS_SELECT_RADIUS`]
+/// instead so they read as full pills, matching the composer's pill controls.
 pub const SETTINGS_CONTROL_RADIUS: f32 = 8.0;
+/// A selector trigger's corner radius: half the 32px control height, so every
+/// dropdown/select trigger and select-like picker is a full pill
+/// (border-radius 100%) in closed, open, focused and disabled states.
+pub const SETTINGS_SELECT_RADIUS: f32 = SETTINGS_CONTROL_HEIGHT / 2.0;
 /// A select trigger's minimum width (`min-w-40` = 160).
 pub const SETTINGS_CONTROL_MIN_WIDTH: f32 = 160.0;
 /// A control's type size.

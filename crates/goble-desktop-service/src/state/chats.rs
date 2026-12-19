@@ -1,7 +1,9 @@
 use chrono::Utc;
 use goble_core::store::Store;
 
-use super::{Chat, ChatMessage, ChatMessagePage, DesktopState, TokenUsageEvent};
+use super::{
+    Chat, ChatMessage, ChatMessagePage, ContextUsageEvent, DesktopState, TokenUsageEvent,
+};
 
 impl DesktopState {
     pub fn add_chat_log(&self, message: impl Into<String>) {
@@ -18,6 +20,18 @@ impl DesktopState {
             input: usage.input,
             cached: usage.cached,
             output: usage.output,
+        })
+    }
+
+    /// The latest persisted context reading for a conversation: the prompt
+    /// tokens the provider reported for its most recent call and the request's
+    /// estimated system/tools/messages composition. `None` before any call has
+    /// reported context occupancy, so a fresh conversation keeps an empty ring.
+    pub fn chat_context(&self, chat_id: &str) -> Option<ContextUsageEvent> {
+        let context = self.store.lock().chat_context(chat_id).ok().flatten()?;
+        Some(ContextUsageEvent {
+            input: context.input,
+            breakdown: Some(context.breakdown),
         })
     }
 

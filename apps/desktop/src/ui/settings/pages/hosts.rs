@@ -8,21 +8,15 @@
 //! "SSH hosts" section. Nothing on this page reads key material.
 
 use goble_core::config::{ConfigFile, HostView};
-use goble_ui::elements::settings::{SettingsButton, SettingsTextField};
-use goble_ui::elements::{
-    AppContext, Axis, Border, Container, CrossAxisAlignment, Element, Empty, Expanded, Fill, Flex,
-    Icon, IconButton, MainAxisAlignment, MainAxisSize, Scrollable, Text,
-};
-use goble_ui::geometry::vec2f;
-use goble_ui::platform::text_atlas::FontWeight;
-use goble_ui::theme::ColorToken;
+use goble_ui::elements::settings::SettingsTextField;
+use goble_ui::elements::{AppContext, Element, Empty};
 
 use super::super::model::{ActionModel, PageModel, RowModel, SectionModel};
 use super::super::state::{
     HostForm, HostFormField, SettingsAction, SettingsActions, SettingsForm, SettingsUiState,
     StatusKind,
 };
-use super::{add_action, problem_section, unavailable_row};
+use super::{add_action, overlay_kit, problem_section, unavailable_row};
 
 pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
@@ -250,9 +244,11 @@ pub(super) fn host_form_section(state: &SettingsUiState, form: &HostForm) -> Sec
 // Add / Edit host overlay
 // ---------------------------------------------------------------------------
 
-/// The Add/Edit host form as the centred app modal (scrim + rounded card +
-/// Cancel/Add), the same pattern as Add model. It never opens the right-side
-/// sheet and leaves the sidebar untouched.
+/// The Add/Edit host form as the shared compact centred overlay. It uses the
+/// common `overlay_kit` sheet (compact width, content-sized height, internal
+/// scroll above a pinned Cancel/Add footer) so it matches Add model and the
+/// agent-CLI configuration, never opens the right-side sheet, and leaves the
+/// sidebar untouched.
 pub fn render_host_modal(
     app: &AppContext,
     settings: &SettingsUiState,
@@ -267,65 +263,26 @@ pub fn render_host_modal(
         None => "Add host".to_string(),
     };
     let close_dispatch = actions.dispatch.clone();
-    let header = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_child(
-            Text::new(title)
-                .with_font_size(18.0)
-                .with_line_height(1.2)
-                .with_weight(FontWeight::SemiBold)
-                .with_color(app.theme.color(ColorToken::Text))
-                .finish(),
-        )
-        .with_child(
-            IconButton::new(
-                Icon::new("x")
-                    .with_size(13.0)
-                    .with_theme_color(ColorToken::Muted, app)
-                    .finish(),
-            )
-            .with_size(vec2f(26.0, 26.0))
-            .with_on_click(move || {
-                (close_dispatch.borrow_mut())(SettingsAction::RequestCloseHost);
-            })
-            .finish(),
-        )
-        .finish();
+    let mut children: Vec<Box<dyn Element>> = vec![
+        overlay_kit::modal_title(app, &title, move || {
+            (close_dispatch.borrow_mut())(SettingsAction::RequestCloseHost);
+        }),
+        overlay_kit::gap(18.0),
+    ];
 
     let field_value = |field: HostFormField, fallback: &str| {
-        settings
-            .draft(field.id(), fallback)
-            .to_string()
+        settings.draft(field.id(), fallback).to_string()
     };
-    let mut children: Vec<Box<dyn Element>> = vec![header];
-    children.push(Empty::new().with_size(vec2f(0.0, 18.0)).finish());
     for (field, label, placeholder, fallback) in [
-        (
-            HostFormField::Name,
-            "Name",
-            "staging",
-            form.name.as_str(),
-        ),
+        (HostFormField::Name, "Name", "staging", form.name.as_str()),
         (
             HostFormField::Host,
             "Host",
             "staging.example.com",
             form.host.as_str(),
         ),
-        (
-            HostFormField::User,
-            "User",
-            "deploy",
-            form.user.as_str(),
-        ),
-        (
-            HostFormField::Port,
-            "Port",
-            "22",
-            form.port.as_str(),
-        ),
+        (HostFormField::User, "User", "deploy", form.user.as_str()),
+        (HostFormField::Port, "Port", "22", form.port.as_str()),
         (
             HostFormField::Identity,
             "Identity file",
@@ -342,6 +299,7 @@ pub fn render_host_modal(
             .with_value(value)
             .with_placeholder(placeholder)
             .with_focused(focused)
+            .with_pill()
             .with_on_change(move |value| {
                 (change_dispatch.borrow_mut())(SettingsAction::HostFormText { field, value });
             })
@@ -356,95 +314,33 @@ pub fn render_host_modal(
                 (submit_dispatch.borrow_mut())(SettingsAction::SaveHostForm);
             })
             .finish();
-        let mut block = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(6.0)
-            .with_child(
-                Text::new(label)
-                    .with_font_size(13.0)
-                    .with_weight(FontWeight::SemiBold)
-                    .with_color(app.theme.color(ColorToken::Text))
-                    .finish(),
-            )
-            .with_child(input);
-        if let Some(error) = form.errors.get(field.id()) {
-            block = block.with_child(
-                Text::new(error.clone())
-                    .with_font_size(12.0)
-                    .with_line_height(1.4)
-                    .with_color(app.theme.color(ColorToken::Error))
-                    .finish(),
-            );
-        }
-        children.push(block.finish());
-        children.push(Empty::new().with_size(vec2f(0.0, 14.0)).finish());
+        children.push(overlay_kit::field_block(
+            app,
+            label,
+            input,
+            None,
+            form.errors.get(field.id()).cloned(),
+        ));
+        children.push(overlay_kit::gap(14.0));
     }
     if let Some((kind, text)) = form.status.as_ref() {
-        let token = match kind {
-            StatusKind::Success => ColorToken::Success,
-            StatusKind::Warning => ColorToken::Error,
-            StatusKind::Error => ColorToken::Error,
-            _ => ColorToken::Muted,
-        };
-        children.push(
-            Text::new(text.clone())
-                .with_font_size(12.0)
-                .with_line_height(1.4)
-                .with_color(app.theme.color(token))
-                .finish(),
-        );
-        children.push(Empty::new().with_size(vec2f(0.0, 12.0)).finish());
+        children.push(overlay_kit::status_line(app, *kind, text));
+        children.push(overlay_kit::gap(12.0));
     }
-    let body = Container::new(
-        Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_children(children)
-            .finish(),
-    )
-    .with_padding(goble_ui::elements::EdgeInsets::uniform(24.0))
-    .finish();
-    let scroll = Scrollable::new(body, Axis::Vertical)
-        .with_state(std::rc::Rc::clone(&settings.sheet_scroll))
-        .with_scrollbar(true)
-        .finish();
+    let body = overlay_kit::modal_body(children);
     let cancel_dispatch = actions.dispatch.clone();
+    let cancel = overlay_kit::cancel_button("Cancel", move || {
+        (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseHost);
+    });
     let save_dispatch = actions.dispatch.clone();
-    let cancel = SettingsButton::new("Cancel")
-        .with_height(32.0)
-        .with_on_click(move || {
-            (cancel_dispatch.borrow_mut())(SettingsAction::RequestCloseHost);
-        })
-        .finish();
-    let save = SettingsButton::new(if editing { "Save" } else { "Add" })
-        .primary()
-        .with_height(32.0)
-        .with_fill(app.theme.color(ColorToken::Accent))
-        .with_ink(goble_ui::color::ColorU::new(0xff, 0xff, 0xff, 0xff))
-        .with_on_click(move || {
-            (save_dispatch.borrow_mut())(SettingsAction::SaveHostForm);
-        })
-        .finish();
-    let footer = Container::new(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::End)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(10.0)
-            .with_child(cancel)
-            .with_child(save)
-            .finish(),
+    let save = overlay_kit::primary_button(app, if editing { "Save" } else { "Add" }, move || {
+        (save_dispatch.borrow_mut())(SettingsAction::SaveHostForm);
+    });
+    let footer = overlay_kit::modal_footer(app, cancel, save);
+    overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        std::rc::Rc::clone(&settings.sheet_scroll),
     )
-    .with_padding(goble_ui::elements::EdgeInsets::new(24.0, 0.0, 24.0, 24.0))
-    .finish();
-    let panel = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(Expanded::new(scroll).finish())
-        .with_child(footer)
-        .finish();
-    Container::new(panel)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(16.0)
-        .finish()
 }

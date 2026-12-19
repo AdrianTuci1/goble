@@ -1,5 +1,6 @@
-//! The global Inbox: a popover hung from the topbar's inbox control, plus the
-//! banner that announces a turn which has just finished.
+//! The global Inbox: a popover hung from the topbar's inbox control. Turn
+//! finish/failure announcements live in the shared bottom-right toast stack
+//! (see [`super::toast_stack`]).
 //!
 //! The panel is anchored rather than modal. It opens under the inbox button,
 //! right-aligned with it, dims nothing, and leaves the workspace underneath
@@ -14,7 +15,7 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
 use goble_ui::elements::{
-    AppContext, Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
+    AppContext, Axis, Border, Container, CrossAxisAlignment, Divider, EdgeInsets,
     Element, EventContext, Expanded, Fill, Flex, HoverRow, Icon, KeyHandler, LayoutContext,
     MainAxisSize, MenuPointer, PaintContext, Point, Scrollable, SizeConstraint, Spacer, Text,
     TopbarButton,
@@ -26,7 +27,6 @@ use goble_ui::theme::ColorToken;
 
 use super::shell::TOPBAR_HEIGHT;
 use super::snapshot::UiSnapshot;
-use super::top_overlay::TopBanner;
 use super::UiActions;
 use crate::state::{InboxItem, InboxKind};
 
@@ -55,9 +55,6 @@ const INBOX_MENU_ID: goble_ui::elements::MenuId = "inbox.popover";
 const BADGE_SIZE: f32 = 28.0;
 /// The glyph inside that badge.
 const BADGE_GLYPH: f32 = 14.0;
-
-/// The banner's width: wide enough for a two-word title and its source.
-const BANNER_WIDTH: f32 = 380.0;
 
 /// Records the rect its child painted at.
 ///
@@ -559,95 +556,6 @@ fn plural(count: i64) -> &'static str {
     } else {
         "s"
     }
-}
-
-/// The finished-turn announcement, as the window's top layer — or nothing when
-/// no report is being announced.
-///
-/// It is drawn above the shell rather than in it, so it reads the same over the
-/// workspace, over settings and over every other page, and it never shifts the
-/// layout it floats above. Its time is up after
-/// [`crate::state::ANNOUNCEMENT_LIFETIME`]; the frame clock runs it out.
-pub fn build_announcement(
-    app: &AppContext,
-    state: &UiSnapshot,
-    actions: &UiActions,
-) -> Option<Box<dyn Element>> {
-    let item = state.announcement.as_ref()?;
-    let on_dismiss = actions.on_announcement_dismiss.clone();
-    let close = TopbarButton::new(
-        Icon::new("close")
-            .with_size(12.0)
-            .with_theme_color(ColorToken::Muted, app)
-            .finish(),
-    )
-    .with_size(22.0)
-    .with_corner_radius(6.0)
-    .with_on_click(move || (on_dismiss.borrow_mut())())
-    .finish();
-    let lines = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Start)
-        .with_spacing(2.0)
-        .with_child(
-            Text::new(item.title.clone())
-                .with_font_size(12.5)
-                .with_weight(FontWeight::Medium)
-                .with_theme_color(ColorToken::Text, app)
-                .with_max_lines(1)
-                .finish(),
-        )
-        .with_child(
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(4.0)
-                .with_child(
-                    Icon::new("git-branch")
-                        .with_size(10.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(source_label(state, item))
-                        .with_font_size(11.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(format!("· {}", subtitle(item)))
-                        .with_font_size(11.0)
-                        .with_theme_color(ColorToken::Muted, app)
-                        .with_max_lines(1)
-                        .finish(),
-                )
-                .finish(),
-        )
-        .finish();
-    let row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(10.0)
-        .with_child(badge(app, item.kind))
-        .with_child(Expanded::new(lines).finish())
-        .with_child(close)
-        .finish();
-    let on_jump = actions.on_announcement_jump.clone();
-    let content = HoverRow::new(row)
-        .with_corner_radius(PANEL_RADIUS)
-        .with_padding(EdgeInsets::new(12.0, 10.0, 10.0, 10.0))
-        .with_on_click(move || (on_jump.borrow_mut())())
-        .finish();
-    let content = Container::new(
-        ConstrainedBox::new(content)
-            .with_width(BANNER_WIDTH)
-            .finish(),
-    )
-    .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-    .with_border(Border::all(1.0).with_border_fill(app.theme.color(ColorToken::Border)))
-    .with_corner_radius(PANEL_RADIUS)
-    .finish();
-    Some(TopBanner::new(content).finish())
 }
 
 /// The anchored inbox panel.
@@ -1173,19 +1081,14 @@ mod ui_tests {
         assert!(!state.borrow().inbox_open, "the chord toggles it shut");
     }
 
-    /// A finished turn is announced at the top of the window, wherever the user
-    /// is looking.
+    /// A finished turn is announced in the bottom-right stack as one natural
+    /// language sentence.
     #[test]
-    fn a_done_item_is_announced_with_its_title_and_source() {
+    fn a_done_item_is_announced_with_a_natural_language_card() {
         let app = AppContext::default();
         let (mut root, state, _dir) = root();
         {
             let mut s = state.borrow_mut();
-            // The banner's source is the pane's branch, read from the composer
-            // context the frame builds. Pin one so the assertion does not
-            // depend on the machine's checkout.
-            s.composer_branch = "feature/x".to_string();
-            s.pane_controls_mut(1).branch = "feature/x".to_string();
             s.raise_inbox(
                 1,
                 "c1",
@@ -1195,44 +1098,39 @@ mod ui_tests {
             );
         }
         assert!(
-            state.borrow().announcement.is_some(),
+            !state.borrow().announcements.is_empty(),
             "the report is announced"
         );
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
-            texts.iter().any(|text| text == "Turn finished"),
-            "the banner carries the title: {texts:?}"
+            texts
+                .iter()
+                .any(|text| text == "Turn finished — 2 files changed"),
+            "the card carries the report's natural-language message: {texts:?}"
         );
         assert!(
-            texts.iter().any(|text| text.contains("Task completed.")),
-            "and the word that it finished: {texts:?}"
-        );
-        // The banner names the branch the work happened on, which is whatever
-        // the pane's composer reports rather than a branch spelled here.
-        let branch = state.borrow().composer_branch.clone();
-        assert!(
-            texts.iter().any(|text| *text == branch),
-            "and the branch it happened on ({branch:?}): {texts:?}"
+            !texts.iter().any(|text| text == "feature/x"),
+            "no metadata/source strip is drawn: {texts:?}"
         );
     }
 
-    /// The banner goes away when it is dismissed, and the item stays.
+    /// A dismissed card leaves the screen and the report stays in the inbox.
     #[test]
-    fn dismissing_the_announcement_removes_the_banner() {
+    fn dismissing_the_announcement_removes_the_card() {
         let app = AppContext::default();
         let (mut root, state, _dir) = root();
         {
             let mut s = state.borrow_mut();
-            s.raise_inbox(
+            let id = s.raise_inbox(
                 1,
                 "c1",
                 InboxKind::Error,
                 "Turn failed",
                 "the model refused",
             );
-            s.dismiss_announcement();
+            s.dismiss_announcement(&id);
         }
-        assert!(state.borrow().announcement.is_none());
+        assert!(state.borrow().announcements.is_empty());
         assert_eq!(
             state.borrow().inbox.len(),
             1,
@@ -1240,13 +1138,13 @@ mod ui_tests {
         );
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
-            !texts.iter().any(|text| text.contains("Turn failed.")),
-            "a dismissed banner is not drawn: {texts:?}"
+            !texts.iter().any(|text| text.contains("Turn failed")),
+            "a dismissed card is not drawn: {texts:?}"
         );
     }
 
     /// The announcement is not a workspace feature: it is drawn over whatever
-    /// page is up.
+    /// page is up, anchored at the bottom-right with margins.
     #[test]
     fn the_announcement_is_drawn_over_the_settings_page() {
         let app = AppContext::default();
@@ -1257,47 +1155,54 @@ mod ui_tests {
             s.raise_inbox(1, "c1", InboxKind::Done, "Turn finished", "2 files changed");
         }
         let commands = render_element(&mut root, window(), &app);
-        assert!(
-            drawn_texts(&commands)
-                .iter()
-                .any(|text| text == "Turn finished"),
-            "the banner is drawn over settings: {:?}",
-            drawn_texts(&commands)
-        );
-        // The banner's surface is the one the title is drawn on, not whichever
-        // raised fill the page under it happens to paint first.
-        let title = commands
+        let message = "Turn finished — 2 files changed";
+        let text = commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::DrawText { origin, text, .. } if text == "Turn finished" => {
+                RenderCommand::DrawText { origin, text: drawn, .. } if drawn == message => {
                     Some(*origin)
                 }
                 _ => None,
             })
-            .expect("the banner's title is drawn");
+            .unwrap_or_else(|| {
+                panic!(
+                    "the card is drawn over settings: {:?}",
+                    drawn_texts(&commands)
+                )
+            });
+        let surface = app.theme.color(ColorToken::SurfaceRaised);
+        let success = app.theme.color(ColorToken::Success);
+        let fill = surface.mix(&success, 0.04);
         let panel = commands
             .iter()
             .rev()
             .find_map(|command| match command {
                 RenderCommand::FillRect { rect, color, .. }
-                    if *color == app.theme.color(ColorToken::SurfaceRaised)
-                        && rect.min_x() <= title.x
-                        && rect.max_x() >= title.x
-                        && rect.min_y() <= title.y
-                        && rect.max_y() >= title.y =>
+                    if *color == fill
+                        && rect.min_x() <= text.x
+                        && rect.max_x() >= text.x
+                        && rect.min_y() <= text.y
+                        && rect.max_y() >= text.y =>
                 {
                     Some(*rect)
                 }
                 _ => None,
             })
-            .expect("the banner has its own surface");
+            .expect("the card has its own subtle surface");
+        let window_size = window();
         assert!(
-            panel.max_y() > TOPBAR_HEIGHT,
-            "the banner sits below the bar: {panel:?}"
+            panel.min_y() > window_size.y / 2.0,
+            "the card sits in the bottom half: {panel:?}"
         );
         assert!(
-            panel.max_y() < window().y / 2.0,
-            "the banner sits at the top of the window: {panel:?}"
+            (window_size.x - panel.max_x() - 16.0).abs() < 0.5,
+            "the card keeps the right margin: {panel:?}"
+        );
+        // Settings has no composer band, so the card keeps the plain
+        // bottom-right window margin.
+        assert!(
+            (window_size.y - panel.max_y() - crate::ui::toast_stack::TOAST_MARGIN_Y).abs() < 0.5,
+            "the card keeps the bottom window margin over settings: {panel:?}"
         );
     }
 

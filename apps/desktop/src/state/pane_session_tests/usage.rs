@@ -118,3 +118,85 @@ fn the_latest_call_and_the_call_count_reach_the_dialog() {
     assert_eq!((last.input, last.cached, last.output), (240, Some(120), 32));
     assert_eq!(pane.usage.total(), 382, "the session total still sums both");
 }
+
+
+/// The composer ring/popover context reading is seeded from the store on
+/// restore (so a reopened conversation shows its real occupancy instead of an
+/// empty circle), updates live from chat:usage/chat:context events, and clears
+/// when the conversation is forked.
+#[test]
+fn context_reading_seeds_restores_and_updates_for_the_pane() {
+    use goble_core::llm::ContextBreakdown;
+
+    let mut state = pane_on("c1");
+    let breakdown = ContextBreakdown {
+        system_tokens: 6_100,
+        tools_tokens: 9_300,
+        message_tokens: 515_000,
+    };
+    state.seed_conversation_context(
+        "c1",
+        Some(goble_desktop_service::ContextUsageEvent {
+            input: 718_000,
+            breakdown: Some(breakdown),
+        }),
+    );
+    let snapshot = state.pane_chat_snapshot();
+    let pane = snapshot.get(&1).expect("the pane's snapshot");
+    assert_eq!(pane.context_input, Some(718_000));
+    assert_eq!(pane.context_breakdown, Some(breakdown));
+
+    // A live call replaces the reading and the breakdown as usage changes.
+    state.apply_token_usage(&crate::state::TokenUsagePayload {
+        chat_id: "c1".to_string(),
+        usage: goble_desktop_service::TokenUsageEvent {
+            input: 32_000,
+            cached: None,
+            output: 40,
+        },
+    });
+    state.apply_context_usage(&crate::state::ContextUsagePayload {
+        chat_id: "c1".to_string(),
+        context: goble_desktop_service::ContextUsageEvent {
+            input: 32_000,
+            breakdown: Some(ContextBreakdown {
+                system_tokens: 6_100,
+                tools_tokens: 9_300,
+                message_tokens: 16_000,
+            }),
+        },
+    });
+    let snapshot = state.pane_chat_snapshot();
+    let pane = snapshot.get(&1).expect("the pane's snapshot");
+    assert_eq!(pane.context_input, Some(32_000));
+    assert_eq!(
+        pane.context_breakdown.map(|value| value.message_tokens),
+        Some(16_000)
+    );
+    // Seeding from the store again cannot overwrite the live reading.
+    state.seed_conversation_context(
+        "c1",
+        Some(goble_desktop_service::ContextUsageEvent {
+            input: 718_000,
+            breakdown: Some(breakdown),
+        }),
+    );
+    let snapshot = state.pane_chat_snapshot();
+    assert_eq!(
+        snapshot.get(&1).unwrap().context_input,
+        Some(32_000),
+        "a live event is not re-seeded over by the old store reading"
+    );
+}
+
+/// Restored conversations without a context reading stay absent, so the ring
+/// remains an honest empty circle.
+#[test]
+fn a_conversation_without_context_reading_keeps_an_empty_context() {
+    let mut state = pane_on("c1");
+    state.seed_conversation_context("c1", None);
+    let snapshot = state.pane_chat_snapshot();
+    let pane = snapshot.get(&1).expect("the pane's snapshot");
+    assert_eq!(pane.context_input, None);
+    assert_eq!(pane.context_breakdown, None);
+}

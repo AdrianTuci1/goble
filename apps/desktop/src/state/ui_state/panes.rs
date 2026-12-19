@@ -1,5 +1,23 @@
 use super::*;
 
+/// Whether `model` names `id` directly or as its legacy reasoning suffix
+/// (`gemini-3.8-flash-high` for base `gemini-3.8-flash`). A plain prefix match
+/// would conflate versioned ids such as `gpt-5` and `gpt-5.4`, so only known
+/// variant suffixes count.
+fn model_matches_id(id: &str, model: &str) -> bool {
+    if id == model {
+        return true;
+    }
+    model
+        .strip_prefix(&format!("{id}-"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix.to_ascii_lowercase().replace('_', "-").as_str(),
+                "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none"
+            )
+        })
+}
+
 impl UiState {
     /// Find the pane (if any) bound to a store conversation id. Used to route
     /// backend events (e.g. `chat:turn_finished`) to the pane that owns the turn.
@@ -428,14 +446,118 @@ impl UiState {
             })
     }
 
+    /// The reasoning variants a model advertises, from the integration
+    /// snapshot or the grouped model catalog. Empty for a model with no
+    /// reasoning/variant choices.
+    pub fn model_reasoning_variants(&self, harness: &str, model: &str) -> Vec<String> {
+        let matches_model = |id: &str| model_matches_id(id, model);
+        if let Some(integration) = self
+            .integrations
+            .iter()
+            .find(|integration| integration.id.eq_ignore_ascii_case(harness))
+        {
+            if let Some(entry) = integration
+                .models
+                .iter()
+                .find(|entry| matches_model(&entry.id))
+            {
+                if !entry.efforts.is_empty() {
+                    return entry.efforts.clone();
+                }
+            }
+        }
+        self.model_groups
+            .iter()
+            .find(|group| group.harness.eq_ignore_ascii_case(harness))
+            .and_then(|group| group.models.iter().find(|entry| matches_model(&entry.id)))
+            .map(|entry| entry.thinking.clone())
+            .unwrap_or_default()
+    }
+
+    /// If `model` belongs to an external harness integration (or a
+    /// harness-backed group in the model catalog), that harness id. Direct
+    /// provider API models return `None`.
+    pub fn model_harness(&self, model: &str) -> Option<String> {
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        if let Some(integration) = self.integrations.iter().find(|integration| {
+            integration
+                .models
+                .iter()
+                .any(|entry| model_matches_id(&entry.id, model))
+        }) {
+            return Some(integration.id.clone());
+        }
+        if let Some(group) = self.model_groups.iter().find(|group| {
+            group.models.iter().any(|entry| {
+                model_matches_id(&entry.id, model) && entry.harness_backed
+            })
+        }) {
+            return Some(group.harness.clone());
+        }
+        None
+    }
+
+    /// The harness a pane's next turn must route to: a harness-backed model
+    /// runs through its external harness instead of falling back to the native
+    /// API harness (which would answer with a mock/API model).
+    pub fn pane_harness_id(&self, pane_id: u64) -> String {
+        let model = self.pane_agent_model(pane_id);
+        self.model_harness(&model)
+            .unwrap_or_else(|| self.selected_harness.clone())
+    }
+
+    /// The reasoning variant a harness-backed turn should send for `model`: the
+    /// pane's chosen variant when valid, else the model's advertised default.
+    /// `None` for the native API harness (which reads its own thinking mode).
+    pub fn pane_reasoning_variant(&self, pane_id: u64, model: &str, harness: &str) -> Option<String> {
+        if self
+            .model_harness(model)
+            .as_deref()
+            .is_none_or(|owner| !owner.eq_ignore_ascii_case(harness))
+        {
+            return None;
+        }
+        let current = self
+            .pane_controls
+            .get(&pane_id)
+            .map(|controls| controls.thinking.trim().to_string())
+            .unwrap_or_default();
+        let variants = self.model_reasoning_variants(harness, model);
+        if !variants.is_empty() {
+            if let Some(found) = variants
+                .iter()
+                .find(|variant| variant.eq_ignore_ascii_case(&current))
+            {
+                return Some(found.clone());
+            }
+            return variants.into_iter().next();
+        }
+        if current.is_empty() || current == "on" || current == "off" {
+            None
+        } else {
+            Some(current)
+        }
+    }
+
     /// Whether an agent turn on `pane_id` can run at all: an API key, a provider
-    /// and a resolved model. Every submit path asks first, so a machine with no
-    /// model never creates a conversation — and never writes a message into one
-    /// — that nothing could answer. The composer shows the notice band instead.
+    /// and a resolved model, or a model an external harness runs on its own
+    /// subscription (Antigravity). Every submit path asks first, so a machine
+    /// with no model never creates a conversation — and never writes a message
+    /// into one — that nothing could answer. The composer shows the notice band
+    /// instead.
     pub fn can_run_agent_turn(&self, pane_id: u64) -> bool {
+        let model = self.pane_agent_model(pane_id);
+        if model.trim().is_empty() {
+            return false;
+        }
+        if self.model_harness(&model).is_some() {
+            return true;
+        }
         !self.settings_llm_api_key.trim().is_empty()
             && !self.settings_llm_provider.trim().is_empty()
-            && !self.pane_agent_model(pane_id).trim().is_empty()
     }
 
     /// What that notice band is headed: the missing API key, or an API key with
@@ -517,6 +639,9 @@ impl UiState {
                 output: usage.output,
             }),
         );
+        // The latest persisted context reading, for a restored conversation
+        // whose composer ring/popover should show its real usage immediately.
+        self.seed_conversation_context(conv, desktop.chat_context(conv));
         // The Local/Remote runtime decision is tracked per-conversation, and it
         // is what this pane's shape follows: a conversation routed to a worker
         // is a viewer pane with nothing local behind it (see `adopt_routing`).

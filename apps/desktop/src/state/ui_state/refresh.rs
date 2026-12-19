@@ -462,16 +462,28 @@ impl UiState {
     /// is ignored rather than selecting a tab that is not there.
     pub fn select_side_tab(&mut self, index: usize) {
         if index < self.side_tabs.len() {
+            let was_agent = self.active_side_tab_kind() == super::SideTabKind::Agent;
             if self.side_tabs[index] == super::SideTabKind::Files {
                 self.hydrate_side_file();
             }
             self.active_side_tab = index;
+            match self.active_side_tab_kind() {
+                super::SideTabKind::Agent => {
+                    // Opening the Side Question tab is the gesture that types
+                    // into it: focus its composer and release the main editor.
+                    self.side_composer_focused = true;
+                    self.composer_focused = false;
+                }
+                _ if was_agent => self.side_composer_focused = false,
+                _ => {}
+            }
         }
     }
 
     /// Add a tab kind, or show it when it is already in the strip: one tab per
     /// kind, so the "+" menu never stacks duplicates of the same pane view.
     pub fn add_side_tab(&mut self, kind: SideTabKind) {
+        let was_agent = self.active_side_tab_kind() == SideTabKind::Agent;
         let new_browser =
             kind == SideTabKind::Browser && !self.side_tabs.contains(&SideTabKind::Browser);
         if kind == SideTabKind::Browser && self.browser_url.borrow().trim().is_empty() {
@@ -499,6 +511,10 @@ impl UiState {
             {
                 if index == self.active_side_tab {
                     self.side_tabs[index] = kind;
+                    if kind == SideTabKind::Agent {
+                        self.side_composer_focused = true;
+                        self.composer_focused = false;
+                    }
                     return;
                 }
             }
@@ -509,6 +525,12 @@ impl UiState {
                 self.side_tabs.push(kind);
                 self.active_side_tab = self.side_tabs.len() - 1;
             }
+        }
+        if self.active_side_tab_kind() == SideTabKind::Agent {
+            self.side_composer_focused = true;
+            self.composer_focused = false;
+        } else if was_agent {
+            self.side_composer_focused = false;
         }
     }
 
@@ -575,6 +597,7 @@ impl UiState {
         let Some(kind) = self.side_tabs.get(index).copied() else {
             return;
         };
+        let was_agent = self.active_side_tab_kind() == SideTabKind::Agent;
         if kind == super::SideTabKind::Terminal {
             self.close_side_terminal_pane();
             if self.has_open_terminal() {
@@ -592,6 +615,9 @@ impl UiState {
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
             self.prune_preview_tabs();
+            if was_agent {
+                self.side_composer_focused = false;
+            }
             return;
         }
         if index < self.active_side_tab {
@@ -600,6 +626,9 @@ impl UiState {
             self.active_side_tab = index.min(self.side_tabs.len() - 1);
         }
         self.prune_preview_tabs();
+        if was_agent && self.active_side_tab_kind() != SideTabKind::Agent {
+            self.side_composer_focused = false;
+        }
     }
 
     /// Move the selection by `step` tabs, wrapping at both ends. A horizontal
@@ -611,7 +640,14 @@ impl UiState {
         if len <= 1 || step == 0 {
             return;
         }
+        let was_agent = self.active_side_tab_kind() == SideTabKind::Agent;
         self.active_side_tab = (self.active_side_tab as i32 + step).rem_euclid(len as i32) as usize;
+        if self.active_side_tab_kind() == SideTabKind::Agent {
+            self.side_composer_focused = true;
+            self.composer_focused = false;
+        } else if was_agent {
+            self.side_composer_focused = false;
+        }
     }
 
     /// Take the search the worker has finished, when it answered the newest
@@ -737,6 +773,8 @@ impl UiState {
             conversation_usage: HashMap::new(),
             conversation_last_usage: HashMap::new(),
             conversation_usage_calls: HashMap::new(),
+            conversation_context_input: HashMap::new(),
+            conversation_context_breakdown: HashMap::new(),
             model_context_windows: HashMap::new(),
             theme_primary: None,
             theme_secondary: None,
@@ -812,6 +850,7 @@ impl UiState {
             archive_confirm: None,
             toast: None,
             toast_until: None,
+            toast_stack_focused: Rc::new(RefCell::new(false)),
             next_toast_seq: 0,
             sidebar_drag: Rc::new(RefCell::new(Default::default())),
             sidebar_session_order: Rc::new(RefCell::new(std::collections::HashMap::new())),
@@ -871,6 +910,12 @@ impl UiState {
             ssh_config_hosts_loaded: false,
             ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
+            ssh_window: None,
+            ssh_connect_progress: None,
+            ssh_connect_status_file: None,
+            ssh_selector_menu_open: Rc::new(RefCell::new(false)),
+            ssh_window_launch_requests: Vec::new(),
+            ssh_window_launcher: None,
             sidebar_add_menu_open: Rc::new(RefCell::new(false)),
             conversations_add_menu_open: Rc::new(RefCell::new(false)),
             automations_open: false,
@@ -945,6 +990,8 @@ impl UiState {
             side_tab_add_menu_open: Rc::new(RefCell::new(false)),
             side_swipe_accum: Rc::new(RefCell::new(0.0)),
             send_immediately: false,
+            send_with_cmd_enter: false,
+            remote_enabled: true,
             interface_layout: super::super::InterfaceLayout::default(),
             reduce_motion: false,
             ssh_reconnect_prompt: None,
@@ -955,6 +1002,7 @@ impl UiState {
             pane_chat_scroll: HashMap::new(),
             pane_transcript_selection: HashMap::new(),
             pane_usage_open: HashMap::new(),
+            pane_context_open: HashMap::new(),
             pane_running_work_open: HashMap::new(),
             pane_attachments: HashMap::new(),
             pane_terminal_scroll: HashMap::new(),
@@ -972,8 +1020,7 @@ impl UiState {
             inbox_error: None,
             inbox_scroll: Rc::new(RefCell::new(ScrollState::default())),
             inbox_anchor: Rc::new(RefCell::new(None)),
-            announcement: None,
-            announcement_until: None,
+            announcements: Vec::new(),
             next_inbox_id: 1,
             agent_dashboard: AgentDashboardState::default(),
             show_onboarding_tip: false,
@@ -1723,7 +1770,35 @@ impl UiState {
     /// a list that flickers while the harness works. The settled refresh after
     /// the turn ends picks the finished text up once.
     pub fn refresh_conversations(&mut self, desktop: &DesktopState) {
-        let chats = desktop.list_chats();
+        let mut chats = desktop.list_chats();
+        if self.ssh_window.is_some() {
+            // Remote window: never pull the local window's conversations (and
+            // therefore its implied project folders) into the remote sidebar.
+            // Only conversations living under one of this remote window's own
+            // project folders belong here — exactly like local projects, just
+            // isolated from the local store.
+            let remote_folders: Vec<String> = self
+                .sidebar_workspaces
+                .iter()
+                .flat_map(SidebarWorkspace::project_folders)
+                .collect();
+            chats.retain(|chat| {
+                chat.working_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .is_some_and(|dir| {
+                        remote_folders.iter().any(|folder| {
+                            let folder = folder.trim_end_matches('/');
+                            !folder.is_empty()
+                                && (dir == folder
+                                    || dir
+                                        .strip_prefix(folder)
+                                        .is_some_and(|rest| rest.starts_with('/')))
+                        })
+                    })
+            });
+        }
         // The session menu's two durable flags live beside the title in the
         // store: the archived filter reads one set, the Starred block the
         // other, and both are loaded once here rather than per row.

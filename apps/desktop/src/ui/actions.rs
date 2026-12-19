@@ -343,10 +343,10 @@ pub struct UiActions {
     pub on_inbox_jump: Rc<RefCell<dyn FnMut()>>,
     /// Jump to the pane the row at this index belongs to (a click on the row).
     pub on_inbox_jump_to: Rc<RefCell<dyn FnMut(usize)>>,
-    /// Jump to the pane the announced item belongs to.
-    pub on_announcement_jump: Rc<RefCell<dyn FnMut()>>,
-    /// Put the announcement away without jumping anywhere.
-    pub on_announcement_dismiss: Rc<RefCell<dyn FnMut()>>,
+    /// Jump to the pane the announced item belongs to (report id argument).
+    pub on_announcement_jump: Rc<RefCell<dyn FnMut(String)>>,
+    /// Put one announcement card away without jumping anywhere (report id).
+    pub on_announcement_dismiss: Rc<RefCell<dyn FnMut(String)>>,
     /// One interaction in the agent-management panel: the topbar control opens
     /// it, and every row, field and action inside sends its own variant.
     pub on_agent_dashboard: Rc<RefCell<dyn FnMut(AgentDashboardAction)>>,
@@ -714,6 +714,13 @@ pub struct UiActions {
     pub on_ssh_reconnect: Rc<RefCell<dyn FnMut()>>,
     /// Dismiss the reconnect offer.
     pub on_ssh_reconnect_dismiss: Rc<RefCell<dyn FnMut()>>,
+    /// The remote window selector's "This Computer" row: switch this window
+    /// back to the local This Computer environment and stop the remote server.
+    pub on_ssh_switch_to_this_computer: Rc<RefCell<dyn FnMut()>>,
+    /// The remote window selector's "Stop SSH Server..." row.
+    pub on_ssh_stop_server: Rc<RefCell<dyn FnMut()>>,
+    /// The connect surface's Retry button: start a fresh connection attempt.
+    pub on_ssh_retry: Rc<RefCell<dyn FnMut()>>,
     /// Close the active pane, focusing the surviving sibling. A file view with
     /// unsaved edits asks first unless auto-save on close is on.
     pub on_close_pane: Rc<RefCell<dyn FnMut()>>,

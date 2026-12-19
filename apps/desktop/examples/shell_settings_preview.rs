@@ -390,10 +390,206 @@ fn composer_model_hover_row(name: &str) -> Option<&'static str> {
         "composer-model-teamwork" | "composer-model-teamwork-off" => Some("Agent teamwork"),
         "composer-model-nested"
         | "composer-model-zorder"
-        | "composer-model-anthropic" => Some("Claude Sonnet 4"),
+        | "composer-model-anthropic"
+        | "composer-model-side-panel"
+        | "composer-model-side-panel-narrow" => Some("Claude Sonnet 4"),
         "composer-model-deepseek" => Some("DeepSeek Reasoner"),
         "composer-model-non-reasoning" => Some("Gemini 2.5 Pro"),
         _ => None,
+    }
+}
+
+/// One provider scene for the ported harness previews: models/variants,
+/// successful harness turn, and auth/install error, rendered dark + light.
+fn harness_preview_setup(state: &mut UiState, id: &str, scene: &str) {
+    use goble_desktop_service::ModelGroup;
+    use goble_harness_types::HarnessModel;
+    let (label, models, selected_model, selected_variant, reply, error): (
+        &str,
+        Vec<(&str, &str, Vec<&str>)>,
+        &str,
+        &str,
+        &str,
+        &str,
+    ) = match id {
+        "antigravity" => (
+            "Antigravity",
+            vec![
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen", vec!["medium", "high"]),
+                ("claude-sonnet-4-5", "Claude Sonnet 4.5", vec![]),
+            ],
+            "gemini-4-hydrogen",
+            "high",
+            "Antigravity harness ran **gemini-4-hydrogen** at **high** reasoning variant.\n\nThis reply came from the Antigravity harness, not an API fallback model.",
+            "Antigravity CLI `agy` was not found. Install Antigravity and run `agy login` before sending a turn.",
+        ),
+        "claude" => (
+            "Claude Code",
+            vec![
+                ("claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high", "xhigh", "max"]),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5", vec!["low", "medium", "high", "max"]),
+            ],
+            "claude-opus-5-5",
+            "high",
+            "Claude harness ran **claude-opus-5-5** at **high** effort.\n\nThis reply came from the Claude Code CLI harness, not an API fallback model.",
+            "Claude CLI `claude` was not found. Install Claude Code and run `claude auth login` before sending a turn.",
+        ),
+        "codex" => (
+            "Codex",
+            vec![
+                ("gpt-6-astra", "GPT-6 Astra", vec!["low", "medium", "high", "xhigh"]),
+                ("gpt-5.5", "GPT-5.5", vec!["low", "medium", "high"]),
+            ],
+            "gpt-6-astra",
+            "high",
+            "Codex app-server ran **gpt-6-astra** at **high** reasoning effort through `thread/start` and `turn/start`.",
+            "Codex CLI `codex` was not found. Install Codex CLI and run `codex login` before sending a turn.",
+        ),
+        "cursor" => (
+            "Cursor",
+            vec![
+                ("composer-2", "Composer 2", vec!["low", "medium", "high", "max"]),
+                ("auto", "Auto", vec!["low", "medium", "high", "max"]),
+            ],
+            "composer-2",
+            "high",
+            "Cursor harness ran **composer-2** at **high** reasoning variant through the Cursor CLI.",
+            "Cursor CLI `cursor-agent` was not found. Install Cursor CLI and run `cursor-agent login` before sending a turn.",
+        ),
+        "grok" => (
+            "Grok",
+            vec![
+                ("grok-4.5", "Grok 4.5", vec!["low", "medium", "high", "xhigh", "max"]),
+                ("grok-code-fast", "Grok Code Fast", vec!["low", "medium", "high"]),
+            ],
+            "grok-4.5",
+            "high",
+            "Grok harness ran **grok-4.5** at **high** reasoning variant over ACP (`grok agent stdio`).",
+            "Grok CLI `grok` was not found. Install Grok CLI and run `grok login` before sending a turn.",
+        ),
+        "kiro" => (
+            "Kiro",
+            vec![
+                ("default", "Kiro default", vec![]),
+                ("claude-sonnet-4.6", "Claude Sonnet 4.6", vec!["low", "medium", "high", "max"]),
+            ],
+            "claude-sonnet-4.6",
+            "high",
+            "Kiro harness ran **claude-sonnet-4.6** at **high** effort over ACP (`kiro-cli acp`).",
+            "Kiro CLI `kiro-cli` was not found. Install Kiro CLI and run `kiro-cli login` before sending a turn.",
+        ),
+        "fx" => (
+            "fx",
+            vec![
+                ("default", "Default (claude-sonnet-4.6)", vec!["auto", "low", "medium", "high", "xhigh", "max"]),
+                ("gpt-5.6", "gpt-5.6", vec!["auto", "low", "medium", "high", "xhigh", "max"]),
+            ],
+            "default",
+            "high",
+            "fx harness ran **default** at **high** effort over ACP (`fx acp`).",
+            "fx CLI `fx` was not found. Install fx and run `fx login` before sending a turn.",
+        ),
+        "opencode" => (
+            "OpenCode",
+            vec![
+                ("openai/gpt-5", "GPT-5", vec!["low", "medium", "high"]),
+                ("anthropic/claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high", "max"]),
+            ],
+            "openai/gpt-5",
+            "high",
+            "OpenCode harness ran **openai/gpt-5** at **high** variant over ACP (`opencode acp`).",
+            "OpenCode CLI `opencode` was not found. Install OpenCode and run `opencode auth login` before sending a turn.",
+        ),
+        "pi" => (
+            "Pi",
+            vec![
+                ("anthropic/claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high", "xhigh", "max"]),
+                ("openai/gpt-5", "GPT-5", vec!["low", "medium", "high"]),
+            ],
+            "anthropic/claude-opus-5-5",
+            "high",
+            "Pi harness ran **anthropic/claude-opus-5-5** at **high** thinking level over RPC (`pi --mode rpc`).",
+            "Pi CLI `pi` was not found. Install Pi and sign in with `pi` before sending a turn.",
+        ),
+        "acp-registry" => (
+            "ACP Registry",
+            vec![
+                ("mock-model", "Mock Model", vec!["low", "medium", "high"]),
+                ("mock-fast", "Mock Fast", vec!["low", "high"]),
+            ],
+            "mock-model",
+            "high",
+            "ACP Registry agent ran **mock-model** at **high** variant over the shared ACP adapter.",
+            "ACP agent CLI `acp` was not found. Set `[harness.acp-registry] command` to an ACP agent executable before sending a turn.",
+        ),
+        _ => (
+            "Muse Code",
+            Vec::new(),
+            "",
+            "",
+            "",
+            "Muse Code requires the @muse-code/sdk MSP host, which is not available in this build. Use another harness model, or run Muse from its own CLI.",
+        ),
+    };
+    let pane = state.active_pane_id;
+    state.integrations.clear();
+    let models: Vec<HarnessModel> = models
+        .into_iter()
+        .map(|(id, name, efforts)| {
+            HarnessModel::new(id, name)
+                .with_thinking(efforts.into_iter().map(str::to_string).collect())
+                .with_harness_backed(true)
+                .with_teamwork(false)
+        })
+        .collect();
+    state.model_groups = vec![ModelGroup {
+        harness: id.to_string(),
+        label: label.to_string(),
+        models,
+    }];
+    if !selected_model.is_empty() {
+        state.selected_model = selected_model.to_string();
+    }
+    {
+        let controls = state.pane_controls_mut(pane);
+        if !selected_model.is_empty() {
+            controls.model = selected_model.to_string();
+        }
+        controls.thinking = selected_variant.to_string();
+        if scene == "models" {
+            let mut tray = controls.model_tray_state.borrow_mut();
+            tray.seeded = true;
+            tray.pane = goble_ui::elements::ModelTrayPane::Root;
+            tray.row = 0;
+            tray.teamwork = false;
+            *controls.model_menu_open.borrow_mut() = true;
+            *controls.model_tray_open.borrow_mut() = true;
+        }
+    }
+    let runtime = state.pane_runtime.entry(pane).or_default();
+    if scene == "models" {
+        state.composer_focused = true;
+        return;
+    }
+    if scene == "turn" {
+        let messages = vec![
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text(format!("Run the check with {label}."))],
+            ),
+            ChatMessage::from_markdown(ChatRole::Assistant, reply),
+        ];
+        runtime.messages = messages.clone();
+        runtime.turn_error = None;
+        state.chat_messages = messages;
+    } else {
+        let messages = vec![ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text(format!("Run the check with {label}."))],
+        )];
+        runtime.messages = messages.clone();
+        runtime.turn_error = Some(error.to_string());
+        state.chat_messages = messages;
     }
 }
 
@@ -479,6 +675,38 @@ fn main() -> anyhow::Result<()> {
     let filter = std::env::var("GOBLE_PREVIEW_FILTER")
         .ok()
         .filter(|filter| !filter.trim().is_empty());
+    let mut harness_scenes: Vec<(&'static str, goble_ui::geometry::Vector2F, bool, SettingsCategory)> = Vec::new();
+    for id in [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "grok",
+        "kiro",
+        "fx",
+        "opencode",
+        "pi",
+        "acp-registry",
+        "muse",
+    ] {
+        if id == "muse" {
+            harness_scenes.push((
+                Box::leak(format!("harness-{id}-error").into_boxed_str()),
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ));
+            continue;
+        }
+        for scene in ["models", "turn", "error"] {
+            harness_scenes.push((
+                Box::leak(format!("harness-{id}-{scene}").into_boxed_str()),
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ));
+        }
+    }
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         for (name, size, settings, page) in [
             (
@@ -740,6 +968,18 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
+                "side-question-typing",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "side-question-floating-typing",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
                 "side-origin",
                 vec2f(1600.0, 1000.0),
                 false,
@@ -897,6 +1137,36 @@ fn main() -> anyhow::Result<()> {
             ),
             (
                 "composer-model-harness",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-harness-high",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-side-panel",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "composer-model-side-panel-narrow",
+                vec2f(900.0, 900.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "antigravity-turn",
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ),
+            (
+                "antigravity-error",
                 vec2f(1600.0, 1000.0),
                 false,
                 SettingsCategory::General,
@@ -1088,16 +1358,28 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "settings-integrations",
-                vec2f(1600.0, 1900.0),
-                true,
-                SettingsCategory::Providers,
-            ),
-            (
                 "settings-wide",
                 vec2f(1600.0, 1000.0),
                 true,
                 SettingsCategory::General,
+            ),
+            (
+                "settings-execution",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::General,
+            ),
+            (
+                "settings-application",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Agent,
+            ),
+            (
+                "settings-notifications",
+                vec2f(1600.0, 1000.0),
+                true,
+                SettingsCategory::Updates,
             ),
             // HF: Environment directly above Models, About last, and the two
             // selected rows in dark+light (the outer theme loop provides both).
@@ -1308,12 +1590,6 @@ fn main() -> anyhow::Result<()> {
                 SettingsCategory::General,
             ),
             (
-                "settings-integrations",
-                vec2f(1600.0, 1900.0),
-                true,
-                SettingsCategory::Providers,
-            ),
-            (
                 "settings-narrow",
                 vec2f(700.0, 900.0),
                 true,
@@ -1397,7 +1673,10 @@ fn main() -> anyhow::Result<()> {
                 false,
                 SettingsCategory::General,
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain(harness_scenes.iter().copied())
+        {
             if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
                 let only = only.to_string_lossy();
                 if !only.split(',').any(|scene| scene == name) {
@@ -1423,6 +1702,11 @@ fn main() -> anyhow::Result<()> {
                 s.settings_overlay_open = settings;
                 s.settings.page = page;
                 s.settings_overlay_wide = size.x >= 900.0;
+                if let Some(rest) = name.strip_prefix("harness-") {
+                    if let Some((id, scene)) = rest.rsplit_once('-') {
+                        harness_preview_setup(&mut s, id, scene);
+                    }
+                }
                 if name == "settings-interface-kw" {
                     s.settings.interface_layout =
                         goble_app::ui::settings::state::InterfaceLayout::KnowledgeWork;
@@ -1786,6 +2070,10 @@ fn main() -> anyhow::Result<()> {
                     ];
                     s.active_side_tab = 1;
                     s.ensure_pane_controls();
+                    // The Side Question composer owns the keyboard while its
+                    // tab is open; keep that focused frame in the previews.
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
                     if name != "side-question-empty" {
                         s.pane_sessions
                             .entry(goble_app::state::SIDE_AGENT_PANE_ID)
@@ -1843,6 +2131,66 @@ fn main() -> anyhow::Result<()> {
                             );
                         }
                     }
+                }
+                if name == "side-question-typing" {
+                    // LJ: the Side Question composer with the representative
+                    // string from the dropped-key regression: the previously
+                    // missing `e`, shifted symbols, punctuation, spaces and
+                    // Unicode all land in the focused draft.
+                    s.right_sidebar_open = true;
+                    s.side_tabs = vec![
+                        goble_app::state::SideTabKind::Overview,
+                        goble_app::state::SideTabKind::Agent,
+                        goble_app::state::SideTabKind::Terminal,
+                    ];
+                    s.active_side_tab = 1;
+                    s.ensure_pane_controls();
+                    let draft = "e abcdefghijklmnopqrstuvwxyz ABC! @#$%^&*() ~ éñç 中文 ✓ ´e";
+                    s.pane_sessions
+                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .or_default()
+                        .draft = draft.to_string();
+                    *s.pane_controls_mut(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .caret
+                        .borrow_mut() = draft.chars().count();
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
+                    s.pane_runtime
+                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .or_default()
+                        .messages = vec![
+                        ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text("What changed in the diff panel?")],
+                        ),
+                        ChatMessage::from_markdown(
+                            ChatRole::Assistant,
+                            "The wrapped runs now come from source prefixes, so the \
+                             highlighted rows concatenate back to the source exactly.",
+                        ),
+                    ];
+                }
+                if name == "side-question-floating-typing" {
+                    // LJ: the fullscreen panel's floating side composer over a
+                    // real file, focused with the same representative text and
+                    // its shared caret at the end (not reset to zero).
+                    s.right_sidebar_open = true;
+                    s.side_panel_maximized = true;
+                    s.set_active_pane_path(file_root.to_string_lossy().to_string());
+                    s.side_tabs = vec![goble_app::state::SideTabKind::Files];
+                    s.active_side_tab = 0;
+                    s.side_file = Some(file_root.join("src/main.rs").to_string_lossy().to_string());
+                    s.ensure_pane_controls();
+                    let draft = "e abc ABC! @#$%^&*() ~ éñç 中文 ✓ ´e";
+                    s.pane_sessions
+                        .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .or_default()
+                        .draft = draft.to_string();
+                    *s.pane_controls_mut(goble_app::state::SIDE_AGENT_PANE_ID)
+                        .caret
+                        .borrow_mut() = draft.chars().count();
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
                 }
                 if name == "side-terminal" {
                     s.right_sidebar_open = true;
@@ -1950,6 +2298,13 @@ fn main() -> anyhow::Result<()> {
                                 .collect(),
                         });
                     }
+                    if name.starts_with("composer-model-harness") {
+                        // Keep the Antigravity group visible in the open picker:
+                        // this scene's point is its inline variant rows and the
+                        // current selection label, not a long mixed catalogue
+                        // that scrolls the group out of the clamped popover.
+                        groups.retain(|group| group.harness == "antigravity");
+                    }
                     s.model_groups = groups;
                     // These composer scenes inject their own model catalog
                     // (including the harness-backed Antigravity group), so a
@@ -1957,7 +2312,7 @@ fn main() -> anyhow::Result<()> {
                     s.integrations.clear();
                     s.llm_credential_source = Some("environment".to_string());
                     let pane = s.active_pane_id;
-                    let harness_scene = name == "composer-model-harness";
+                    let harness_scene = name.starts_with("composer-model-harness");
                     let selected_model = if harness_scene {
                         "gemini-4-hydrogen"
                     } else {
@@ -1966,14 +2321,59 @@ fn main() -> anyhow::Result<()> {
                     s.selected_model = selected_model.to_string();
                     let teammate_on = name == "composer-model-teamwork";
                     s.agent_teamwork = teammate_on;
-                    let controls = s.pane_controls_mut(pane);
+                    let level = if name == "composer-model-harness-high" {
+                        "high".to_string()
+                    } else if harness_scene {
+                        "medium".to_string()
+                    } else {
+                        "high".to_string()
+                    };
+                    let side_scene = name.starts_with("composer-model-side-panel");
+                    if side_scene {
+                        // The side panel's own Agent tab (Side Question) draws
+                        // the same production composer/tray: open the picker
+                        // on the side-pane controls and hover a reasoning row
+                        // to verify the nested Thinking effort flyout there.
+                        s.right_sidebar_open = true;
+                        s.side_split_ratio = if name.ends_with("narrow") { 0.48 } else { 0.36 };
+                        s.side_tabs = vec![
+                            goble_app::state::SideTabKind::Overview,
+                            goble_app::state::SideTabKind::Agent,
+                            goble_app::state::SideTabKind::Terminal,
+                        ];
+                        s.active_side_tab = 1;
+                        s.ensure_pane_controls();
+                        s.side_composer_focused = true;
+                        s.composer_focused = false;
+                        s.pane_sessions
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default()
+                            .draft = "Check the side panel picker.".to_string();
+                    }
+                    let target_pane = if side_scene {
+                        goble_app::state::SIDE_AGENT_PANE_ID
+                    } else {
+                        pane
+                    };
+                    if side_scene {
+                        let background = s.pane_controls_mut(pane);
+                        background.model = selected_model.to_string();
+                        background.thinking = level.clone();
+                    }
+                    let controls = s.pane_controls_mut(target_pane);
                     controls.model = selected_model.to_string();
-                    controls.thinking = "high".to_string();
+                    controls.thinking = level;
                     {
                         let mut tray = controls.model_tray_state.borrow_mut();
                         tray.seeded = true;
                         tray.pane = goble_ui::elements::ModelTrayPane::Root;
-                        tray.row = if harness_scene { 2 } else { 1 };
+                        tray.row = if name == "composer-model-harness-high" {
+                            1
+                        } else if harness_scene {
+                            0
+                        } else {
+                            1
+                        };
                         tray.teamwork = teammate_on;
                     }
                     let click_open = name != "composer-model-chip";
@@ -1997,54 +2397,6 @@ fn main() -> anyhow::Result<()> {
                 if name == "composer-permissions-open" {
                     let pane = s.active_pane_id;
                     *s.pane_controls_mut(pane).approval_menu_open.borrow_mut() = true;
-                }
-                if name == "settings-integrations" {
-                    use goble_core::integration::{
-                        IntegrationHealth, IntegrationModel, IntegrationSnapshot,
-                    };
-                    for harness in &mut s.settings.harnesses {
-                        if harness.id == "antigravity" {
-                            harness.installed = true;
-                            harness.configured = true;
-                            harness.enabled = true;
-                            harness.path = Some("/opt/antigravity/bin/agy".to_string());
-                            harness.version = Some("agy_acp_server_20250115_1".to_string());
-                        }
-                    }
-                    s.settings.folds.insert("harness.antigravity".to_string());
-                    s.settings.integrations = vec![
-                        IntegrationSnapshot {
-                            id: "antigravity".to_string(),
-                            name: "Antigravity".to_string(),
-                            icon: "harness-antigravity".to_string(),
-                            installed: true,
-                            version: Some("agy_acp_server_20250115_1".to_string()),
-                            path: Some("/opt/antigravity/bin/agy".to_string()),
-                            health: IntegrationHealth::Installed,
-                            auth: "sign-in not checked".to_string(),
-                            models: vec![IntegrationModel {
-                                id: "gemini-3-pro".to_string(),
-                                name: "Gemini 3 Pro".to_string(),
-                                efforts: vec!["low".to_string(), "high".to_string()],
-                            }],
-                            config_path: Some("/home/me/.config/antigravity".to_string()),
-                            detail: "`agy` is installed. Sign-in is checked when a session starts."
-                                .to_string(),
-                        },
-                        IntegrationSnapshot {
-                            id: "claude".to_string(),
-                            name: "Claude Code".to_string(),
-                            icon: "harness-claude".to_string(),
-                            installed: true,
-                            version: Some("2.1.0".to_string()),
-                            path: Some("/usr/local/bin/claude".to_string()),
-                            health: IntegrationHealth::Installed,
-                            auth: "CLI manages its own sign-in".to_string(),
-                            models: Vec::new(),
-                            config_path: None,
-                            detail: "`claude` is on PATH.".to_string(),
-                        },
-                    ];
                 }
                 if name == "settings-shortcuts-record" {
                     s.settings.shortcuts_recording = Some("Command palette".to_string());
@@ -2569,6 +2921,52 @@ fn main() -> anyhow::Result<()> {
                     s.card_fold
                         .borrow_mut()
                         .insert("shell-work".to_string(), true);
+                }
+                if name == "antigravity-turn" || name == "antigravity-error" {
+                    use goble_desktop_service::ModelGroup;
+                    use goble_harness_types::HarnessModel;
+                    let pane = s.active_pane_id;
+                    s.integrations.clear();
+                    s.model_groups = vec![ModelGroup {
+                        harness: "antigravity".to_string(),
+                        label: "Antigravity".to_string(),
+                        models: vec![HarnessModel::new("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                            .with_thinking(vec!["medium".to_string(), "high".to_string()])
+                            .with_harness_backed(true)
+                            .with_teamwork(false)],
+                    }];
+                    s.selected_model = "gemini-4-hydrogen".to_string();
+                    {
+                        let controls = s.pane_controls_mut(pane);
+                        controls.model = "gemini-4-hydrogen".to_string();
+                        controls.thinking = "high".to_string();
+                    }
+                    let runtime = s.pane_runtime.entry(pane).or_default();
+                    if name == "antigravity-turn" {
+                        let messages = vec![
+                            ChatMessage::new(
+                                ChatRole::User,
+                                vec![ChatFragment::text("Run the release check with Antigravity.")],
+                            ),
+                            ChatMessage::from_markdown(
+                                ChatRole::Assistant,
+                                "Antigravity harness ran **gemini-4-hydrogen** at **high** reasoning variant.\n\nAll release checks passed. This reply came from the Antigravity harness, not an API fallback model.",
+                            ),
+                        ];
+                        runtime.messages = messages.clone();
+                        runtime.turn_error = None;
+                        s.chat_messages = messages;
+                    } else {
+                        let messages = vec![ChatMessage::new(
+                            ChatRole::User,
+                            vec![ChatFragment::text("Run the release check with Antigravity.")],
+                        )];
+                        runtime.messages = messages.clone();
+                        runtime.turn_error = Some(
+                            "Antigravity CLI `agy` was not found. Install Antigravity and run `agy login` before sending a turn.".to_string(),
+                        );
+                        s.chat_messages = messages;
+                    }
                 }
                 if name == "question-answered-real" {
                     // The real chain: rows in the store, parsed through the

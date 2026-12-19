@@ -78,6 +78,11 @@ pub(crate) fn send_agent_prompt_with_attachments(
     // The turn uses this pane's own model; a pane that has not chosen one falls
     // back to the window-global selection, then to the configured default.
     let model = state.pane_agent_model(pane_id);
+    // A harness-backed model runs through its provider CLI/ACP harness (with
+    // its own sign-in), never through the native API harness fallback.
+    let harness_id = state.pane_harness_id(pane_id);
+    let thinking = state.pane_reasoning_variant(pane_id, &model, &harness_id);
+    let harness_backed = state.model_harness(&model).is_some();
     // Auto-approve is a per-pane control: point the shared setting at this
     // pane's value so an auto-approving pane does not leak into a sibling.
     if let (Some(desktop), Some(pane_auto)) = (
@@ -140,7 +145,7 @@ pub(crate) fn send_agent_prompt_with_attachments(
     let mut ran_turn = false;
     if let (Some(desktop), Some(chat_id)) = (desktop, chat_id) {
         let pane_session = state.pane_session(pane_id, &chat_id);
-        if let Err(e) = crate::runtime::run_turn_with_attachments(
+        if let Err(e) = crate::runtime::run_turn_with_attachments_and_selection(
             desktop,
             &chat_id,
             text,
@@ -151,10 +156,11 @@ pub(crate) fn send_agent_prompt_with_attachments(
             &project_id,
             &session_id,
             &path,
-            Some(state.selected_harness.as_str()),
+            Some(harness_id.as_str()),
             pane_session,
             attachments,
             state.pane_controls(pane_id).approval_mode.harness_mode(),
+            thinking.as_deref(),
         ) {
             log::warn!("run_chat_turn failed: {e}");
             // A viewer pane reports the connection it could not make instead of
@@ -166,7 +172,7 @@ pub(crate) fn send_agent_prompt_with_attachments(
             let _ = desktop.add_chat_message(
                 &chat_id,
                 "assistant",
-                &format!("(nu am putut porni modelul: {e})"),
+                &format!("Could not start the model: {e}"),
             );
         } else {
             // The first prompt names the conversation at once: the deterministic
@@ -176,7 +182,7 @@ pub(crate) fn send_agent_prompt_with_attachments(
             // returns. It runs beside the turn, never in front of it. A
             // conversation the user named, or one a prompt already named, keeps
             // that name and asks the model for nothing.
-            if state.name_conversation_from_prompt(&chat_id, text, desktop) {
+            if state.name_conversation_from_prompt(&chat_id, text, desktop) && !harness_backed {
                 crate::state::spawn_title_generation(
                     desktop,
                     &chat_id,
@@ -236,6 +242,8 @@ pub(crate) fn send_sub_agent_prompt(
         return false;
     }
     let model = state.pane_agent_model(pane_id);
+    let harness_id = state.pane_harness_id(pane_id);
+    let thinking = state.pane_reasoning_variant(pane_id, &model, &harness_id);
     let path = state
         .pane_sessions
         .get(&pane_id)
@@ -256,7 +264,7 @@ pub(crate) fn send_sub_agent_prompt(
     };
     // The turn runs under the child's own conversation id: the store keys the
     // child's rows by it, and the view reads them back by the same id.
-    match crate::runtime::run_turn(
+    match crate::runtime::run_turn_with_selection(
         desktop,
         child_id,
         text,
@@ -267,9 +275,10 @@ pub(crate) fn send_sub_agent_prompt(
         &project_id,
         child_id,
         &path,
-        Some(state.selected_harness.as_str()),
+        Some(harness_id.as_str()),
         None,
         state.pane_controls(pane_id).approval_mode.harness_mode(),
+        thinking.as_deref(),
     ) {
         Ok(_) => {
             state.refresh_messages(desktop);

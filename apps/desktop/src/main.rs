@@ -48,14 +48,24 @@ fn main() -> anyhow::Result<()> {
         update_channel(),
         goble_update::UNKNOWN_EPOCH,
     );
-    if let Some(service) = &updates {
-        service.start();
-    }
 
     // Open the real backend state. If the store genuinely cannot be opened we
     // surface an error instead of silently substituting mock data: the app
     // never runs on a fabricated backend.
     let desktop = DesktopState::open_default()?;
+    // The Settings -> Application advanced preference decides whether the
+    // periodic automatic check runs; a manual check from the app menu still
+    // works when it is off.
+    if let Some(service) = &updates {
+        service.set_automatic_checks(
+            desktop
+                .config()
+                .app
+                .automatic_update_check
+                .unwrap_or(true),
+        );
+        service.start();
+    }
     let bus = CollectingEventBus::new();
     desktop.set_event_bus(Arc::new(bus.clone()));
     // Cron workflows live in the store; this is the clock that fires them. It
@@ -63,13 +73,31 @@ fn main() -> anyhow::Result<()> {
     goble_desktop_service::start_workflow_scheduler(&desktop);
 
     let app_context = Rc::new(RefCell::new(AppContext::default()));
+    // An SSH workspace launches this executable with its host flags; that
+    // process opens its own window with its own RootView/UiState and leaves
+    // the local window exactly where it was.
+    let ssh_launch = goble_app::ssh_remote::parse_ssh_window_args(std::env::args().skip(1));
+    let is_ssh_window = ssh_launch.is_some();
     let root = {
         let ctx = app_context.borrow();
-        let root = RootView::new(&ctx, &desktop, Some(bus)).with_app_context(app_context.clone());
-        match &updates {
+        let root = match &ssh_launch {
+            Some(launch) => RootView::new_ssh_window(
+                &ctx,
+                &desktop,
+                Some(bus),
+                launch.host.clone(),
+                launch.label.clone(),
+            ),
+            None => RootView::new(&ctx, &desktop, Some(bus)),
+        };
+        let root = root.with_app_context(app_context.clone());
+        let root = match &updates {
             Some(service) => root.with_updates(Arc::clone(service)),
             None => root,
-        }
+        };
+        root.with_ssh_window_launcher(|host, label| {
+            goble_app::ssh_remote::spawn_ssh_window_process(host, label)
+        })
     };
 
     // The control socket is a second front door onto the same UI state. Its
@@ -97,7 +125,7 @@ fn main() -> anyhow::Result<()> {
     // daemon: a second instance shares it and must leave the first one's
     // shells alone. A run that was killed before it could close its panes
     // leaves their sessions detached, and the daemon keeps those alive.
-    if owns_control {
+    if owns_control && !is_ssh_window {
         root.prune_orphan_terminal_sessions();
     }
     // The panes in the restored layout get their shells now, before the first
@@ -109,9 +137,11 @@ fn main() -> anyhow::Result<()> {
     let ui_state = root.state_rc();
     // First run shows the three-step onboarding over the window. This is the
     // real-launch seam: mounting the tree in a test never opens it.
-    ui_state
-        .borrow_mut()
-        .open_onboarding_if_first_run(Some(&desktop));
+    if !is_ssh_window {
+        ui_state
+            .borrow_mut()
+            .open_onboarding_if_first_run(Some(&desktop));
+    }
 
     let result = run_with_root(Box::new(root), app_context);
     ui_state.borrow().kill_terminal_sessions();
@@ -225,7 +255,7 @@ fn build_channel() -> Channel {
 /// `packaging/` sets `GOBLE_RELEASE_VERSION` from the release tag, so a shipped
 /// binary does not keep claiming to be the `0.1.0` in `Cargo.toml`.
 fn app_version() -> &'static str {
-    option_env!("GOBLE_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    goble_app::app_version()
 }
 
 /// The same channel, in the update crate's vocabulary.

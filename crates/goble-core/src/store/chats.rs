@@ -4,7 +4,16 @@ use anyhow::Result;
 use rusqlite::params;
 
 use super::Store;
-use crate::llm::TokenUsage;
+use crate::llm::{ContextBreakdown, TokenUsage};
+
+/// The latest context-usage reading persisted for a conversation: the prompt
+/// tokens the provider reported for its most recent call and the estimated
+/// composition of that request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatContextUsage {
+    pub input: u64,
+    pub breakdown: ContextBreakdown,
+}
 
 /// One conversation compaction: the last summarised message, the model's
 /// summary and the token counts on either side. See the `chat_compactions`
@@ -318,6 +327,58 @@ impl Store {
             params![id, input, output, cached],
         )?;
         Ok(())
+    }
+
+    /// Record the latest model call's context occupancy and request
+    /// composition for a conversation, so the composer ring and its usage
+    /// popover survive a restart and follow every fresh call.
+    pub fn set_chat_context(
+        &self,
+        id: &str,
+        input: u64,
+        breakdown: ContextBreakdown,
+    ) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE chats
+                SET context_input = ?2,
+                    context_system_tokens = ?3,
+                    context_tools_tokens = ?4,
+                    context_message_tokens = ?5
+              WHERE id = ?1",
+            params![
+                id,
+                input,
+                breakdown.system_tokens,
+                breakdown.tools_tokens,
+                breakdown.message_tokens
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The latest persisted context reading for a conversation, or `None`
+    /// before any call has reported context occupancy.
+    pub fn chat_context(&self, id: &str) -> Result<Option<ChatContextUsage>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT context_input, context_system_tokens, context_tools_tokens, context_message_tokens
+               FROM chats WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let Some(input) = row.get::<_, Option<i64>>(0)? else {
+            return Ok(None);
+        };
+        Ok(Some(ChatContextUsage {
+            input: input.max(0) as u64,
+            breakdown: ContextBreakdown {
+                system_tokens: row.get::<_, i64>(1)?.max(0) as u64,
+                tools_tokens: row.get::<_, i64>(2)?.max(0) as u64,
+                message_tokens: row.get::<_, i64>(3)?.max(0) as u64,
+            },
+        }))
     }
 
     /// A conversation's durable token total. `None` when the provider has

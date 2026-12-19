@@ -2,13 +2,15 @@
 //! small button.
 //!
 //! These are the settings-sized versions of the app's own controls — 32px tall,
-//! 8px radius, a hairline `--input` border and a 13px value — so a page's rows
-//! line up without each page re-inventing the geometry. Everything is drawn
-//! from tokens; nothing here hardcodes a colour.
+//! a hairline `--input` border and a 13px value — so a page's rows line up
+//! without each page re-inventing the geometry. Text and secret fields keep the
+//! 8px control radius while selector triggers use a full pill (height / 2),
+//! matching the composer's pill controls. Everything is drawn from tokens;
+//! nothing here hardcodes a colour.
 //!
-//! The select is a real dropdown: its 32px trigger draws the current value and a
-//! chevron, and a press opens an anchored panel below it. The panel lists every
-//! option, marks the current one with a check, and follows the keyboard
+//! The select is a real dropdown: its 32px pill trigger draws the current value
+//! and a chevron, and a press opens an anchored panel below it. The panel lists
+//! every option, marks the current one with a check, and follows the keyboard
 //! (Up/Down highlight, Enter takes the row, Escape closes). A press outside the
 //! panel dismisses it. The element's open flag is shared with the page so a
 //! surface rebuilt every frame can keep the panel up ([`SettingsSelect::with_open`]).
@@ -29,7 +31,7 @@ use crate::theme::{ColorToken, FontFamily};
 
 use super::{
     control_border, control_fill, mix, SETTINGS_CONTROL_HEIGHT, SETTINGS_CONTROL_MIN_WIDTH,
-    SETTINGS_CONTROL_RADIUS, SETTINGS_CONTROL_TEXT_SIZE,
+    SETTINGS_CONTROL_RADIUS, SETTINGS_CONTROL_TEXT_SIZE, SETTINGS_SELECT_RADIUS,
 };
 
 type TextCallback = Rc<RefCell<dyn FnMut(String)>>;
@@ -58,6 +60,9 @@ pub struct SettingsTextField {
     disabled: bool,
     write_only: bool,
     width: Option<f32>,
+    /// The field's own corner radius. Inputs keep the 8px settings radius
+    /// unless an overlay asks for the shared pill register (`with_pill`).
+    corner_radius: Option<f32>,
     /// A leading control drawn inside the field's casing (the colour swatch),
     /// with the text starting after it.
     leading: Option<Box<dyn Element>>,
@@ -80,6 +85,7 @@ impl SettingsTextField {
             disabled: false,
             write_only: false,
             width: None,
+            corner_radius: None,
             leading: None,
             leading_width: 0.0,
             leading_size: None,
@@ -124,6 +130,20 @@ impl SettingsTextField {
     /// the control minimum.
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = Some(width.max(SETTINGS_CONTROL_MIN_WIDTH));
+        self
+    }
+
+    /// Draw the field as a full pill (height / 2 radius), matching the
+    /// shared overlay design system's controls and the composer pills.
+    pub fn with_pill(mut self) -> Self {
+        self.corner_radius = Some(SETTINGS_SELECT_RADIUS);
+        self
+    }
+
+    /// Override the field's corner radius. Passing a full-pill value reaches
+    /// the same result as [`Self::with_pill`].
+    pub fn with_corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radius = Some(radius.max(0.0));
         self
     }
 
@@ -248,10 +268,11 @@ impl Element for SettingsTextField {
         } else {
             control_fill(app)
         };
+        let radius = self.corner_radius.unwrap_or(SETTINGS_CONTROL_RADIUS);
         if let Some(renderer) = ctx.renderer.as_mut() {
             let rect = rectf(origin.x, origin.y, size.x, size.y);
-            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
-            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(rect, fill, radius);
+            renderer.stroke_rect(rect, border, 1.0, radius);
         }
         // The field's text is vertically centred in the 32px control; a
         // leading control (the colour swatch) sits inside the casing at that
@@ -351,8 +372,8 @@ impl Element for SelectTrigger {
             control_fill(app)
         };
         if let Some(renderer) = ctx.renderer.as_mut() {
-            renderer.fill_rounded_rect(rect, fill, SETTINGS_CONTROL_RADIUS);
-            renderer.stroke_rect(rect, border, 1.0, SETTINGS_CONTROL_RADIUS);
+            renderer.fill_rounded_rect(rect, fill, SETTINGS_SELECT_RADIUS);
+            renderer.stroke_rect(rect, border, 1.0, SETTINGS_SELECT_RADIUS);
         }
         let text_color = if self.disabled {
             app.theme.color(ColorToken::Muted)
@@ -427,6 +448,10 @@ pub struct SettingsSelect {
     focused: bool,
     disabled: bool,
     width: f32,
+    /// Fill the finite width a stretch parent gives instead of keeping the
+    /// fixed `width` (the compact overlay forms use this so a select matches
+    /// their narrower sheet).
+    fill_width: bool,
     swatch: Option<ColorU>,
     on_change: Option<CycleCallback>,
     on_open_change: Option<ToggleCallback>,
@@ -519,6 +544,7 @@ impl SettingsSelect {
             focused: false,
             disabled: false,
             width: SETTINGS_CONTROL_MIN_WIDTH,
+            fill_width: false,
             swatch: None,
             on_change: None,
             on_open_change: None,
@@ -549,6 +575,14 @@ impl SettingsSelect {
 
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = width.max(SETTINGS_CONTROL_MIN_WIDTH);
+        self
+    }
+
+    /// Stretch the trigger to the width its bounded parent offers, so a
+    /// control inside a narrow modal matches the form column instead of
+    /// overflowing it.
+    pub fn with_fill_width(mut self, fill: bool) -> Self {
+        self.fill_width = fill;
         self
     }
 
@@ -664,6 +698,9 @@ impl Element for SettingsSelect {
         // popup owns the panel and the rows, and the selected check must follow
         // a value the page changed since the last frame. The highlight and hover
         // rows are shared, so rebuilding does not lose the keyboard position.
+        if self.fill_width && constraint.max.x.is_finite() {
+            self.width = constraint.max.x.max(SETTINGS_CONTROL_MIN_WIDTH);
+        }
         self.build();
         let size = self.root.as_mut().unwrap().layout(constraint, ctx, app);
         self.size = Some(size);
@@ -732,10 +769,11 @@ const SEGMENT_TEXT_SIZE: f32 = SETTINGS_CONTROL_TEXT_SIZE;
 /// The control's inner padding and the 2px gap between segments.
 const SEGMENT_PADDING: f32 = 2.0;
 const SEGMENT_GAP: f32 = 2.0;
-/// The selected pill's radius (T3's `rounded-md`/`rounded-lg` register).
-const SEGMENT_RADIUS: f32 = 8.0;
-/// The control's own radius: the selected pill plus the 2px gutter.
-const SEGMENT_CONTROL_RADIUS: f32 = 10.0;
+/// The selected segment's radius: a full pill for its 28pt inner height.
+const SEGMENT_RADIUS: f32 = (SETTINGS_CONTROL_HEIGHT - SEGMENT_PADDING * 2.0) / 2.0;
+/// The control's own radius: half the 32pt height, so the outer track is a
+/// full pill too.
+const SEGMENT_CONTROL_RADIUS: f32 = SETTINGS_CONTROL_HEIGHT / 2.0;
 /// A segment's minimum width, and the horizontal room its label gets.
 const SEGMENT_MIN_WIDTH: f32 = 56.0;
 const SEGMENT_LABEL_PADDING: f32 = 14.0;
@@ -765,6 +803,8 @@ pub struct SettingsSegmented {
     /// disabled and never selected; the owner prints its reason below.
     disabled_options: Vec<bool>,
     width: Option<f32>,
+    /// Stretch across the finite width a bounded parent offers (overlay forms).
+    fill_width: bool,
     /// The control's height (and, minus its 2pt gutter, the pill's). The
     /// Settings rows use the standard 32; a dialog can ask for a capsule.
     height: f32,
@@ -791,6 +831,7 @@ impl SettingsSegmented {
             disabled: false,
             disabled_options: Vec::new(),
             width: None,
+            fill_width: false,
             height: SETTINGS_CONTROL_HEIGHT,
             control_radius: SEGMENT_CONTROL_RADIUS,
             segment_radius: SEGMENT_RADIUS,
@@ -853,6 +894,13 @@ impl SettingsSegmented {
         self
     }
 
+    /// Stretch the track to the width its bounded parent offers, so a compact
+    /// modal's segment switch matches the form column.
+    pub fn with_fill_width(mut self, fill: bool) -> Self {
+        self.fill_width = fill;
+        self
+    }
+
     /// The control's height. The selected pill fills it minus the two-point
     /// gutter, so the capsule look follows from the height and radii.
     pub fn with_height(mut self, height: f32) -> Self {
@@ -860,9 +908,9 @@ impl SettingsSegmented {
         self
     }
 
-    /// The outer control and selected-pill corner radii. A dialog's full-width
-    /// segmented control passes a capsule (`height / 2`); Settings keeps the
-    /// 10/8 register.
+    /// The outer control and selected-pill corner radii. Both default to full
+    /// pills (`height / 2`, and the inner height's half); a caller may still
+    /// override them (the circular theme segment).
     pub fn with_segment_radii(mut self, control: f32, segment: f32) -> Self {
         self.control_radius = control.max(0.0);
         self.segment_radius = segment.max(0.0);
@@ -966,10 +1014,17 @@ impl SettingsSegmented {
 impl Element for SettingsSegmented {
     fn layout(
         &mut self,
-        _constraint: SizeConstraint,
+        constraint: SizeConstraint,
         _ctx: &mut LayoutContext,
         _app: &AppContext,
     ) -> Vector2F {
+        if self.fill_width && constraint.max.x.is_finite() {
+            let count = self.options.len().max(1) as f32;
+            let minimum = SEGMENT_MIN_WIDTH * count
+                + SEGMENT_GAP * (count - 1.0)
+                + SEGMENT_PADDING * 2.0;
+            self.width = Some(constraint.max.x.max(minimum));
+        }
         let size = vec2f(self.total_width(), self.height);
         self.size = Some(size);
         size
@@ -1790,8 +1845,17 @@ mod tests {
                 command,
                 RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - SEGMENT_RADIUS).abs() < 0.01
             )),
-            "the selected segment is an 8px pill"
+            "the selected segment is a full pill"
         );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - SEGMENT_CONTROL_RADIUS).abs() < 0.01
+            )),
+            "the segmented track is a full pill too"
+        );
+        assert_eq!(SEGMENT_RADIUS, 14.0);
+        assert_eq!(SEGMENT_CONTROL_RADIUS, 16.0);
     }
 
     #[test]

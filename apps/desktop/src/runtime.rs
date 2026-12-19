@@ -41,7 +41,44 @@ pub fn run_turn(
     pane_session: Option<Arc<dyn PaneSession>>,
     permission_mode: PermissionMode,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-    run_turn_with_attachments(
+    run_turn_with_selection(
+        desktop,
+        chat_id,
+        prompt,
+        provider,
+        model,
+        routing,
+        medium_id,
+        project_id,
+        session_id,
+        cwd,
+        harness_id,
+        pane_session,
+        permission_mode,
+        None,
+    )
+}
+
+/// [`run_turn`] carrying the selected reasoning/variant level for a
+/// harness-backed model (for example Antigravity's `medium`/`high`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_turn_with_selection(
+    desktop: &Arc<DesktopState>,
+    chat_id: &str,
+    prompt: &str,
+    provider: &str,
+    model: &str,
+    routing: Option<WorkspaceRouting>,
+    medium_id: &str,
+    project_id: &str,
+    session_id: &str,
+    cwd: &str,
+    harness_id: Option<&str>,
+    pane_session: Option<Arc<dyn PaneSession>>,
+    permission_mode: PermissionMode,
+    thinking: Option<&str>,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    run_turn_with_attachments_and_selection(
         desktop,
         chat_id,
         prompt,
@@ -56,6 +93,7 @@ pub fn run_turn(
         pane_session,
         &[],
         permission_mode,
+        thinking,
     )
 }
 
@@ -85,6 +123,44 @@ pub fn run_turn_with_attachments(
     attachments: &[String],
     permission_mode: PermissionMode,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    run_turn_with_attachments_and_selection(
+        desktop,
+        chat_id,
+        prompt,
+        provider,
+        model,
+        routing,
+        medium_id,
+        project_id,
+        session_id,
+        cwd,
+        harness_id,
+        pane_session,
+        attachments,
+        permission_mode,
+        None,
+    )
+}
+
+/// [`run_turn_with_attachments`] carrying the selected reasoning/variant level.
+#[allow(clippy::too_many_arguments)]
+pub fn run_turn_with_attachments_and_selection(
+    desktop: &Arc<DesktopState>,
+    chat_id: &str,
+    prompt: &str,
+    provider: &str,
+    model: &str,
+    routing: Option<WorkspaceRouting>,
+    medium_id: &str,
+    project_id: &str,
+    session_id: &str,
+    cwd: &str,
+    harness_id: Option<&str>,
+    pane_session: Option<Arc<dyn PaneSession>>,
+    attachments: &[String],
+    permission_mode: PermissionMode,
+    thinking: Option<&str>,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     // Run the harness in the pane's own working directory when one is set; a
     // pane with none gets a per-chat workspace under `~/.goble/worktrees`, so a
     // turn never writes into the directory the app was launched from.
@@ -104,6 +180,7 @@ pub fn run_turn_with_attachments(
             harness_id,
             attachments,
             permission_mode,
+            thinking,
         })
 }
 

@@ -138,7 +138,9 @@ pub(super) fn flush_queued_prompt_at(
         )
     };
     let pane_session = state.pane_session(pane_id, &chat_id);
-    if let Err(e) = crate::runtime::run_turn(
+    let harness_id = state.pane_harness_id(pane_id);
+    let thinking = state.pane_reasoning_variant(pane_id, &model, &harness_id);
+    if let Err(e) = crate::runtime::run_turn_with_selection(
         desktop,
         &chat_id,
         &prompt,
@@ -149,9 +151,10 @@ pub(super) fn flush_queued_prompt_at(
         &project_id,
         &session_id,
         &state.composer_path,
-        Some(state.selected_harness.as_str()),
+        Some(harness_id.as_str()),
         pane_session,
         state.pane_controls(pane_id).approval_mode.harness_mode(),
+        thinking.as_deref(),
     ) {
         log::warn!("run_chat_turn (queued) failed: {e}");
         state.restore_queued_prompt(pane_id, index, prompt);
@@ -160,7 +163,9 @@ pub(super) fn flush_queued_prompt_at(
         // a typed one does: only a conversation still under the placeholder is
         // named (and only that one asks the model for a subject), so a queued
         // second prompt leaves the first one's subject alone.
-        if state.name_conversation_from_prompt(&chat_id, &prompt, desktop) {
+        if state.name_conversation_from_prompt(&chat_id, &prompt, desktop)
+            && state.model_harness(&model).is_none()
+        {
             crate::state::spawn_title_generation(
                 desktop,
                 &chat_id,

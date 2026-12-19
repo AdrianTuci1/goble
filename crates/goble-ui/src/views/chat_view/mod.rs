@@ -179,6 +179,9 @@ pub struct ChatView {
     /// The system clipboard the composer's copy, cut, paste and its vim
     /// registers reach.
     composer_clipboard: Option<Rc<RefCell<dyn Clipboard>>>,
+    /// Whether plain Enter sends the draft. False for the Send message:
+    /// Cmd+Enter preference, where Enter inserts a newline.
+    composer_enter_submits: bool,
     /// Where the composer editor's selection began, shared with the host so a
     /// selection survives the per-frame rebuild.
     composer_anchor: Rc<RefCell<Option<usize>>>,
@@ -192,6 +195,11 @@ pub struct ChatView {
     usage_calls: u64,
     /// The model's context window when the host knows it.
     usage_context_window: Option<u64>,
+    /// The full context reading for the composer ring's click-open popover.
+    context_usage: Option<crate::elements::ContextUsage>,
+    /// Whether the composer context popover is open. App-owned so it survives
+    /// the per-frame rebuild.
+    context_menu_open: Rc<RefCell<bool>>,
     /// The changed-files card's fold, app-owned so it survives the rebuild.
     changed_files_open: Rc<RefCell<bool>>,
     /// Opens the existing review pane from the turn's changed-files card.
@@ -498,6 +506,7 @@ impl ChatView {
             composer_caret: Rc::new(RefCell::new(0)),
             composer_vim: None,
             composer_clipboard: None,
+            composer_enter_submits: true,
             composer_anchor: Rc::new(RefCell::new(None)),
             changed_files_open: Rc::new(RefCell::new(false)),
             on_review_changes: None,
@@ -507,6 +516,8 @@ impl ChatView {
             usage_last_call: None,
             usage_calls: 0,
             usage_context_window: None,
+            context_usage: None,
+            context_menu_open: Rc::new(RefCell::new(false)),
             usage_open: Rc::new(RefCell::new(false)),
             on_fork: None,
             running_work: Vec::new(),

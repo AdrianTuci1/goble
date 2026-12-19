@@ -3,8 +3,9 @@ use std::sync::Arc;
 use goble_core::harness::ToolCallStatus;
 
 use super::{
-    CommandProposedEvent, DesktopState, ReasoningEvent, ReasoningPhase, SubAgentFinishedEvent,
-    SubAgentProgressEvent, SubAgentSpawnedEvent, TokenUsageEvent, ToolCallEvent,
+    CommandProposedEvent, ContextUsageEvent, DesktopState, ReasoningEvent, ReasoningPhase,
+    SubAgentFinishedEvent, SubAgentProgressEvent, SubAgentSpawnedEvent, TokenUsageEvent,
+    ToolCallEvent,
 };
 
 /// The `session_id` scoping a daemon event. Every [`DaemonEvent`] variant
@@ -205,6 +206,21 @@ impl DesktopState {
                         "usage": TokenUsageEvent { input, cached, output },
                     }),
                 );
+                // The harness persisted the request composition beside the
+                // provider-reported input for this call; publish it so the
+                // composer ring and its popover update as usage changes.
+                if let Some(context) = self.chat_context(&chat_id) {
+                    self.emit(
+                        "chat:context",
+                        serde_json::json!({
+                            "chat_id": chat_id,
+                            "context": ContextUsageEvent {
+                                input: context.input,
+                                breakdown: context.breakdown,
+                            },
+                        }),
+                    );
+                }
             }
             DE::ToolCallStarted {
                 session_id,

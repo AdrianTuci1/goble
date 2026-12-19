@@ -113,7 +113,10 @@ impl RootView {
                             .map(|s| s.path.clone())
                             .unwrap_or_default();
                         let pane_session = state.pane_session(pane_id, &conv);
-                        if let Err(e) = crate::runtime::run_turn(
+                        let harness_id = state.pane_harness_id(pane_id);
+                        let thinking =
+                            state.pane_reasoning_variant(pane_id, &model, &harness_id);
+                        if let Err(e) = crate::runtime::run_turn_with_selection(
                             &desktop,
                             &conv,
                             &prompt,
@@ -124,9 +127,10 @@ impl RootView {
                             &project_id,
                             &session_id,
                             &cwd,
-                            Some(state.selected_harness.as_str()),
+                            Some(harness_id.as_str()),
                             pane_session,
                             state.pane_controls(pane_id).approval_mode.harness_mode(),
+                            thinking.as_deref(),
                         ) {
                             log::warn!("auto-submit queued prompt failed: {e}");
                             state.restore_queued_prompt(pane_id, 0, prompt);
@@ -249,6 +253,15 @@ impl RootView {
                         serde_json::from_value::<crate::state::TokenUsagePayload>(payload)
                     {
                         state.apply_token_usage(&event);
+                    }
+                }
+                // The request composition behind the latest call: the composer
+                // ring and its click-open breakdown popover read it.
+                "chat:context" => {
+                    if let Ok(event) =
+                        serde_json::from_value::<crate::state::ContextUsagePayload>(payload)
+                    {
+                        state.apply_context_usage(&event);
                     }
                 }
                 // A sub-agent child's live record, straight from S4: the spawn

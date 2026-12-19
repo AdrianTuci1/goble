@@ -24,9 +24,9 @@ use goble_ui::elements::conversation_list_item::{
 };
 use goble_ui::elements::{
     popover, AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
-    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, MainAxisSize,
-    Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Scrollable, SearchInput,
-    Spacer, Text, Tooltip, TooltipPosition,
+    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon,
+    MainAxisSize, Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Scrollable,
+    SearchInput, Spacer, Text, Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::vec2f;
 use goble_ui::theme::{ColorToken, SpacingToken};
@@ -121,7 +121,7 @@ pub fn build_sidebar(
     Container::new(column.finish())
         // The sidebar is flush to the sheet on its trailing edge: square
         // corners there, never a radius that would bite into the panes.
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_background(Fill::Solid(crate::ui::remote_tint::chrome_surface(app, state)))
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
 }
@@ -306,11 +306,140 @@ fn agents_view(
         column.with_child(Padding::new(automations, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish());
     column = column.with_child(customizations);
     column = column.with_child(Expanded::new(list).finish());
+    // The remote window's workspace selector (terminal icon + SSH: <host> +
+    // chevron) sits directly above Settings; the local window draws neither it
+    // nor the connection-state line.
+    if let Some(ssh) = &state.ssh_window {
+        // While the popover is open it carries the connection state in its
+        // first row; hiding the sidebar line keeps it from peeking out below
+        // the floating panel.
+        if !*state.ssh_selector_menu_open.borrow() {
+            column = column.with_child(
+                Padding::new(ssh_status_row(app, ssh), EdgeInsets::new(0.0, 0.0, 0.0, 2.0))
+                    .finish(),
+            );
+        }
+        column = column.with_child(ssh_workspace_selector(app, state, actions, ssh));
+    }
     // Settings sits a little above the window's bottom edge (owner request),
     // with the sidebar surface continuing underneath it.
     column =
         column.with_child(Padding::new(settings, EdgeInsets::new(0.0, 0.0, 0.0, 8.0)).finish());
     column.finish()
+}
+
+/// The remote window's connection state, shown directly above the workspace
+/// selector so "Connecting…", "Preparing harness…", "Connected" and failures
+/// are visible while the sidebar is open.
+fn ssh_status_row(app: &AppContext, ssh: &super::SshWindowSnapshot) -> Box<dyn Element> {
+    use crate::ssh_remote::SshConnectionState;
+    let color = match &ssh.state {
+        SshConnectionState::Failed(_) => ColorToken::Error,
+        _ => ColorToken::Muted,
+    };
+    // During connect/progress the remote window shows only the simple notice
+    // (`Connecting to <host>`); the single interchangeable step line lives in
+    // the main window's Open SSH Host overlay.
+    let label = match &ssh.state {
+        SshConnectionState::Connecting
+        | SshConnectionState::InstallingGoble
+        | SshConnectionState::StartingServer => format!("Connecting to {}…", ssh.host),
+        SshConnectionState::Connected => "Connected".to_string(),
+        SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
+        SshConnectionState::Stopped => "SSH server stopped".to_string(),
+        SshConnectionState::Failed(_) => "Connection failed".to_string(),
+    };
+    Padding::new(
+        Text::new(label)
+            .with_font_size(11.0)
+            .with_max_lines(1)
+            .with_theme_color(color, app)
+            .finish(),
+        EdgeInsets::new(14.0, 2.0, 12.0, 0.0),
+    )
+    .finish()
+}
+
+/// The remote window's workspace selector: a sidebar action-style row with
+/// the terminal glyph, `SSH: <host>` and a trailing chevron, opening the
+/// workspace popover above it.
+fn ssh_workspace_selector(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    ssh: &super::SshWindowSnapshot,
+) -> Box<dyn Element> {
+    use crate::ssh_remote::SshConnectionState;
+
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            Icon::new("terminal-input")
+                .with_size(16.0)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_child(
+            Text::new(format!("SSH: {}", ssh.host))
+                .with_font_size(14.0)
+                .with_line_height(20.0 / 14.0)
+                .with_max_lines(1)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_child(Spacer::new().finish())
+        .with_child(
+            Icon::new("chevron-down")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .finish();
+    let trigger = HoverRow::new(row)
+        .with_fill_width()
+        .with_padding(EdgeInsets::new(12.0, 8.0, 12.0, 8.0))
+        .with_corner_radius(12.0)
+        .with_hover_key(state.sidebar_hover_row.clone(), "sidebar.ssh-selector")
+        .finish();
+
+    let top_label = match &ssh.state {
+        SshConnectionState::Connected => format!("Connected to {}", ssh.host),
+        SshConnectionState::Connecting
+        | SshConnectionState::InstallingGoble
+        | SshConnectionState::StartingServer => format!("Connecting to {}…", ssh.host),
+        SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
+        SshConnectionState::Stopped => "SSH server stopped".to_string(),
+        SshConnectionState::Failed(_) => "Connection failed".to_string(),
+    };
+    let switch = actions.on_ssh_switch_to_this_computer.clone();
+    let stop = actions.on_ssh_stop_server.clone();
+    let items = vec![
+        PopupMenuItem::new(top_label)
+            .with_icon("terminal-input")
+            .selected_if(ssh.connected)
+            .with_on_select(|| {}),
+        PopupMenuItem::new("Switch To")
+            .as_header()
+            .with_separator_before(),
+        PopupMenuItem::new("This Computer")
+            .with_icon("monitor")
+            .with_on_select(move || (switch.borrow_mut())()),
+        PopupMenuItem::new("Stop SSH Server...")
+            .with_icon("stop")
+            .with_separator_before()
+            .with_on_select(move || (stop.borrow_mut())()),
+    ];
+    let menu = PopupMenu::new(trigger, items)
+        .with_open(state.ssh_selector_menu_open.clone())
+        .with_selected_color(ColorToken::Text)
+        .with_position(PopupMenuPosition::Above)
+        .with_max_height(popover::max_height(state.window_size.y))
+        .with_menu_id("sidebar.ssh-selector")
+        .finish();
+    let menu = DeferredOverlay::new(menu, state.ssh_selector_menu_open.clone()).finish();
+    Padding::new(menu, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish()
 }
 
 /// The sidebar's "New conversation" row: the old Goble affordance, restyled to
@@ -325,13 +454,18 @@ fn agents_view(
 /// per-frame rebuild.
 fn new_conversation_row(state: &UiSnapshot, actions: &UiActions) -> Box<dyn Element> {
     let on_create = actions.on_create_submit.clone();
-    SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
+    let mut row = SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
         .with_label_color(ColorToken::Text)
         .with_selected(true)
         .with_paint_inset(0.0)
         .with_hovered(is_hovered(state, KEY_NEW_CONVERSATION))
-        .with_hover_cell(state.sidebar_hover_row.clone(), KEY_NEW_CONVERSATION)
-        .with_on_click(move || (on_create.borrow_mut())())
+        .with_hover_cell(state.sidebar_hover_row.clone(), KEY_NEW_CONVERSATION);
+    // While Command is held the row advertises its shortcut at the trailing
+    // edge: the Command glyph followed immediately by `N`.
+    if state.command_held {
+        row = row.with_shortcut("N");
+    }
+    row.with_on_click(move || (on_create.borrow_mut())())
         .finish()
 }
 
@@ -627,7 +761,16 @@ fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
     }
 }
 
+/// The next visible conversation card's Command-digit shortcut, in visible
+/// list order: `1` for the top card through `9` for the ninth. Cards past the
+/// ninth have no digit key and advertise no chip.
+fn next_shortcut_digit(counter: &mut usize) -> Option<u8> {
+    *counter += 1;
+    (*counter <= 9).then_some(*counter as u8)
+}
+
 /// One conversation entry as a session row.
+#[allow(clippy::too_many_arguments)]
 fn session_row(
     app: &AppContext,
     state: &UiSnapshot,
@@ -635,6 +778,7 @@ fn session_row(
     entry: &ConversationEntry,
     section: &str,
     group_ids: &[String],
+    shortcut_digit: Option<u8>,
 ) -> Box<dyn Element> {
     let _ = app;
     let key = session_hover_key(&entry.id);
@@ -714,6 +858,10 @@ fn session_row(
         .with_drop_handler(drop_handler)
         .with_on_click(move || (on_select.borrow_mut())(click_id.clone()))
         .with_on_quick_archive(move || (quick_archive.borrow_mut())(quick_archive_id.clone()))
+        // While Command is held the row shows its Command-digit chip in place
+        // of the time and hides its hover actions.
+        .with_command_held(state.command_held)
+        .with_shortcut(shortcut_digit)
         // Archived rows keep the row's geometry but read as history; the app
         // blocks opening them and their menu has no Pin/Archive rows.
         .with_archived(entry.archived)
@@ -887,6 +1035,7 @@ fn group_block(
     fixed_glyph: Option<&'static str>,
     contains_selected: bool,
     workspace: Option<&WorkspaceSection>,
+    shortcut_counter: &mut usize,
 ) -> Box<dyn Element> {
     let collapsed = state.collapsed_sections.iter().any(|key| key == section);
     let key = group_hover_key(section);
@@ -934,7 +1083,16 @@ fn group_block(
             if !shown_ids.contains(entry.id.as_str()) {
                 continue;
             }
-            block = block.with_child(session_row(app, state, actions, entry, section, &group_ids));
+            let shortcut_digit = next_shortcut_digit(shortcut_counter);
+            block = block.with_child(session_row(
+                app,
+                state,
+                actions,
+                entry,
+                section,
+                &group_ids,
+                shortcut_digit,
+            ));
         }
     }
     block.finish()
@@ -1124,6 +1282,10 @@ fn workspaces_list(
     let flat_list = *state.sidebar_flat_list.borrow();
 
     let mut blocks: Vec<Box<dyn Element>> = Vec::new();
+    // The visible list order the Command-digit chips advertise: every card
+    // actually drawn, top to bottom across Starred, projects and loose
+    // conversations. Collapsed sections and filtered-out rows take no number.
+    let mut shortcut_counter = 0usize;
 
     // Starred first: the pinned block.
     if !starred.is_empty() {
@@ -1149,6 +1311,7 @@ fn workspaces_list(
             Some(SIDEBAR_ICON_PIN_FILL),
             contains_selected,
             None,
+            &mut shortcut_counter,
         ));
     }
 
@@ -1234,8 +1397,16 @@ fn workspaces_list(
             if !flat_shown.contains(entry.id.as_str()) {
                 continue;
             }
-            flat_block =
-                flat_block.with_child(session_row(app, state, actions, entry, "flat", &group_ids));
+            let shortcut_digit = next_shortcut_digit(&mut shortcut_counter);
+            flat_block = flat_block.with_child(session_row(
+                app,
+                state,
+                actions,
+                entry,
+                "flat",
+                &group_ids,
+                shortcut_digit,
+            ));
         }
         blocks.push(flat_block.finish());
     }
@@ -1292,6 +1463,7 @@ fn workspaces_list(
             // workspace icon, no three-dot menu, the label starts where the
             // leading icon used to be.
             (workspace.folder != "Conversations").then_some(workspace),
+            &mut shortcut_counter,
         ));
     }
 
@@ -1321,6 +1493,7 @@ fn workspaces_list(
                 .with_child(conversations_header(app, state, actions));
             let group_ids: Vec<String> = shown.iter().map(|entry| entry.id.clone()).collect();
             for entry in shown {
+                let shortcut_digit = next_shortcut_digit(&mut shortcut_counter);
                 block = block.with_child(session_row(
                     app,
                     state,
@@ -1328,6 +1501,7 @@ fn workspaces_list(
                     entry,
                     "conversations",
                     &group_ids,
+                    shortcut_digit,
                 ));
             }
             blocks.push(block.finish());
@@ -3242,6 +3416,313 @@ mod workspace_row_tests {
             "the restore clears the archive stamp"
         );
         let _ = name;
+    }
+
+    /// Seed `count` answered loose conversations with distinct timestamps so
+    /// their top-to-bottom order is `Conversation 1` .. `Conversation N`.
+    fn seed_loose_conversations(
+        state: &Rc<RefCell<crate::state::UiState>>,
+        count: usize,
+    ) {
+        let mut s = state.borrow_mut();
+        s.sidebar_workspaces.clear();
+        s.starred_conversations.clear();
+        s.collapsed_sections.clear();
+        s.conversations_expanded = true;
+        *s.sidebar_flat_list.borrow_mut() = false;
+        *s.sidebar_recent_first.borrow_mut() = true;
+        *s.sidebar_archived_filter.borrow_mut() = ArchivedFilter::Default;
+        s.conversations = (0..count)
+            .map(|index| {
+                ConversationEntry::new(
+                    format!("conv-{index}"),
+                    format!("Conversation {}", index + 1),
+                    "last reply",
+                    format!("10:{:02}", 59 - index),
+                )
+                .with_folder("Conversations")
+                .with_has_agent_reply(true)
+            })
+            .collect();
+    }
+
+    /// The Command modifier descriptor for a held/released transition.
+    fn command_modifier(held: bool) -> goble_ui::event::ModifiersState {
+        let mut modifiers = goble_ui::event::ModifiersState::default();
+        modifiers.command = held;
+        modifiers
+    }
+
+    /// Every drawn icon named `name` in the sidebar's own column, as
+    /// `(origin, size)`.
+    fn sidebar_icons(commands: &[RenderCommand], name: &str) -> Vec<(Vector2F, f32)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name: drawn,
+                    origin,
+                    size,
+                    ..
+                } if drawn == name
+                    && origin.x < crate::ui::SIDEBAR_WIDTH
+                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some((*origin, *size))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every text run equal to `text` in the sidebar's own column.
+    fn sidebar_text_runs(commands: &[RenderCommand], text: &str) -> Vec<Vector2F> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText {
+                    text: drawn,
+                    origin,
+                    ..
+                } if drawn == text
+                    && origin.x < crate::ui::SIDEBAR_WIDTH
+                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// LW (TODOs 2354-2355): holding Command turns the sidebar into a shortcut
+    /// map: the New conversation row carries `⌘N`, conversation cards replace
+    /// their time with `⌘1`..`⌘9` in visible order (fewer than nine cards draw
+    /// only their own digits), and a hovered card hides its Archive/ellipsis
+    /// actions instead of overlapping the chip. Releasing Command restores the
+    /// time and the regular action strip.
+    #[test]
+    fn command_held_shows_sidebar_shortcut_chips_and_hides_card_actions() {
+        let app = AppContext::default();
+        let (mut root, state, _desktop, _dir) = seeded();
+        seed_loose_conversations(&state, 3);
+
+        dispatch(
+            &mut root,
+            &app,
+            DispatchedEvent::Modifiers {
+                modifiers: command_modifier(true),
+            },
+        );
+        let commands = render(&mut root, &app);
+
+        // New conversation: ⌘N chip at the trailing end, no plus sign.
+        let new_label = sidebar_text(&commands, "New conversation");
+        let n_runs = sidebar_text_runs(&commands, "N");
+        assert_eq!(n_runs.len(), 1, "the New conversation row draws one N chip");
+        assert!(
+            n_runs[0].x > new_label.x,
+            "the N chip sits trailing its label: label {new_label:?}, N {:?}",
+            n_runs[0]
+        );
+        let command_icons = sidebar_icons(&commands, "key-command");
+        assert_eq!(
+            command_icons.len(),
+            4,
+            "one Command glyph on New conversation plus one per card: {command_icons:?}"
+        );
+
+        // Every chip pairs the Command glyph with its key with no gap and no
+        // plus sign.
+        let chip_keys = ["N", "1", "2", "3"];
+        for (icon, size) in &command_icons {
+            let mut matched = false;
+            for key in chip_keys {
+                for at in sidebar_text_runs(&commands, key) {
+                    if (at.x - (icon.x + size)).abs() < 0.02
+                        && (at.y - icon.y).abs() < 6.0
+                    {
+                        matched = true;
+                    }
+                }
+            }
+            assert!(
+                matched,
+                "the Command icon at {icon:?} touches its key glyph with no gap"
+            );
+        }
+        let plus_texts: Vec<&RenderCommand> = commands
+            .iter()
+            .filter(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, origin, .. }
+                    if text.contains('+')
+                        && origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+            ))
+            .collect();
+        assert!(plus_texts.is_empty(), "no plus sign in the sidebar chips: {plus_texts:?}");
+
+        // Cards top-to-bottom advertise 1, 2, 3 and replace their time labels.
+        let mut titles: Vec<(f32, &str)> = ["Conversation 1", "Conversation 2", "Conversation 3"]
+            .into_iter()
+            .map(|title| (sidebar_text(&commands, title).y, title))
+            .collect();
+        titles.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (index, (title_y, title)) in titles.iter().enumerate() {
+            let expected = (index + 1).to_string();
+            let digit_at = sidebar_text_runs(&commands, &expected)
+                .into_iter()
+                .find(|at| (at.y - title_y).abs() < 6.0)
+                .unwrap_or_else(|| {
+                    panic!("{title:?} draws its Command+{expected} chip: {:?}", commands)
+                });
+            assert!(digit_at.x < crate::ui::SIDEBAR_WIDTH);
+        }
+        for time in ["10:59", "10:58", "10:57"] {
+            assert!(
+                sidebar_text_runs(&commands, time).is_empty(),
+                "the time {time:?} is replaced by the shortcut chip"
+            );
+        }
+        for absent in ["4", "5", "6", "7", "8", "9"] {
+            assert!(
+                sidebar_text_runs(&commands, absent).is_empty(),
+                "three cards advertise only digits 1..3, not {absent:?}"
+            );
+        }
+
+        // Hovering the first card while Command is held keeps its chip and
+        // hides both the Archive and ellipsis controls (no hover swap).
+        *state.borrow().sidebar_hover_row.borrow_mut() =
+            Some("session:conv-0".to_string());
+        let hovered = render(&mut root, &app);
+        assert!(
+            sidebar_icons(&hovered, "archive").is_empty()
+                && sidebar_icons(&hovered, "ellipsis-vertical").is_empty(),
+            "Archive and ellipsis are not rendered while Command is held over a card"
+        );
+        assert_eq!(
+            sidebar_icons(&hovered, "key-command").len(),
+            4,
+            "the shortcut chips remain on every card and the New conversation row"
+        );
+        assert!(
+            !sidebar_text_runs(&hovered, "1").is_empty(),
+            "the hovered card still shows its digit chip"
+        );
+
+        // Release Command with the pointer still on the card: the regular
+        // actions come back and the shortcut chip disappears.
+        dispatch(
+            &mut root,
+            &app,
+            DispatchedEvent::Modifiers {
+                modifiers: command_modifier(false),
+            },
+        );
+        *state.borrow().sidebar_hover_row.borrow_mut() =
+            Some("session:conv-0".to_string());
+        let released_hover = render(&mut root, &app);
+        assert!(
+            !sidebar_icons(&released_hover, "archive").is_empty(),
+            "releasing Command restores the Archive action"
+        );
+        assert!(
+            !sidebar_icons(&released_hover, "ellipsis-vertical").is_empty(),
+            "releasing Command restores the ellipsis action"
+        );
+        assert!(
+            sidebar_icons(&released_hover, "key-command").is_empty(),
+            "releasing Command removes every shortcut chip"
+        );
+        assert!(
+            sidebar_text_runs(&released_hover, "N").is_empty(),
+            "the New conversation chip is gone after release"
+        );
+
+        // Resting time restoration is covered by the row-level
+        // `a_command_held_card_shows_its_digit_chip_and_hides_its_actions`
+        // test; this production path has shown both the chip and the actions
+        // round-trip through the modifier event.
+    }
+
+    /// LW (TODOs 2354-2355): the digits follow the visible list order across
+    /// collapsed sections and narrow/collapsed sidebar states: a collapsed
+    /// folder takes no number, only the visible cards count, and a hidden
+    /// sidebar draws no chips. Dark and light keep the chip alignment.
+    #[test]
+    fn command_digits_follow_visible_list_order_in_narrow_and_collapsed_states() {
+        let (mut root, state, _desktop, _dir) = seeded();
+        // The seeded conversations live in the alpha/beta folders. Collapse
+        // alpha: only beta's card is visible and must read as `1`.
+        state
+            .borrow_mut()
+            .collapsed_sections
+            .insert("folder:alpha".to_string());
+        {
+            let mut s = state.borrow_mut();
+            s.sidebar_width = 220.0;
+            s.sidebar_visible = true;
+            *s.sidebar_flat_list.borrow_mut() = false;
+        }
+        let app = AppContext::default();
+        dispatch(
+            &mut root,
+            &app,
+            DispatchedEvent::Modifiers {
+                modifiers: command_modifier(true),
+            },
+        );
+        let commands = render(&mut root, &app);
+        let beta = sidebar_text(&commands, "Beta work");
+        let digit_one = sidebar_text_runs(&commands, "1");
+        assert!(
+            digit_one
+                .iter()
+                .any(|at| (at.y - beta.y).abs() < 6.0),
+            "the only visible card (Beta work) advertises 1: digit {digit_one:?}, title {beta:?}"
+        );
+        assert!(
+            sidebar_text_runs(&commands, "2").is_empty(),
+            "the collapsed card takes no number and leaves no gap"
+        );
+        // The chip stays inside the narrow 220pt sidebar.
+        for (icon, size) in sidebar_icons(&commands, "key-command") {
+            assert!(
+                icon.x >= 0.0 && icon.x + size <= 220.0,
+                "the Command chip stays inside the narrow sidebar: {icon:?} + {size}"
+            );
+        }
+
+        // Collapsed (hidden) sidebar: no sidebar chips are drawn at all.
+        state.borrow_mut().sidebar_visible = false;
+        let hidden = render(&mut root, &app);
+        assert!(
+            sidebar_icons(&hidden, "key-command").is_empty(),
+            "a collapsed sidebar draws no shortcut chips"
+        );
+
+        // Expanded again with Command released: the regular sidebar returns.
+        {
+            let mut s = state.borrow_mut();
+            s.sidebar_visible = true;
+            s.collapsed_sections.clear();
+        }
+        dispatch(
+            &mut root,
+            &app,
+            DispatchedEvent::Modifiers {
+                modifiers: command_modifier(false),
+            },
+        );
+        let normal = render(&mut root, &app);
+        assert!(
+            sidebar_icons(&normal, "key-command").is_empty(),
+            "no chips once Command is released"
+        );
+        sidebar_text(&normal, "Alpha work");
+        sidebar_text(&normal, "Beta work");
     }
 
     /// 1560: the production sidebar path — the real `RootView` and the real

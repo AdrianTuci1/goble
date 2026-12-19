@@ -13,7 +13,7 @@ pub use state::{
     ReasoningPhase,
     SessionAttach,
     SubAgentFinishedEvent, SubAgentProgressEvent, SubAgentSpawnedEvent, TeamInfo,
-    ThreadMessageSummary, ThreadReactionSummary, ThreadSummary, TokenUsageEvent, ToolCallEvent,
+    ThreadMessageSummary, ThreadReactionSummary, ThreadSummary, ContextUsageEvent, TokenUsageEvent, ToolCallEvent,
     VaultSecretInfo,
     WorkerConnection, WorkerInvite, WorkflowInfo, WorkflowRunInfo, WorkflowRunStep,
     start_workflow_scheduler,

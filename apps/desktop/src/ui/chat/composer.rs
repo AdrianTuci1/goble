@@ -114,6 +114,7 @@ pub(crate) fn build_terminal_composer(
         // screen still belongs to the shell; a background pane's input never
         // swallows the keys the active pane needs.
         .with_focused(focused)
+        .with_enter_submits(!state.settings.send_with_cmd_enter)
         // A suspended command is a card over this bar: until the user decides,
         // the bar is not a typing surface, so typing cannot go to the shell
         // while the harness waits.

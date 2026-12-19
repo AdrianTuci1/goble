@@ -23,12 +23,18 @@ use goble_ui::geometry::vec2f;
 use goble_ui::platform::text_atlas::FontWeight;
 use goble_ui::theme::ColorToken;
 
+use super::overlay_kit;
 use crate::ui::settings::model::{PageBody, PageModel};
 use crate::ui::settings::state::{
     EnvironmentField, EnvironmentModal, EnvironmentVariableForm, GithubConnectForm,
     NetworkSecretForm, SettingsAction, SettingsActions, SettingsUiState,
     NETWORK_SECRET_AUTH_FORMATS,
 };
+
+/// The shared inset for settings page list cards: top, bottom, left and right
+/// all use the same 12pt gap so the first/last rows never float in a taller
+/// blank band.
+pub(super) const SETTINGS_LIST_INSET: f32 = 12.0;
 
 /// The page title's muted orientation line (the reference copy, verbatim). The
 /// settings test asserts the page description is this exact sentence.
@@ -115,7 +121,7 @@ pub fn render_body(
         children.push(full_width(card(app, rows)));
     }
 
-    children.push(gap(36.0));
+    children.push(gap(24.0));
 
     // ---- Environment variables ------------------------------------------
     children.push(section_header(
@@ -247,7 +253,7 @@ pub(super) fn empty_card(app: &AppContext, text: &str) -> Box<dyn Element> {
             .with_color(app.theme.color(ColorToken::Muted))
             .finish(),
     )
-    .with_padding(EdgeInsets::new(18.0, 16.0, 18.0, 16.0))
+    .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
     .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
     .with_corner_radius(14.0)
     .finish()
@@ -349,7 +355,7 @@ pub(super) fn action_row_with_icon(
         .with_child(actions)
         .finish();
     goble_ui::elements::HoverRow::new(content)
-        .with_padding(EdgeInsets::new(16.0, 12.0, 12.0, 12.0))
+        .with_padding(EdgeInsets::new(SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET, SETTINGS_LIST_INSET))
         .with_corner_radius(12.0)
         .finish()
 }
@@ -437,25 +443,29 @@ pub fn render_modal(
             unreachable!("delete confirmations returned above")
         }
     };
-    Some(
-        Container::new(
-            Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(title_row(app, title, actions))
-                .with_child(gap(12.0))
-                .with_child(muted_line(app, description))
-                .with_child(gap(18.0))
-                .with_child(body)
-                .with_child(gap(22.0))
-                .with_child(footer(app, modal, actions))
-                .finish(),
-        )
-        .with_padding(EdgeInsets::uniform(24.0))
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(16.0)
-        .finish(),
+    // The form body scrolls inside the shared compact sheet while the
+    // Cancel/Save footer stays pinned and visible.
+    let body = Container::new(
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(title_row(app, title, actions))
+            .with_child(gap(12.0))
+            .with_child(muted_line(app, description))
+            .with_child(gap(18.0))
+            .with_child(body)
+            .finish(),
     )
+    .with_padding(EdgeInsets::uniform(24.0))
+    .finish();
+    let footer = Container::new(footer(app, modal, actions))
+        .with_padding(EdgeInsets::new(24.0, 0.0, 24.0, 24.0))
+        .finish();
+    Some(overlay_kit::modal_shell(
+        app,
+        body,
+        footer,
+        Rc::clone(&settings.sheet_scroll),
+    ))
 }
 
 /// The delete confirmation matching `settings-delete-secret.webp`: title, x,
@@ -762,7 +772,7 @@ fn auth_select(
     let dispatch = actions.dispatch.clone();
     SettingsSelect::new(NETWORK_SECRET_AUTH_FORMATS.iter().copied())
         .with_selected(selected.min(NETWORK_SECRET_AUTH_FORMATS.len() - 1))
-        .with_width(482.0)
+        .with_fill_width(true)
         .with_open(open)
         .with_menu_id(menu_id)
         .with_on_open_change(move |is_open| {

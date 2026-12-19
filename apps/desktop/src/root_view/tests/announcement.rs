@@ -1,5 +1,5 @@
-//! The finished-turn announcement at the top of the window: what raises it,
-//! and the frame clock that runs its deadline out.
+//! The bottom-right announcement stack: what raises it, and the frame clock
+//! that runs each card's deadline out.
 
 use super::*;
 
@@ -19,18 +19,18 @@ fn an_announcement_keeps_the_frame_clock_running_until_it_is_gone() {
         "a window with nothing in flight idles"
     );
 
-    state
+    let id = state
         .borrow_mut()
         .raise_inbox(1, "c1", InboxKind::Done, "Turn finished", "2 files");
     assert!(
         view.wants_animation(),
-        "the banner's deadline is only reached on a frame"
+        "the card's deadline is only reached on a frame"
     );
 
-    state.borrow_mut().dismiss_announcement();
+    state.borrow_mut().dismiss_announcement(&id);
     assert!(
         !view.wants_animation(),
-        "a dismissed banner no longer asks for frames"
+        "a dismissed card no longer asks for frames"
     );
 }
 
@@ -47,8 +47,8 @@ fn a_frame_past_the_deadline_puts_the_announcement_away() {
         "Turn failed",
         "the model refused",
     );
-    state.borrow_mut().announcement_until = Some(std::time::Instant::now());
-    assert!(state.borrow().announcement.is_some());
+    state.borrow_mut().announcements[0].until = std::time::Instant::now();
+    assert!(!state.borrow().announcements.is_empty());
 
     let app = AppContext::default();
     let mut element: Box<dyn Element> = Box::new(view);
@@ -58,8 +58,8 @@ fn a_frame_past_the_deadline_puts_the_announcement_away() {
         &app,
     );
     assert!(
-        state.borrow().announcement.is_none(),
-        "the frame ran the banner's deadline out"
+        state.borrow().announcements.is_empty(),
+        "the frame ran the card's deadline out"
     );
     assert!(
         state.borrow().inbox.len() == 1,

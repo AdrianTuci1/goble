@@ -30,7 +30,6 @@ const MENTION_PATH_LIMIT: usize = 200;
 fn ssh_host_action(
     state: Rc<RefCell<crate::state::UiState>>,
     desktop: Option<std::sync::Arc<goble_desktop_service::DesktopState>>,
-    media: Rc<RefCell<crate::media::MediaState>>,
     alias: String,
 ) -> impl FnMut() + 'static {
     move || {
@@ -41,15 +40,8 @@ fn ssh_host_action(
             return;
         };
         state.note_ssh_recent(&alias, desktop.as_deref());
-        state.add_ssh_workspace(&alias, &alias, desktop.as_deref());
-        {
-            let media = media.borrow();
-            crate::actions::pane_ops::open_ssh_host_pane(
-                &mut state,
-                desktop.as_ref(),
-                &media,
-                &host,
-            );
+        if let Err(error) = state.request_ssh_window(host, alias.clone()) {
+            log::warn!("{error}");
         }
         *state.harness_menu_open.borrow_mut() = false;
     }
@@ -90,6 +82,12 @@ fn new_worktree_action(
 impl RootView {
     /// Rebuild the element tree from the current app state.
     pub(super) fn rebuild(&mut self, app: &AppContext) {
+        // A remote SSH window closed by Stop SSH Server asks the platform to
+        // close this window once the remote stop finished (the local window is
+        // a separate RootView/UiState and is untouched).
+        if self.state.borrow().ssh_window_should_close() {
+            self.window_control.request_close();
+        }
         // The control socket's UI verbs run here, on the thread that owns the
         // state, before the frame is built from it. A window with nothing
         // animating still rebuilds on the idle heartbeat, so a queued command
@@ -115,6 +113,9 @@ impl RootView {
         // the panel has reached its final width.
         self.state.borrow_mut().advance_side_panel_animation();
         self.state.borrow_mut().advance_sidebar_animation();
+        // Poll the remote window process's status file for the single status
+        // line shown in the main-window SSH overlay.
+        self.state.borrow_mut().refresh_ssh_connect_progress();
         // Follow what every pane's own shell reports as its working directory
         // before anything reads a path: the rich input's directory pill, the tab
         // label that derives from it and the explorer all draw from the pane's
@@ -354,7 +355,6 @@ impl RootView {
                             .collect();
                         let ssh_state = Rc::clone(&self.state);
                         let ssh_desktop = self.desktop.clone();
-                        let ssh_media = Rc::clone(&self.media_state);
                         let mut ssh_items: Vec<PopupMenuItem> = Vec::new();
                         if !recent.is_empty() {
                             ssh_items.push(PopupMenuItem::new("Recent").as_header());
@@ -365,7 +365,6 @@ impl RootView {
                                         .with_on_select(ssh_host_action(
                                             Rc::clone(&ssh_state),
                                             ssh_desktop.clone(),
-                                            Rc::clone(&ssh_media),
                                             alias,
                                         )),
                                 );
@@ -380,7 +379,6 @@ impl RootView {
                                         .with_on_select(ssh_host_action(
                                             Rc::clone(&ssh_state),
                                             ssh_desktop.clone(),
-                                            Rc::clone(&ssh_media),
                                             host.alias,
                                         )),
                                 );
@@ -983,6 +981,19 @@ impl RootView {
                 ssh_config_path: s.ssh_config_path.clone(),
                 ssh_config_hosts: s.ssh_config_hosts.clone(),
                 ssh_target_error: s.ssh_target_error.clone(),
+                ssh_recent_hosts: s.ssh_recent_hosts.clone(),
+                ssh_connect_progress: s.ssh_connect_progress.clone(),
+                ssh_window: s.ssh_window.as_ref().map(|session| {
+                    let state = session.state();
+                    crate::ui::SshWindowSnapshot {
+                        host: session.label.clone(),
+                        address: session.host.target(),
+                        status_label: state.label(),
+                        connected: state.is_connected(),
+                        state,
+                    }
+                }),
+                ssh_selector_menu_open: s.ssh_selector_menu_open.clone(),
                 ssh_host_picker_index: s.ssh_host_picker_index,
                 ssh_reconnect_prompt: s.ssh_reconnect_prompt.clone(),
                 active_pane_id: s.active_pane_id,
@@ -1099,7 +1110,43 @@ impl RootView {
                 sidebar_workspace_rename: s.sidebar_workspace_rename.clone(),
                 sidebar_group_ui: s.sidebar_group_ui.clone(),
                 archive_confirm: s.archive_confirm.clone(),
-                toast: s.toast.clone(),
+                toast_cards: {
+                    use crate::ui::toast_stack::{
+                        announcement_message, announcement_tone, ToastCardKind, ToastCardModel,
+                        ToastTone,
+                    };
+                    let mut cards: Vec<ToastCardModel> = s
+                        .announcements
+                        .iter()
+                        .rev()
+                        .filter_map(|entry| {
+                            let item = s.inbox.iter().find(|item| item.id == entry.item_id)?;
+                            Some(ToastCardModel {
+                                kind: ToastCardKind::Announcement {
+                                    item_id: item.id.clone(),
+                                },
+                                message: announcement_message(item),
+                                tone: announcement_tone(item.kind),
+                                shown_at: entry.shown_at,
+                            })
+                        })
+                        .collect();
+                    if let Some(notice) = &s.toast {
+                        cards.push(ToastCardModel {
+                            kind: ToastCardKind::Notice { seq: notice.seq },
+                            message: notice.kind.message(),
+                            tone: if notice.kind.is_warning() {
+                                ToastTone::Error
+                            } else {
+                                ToastTone::Success
+                            },
+                            shown_at: notice.shown_at,
+                        });
+                    }
+                    cards.sort_by_key(|card| card.shown_at);
+                    cards
+                },
+                toast_stack_focused: s.toast_stack_focused.clone(),
                 window_size: self.size.unwrap_or_default(),
                 sidebar_drag: s.sidebar_drag.clone(),
                 sidebar_session_order: s.sidebar_session_order.clone(),
@@ -1142,7 +1189,6 @@ impl RootView {
                 inbox_error: s.inbox_error.clone(),
                 inbox_scroll: s.inbox_scroll.clone(),
                 inbox_anchor: s.inbox_anchor.clone(),
-                announcement: s.announcement_item().cloned(),
                 agent_dashboard: s.agent_dashboard.clone(),
                 show_onboarding_tip: s.show_onboarding_tip,
                 add_space_menu_open: s.add_space_menu_open.clone(),

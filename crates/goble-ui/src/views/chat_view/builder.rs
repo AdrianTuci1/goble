@@ -467,6 +467,21 @@ impl ChatView {
         self
     }
 
+    /// Plumb the composer context ring's full reading: the provider-reported
+    /// prompt size, the model's configured window and the request composition
+    /// its click-open popover lists.
+    pub fn with_context_usage(mut self, usage: crate::elements::ContextUsage) -> Self {
+        self.context_usage = Some(usage);
+        self
+    }
+
+    /// Share the composer context popover's open state with the host, so it
+    /// survives the per-frame rebuild.
+    pub fn with_context_menu_open(mut self, open: Rc<RefCell<bool>>) -> Self {
+        self.context_menu_open = open;
+        self
+    }
+
     /// Fork this conversation into a new one (the transcript footer's Fork).
     pub fn with_on_fork<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_fork = Some(Rc::new(RefCell::new(callback)));
@@ -559,6 +574,13 @@ impl ChatView {
     ) -> Self {
         self.composer_vim = Some(vim);
         self.composer_clipboard = Some(clipboard);
+        self
+    }
+
+    /// Whether plain Enter sends the composer draft. False when Send message
+    /// is set to Cmd+Enter: Enter inserts a newline and Cmd+Enter sends.
+    pub fn with_composer_enter_submits(mut self, enter_submits: bool) -> Self {
+        self.composer_enter_submits = enter_submits;
         self
     }
 

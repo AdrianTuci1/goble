@@ -24,9 +24,9 @@ use goble_ui::elements::conversation_list_item::{
 };
 use goble_ui::elements::{
     popover, AgentCardUi, AppContext, Axis, ConstrainedBox, Container, ConversationEntry,
-    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, MainAxisSize,
-    Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Scrollable, SearchInput,
-    Spacer, Text, Tooltip, TooltipPosition,
+    CrossAxisAlignment, EdgeInsets, Element, Empty, Expanded, Fill, Flex, HoverRow, Icon,
+    MainAxisSize, Padding, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, Scrollable,
+    SearchInput, Spacer, Text, Tooltip, TooltipPosition,
 };
 use goble_ui::geometry::vec2f;
 use goble_ui::theme::{ColorToken, SpacingToken};
@@ -121,7 +121,7 @@ pub fn build_sidebar(
     Container::new(column.finish())
         // The sidebar is flush to the sheet on its trailing edge: square
         // corners there, never a radius that would bite into the panes.
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
+        .with_background(Fill::Solid(crate::ui::remote_tint::chrome_surface(app, state)))
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
 }
@@ -306,11 +306,122 @@ fn agents_view(
         column.with_child(Padding::new(automations, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish());
     column = column.with_child(customizations);
     column = column.with_child(Expanded::new(list).finish());
+    // The remote window's workspace selector (terminal icon + SSH: <host> +
+    // chevron) sits directly above Settings; the local window draws neither it
+    // nor the connection-state line.
+    if let Some(ssh) = &state.ssh_window {
+        column = column.with_child(
+            Padding::new(ssh_status_row(app, ssh), EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish(),
+        );
+        column = column.with_child(ssh_workspace_selector(app, state, actions, ssh));
+    }
     // Settings sits a little above the window's bottom edge (owner request),
     // with the sidebar surface continuing underneath it.
     column =
         column.with_child(Padding::new(settings, EdgeInsets::new(0.0, 0.0, 0.0, 8.0)).finish());
     column.finish()
+}
+
+/// The remote window's connection state, shown directly above the workspace
+/// selector so "Connecting…", "Preparing harness…", "Connected" and failures
+/// are visible while the sidebar is open.
+fn ssh_status_row(app: &AppContext, ssh: &super::SshWindowSnapshot) -> Box<dyn Element> {
+    let color = match &ssh.state {
+        crate::ssh_remote::SshConnectionState::Failed(_) => ColorToken::Error,
+        _ => ColorToken::Muted,
+    };
+    Padding::new(
+        Text::new(ssh.status_label.clone())
+            .with_font_size(11.0)
+            .with_max_lines(1)
+            .with_theme_color(color, app)
+            .finish(),
+        EdgeInsets::new(14.0, 2.0, 12.0, 0.0),
+    )
+    .finish()
+}
+
+/// The remote window's workspace selector: a sidebar action-style row with
+/// the terminal glyph, `SSH: <host>` and a trailing chevron, opening the
+/// workspace popover above it.
+fn ssh_workspace_selector(
+    app: &AppContext,
+    state: &UiSnapshot,
+    actions: &UiActions,
+    ssh: &super::SshWindowSnapshot,
+) -> Box<dyn Element> {
+    use crate::ssh_remote::SshConnectionState;
+
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.0)
+        .with_child(
+            Icon::new("terminal-input")
+                .with_size(16.0)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_child(
+            Text::new(format!("SSH: {}", ssh.host))
+                .with_font_size(14.0)
+                .with_line_height(20.0 / 14.0)
+                .with_max_lines(1)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_child(Spacer::new().finish())
+        .with_child(
+            Icon::new("chevron-down")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Muted, app)
+                .finish(),
+        )
+        .finish();
+    let trigger = HoverRow::new(row)
+        .with_fill_width()
+        .with_padding(EdgeInsets::new(12.0, 8.0, 12.0, 8.0))
+        .with_corner_radius(12.0)
+        .with_hover_key(state.sidebar_hover_row.clone(), "sidebar.ssh-selector")
+        .finish();
+
+    let top_label = match &ssh.state {
+        SshConnectionState::Connected => format!("Connected to {}", ssh.host),
+        SshConnectionState::Connecting => format!("Connecting to {}…", ssh.host),
+        SshConnectionState::PreparingHarness => {
+            format!("Preparing harness on {}…", ssh.host)
+        }
+        SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
+        SshConnectionState::Stopped => "SSH server stopped".to_string(),
+        SshConnectionState::Failed(_) => "Connection failed".to_string(),
+    };
+    let switch = actions.on_ssh_switch_to_this_computer.clone();
+    let stop = actions.on_ssh_stop_server.clone();
+    let items = vec![
+        PopupMenuItem::new(top_label)
+            .with_icon("terminal-input")
+            .selected_if(ssh.connected)
+            .with_on_select(|| {}),
+        PopupMenuItem::new("Switch To")
+            .as_header()
+            .with_separator_before(),
+        PopupMenuItem::new("This Computer")
+            .with_icon("computer")
+            .with_on_select(move || (switch.borrow_mut())()),
+        PopupMenuItem::new("Stop SSH Server...")
+            .with_icon("stop")
+            .with_separator_before()
+            .with_on_select(move || (stop.borrow_mut())()),
+    ];
+    let menu = PopupMenu::new(trigger, items)
+        .with_open(state.ssh_selector_menu_open.clone())
+        .with_selected_color(ColorToken::Text)
+        .with_position(PopupMenuPosition::Above)
+        .with_max_height(popover::max_height(state.window_size.y))
+        .with_menu_id("sidebar.ssh-selector")
+        .finish();
+    let menu = DeferredOverlay::new(menu, state.ssh_selector_menu_open.clone()).finish();
+    Padding::new(menu, EdgeInsets::new(0.0, 0.0, 0.0, 2.0)).finish()
 }
 
 /// The sidebar's "New conversation" row: the old Goble affordance, restyled to

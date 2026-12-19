@@ -1168,13 +1168,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         state.show_toast(crate::state::ToastKind::RemoteUnavailable);
                         return;
                     };
-                    let media = media_sidebar_workspace_new_session.borrow();
-                    open_ssh_host_pane(
-                        &mut state,
-                        desktop_sidebar_workspace_new_session.as_ref(),
-                        &media,
-                        &host,
-                    );
+                    let _ = &media_sidebar_workspace_new_session;
+                    let _ = &desktop_sidebar_workspace_new_session;
+                    let label = target
+                        .strip_prefix("ssh:")
+                        .unwrap_or(&host.name)
+                        .to_string();
+                    if let Err(error) = state.request_ssh_window(host, label) {
+                        log::warn!("{error}");
+                    }
                     return;
                 }
                 create_conversation_space(

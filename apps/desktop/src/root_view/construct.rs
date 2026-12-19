@@ -85,6 +85,76 @@ impl RootView {
         view
     }
 
+    /// Open a window whose own `UiState` belongs to the remote SSH host
+    /// `host`: the local window's state is a different `RootView` and is not
+    /// touched here.
+    pub fn new_ssh_window(
+        app: &AppContext,
+        desktop: &Arc<DesktopState>,
+        event_bus: Option<CollectingEventBus>,
+        host: goble_core::hosts::HostEntry,
+        label: String,
+    ) -> Self {
+        let mut view = Self::new(app, desktop, event_bus);
+        view.state
+            .borrow_mut()
+            .enter_ssh_window_with_remote(
+                host,
+                label,
+                Arc::new(crate::ssh_remote::RealSshRemote::new()),
+                true,
+            );
+        view.rebuild(app);
+        view
+    }
+
+    /// Enter the remote SSH window state (production transport, background
+    /// connection) and rebuild the frame.
+    pub fn enter_ssh_window(&mut self, host: goble_core::hosts::HostEntry, label: String) {
+        let Some(app) = self.app_context.clone() else {
+            return;
+        };
+        let app = app.borrow().clone();
+        self.state
+            .borrow_mut()
+            .enter_ssh_window_with_remote(
+                host,
+                label,
+                Arc::new(crate::ssh_remote::RealSshRemote::new()),
+                true,
+            );
+        self.rebuild(&app);
+    }
+
+    /// Enter the remote SSH window state with an injected remote transport and
+    /// an explicit spawn/inline choice (tests and previews).
+    #[doc(hidden)]
+    pub fn enter_ssh_window_for_test(
+        &mut self,
+        app: &AppContext,
+        host: goble_core::hosts::HostEntry,
+        label: String,
+        remote: Arc<dyn crate::ssh_remote::SshRemoteSession>,
+        spawn: bool,
+    ) {
+        self.state
+            .borrow_mut()
+            .enter_ssh_window_with_remote(host, label, remote, spawn);
+        self.rebuild(app);
+    }
+
+    /// Install the OS launcher the local window uses when a connect flow opens
+    /// a new SSH window. `main` hands this the real process spawner; tests and
+    /// previews leave it unset and observe `ssh_window_launch_requests`.
+    pub fn with_ssh_window_launcher<F>(mut self, launcher: F) -> Self
+    where
+        F: FnMut(&goble_core::hosts::HostEntry, &str) -> Result<(), String> + 'static,
+    {
+        self.state.borrow_mut().ssh_window_launcher =
+            Some(Rc::new(RefCell::new(launcher)));
+        self
+    }
+
     /// Provide the shared `AppContext` so the live theme can be applied each
     /// frame. Called by `main`; skipped by test/render harnesses.
     pub fn with_app_context(mut self, app_context: Rc<RefCell<AppContext>>) -> Self {

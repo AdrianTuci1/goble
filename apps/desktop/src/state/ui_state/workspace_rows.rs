@@ -628,6 +628,24 @@ impl UiState {
         }
     }
 
+    /// The label a connect flow uses for the host it just resolved: a config
+    /// alias stays the alias, a typed target keeps what the user typed, and a
+    /// saved host falls back to its own name.
+    pub fn ssh_target_label(&self, host: &goble_core::hosts::HostEntry) -> String {
+        if let Some(candidate) = self
+            .ssh_config_hosts
+            .iter()
+            .find(|candidate| candidate.alias == host.name)
+        {
+            return candidate.alias.clone();
+        }
+        let typed = self.ssh_target_draft.trim();
+        if !typed.is_empty() && host.name != typed {
+            return typed.to_string();
+        }
+        host.name.clone()
+    }
+
     /// Resolve a stored remote workspace's `ssh:` target to a connectable host.
     /// The overlay's parsed config is preferred; `hosts.toml` is the fallback.
     /// `None` is the honest "not available" case.

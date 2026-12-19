@@ -39,6 +39,7 @@ mod reviewer;
 mod session;
 mod session_menu;
 mod settings;
+mod ssh_window;
 mod spaces;
 mod title;
 mod work_dock;
@@ -62,6 +63,7 @@ pub use responsive::{
 };
 pub use reviewer::{review_for, DiffReviewState, DiffViewMode};
 pub use session_menu::{ArchiveConfirm, SidebarRename, ToastKind, ToastNotice};
+pub use ssh_window::SshWindowSession;
 pub use title::{deterministic_subject, generate_and_store_title, spawn_title_generation};
 pub use workspace_rows::{SidebarWorkspace, SidebarWorkspaceRename};
 
@@ -1035,6 +1037,18 @@ pub struct UiState {
     /// `ui.ssh_recents` setting so it survives a restart.
     pub ssh_recent_hosts: Vec<String>,
     pub ssh_target_error: Option<String>,
+    /// The remote SSH window's own session, when this window was opened for an
+    /// SSH host. `None` in a local (This Computer) window.
+    pub ssh_window: Option<SshWindowSession>,
+    /// The open state of the remote window's workspace selector popover.
+    pub ssh_selector_menu_open: Rc<RefCell<bool>>,
+    /// Every SSH-window launch the local window requested (recorded even when
+    /// no OS launcher is installed, so tests/previews observe the request).
+    pub ssh_window_launch_requests: Vec<(HostEntry, String)>,
+    /// The host-window launcher. `main` installs the real process spawner; a
+    /// test/preview leaves it unset and records the request only.
+    pub ssh_window_launcher:
+        Option<Rc<RefCell<dyn FnMut(&HostEntry, &str) -> Result<(), String>>>>,
     /// Whether the Workspaces header's add menu is up.
     pub sidebar_add_menu_open: Rc<RefCell<bool>>,
     /// Whether the Conversations header's add menu is up.

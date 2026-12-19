@@ -2277,3 +2277,135 @@ mod tests {
         .is_none());
     }
 }
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// Live verification against a real SSH host when the environment supplies
+    /// one (`GOBLE_SSH_E2E_HOST`, optional `_USER`, `_PORT`, `_IDENTITY`):
+    /// connects, uploads the local runtime via SCP, checks the remote server
+    /// answers `/health` through the SSH tunnel, stops only the Goble server
+    /// and confirms SSH itself (sshd) is still alive. No-op otherwise.
+    #[test]
+    fn live_ssh_host_runs_local_runtime_through_scp_and_closes_only_goblin() {
+        let Ok(host_name) = std::env::var("GOBLE_SSH_E2E_HOST") else {
+            return;
+        };
+        let host = HostEntry {
+            name: "e2e".to_string(),
+            host: host_name,
+            user: std::env::var("GOBLE_SSH_E2E_USER").ok(),
+            port: std::env::var("GOBLE_SSH_E2E_PORT")
+                .ok()
+                .and_then(|value| value.parse::<u16>().ok()),
+            identity: std::env::var("GOBLE_SSH_E2E_IDENTITY").ok(),
+        };
+        let local_runtime = std::env::var("GOBLE_SSH_E2E_LOCAL_RUNTIME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                let exe = std::env::current_exe().expect("test exe");
+                cargo_target_root(&exe)
+                    .map(|root| root.join("debug").join(HARNESS_BINARY))
+                    .unwrap_or_else(|| PathBuf::from("/workspace/target/debug/goblin"))
+            });
+        assert!(
+            local_runtime.is_file(),
+            "build the local runtime before the live check: {}",
+            local_runtime.display()
+        );
+        let local_size = std::fs::metadata(&local_runtime).unwrap().len();
+
+        let remote = RealSshRemote::new();
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&states);
+        let ready = remote
+            .prepare_and_connect(&host, &move |state| {
+                seen.lock().unwrap().push(state);
+            })
+            .expect("live remote connect");
+        assert_eq!(
+            ready.runtime_source, "local",
+            "development connect uploads the local runtime: {}",
+            ready.runtime_reason
+        );
+        let states = states.lock().unwrap().clone();
+        assert!(states.contains(&SshConnectionState::Connecting));
+        assert!(states.contains(&SshConnectionState::InstallingGoble));
+        assert!(states.contains(&SshConnectionState::StartingServer));
+
+        // Verify the remote binary is the local upload (size + version + meta).
+        let remote_check = SystemSshRunner
+            .run(
+                &host,
+                r#"set -e
+bin="$HOME/.goble/remote/goblin"
+printf 'SIZE=%s\n' "$(stat -c %s "$bin" 2>/dev/null || stat -f %z "$bin")"
+printf 'VERSION=%s\n' "$("$bin" --version 2>/dev/null | head -n 1)"
+cat "$HOME/.goble/remote/runtime.meta"
+"#,
+            )
+            .expect("inspect uploaded remote runtime");
+        assert!(
+            remote_check.contains(&format!("SIZE={local_size}")),
+            "remote binary matches the uploaded local runtime size: {remote_check}"
+        );
+        assert!(
+            remote_check.contains("source=local"),
+            "remote metadata records the local runtime: {remote_check}"
+        );
+        assert!(
+            remote_check.contains("VERSION=goblin "),
+            "remote local runtime answers --version: {remote_check}"
+        );
+
+        // The SSH tunnel forwards the remote server's /health to localhost.
+        let tunnel_addr = ready
+            .tunnel_local_addr
+            .clone()
+            .expect("SSH tunnel local address");
+        let mut health = String::new();
+        let mut connected = false;
+        for _ in 0..50 {
+            if let Ok(mut stream) = TcpStream::connect(&tunnel_addr) {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.write_all(
+                    b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.read_to_string(&mut health);
+                if health.contains("200 OK") && health.contains("Online") {
+                    connected = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            connected,
+            "remote Goble server answered /health through the tunnel at {tunnel_addr}: {health}"
+        );
+
+        // Stop only the remote Goble server (and the tunnel), not sshd.
+        remote.stop_server(&host, &ready).expect("stop remote Goble server");
+        let still_sshd = SystemSshRunner
+            .run(&host, "printf SSHD_ALIVE")
+            .expect("sshd still accepts SSH after stopping Goble");
+        assert!(still_sshd.contains("SSHD_ALIVE"));
+        let gone = SystemSshRunner
+            .run(
+                &host,
+                "if curl -fsS --max-time 1 http://127.0.0.1:8787/health >/dev/null 2>&1; then echo STILL_UP; else echo DOWN; fi",
+            )
+            .expect("probe stopped remote server");
+        assert!(gone.contains("DOWN"), "remote Goble server stopped: {gone}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            TcpStream::connect(&tunnel_addr).is_err(),
+            "the SSH tunnel closed with the remote window/server stop"
+        );
+    }
+}

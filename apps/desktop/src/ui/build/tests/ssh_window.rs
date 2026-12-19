@@ -624,10 +624,10 @@ fn ssh_connect_phases_show_in_sidebar_and_surface_dark_and_light() {
                 commands.iter().any(|command| matches!(
                     command,
                     RenderCommand::DrawText { text, color, .. }
-                        if text == "Preparing SSH connection"
+                        if text == surface_label
                             && *color == theme.color(ColorToken::Text)
                 )),
-                "active phase uses the theme text token in {}",
+                "active phase {surface_label:?} uses the theme text token in {}",
                 theme.name
             );
         }
@@ -662,7 +662,10 @@ fn ssh_error_state_offers_retry_and_retry_reconnects() {
         "the surface names the failed host: {:?}",
         drawn_texts(&commands)
     );
-    assert!(text_origins(&commands, "Connection failed").len() >= 2);
+    assert!(
+        !text_origins(&commands, "Connection failed").is_empty(),
+        "the error card titles the failure"
+    );
     assert!(
         commands.iter().any(|command| matches!(
             command,

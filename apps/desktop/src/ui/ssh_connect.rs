@@ -213,12 +213,17 @@ pub fn build_ssh_connect_surface(
         card = card.with_child(progress_card);
     }
 
+    let centered = Flex::column()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(card.finish())
+        .finish();
     let panel = Container::new(
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::Center)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(Expanded::new(card.finish()).finish())
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(Expanded::new(centered).finish())
             .finish(),
     )
     .with_background(Fill::Solid(app.theme.color(ColorToken::ContentBg)))

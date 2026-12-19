@@ -855,6 +855,13 @@ pub struct UiSnapshot {
     pub ssh_config_path: String,
     pub ssh_config_hosts: Vec<goble_core::ssh_hosts::SshHost>,
     pub ssh_target_error: Option<String>,
+    /// Recently chosen SSH host aliases, most recent first, drawn under
+    /// "Recent" in the Open SSH Host overlay.
+    pub ssh_recent_hosts: Vec<String>,
+    /// The single interchangeable status line the main-window "Open SSH Host"
+    /// overlay shows while a connection is connecting/installing/starting or
+    /// has failed. `None` when idle.
+    pub ssh_connect_progress: Option<crate::ssh_remote::SshConnectionState>,
     /// The remote SSH window's host and live connection state, when this
     /// window is an SSH workspace. `None` in a local This Computer window, so
     /// only the remote window draws the SSH workspace selector and tint.

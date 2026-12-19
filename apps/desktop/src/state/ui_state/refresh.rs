@@ -911,6 +911,8 @@ impl UiState {
             ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
             ssh_window: None,
+            ssh_connect_progress: None,
+            ssh_connect_status_file: None,
             ssh_selector_menu_open: Rc::new(RefCell::new(false)),
             ssh_window_launch_requests: Vec::new(),
             ssh_window_launcher: None,
@@ -1768,7 +1770,35 @@ impl UiState {
     /// a list that flickers while the harness works. The settled refresh after
     /// the turn ends picks the finished text up once.
     pub fn refresh_conversations(&mut self, desktop: &DesktopState) {
-        let chats = desktop.list_chats();
+        let mut chats = desktop.list_chats();
+        if self.ssh_window.is_some() {
+            // Remote window: never pull the local window's conversations (and
+            // therefore its implied project folders) into the remote sidebar.
+            // Only conversations living under one of this remote window's own
+            // project folders belong here — exactly like local projects, just
+            // isolated from the local store.
+            let remote_folders: Vec<String> = self
+                .sidebar_workspaces
+                .iter()
+                .flat_map(SidebarWorkspace::project_folders)
+                .collect();
+            chats.retain(|chat| {
+                chat.working_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .is_some_and(|dir| {
+                        remote_folders.iter().any(|folder| {
+                            let folder = folder.trim_end_matches('/');
+                            !folder.is_empty()
+                                && (dir == folder
+                                    || dir
+                                        .strip_prefix(folder)
+                                        .is_some_and(|rest| rest.starts_with('/')))
+                        })
+                    })
+            });
+        }
         // The session menu's two durable flags live beside the title in the
         // store: the archived filter reads one set, the Starred block the
         // other, and both are loaded once here rather than per row.

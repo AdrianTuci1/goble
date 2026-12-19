@@ -33,6 +33,9 @@ pub struct SshWindowSession {
     /// Set by `Stop SSH Server...`: once the remote server has stopped, the
     /// remote window closes itself while the local window stays open.
     close_after_stop: Arc<AtomicBool>,
+    /// Optional status-file channel writable by the launched remote window
+    /// process so the local window's SSH overlay can show the current phase.
+    status_file: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for SshWindowSession {
@@ -61,6 +64,23 @@ impl SshWindowSession {
             cancelled: Arc::new(AtomicBool::new(false)),
             spawn,
             close_after_stop: Arc::new(AtomicBool::new(false)),
+            status_file: std::env::var_os("GOBLE_SSH_STATUS_FILE").map(std::path::PathBuf::from),
+        }
+    }
+
+    /// The key this remote window's isolated project list is stored under.
+    pub fn scope_key(&self) -> String {
+        let label = self.label.trim();
+        if label.is_empty() {
+            self.host.target()
+        } else {
+            label.to_string()
+        }
+    }
+
+    fn publish_status(&self, next: &SshConnectionState) {
+        if let Some(path) = &self.status_file {
+            crate::ssh_remote::write_ssh_connection_status(path, next);
         }
     }
 
@@ -113,9 +133,13 @@ impl SshWindowSession {
         let state = Arc::clone(&self.state);
         let ready = Arc::clone(&self.ready);
         let cancelled = Arc::clone(&self.cancelled);
+        let status_file = self.status_file.clone();
         let report = move |next: SshConnectionState| {
             if cancelled.load(Ordering::SeqCst) {
                 return;
+            }
+            if let Some(path) = &status_file {
+                crate::ssh_remote::write_ssh_connection_status(path, &next);
             }
             let mut slot = state.lock().expect("ssh state");
             if !matches!(
@@ -133,8 +157,12 @@ impl SshWindowSession {
                     *slot = Some(prepared);
                 }
                 self.set_state(SshConnectionState::Connected);
+                self.publish_status(&SshConnectionState::Connected);
             }
-            Err(error) => self.set_state(SshConnectionState::Failed(error)),
+            Err(error) => {
+                self.set_state(SshConnectionState::Failed(error.clone()));
+                self.publish_status(&SshConnectionState::Failed(error));
+            }
         }
     }
 
@@ -148,9 +176,13 @@ impl SshWindowSession {
         let cancelled = Arc::clone(&self.cancelled);
         let cancel_report = Arc::clone(&cancelled);
         let report_state = Arc::clone(&state);
+        let report_status_file = self.status_file.clone();
         let report = move |next: SshConnectionState| {
             if cancel_report.load(Ordering::SeqCst) {
                 return;
+            }
+            if let Some(path) = &report_status_file {
+                crate::ssh_remote::write_ssh_connection_status(path, &next);
             }
             let mut slot = report_state.lock().expect("ssh state");
             if !matches!(
@@ -162,6 +194,7 @@ impl SshWindowSession {
                 *slot = next;
             }
         };
+        let worker_status_file = self.status_file.clone();
         std::thread::spawn(move || {
             match remote.prepare_and_connect(&host, &report) {
                 Ok(prepared) => {
@@ -172,6 +205,12 @@ impl SshWindowSession {
                         if let Ok(mut slot) = state.lock() {
                             *slot = SshConnectionState::Stopped;
                         }
+                        if let Some(path) = &worker_status_file {
+                            crate::ssh_remote::write_ssh_connection_status(
+                                path,
+                                &SshConnectionState::Stopped,
+                            );
+                        }
                     } else {
                         if let Ok(mut slot) = ready.lock() {
                             *slot = Some(prepared);
@@ -179,12 +218,24 @@ impl SshWindowSession {
                         if let Ok(mut slot) = state.lock() {
                             *slot = SshConnectionState::Connected;
                         }
+                        if let Some(path) = &worker_status_file {
+                            crate::ssh_remote::write_ssh_connection_status(
+                                path,
+                                &SshConnectionState::Connected,
+                            );
+                        }
                     }
                 }
                 Err(error) => {
                     if !cancelled.load(Ordering::SeqCst) {
                         if let Ok(mut slot) = state.lock() {
-                            *slot = SshConnectionState::Failed(error);
+                            *slot = SshConnectionState::Failed(error.clone());
+                        }
+                        if let Some(path) = &worker_status_file {
+                            crate::ssh_remote::write_ssh_connection_status(
+                                path,
+                                &SshConnectionState::Failed(error),
+                            );
                         }
                     }
                 }
@@ -277,18 +328,12 @@ impl UiState {
         self.side_rail_open = false;
         self.right_sidebar_open = false;
         self.side_panel_anim = None;
+        // The SSH connection itself never injects a project row: the remote
+        // window's Projects come only from its own isolated store (and may be
+        // empty). The `label`/`host` parameters stay so the caller signature
+        // keeps describing which host this window belongs to.
+        let _ = (host, label);
         self.sidebar_workspaces.clear();
-        let target = if host.name.trim().is_empty() {
-            host.host.clone()
-        } else {
-            host.name.clone()
-        };
-        self.sidebar_workspaces.push(SidebarWorkspace {
-            path: format!("ssh://{target}"),
-            title: label.to_string(),
-            target: format!("ssh:{target}"),
-            ..SidebarWorkspace::default()
-        });
         self.sidebar_visible = true;
         if self.sidebar_width <= 0.0 {
             self.sidebar_width = SIDEBAR_WIDTH;
@@ -344,11 +389,37 @@ impl UiState {
     pub fn request_ssh_window(&mut self, host: HostEntry, label: String) -> Result<(), String> {
         self.ssh_window_launch_requests
             .push((host.clone(), label.clone()));
+        self.ssh_connect_progress = Some(SshConnectionState::Connecting);
         let Some(launcher) = self.ssh_window_launcher.clone() else {
             return Ok(());
         };
+        let status_file = crate::ssh_remote::ssh_status_file_path(&label);
+        crate::ssh_remote::write_ssh_connection_status(
+            &status_file,
+            &SshConnectionState::Connecting,
+        );
+        self.ssh_connect_status_file = Some(status_file);
         let result = (launcher.borrow_mut())(&host, &label);
         result
+    }
+
+    /// Drive the main-window SSH overlay's one-line status (tests/previews).
+    pub fn set_ssh_connect_progress(
+        &mut self,
+        next: Option<SshConnectionState>,
+    ) {
+        self.ssh_connect_progress = next;
+    }
+
+    /// Poll the status file published by the remote window process, if a real
+    /// launcher set one up for this connection.
+    pub fn refresh_ssh_connect_progress(&mut self) {
+        let Some(path) = self.ssh_connect_status_file.clone() else {
+            return;
+        };
+        if let Some(next) = crate::ssh_remote::read_ssh_connection_status(&path) {
+            self.ssh_connect_progress = Some(next);
+        }
     }
 
     /// The selector's "This Computer": turn this window back into a local

@@ -152,9 +152,17 @@ impl UiState {
     /// per-launch refreshes; a fresh install has none and the sidebar lists only
     /// the folders its conversations imply.
     pub fn refresh_workspaces(&mut self, desktop: &DesktopState) {
-        let parsed = desktop
-            .get_ui_workspaces()
-            .and_then(|json| serde_json::from_str::<Vec<SidebarWorkspace>>(&json).ok());
+        let parsed = if let Some(ssh) = &self.ssh_window {
+            // A remote SSH window reads its own project list, never the local
+            // window's `ui.workspaces` rows.
+            desktop
+                .get_ui_remote_workspaces(&ssh.scope_key())
+                .and_then(|json| serde_json::from_str::<Vec<SidebarWorkspace>>(&json).ok())
+        } else {
+            desktop
+                .get_ui_workspaces()
+                .and_then(|json| serde_json::from_str::<Vec<SidebarWorkspace>>(&json).ok())
+        };
         self.sidebar_workspaces = parsed.unwrap_or_default();
         // A row's tray cannot outlive the row it belongs to.
         let folders: Vec<String> = self
@@ -364,8 +372,13 @@ impl UiState {
         };
         match serde_json::to_string(&self.sidebar_workspaces) {
             Ok(json) => {
-                if let Err(error) = desktop.set_ui_workspaces(&json) {
-                    log::warn!("set_ui_workspaces failed: {error}");
+                let result = if let Some(ssh) = &self.ssh_window {
+                    desktop.set_ui_remote_workspaces(&ssh.scope_key(), &json)
+                } else {
+                    desktop.set_ui_workspaces(&json)
+                };
+                if let Err(error) = result {
+                    log::warn!("persist workspaces failed: {error}");
                 }
             }
             Err(error) => log::warn!("serializing the Workspaces list failed: {error}"),
@@ -464,6 +477,8 @@ impl UiState {
         self.ssh_target_open = false;
         self.ssh_target_focused = false;
         self.ssh_target_error = None;
+        self.ssh_connect_progress = None;
+        self.ssh_connect_status_file = None;
     }
 
     pub fn set_ssh_target_draft(&mut self, draft: String) {
@@ -606,19 +621,22 @@ impl UiState {
     /// the caller opens. Invalid targets leave an error on the overlay.
     pub fn connect_ssh_target(
         &mut self,
-        desktop: Option<&DesktopState>,
+        _desktop: Option<&DesktopState>,
     ) -> Option<goble_core::hosts::HostEntry> {
         match self.typed_ssh_host() {
             Ok(host) => {
-                self.ssh_target_open = false;
+                // Keep the overlay open: its one-line status shows the
+                // connection progress. Opening an SSH workspace never adds a
+                // project row to either window's Projects list.
                 self.ssh_target_focused = false;
+                self.ssh_target_error = None;
                 let label = self
                     .ssh_config_hosts
                     .iter()
                     .find(|candidate| candidate.alias == host.name)
                     .map(|candidate| candidate.alias.clone())
                     .unwrap_or_else(|| self.ssh_target_draft.trim().to_string());
-                self.add_ssh_workspace(&label, &label, desktop);
+                self.ssh_target_draft = label;
                 Some(host)
             }
             Err(error) => {
@@ -673,12 +691,12 @@ impl UiState {
     pub fn pick_ssh_config_host(
         &mut self,
         index: usize,
-        desktop: Option<&DesktopState>,
+        _desktop: Option<&DesktopState>,
     ) -> Option<goble_core::hosts::HostEntry> {
         let host = self.ssh_config_hosts.get(index)?.clone();
-        self.ssh_target_open = false;
         self.ssh_target_focused = false;
-        self.add_ssh_workspace(&host.alias, &host.alias, desktop);
+        self.ssh_target_error = None;
+        self.ssh_target_draft = host.alias.clone();
         Some(goble_core::hosts::HostEntry {
             name: host.alias,
             host: host.hostname,
@@ -1066,10 +1084,14 @@ mod ssh_workspace_tests {
         assert_eq!(host.host, "10.0.0.4");
         assert_eq!(host.user.as_deref(), Some("deploy"));
         assert_eq!(host.port, Some(2222));
-        assert!(state
-            .sidebar_workspaces
-            .iter()
-            .any(|workspace| workspace.target == "ssh:controlpanel"));
+        assert!(
+            state.sidebar_workspaces.is_empty(),
+            "picking an SSH host must not add a project row to the local sidebar"
+        );
+        assert!(
+            state.ssh_target_open,
+            "the overlay stays open to show the one-line connection status"
+        );
     }
 
     /// A stored remote workspace routes through its parsed config by alias;
@@ -1116,10 +1138,13 @@ mod ssh_workspace_tests {
         assert_eq!(host.host, "example.com");
         assert_eq!(host.user.as_deref(), Some("deploy"));
         assert_eq!(host.port, Some(2222));
-        assert!(!state.ssh_target_open);
-        assert!(state
-            .sidebar_workspaces
-            .iter()
-            .any(|workspace| workspace.target == "ssh:deploy@example.com:2222"));
+        assert!(
+            state.ssh_target_open,
+            "the overlay stays open to show the one-line connection status"
+        );
+        assert!(
+            state.sidebar_workspaces.is_empty(),
+            "connecting to an SSH host must not add a project row to the local sidebar"
+        );
     }
 }

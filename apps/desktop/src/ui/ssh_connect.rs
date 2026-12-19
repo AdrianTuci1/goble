@@ -49,7 +49,10 @@ pub fn build_ssh_connect_surface(
     let subtitle = if error_message.is_some() {
         format!("The remote Goble server is not reachable at {}.", ssh.address)
     } else {
-        format!("Preparing the remote Goble runtime on {} ({})", ssh.host, ssh.address)
+        // During connect/progress the remote window shows only this simple
+        // notice: no step checklist/progress card. The single interchangeable
+        // status line lives in the main-window Open SSH Host overlay.
+        format!("Connecting over SSH to {}", ssh.address)
     };
 
     let mut card = Flex::column()
@@ -141,76 +144,6 @@ pub fn build_ssh_connect_surface(
                 .with_theme_color(ColorToken::Muted, app)
                 .finish(),
         );
-    } else {
-        let phase_index = match ssh.state {
-            SshConnectionState::Connecting => 0usize,
-            SshConnectionState::InstallingGoble => 1,
-            SshConnectionState::StartingServer => 2,
-            SshConnectionState::Connected => 3,
-            _ => 0,
-        };
-        let phases = [
-            "Preparing SSH connection",
-            "Installing Goble to remote host",
-            "Starting Goble server on remote...",
-            "Connected",
-        ];
-        let mut steps = Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_spacing(10.0);
-        for (index, label) in phases.iter().enumerate() {
-            let done = index < phase_index;
-            let active = index == phase_index;
-            let icon = if done {
-                "check"
-            } else if active {
-                "status-running"
-            } else {
-                "circle-x"
-            };
-            let color = if done {
-                ColorToken::Muted
-            } else if active {
-                ColorToken::Text
-            } else {
-                ColorToken::Muted
-            };
-            let row = Flex::row()
-                .with_main_axis_size(MainAxisSize::Min)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(10.0)
-                .with_child(
-                    Icon::new(icon)
-                        .with_size(14.0)
-                        .with_theme_color(
-                            if active {
-                                ColorToken::Text
-                            } else if done {
-                                ColorToken::Muted
-                            } else {
-                                ColorToken::Muted
-                            },
-                            app,
-                        )
-                        .finish(),
-                )
-                .with_child(
-                    Text::new(*label)
-                        .with_font_size(13.0)
-                        .with_theme_color(color, app)
-                        .finish(),
-                )
-                .finish();
-            steps = steps.with_child(row);
-        }
-        let progress_card = Container::new(steps.finish())
-            .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
-            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-            .with_corner_radius(app.theme.radius_px())
-            .with_padding(EdgeInsets::uniform(md))
-            .finish();
-        card = card.with_child(progress_card);
     }
 
     // Fill the ONE workspace sheet top-to-bottom. The centered column takes

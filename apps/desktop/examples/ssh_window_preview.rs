@@ -3,9 +3,10 @@
 //! Every frame is the real app tree (`RootView` + production sidebar/topbar):
 //! - local window vs remote window (remote has the SSH selector above Settings
 //!   and the sidebar/topbar chrome tint; the content sheet matches local);
+//! - remote Projects isolated from local: empty and one ordinary folder;
 //! - the selector popover open (`Connected to <host>`, switch, stop);
-//! - every connect phase (preparing/connecting, installing the runtime,
-//!   starting the remote server), the error + Retry state, connected/popover.
+//! - every connect notice (simple `Connecting to <host>`, no progress card),
+//!   the error + Retry state, connected/popover.
 //!
 //! Usage: cargo run -p goble-app --example ssh_window_preview
 //! Output: docs/design/previews/ssh-window-*.png (2x pixels).
@@ -83,13 +84,23 @@ fn build_view(
         s.crons_open = false;
         s.sidebar_visible = true;
         s.sidebar_width = goble_app::ui::SIDEBAR_WIDTH;
-        if state_name != "local" {
+        if state_name == "local" {
+            // Local window keeps only its own local project.
+            s.add_workspace("/Users/me/local-app", None);
+        } else {
             s.enter_ssh_window_with_remote(
                 host(),
                 "controlpanel".to_string(),
                 Arc::new(PreviewRemote),
                 false,
             );
+            // The remote window's Projects come only from its own isolated
+            // store: the connected preview seeds one ordinary remote project
+            // (folder row, no SSH/synthetic tag); the empty preview keeps it
+            // empty. Never the local project above.
+            if matches!(state_name, "connected" | "popover") {
+                s.add_workspace("/srv/apps/atlas", None);
+            }
             match state_name {
                 "popover" => *s.ssh_selector_menu_open.borrow_mut() = true,
                 "preparing" => {
@@ -139,6 +150,7 @@ fn main() -> anyhow::Result<()> {
         for state_name in [
             "local",
             "connected",
+            "empty",
             "popover",
             "preparing",
             "installing",
@@ -153,6 +165,7 @@ fn main() -> anyhow::Result<()> {
             let name = match state_name {
                 "local" => format!("ssh-window-local-{theme_label}.png"),
                 "connected" => format!("ssh-window-remote-connected-{theme_label}.png"),
+                "empty" => format!("ssh-window-remote-projects-empty-{theme_label}.png"),
                 "popover" => format!("ssh-window-remote-popover-{theme_label}.png"),
                 "preparing" => format!("ssh-window-remote-preparing-{theme_label}.png"),
                 "installing" => format!("ssh-window-remote-installing-{theme_label}.png"),

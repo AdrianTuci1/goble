@@ -365,6 +365,8 @@ impl UiState {
             ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
             ssh_window: None,
+            ssh_connect_progress: None,
+            ssh_connect_status_file: None,
             ssh_selector_menu_open: Rc::new(RefCell::new(false)),
             ssh_window_launch_requests: Vec::new(),
             ssh_window_launcher: None,

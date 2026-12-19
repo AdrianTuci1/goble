@@ -370,6 +370,26 @@ impl DesktopState {
         Ok(())
     }
 
+    /// The Workspaces list belonging to one remote SSH window scope (host
+    /// label), stored under its own key so a remote window's projects never
+    /// mix with the local window's `ui.workspaces` list.
+    pub fn get_ui_remote_workspaces(&self, scope: &str) -> Option<String> {
+        self.store
+            .lock()
+            .get_setting(&format!("ui.remote_workspaces.{scope}"))
+            .ok()
+            .flatten()
+    }
+
+    /// Persist one remote SSH window scope's Workspaces list, isolated from
+    /// the local window's list.
+    pub fn set_ui_remote_workspaces(&self, scope: &str, json: &str) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting(&format!("ui.remote_workspaces.{scope}"), json)?;
+        Ok(())
+    }
+
     /// The composer's recently chosen SSH hosts, as a JSON array of aliases.
     pub fn get_ui_ssh_recents(&self) -> Option<String> {
         self.store

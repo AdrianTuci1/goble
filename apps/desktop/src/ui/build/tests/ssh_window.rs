@@ -557,11 +557,12 @@ fn the_remote_tint_is_chrome_only_and_readable_dark_and_light() {
     }
 }
 
-/// Every connect phase is reflected in the sidebar selector/status row and in
-/// the connect surface, dark and light; connected replaces the surface with
-/// the workspace and the sidebar reads Connected.
+/// During connect/progress the remote window shows a simple notice
+/// (`Connecting to <host>`) and NO step/progress checklist card; the sidebar
+/// reflects only the connection notice until connected. Connected replaces the
+/// notice with the workspace and reads Connected, dark and light.
 #[test]
-fn ssh_connect_phases_show_in_sidebar_and_surface_dark_and_light() {
+fn ssh_connect_phases_show_simple_notice_without_progress_card_dark_and_light() {
     for theme in [
         goble_ui::theme::Theme::dark(),
         goble_ui::theme::Theme::light(),
@@ -574,65 +575,268 @@ fn ssh_connect_phases_show_in_sidebar_and_surface_dark_and_light() {
         ));
         let remote = MockRemote::connected();
         let (mut root, state, _dir) = remote_root(&app, &desktop, remote);
-        // Connected draws the workspace, not the connect surface.
+        // Connected draws the workspace, not the connect notice.
         let connected_commands = render_element(&mut root, window(), &app);
         assert!(sidebar_text(&connected_commands, "Connected").is_some());
         assert!(
-            text_origins(&connected_commands, "Preparing SSH connection").is_empty(),
+            text_origins(&connected_commands, "Connecting to controlpanel").is_empty(),
             "connected window shows the workspace in {}",
             theme.name
         );
 
-        for (state_value, sidebar_label, surface_label) in [
-            (
-                SshConnectionState::Connecting,
-                "Connecting…",
-                "Preparing SSH connection",
-            ),
-            (
-                SshConnectionState::InstallingGoble,
-                "Installing Goble to remote host",
-                "Installing Goble to remote host",
-            ),
-            (
-                SshConnectionState::StartingServer,
-                "Starting Goble server on remote...",
-                "Starting Goble server on remote...",
-            ),
+        for state_value in [
+            SshConnectionState::Connecting,
+            SshConnectionState::InstallingGoble,
+            SshConnectionState::StartingServer,
         ] {
             state
                 .borrow()
                 .ssh_window
                 .as_ref()
                 .expect("session")
-                .set_state(state_value);
+                .set_state(state_value.clone());
             let commands = render_element(&mut root, window(), &app);
             assert!(
-                sidebar_text(&commands, sidebar_label).is_some(),
-                "sidebar reflects {sidebar_label:?} in {}",
+                sidebar_text(&commands, "Connecting to controlpanel…").is_some(),
+                "sidebar shows the simple connecting notice in {}",
                 theme.name
             );
-            let surface_origins = text_origins(&commands, surface_label);
+            let notice_origins = text_origins(&commands, "Connecting to controlpanel");
             assert!(
-                surface_origins
+                notice_origins
                     .iter()
                     .any(|origin| origin.x >= crate::ui::SIDEBAR_WIDTH),
-                "connect surface draws {surface_label:?} in {}: {:?}",
+                "connect surface shows `Connecting to controlpanel` in {}: {:?}",
                 theme.name,
                 drawn_texts(&commands)
             );
-            assert!(
-                commands.iter().any(|command| matches!(
-                    command,
-                    RenderCommand::DrawText { text, color, .. }
-                        if text == surface_label
-                            && *color == theme.color(ColorToken::Text)
-                )),
-                "active phase {surface_label:?} uses the theme text token in {}",
+            let texts = drawn_texts(&commands);
+            for gone in [
+                "Installing Goble to remote host",
+                "Installing Goble to remote host…",
+                "Starting Goble server on remote...",
+                "Starting Goble server on remote…",
+                "Preparing SSH connection",
+            ] {
+                assert!(
+                    !texts.iter().any(|text| text == gone),
+                    "remote window has no step/progress line {gone:?} in {}: {texts:?}",
+                    theme.name
+                );
+            }
+            // No progress checklist card: SurfaceRaised bordered card with
+            // status-running/check step glyphs must not be painted in the main
+            // pane during progress.
+            let step_icons = commands.iter().filter(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } => {
+                    origin.x >= crate::ui::SIDEBAR_WIDTH
+                        && matches!(name.as_str(), "status-running" | "check")
+                }
+                _ => false,
+            }).count();
+            assert_eq!(
+                step_icons, 0,
+                "no checklist/step progress icons in the remote window in {}",
                 theme.name
             );
         }
     }
+}
+
+/// LY/LZ: connecting over SSH never injects a project into the local sidebar;
+/// remote Projects come only from the remote window's own isolated store
+/// (empty or ordinary folders), and local/remote never list each other's
+/// projects, dark and light.
+#[test]
+fn ssh_projects_are_isolated_between_local_and_remote_windows_dark_and_light() {
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let mut app = AppContext::default();
+        app.theme = theme.clone();
+        let desktop = Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().unwrap(),
+            ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+        ));
+        // Local window starts with one local project (`local-app`).
+        let local_view = RootView::new(&app, &desktop, None);
+        let local_state = local_view.state_rc();
+        {
+            let mut s = local_state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.right_sidebar_open = false;
+            s.crons_open = false;
+            s.sidebar_visible = true;
+            s.sidebar_width = crate::ui::SIDEBAR_WIDTH;
+            s.add_workspace("/Users/me/local-app", Some(&desktop));
+        }
+        assert_eq!(local_state.borrow().sidebar_workspaces.len(), 1);
+        let mut local_root: Box<dyn Element> = Box::new(local_view);
+        let before_commands = render_element(&mut local_root, window(), &app);
+        let before_local_texts: Vec<String> = before_commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.x < crate::ui::SIDEBAR_WIDTH =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(before_local_texts.iter().any(|text| text == "local-app"));
+
+        // Connect to an SSH host from the local window's Open SSH Host overlay.
+        let config = tempfile::tempdir().unwrap();
+        let config_path = config.path().join("ssh_config");
+        std::fs::write(
+            &config_path,
+            "Host controlpanel\n    HostName 10.0.0.4\n    User deploy\n    Port 2222\n",
+        )
+        .unwrap();
+        {
+            let mut s = local_state.borrow_mut();
+            s.choose_ssh_config(config_path.to_string_lossy().to_string());
+            s.ssh_target_draft = "controlpanel".to_string();
+            s.open_ssh_target();
+        }
+        let commands = render_element(&mut local_root, window(), &app);
+        let connect = text_origins(&commands, "Connect")
+            .into_iter()
+            .next()
+            .expect("Connect button");
+        click(&mut local_root, &app, connect + vec2f(16.0, 6.0));
+
+        // Local Projects stayed exactly as they were: only local-app.
+        {
+            let s = local_state.borrow();
+            assert_eq!(s.sidebar_workspaces.len(), 1, "local Projects unchanged");
+            assert_eq!(s.sidebar_workspaces[0].folder(), "local-app");
+            assert_eq!(s.sidebar_workspaces[0].target, "local");
+            assert_eq!(s.ssh_window_launch_requests.len(), 1);
+            assert!(
+                s.ssh_connect_progress.is_some(),
+                "the overlay shows the connect status line"
+            );
+        }
+        let after_commands = render_element(&mut local_root, window(), &app);
+        let after_local_projects: Vec<String> = after_commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(after_local_projects.iter().any(|text| text == "local-app"));
+        assert!(
+            !after_local_projects.iter().any(|text| text == "controlpanel"),
+            "SSH connection adds no project row to LOCAL Projects: {after_local_projects:?}"
+        );
+
+        // Remote window with no remote projects: Projects is empty (no
+        // synthetic controlpanel row, no local project).
+        let remote = MockRemote::connected();
+        let (mut remote_root_view, remote_state, _rdir) =
+            remote_root(&app, &desktop, remote);
+        assert!(remote_state.borrow().sidebar_workspaces.is_empty());
+        let remote_commands = render_element(&mut remote_root_view, window(), &app);
+        let remote_texts: Vec<String> = remote_commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.x < crate::ui::SIDEBAR_WIDTH
+                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(remote_texts.iter().any(|text| text == "Projects"));
+        assert!(!remote_texts.iter().any(|text| text == "controlpanel"));
+        assert!(!remote_texts.iter().any(|text| text == "local-app"));
+
+        // A project created/used in the remote window is an ordinary folder row
+        // in remote Projects, never in the local window.
+        {
+            let mut s = remote_state.borrow_mut();
+            let added = s
+                .add_workspace("/srv/apps/atlas", Some(&desktop))
+                .expect("remote project added");
+            assert_eq!(added.folder(), "atlas");
+            assert_eq!(added.target, "local", "ordinary folder, not an SSH special entry");
+            assert!(!added.is_remote());
+        }
+        let remote_commands = render_element(&mut remote_root_view, window(), &app);
+        let atlas_origin = sidebar_text(&remote_commands, "atlas")
+            .expect("remote Projects lists the remote project as an ordinary folder");
+        assert!(
+            remote_commands.iter().any(|command| match command {
+                RenderCommand::DrawIcon { name, origin, .. } => {
+                    origin.x < crate::ui::SIDEBAR_WIDTH
+                        && (origin.y - atlas_origin.y).abs() < 28.0
+                        && matches!(name.as_str(), "folder-open" | "folder-close")
+                }
+                _ => false,
+            }),
+            "the remote project row uses the ordinary folder icon in {}: {:?}",
+            theme.name,
+            drawn_texts(&remote_commands)
+        );
+        assert!(!sidebar_commands_contain(&remote_commands, "local-app"));
+        // Local window still lists only local-app.
+        local_state.borrow_mut().refresh_from_desktop(&desktop);
+        let local_state_ws = local_state.borrow().sidebar_workspaces.clone();
+        assert_eq!(local_state_ws.len(), 1);
+        assert_eq!(local_state_ws[0].folder(), "local-app");
+        let local_commands = render_element(&mut local_root, window(), &app);
+        assert!(sidebar_text(&local_commands, "local-app").is_some());
+        assert!(!sidebar_commands_contain(&local_commands, "atlas"));
+
+        // A fresh remote window for the same host reloads only its own remote
+        // project (persisted in the remote scope), never local-app.
+        let fresh_view = RootView::new(&app, &desktop, None);
+        let fresh_state = fresh_view.state_rc();
+        {
+            let mut s = fresh_state.borrow_mut();
+            s.enter_ssh_window_with_remote(
+                controlpanel(),
+                "controlpanel".to_string(),
+                MockRemote::connected(),
+                false,
+            );
+            s.refresh_workspaces(&desktop);
+        }
+        let fresh_folders: Vec<String> = fresh_state
+            .borrow()
+            .sidebar_workspaces
+            .iter()
+            .map(|workspace| workspace.folder())
+            .collect();
+        assert_eq!(
+            fresh_folders,
+            vec!["atlas"],
+            "remote window reloads only its own remote Projects in {}",
+            theme.name
+        );
+    }
+}
+
+fn sidebar_commands_contain(commands: &[RenderCommand], wanted: &str) -> bool {
+    commands.iter().any(|command| match command {
+        RenderCommand::DrawText { text, origin, .. } => {
+            text == wanted && origin.x < crate::ui::SIDEBAR_WIDTH
+        }
+        _ => false,
+    })
 }
 
 /// A remote SSH window is ONE pane: the connect surface fills the single

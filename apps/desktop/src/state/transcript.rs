@@ -510,12 +510,22 @@ pub(crate) fn overlay_in_flight(
         }
         // The synthetic reasoning block is not a reply: an in-flight call
         // belongs to the assistant row after it (or to a fresh one), or the
-        // call would be drawn inside the thinking block.
+        // call would be drawn inside the thinking block. It also belongs to
+        // the current turn only: an assistant row from an earlier turn, above
+        // the prompt the user just sent, must not adopt the new call (that is
+        // what made a new turn's tool start above the user's message).
+        let last_user = messages
+            .iter()
+            .rposition(|m| m.role == ChatRole::User);
         let target = messages
             .iter_mut()
             .enumerate()
             .rev()
-            .find(|(_, m)| m.role == ChatRole::Assistant && !is_reasoning_overlay(m))
+            .find(|(index, m)| {
+                last_user.is_none_or(|user| *index > user)
+                    && m.role == ChatRole::Assistant
+                    && !is_reasoning_overlay(m)
+            })
             .map(|(index, _)| index);
         match target {
             Some(index) => {
@@ -542,26 +552,11 @@ pub(crate) fn overlay_in_flight(
     }
 }
 
-/// Where a live assistant row with no earlier assistant of its own belongs:
-/// inside the active turn, before any newer user message that arrived while the
-/// turn was still working. A synthetic reasoning block already marks the turn's
-/// start, so the live row follows it.
+/// Where a live assistant row with no earlier assistant row of its own
+/// belongs: after the newest user prompt, which opened the turn that is
+/// running. A synthetic reasoning block was already anchored after that prompt,
+/// so appending the live row keeps it after the thinking block too.
 fn live_assistant_insert_index(messages: &[ChatMessage]) -> usize {
-    if let Some(index) = messages.iter().rposition(is_reasoning_overlay) {
-        return index + 1;
-    }
-    let last_assistant = messages
-        .iter()
-        .rposition(|message| message.role == ChatRole::Assistant);
-    let start = last_assistant.map(|index| index + 1).unwrap_or(0);
-    if let Some((index, _)) = messages
-        .iter()
-        .enumerate()
-        .skip(start)
-        .find(|(_, message)| message.role == ChatRole::User)
-    {
-        return index + 1;
-    }
     messages.len()
 }
 
@@ -694,39 +689,14 @@ pub(crate) fn overlay_reasoning(
     messages.insert(index, ChatMessage::new(ChatRole::Assistant, fragments));
 }
 
-/// The index after the prompt whose turn the reasoning block belongs to: the
-/// newest user message that already has an assistant row after it, or the
-/// newest user message when nothing has answered yet (the first turn's plan
-/// lands before its own reply).
+/// The index after the newest user prompt: the turn the live thinking block
+/// belongs to. When that turn already has an assistant row, the block lands
+/// before it (and above the reply's own text); when it does not, the block
+/// lands after the prompt the user just sent, never above it.
 fn reasoning_anchor(messages: &[ChatMessage]) -> usize {
-    let mut newest_prompt = None;
-    let mut answered_prompt = None;
-    let mut last_assistant = None;
-    for (index, message) in messages.iter().enumerate() {
-        match message.role {
-            ChatRole::User => newest_prompt = Some(index),
-            ChatRole::Assistant => {
-                last_assistant = Some(index);
-                if newest_prompt.is_some() {
-                    answered_prompt = newest_prompt;
-                }
-            }
-            _ => {}
-        }
-    }
-    // When no prompt has an assistant row yet (a message arrived while the
-    // model was still thinking, before the first reply row was persisted), the
-    // thinking block belongs to the turn opened by the first prompt of that
-    // trailing user run — above the newer message, never dragged below it.
-    let first_unanswered_prompt = messages
+    messages
         .iter()
-        .enumerate()
-        .skip(last_assistant.map(|index| index + 1).unwrap_or(0))
-        .find(|(_, message)| message.role == ChatRole::User)
-        .map(|(index, _)| index);
-    answered_prompt
-        .or(first_unanswered_prompt)
-        .or(newest_prompt)
+        .rposition(|message| message.role == ChatRole::User)
         .map(|index| index + 1)
         .unwrap_or(0)
 }

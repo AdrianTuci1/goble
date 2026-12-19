@@ -2975,30 +2975,27 @@ impl Element for ChatComposer {
         if self.context_usage.is_some() {
             let hit = Rc::clone(&self.context_hit);
             match event {
+                // Toggle on the press: the live window rebuilds the composer
+                // between the press and release, so any press flag stored on
+                // this element would already be gone on release.
                 DispatchedEvent::MouseDown { position, button } => {
                     if hit.borrow().trigger_contains(*position) {
-                        hit.borrow_mut().pressed = *button == crate::event::BUTTON_PRIMARY;
-                        return true;
-                    }
-                    if hit.borrow().panel_contains(*position) {
-                        hit.borrow_mut().pressed = false;
-                        return true;
-                    }
-                    hit.borrow_mut().pressed = false;
-                }
-                DispatchedEvent::MouseUp { position, button } => {
-                    if hit.borrow().trigger_contains(*position) {
-                        let pressed = std::mem::take(&mut hit.borrow_mut().pressed);
-                        if pressed && *button == crate::event::BUTTON_PRIMARY {
+                        if *button == crate::event::BUTTON_PRIMARY {
                             let now_open = !*self.context_menu_open.borrow();
                             *self.context_menu_open.borrow_mut() = now_open;
                         }
-                        return pressed;
+                        return true;
                     }
                     if hit.borrow().panel_contains(*position) {
                         return true;
                     }
-                    hit.borrow_mut().pressed = false;
+                }
+                DispatchedEvent::MouseUp { position, .. } => {
+                    if hit.borrow().trigger_contains(*position)
+                        || hit.borrow().panel_contains(*position)
+                    {
+                        return true;
+                    }
                 }
                 DispatchedEvent::MouseMove { position } if hit.borrow().panel_contains(*position) => {
                     return true;

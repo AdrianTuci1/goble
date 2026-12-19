@@ -234,6 +234,9 @@ pub const CONTEXT_PANEL_WIDTH: f32 = 264.0;
 pub const CONTEXT_PANEL_MIN_WIDTH: f32 = 200.0;
 /// The fallback ceiling when the host did not publish a window size.
 pub const CONTEXT_PANEL_MAX_HEIGHT: f32 = 320.0;
+/// How far the ring's click target extends around its 14 pt glyph, so the
+/// small control is comfortable to press without changing the footer layout.
+const CONTEXT_HIT_PAD: f32 = 6.0;
 /// The shared popover hairline padding.
 const CONTEXT_PANEL_PADDING: f32 = 12.0;
 /// The gap under the header before the bar and under the bar before the rows.
@@ -685,7 +688,6 @@ impl Element for ContextPanelProxy {
 pub(crate) struct ContextPopoverHit {
     pub(crate) trigger: Option<RectF>,
     pub(crate) panel: Option<RectF>,
-    pub(crate) pressed: bool,
 }
 
 impl ContextPopoverHit {
@@ -709,7 +711,6 @@ pub struct ContextRingPopover {
     panel: Option<Rc<RefCell<Box<dyn Element>>>>,
     panel_size: Option<Vector2F>,
     panel_rect: Option<RectF>,
-    pressed: bool,
     hit: Rc<RefCell<ContextPopoverHit>>,
     size: Option<Vector2F>,
     origin: Option<Point>,
@@ -724,7 +725,6 @@ impl ContextRingPopover {
             panel: None,
             panel_size: None,
             panel_rect: None,
-            pressed: false,
             hit: Rc::new(RefCell::new(ContextPopoverHit::default())),
             size: None,
             origin: None,
@@ -819,9 +819,15 @@ impl Element for ContextRingPopover {
         self.trigger.paint(origin, ctx, app);
         let trigger_size = self.size.unwrap_or_default();
         let trigger_rect = rectf(origin.x, origin.y, trigger_size.x, trigger_size.y);
+        let hit_rect = rectf(
+            trigger_rect.min_x() - CONTEXT_HIT_PAD,
+            trigger_rect.min_y() - CONTEXT_HIT_PAD,
+            trigger_rect.width() + CONTEXT_HIT_PAD * 2.0,
+            trigger_rect.height() + CONTEXT_HIT_PAD * 2.0,
+        );
         {
             let mut hit = self.hit.borrow_mut();
-            hit.trigger = Some(trigger_rect);
+            hit.trigger = Some(hit_rect);
         }
         if !*self.open.borrow() {
             self.panel_rect = None;
@@ -873,7 +879,7 @@ impl Element for ContextRingPopover {
         app.open_menus
             .report_pointer_target(CONTEXT_USAGE_MENU_ID, Rc::clone(panel));
         app.open_menus
-            .report_anchor(CONTEXT_USAGE_MENU_ID, trigger_rect);
+            .report_anchor(CONTEXT_USAGE_MENU_ID, hit_rect);
         app.hover_chips
             .borrow_mut()
             .push_top_shared(at, Rc::clone(panel));
@@ -909,15 +915,11 @@ impl Element for ContextRingPopover {
         });
 
         match event {
+            // Toggle on the press, not the release: the composer is rebuilt
+            // between the two events in the live window, so a press flag held
+            // on the element would be gone by the time the button comes up.
             DispatchedEvent::MouseDown { button, .. } if inside_trigger => {
-                self.pressed = *button == crate::event::BUTTON_PRIMARY;
-                self.pressed
-            }
-            DispatchedEvent::MouseUp { button, .. } if inside_trigger => {
-                let toggled =
-                    self.pressed && *button == crate::event::BUTTON_PRIMARY;
-                self.pressed = false;
-                if toggled {
+                if *button == crate::event::BUTTON_PRIMARY {
                     let now_open = !*self.open.borrow();
                     *self.open.borrow_mut() = now_open;
                     if !now_open {
@@ -925,8 +927,9 @@ impl Element for ContextRingPopover {
                         reset_context_scroll();
                     }
                 }
-                toggled
+                true
             }
+            DispatchedEvent::MouseUp { .. } if inside_trigger => true,
             DispatchedEvent::MouseDown { .. }
             | DispatchedEvent::MouseUp { .. }
             | DispatchedEvent::MouseMove { .. }
@@ -935,16 +938,12 @@ impl Element for ContextRingPopover {
                 true
             }
             DispatchedEvent::MouseDown { button, .. } => {
-                self.pressed = false;
                 if *self.open.borrow() && *button == crate::event::BUTTON_PRIMARY {
                     self.close();
                 }
                 false
             }
-            DispatchedEvent::MouseUp { .. } => {
-                self.pressed = false;
-                false
-            }
+            DispatchedEvent::MouseUp { .. } => false,
             DispatchedEvent::KeyDown { key, modifiers }
                 if *self.open.borrow()
                     && key == "Escape"

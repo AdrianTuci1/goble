@@ -949,12 +949,12 @@ fn the_reasoning_anchor_moves_to_the_newest_answered_prompt() {
 }
 
 
-/// A new user message sent while the model is still thinking (before the first
-/// assistant row exists) stays BELOW the live thinking status: both the
-/// reasoning overlay and a live in-flight call land inside the turn opened by
-/// the earlier prompt, never below the new prompt.
+/// A user message sent after the conversation already has a reply opens a new
+/// turn: the live thinking block and a live in-flight call both land BELOW that
+/// newest prompt (and above nothing older), never above the message the user
+/// just sent.
 #[test]
-fn live_thinking_stays_above_a_later_user_message_with_no_assistant_row() {
+fn live_thinking_and_tools_follow_the_newest_user_message() {
     use crate::state::transcript::{overlay_in_flight, overlay_reasoning};
 
     let user = |text: &str| ChatMessage::new(ChatRole::User, vec![ChatFragment::text(text)]);
@@ -969,16 +969,17 @@ fn live_thinking_stays_above_a_later_user_message_with_no_assistant_row() {
     overlay_reasoning(&mut messages, "c1", std::slice::from_ref(&row));
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0].role, ChatRole::User);
+    assert_eq!(messages[1].role, ChatRole::User);
     assert!(
-        crate::state::transcript::is_reasoning_overlay(&messages[1]),
-        "the thinking block sits before the later user message: {messages:?}"
+        crate::state::transcript::is_reasoning_overlay(&messages[2]),
+        "the thinking block sits after the newest user message: {messages:?}"
     );
     assert!(
-        messages[2]
+        messages[1]
             .fragments
             .iter()
             .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
-        "the later message stays below the live status"
+        "the newest message stays above the live status"
     );
 
     let mut messages = vec![user("run the suite"), user("also check the docs")];
@@ -995,16 +996,47 @@ fn live_thinking_stays_above_a_later_user_message_with_no_assistant_row() {
     overlay_in_flight(&mut messages, &in_flight);
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0].role, ChatRole::User);
-    assert_eq!(messages[1].role, ChatRole::Assistant);
-    assert_eq!(messages[1].tool_calls[0].id, "call-live");
-    assert_eq!(messages[2].role, ChatRole::User);
+    assert_eq!(messages[1].role, ChatRole::User);
+    assert_eq!(messages[2].role, ChatRole::Assistant);
+    assert_eq!(messages[2].tool_calls[0].id, "call-live");
     assert!(
-        messages[2]
+        messages[1]
             .fragments
             .iter()
             .any(|fragment| matches!(&fragment.kind, goble_ui::ChatFragmentKind::Text(text) if text.contains("also check"))),
-        "a live call lands before the later user message: roles {:?}",
+        "a live call lands after the newest user message: roles {:?}",
         messages.iter().map(|m| m.role).collect::<Vec<_>>()
+    );
+}
+
+/// A tool starting in the turn opened by a fresh user prompt after a previous
+/// reply must attach to that new turn, never to the previous turn's assistant
+/// row above the prompt.
+#[test]
+fn a_live_tool_after_a_reply_starts_below_the_new_user_message() {
+    use crate::state::transcript::overlay_in_flight;
+
+    let user = |text: &str| ChatMessage::new(ChatRole::User, vec![ChatFragment::text(text)]);
+    let assistant = ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("previous reply")]);
+    let mut messages = vec![user("first question"), assistant, user("second question")];
+    let call = ToolCall {
+        id: "call-new-turn".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"src/a.rs"}"#.to_string(),
+        status: ToolCallStatus::Running,
+        result: None,
+        diff: None,
+        auto_approved_sensitive: false,
+    };
+    let in_flight = std::collections::HashMap::from([("call-new-turn".to_string(), call)]);
+    overlay_in_flight(&mut messages, &in_flight);
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[2].role, ChatRole::User);
+    assert_eq!(messages[3].role, ChatRole::Assistant);
+    assert_eq!(messages[3].tool_calls[0].id, "call-new-turn");
+    assert!(
+        messages[1].tool_calls.is_empty(),
+        "the previous turn's assistant row must not adopt the new turn's tool"
     );
 }
 

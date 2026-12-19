@@ -97,6 +97,28 @@ impl CompletionRequest {
         }
     }
 
+    /// Heuristic composition of this request as the model will receive it:
+    /// system prompts, tool definitions and the other conversation messages.
+    pub fn context_breakdown(&self) -> ContextBreakdown {
+        let mut breakdown = ContextBreakdown::default();
+        for message in &self.messages {
+            match message.role {
+                Role::System => {
+                    breakdown.system_tokens = breakdown
+                        .system_tokens
+                        .saturating_add(estimate_message_tokens(message));
+                }
+                _ => {
+                    breakdown.message_tokens = breakdown
+                        .message_tokens
+                        .saturating_add(estimate_message_tokens(message));
+                }
+            }
+        }
+        breakdown.tools_tokens = estimate_tools_tokens(&self.tools);
+        breakdown
+    }
+
     /// Bound the model's output to `max_tokens` (see [`Self::max_tokens`]).
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = Some(max_tokens);
@@ -183,6 +205,97 @@ impl CompletionResponse {
         self.usage = usage;
         self
     }
+}
+
+/// The estimated composition of one model request: the system prompt, the tool
+/// definitions and the conversation messages. Figures use a fixed density
+/// heuristic (four characters per token plus framing overhead) and are useful
+/// for proportions, never as a billing or provider-exact total.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextBreakdown {
+    /// Estimated tokens of the system prompt sent with the request.
+    pub system_tokens: u64,
+    /// Estimated tokens of the tool definitions sent with the request.
+    pub tools_tokens: u64,
+    /// Estimated tokens of the user, assistant and tool messages.
+    pub message_tokens: u64,
+}
+
+impl ContextBreakdown {
+    /// All three composition buckets together.
+    pub fn total(&self) -> u64 {
+        self.system_tokens
+            .saturating_add(self.tools_tokens)
+            .saturating_add(self.message_tokens)
+    }
+
+    /// Whether no bucket carries any estimate.
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+}
+
+/// Fixed-density heuristic for one run of text: four characters per token,
+/// rounded up, matching the compaction estimator's convention.
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    let characters = text.chars().count() as u64;
+    characters.div_ceil(4)
+}
+
+/// Heuristic token price for one message: its text, its tool calls, its
+/// replayed reasoning and the structural framing around them.
+pub fn estimate_message_tokens(message: &Message) -> u64 {
+    match message.role {
+        Role::System => {
+            if message.content.is_empty() {
+                0
+            } else {
+                estimate_text_tokens(&message.content).saturating_add(4)
+            }
+        }
+        _ => {
+            let mut tokens = 4u64;
+            if !message.content.is_empty() {
+                tokens = tokens
+                    .saturating_add(4)
+                    .saturating_add(estimate_text_tokens(&message.content));
+            }
+            if let Some(calls) = message.tool_calls.as_ref() {
+                for call in calls {
+                    let arguments = call.arguments.to_string();
+                    tokens = tokens
+                        .saturating_add(4)
+                        .saturating_add(estimate_text_tokens(&call.name))
+                        .saturating_add(estimate_text_tokens(&arguments));
+                }
+            }
+            if let Some(reasoning) = message.reasoning_content.as_deref() {
+                tokens = tokens.saturating_add(estimate_text_tokens(reasoning));
+            }
+            for image in &message.images {
+                // The provider's route owns an image's real token price; count
+                // only the reference's structural cost so a base64 payload
+                // never inflates the composition estimate.
+                tokens = tokens.saturating_add(4).saturating_add(
+                    estimate_text_tokens(&format!(
+                        "{{\"type\":\"image\",\"mime\":\"{}\"}}",
+                        image.mime_type
+                    )),
+                );
+            }
+            tokens
+        }
+    }
+}
+
+/// Heuristic token price for a request's tool-schema array: the canonical
+/// JSON form under the fixed density estimate plus structural overhead.
+pub fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
+    if tools.is_empty() {
+        return 0;
+    }
+    let bytes = serde_json::to_vec(tools).map(|v| v.len() as u64).unwrap_or(0);
+    bytes.div_ceil(4).saturating_add(4)
 }
 
 /// How many tokens one model call used, as the provider itself reported it.

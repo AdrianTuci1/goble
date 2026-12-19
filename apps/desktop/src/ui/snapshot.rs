@@ -215,6 +215,14 @@ pub struct PaneChatSnapshot {
     pub usage_last_call: Option<goble_ui::TokenUsage>,
     /// How many model calls have reported usage for this conversation.
     pub usage_calls: u64,
+    /// The latest provider-reported prompt size for the context ring, seeded
+    /// from the store on restore or updated live.
+    pub context_input: Option<u64>,
+    /// The latest request's estimated system/tools/messages composition.
+    pub context_breakdown: Option<goble_ui::ContextBreakdown>,
+    /// Whether the composer context-usage popover is open. App-owned so it
+    /// survives the per-frame rebuild.
+    pub context_open: Rc<RefCell<bool>>,
     /// The model's context window, when this host's configuration states one.
     pub usage_context_window: Option<u64>,
     /// Whether the usage disclosure is expanded. App-owned so it survives the

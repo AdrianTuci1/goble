@@ -34,6 +34,28 @@ fn chat_usage_reads_the_persisted_totals() {
     assert_eq!(usage.output, 80);
 }
 
+/// The latest context occupancy and composition the harness persisted reach a
+/// restored conversation through the service; a fresh one stays absent.
+#[test]
+fn chat_context_reads_the_persisted_reading() {
+    let (_dir, state) = tmp_state();
+    let chat_id = state.create_chat("Context", None, None).expect("create chat");
+    assert!(state.chat_context(&chat_id).is_none());
+    let breakdown = goble_core::llm::ContextBreakdown {
+        system_tokens: 6_100,
+        tools_tokens: 9_300,
+        message_tokens: 515_000,
+    };
+    state
+        .store
+        .lock()
+        .set_chat_context(&chat_id, 718_000, breakdown)
+        .expect("record context");
+    let context = state.chat_context(&chat_id).expect("the persisted context");
+    assert_eq!(context.input, 718_000);
+    assert_eq!(context.breakdown, Some(breakdown));
+}
+
 #[test]
 fn a_turn_logs_the_selected_permission_mode_it_sent_to_the_harness() {
     // The receipt the real app's log store keeps: the mode travels with the

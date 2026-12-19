@@ -255,6 +255,15 @@ impl RootView {
                         state.apply_token_usage(&event);
                     }
                 }
+                // The request composition behind the latest call: the composer
+                // ring and its click-open breakdown popover read it.
+                "chat:context" => {
+                    if let Ok(event) =
+                        serde_json::from_value::<crate::state::ContextUsagePayload>(payload)
+                    {
+                        state.apply_context_usage(&event);
+                    }
+                }
                 // A sub-agent child's live record, straight from S4: the spawn
                 // opens the parent transcript's row (S5), progress carries its
                 // status, activity, counters and ticking elapsed time, and the

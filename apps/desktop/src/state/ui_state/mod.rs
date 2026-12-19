@@ -647,6 +647,14 @@ pub struct UiState {
     /// beside the session total; the host reports per call, not per turn.
     pub conversation_last_usage: HashMap<String, goble_ui::TokenUsage>,
     pub conversation_usage_calls: HashMap<String, u64>,
+    /// The latest provider-reported prompt size per conversation, persisted in
+    /// the store and updated by every live `chat:usage` event. The composer
+    /// context ring reads this against the model's configured window.
+    pub conversation_context_input: HashMap<String, u64>,
+    /// The latest model request's estimated system/tools/messages composition
+    /// per conversation, updated by `chat:context` and loaded from the store on
+    /// restore; the context popover's breakdown rows and bar segments read it.
+    pub conversation_context_breakdown: HashMap<String, goble_core::llm::ContextBreakdown>,
     /// Each configured model's declared context window, keyed by both its
     /// slug and model id. The composer's context ring reads the same window
     /// the turn compactor does, and unknown/unconfigured models stay absent.
@@ -1256,6 +1264,9 @@ pub struct UiState {
     /// pane id. Owned here for the same reason as the scroll offset: the element
     /// tree is rebuilt every frame.
     pub pane_usage_open: HashMap<u64, Rc<RefCell<bool>>>,
+    /// Per-pane open state of the composer context-usage popover, keyed by pane
+    /// id and owned here so it survives the per-frame element rebuild.
+    pub pane_context_open: HashMap<u64, Rc<RefCell<bool>>>,
     /// Per-pane open state of the transcript's running-work popover, keyed by
     /// pane id. Owned here for the same reason as the usage disclosure: the
     /// element tree is rebuilt every frame.

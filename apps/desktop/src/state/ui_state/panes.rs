@@ -624,6 +624,9 @@ impl UiState {
                 output: usage.output,
             }),
         );
+        // The latest persisted context reading, for a restored conversation
+        // whose composer ring/popover should show its real usage immediately.
+        self.seed_conversation_context(conv, desktop.chat_context(conv));
         // The Local/Remote runtime decision is tracked per-conversation, and it
         // is what this pane's shape follows: a conversation routed to a worker
         // is a viewer pane with nothing local behind it (see `adopt_routing`).

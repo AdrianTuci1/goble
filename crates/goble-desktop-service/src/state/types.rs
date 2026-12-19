@@ -189,6 +189,18 @@ pub struct TokenUsageEvent {
     pub output: u64,
 }
 
+/// One model call's context occupancy and request composition, emitted as
+/// `chat:context` and read back when a restored conversation is mounted. The
+/// `input` figure is the provider-reported prompt tokens of the latest call;
+/// `breakdown` is the heuristic system/tools/messages composition of that
+/// request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsageEvent {
+    pub input: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<goble_core::llm::ContextBreakdown>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub id: String,

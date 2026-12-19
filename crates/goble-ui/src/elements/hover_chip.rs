@@ -90,6 +90,15 @@ impl HoverChipRegistry {
         });
     }
 
+    /// Queue a panel the owner keeps on the frame's highest layer. The owner
+    /// can dispatch events into the same handle while the layer paints it.
+    pub fn push_top_shared(&mut self, origin: Vector2F, panel: Rc<RefCell<Box<dyn Element>>>) {
+        self.top_chips.push(HoverChip {
+            origin,
+            panel: ChipPanel::Shared(panel),
+        });
+    }
+
     /// How many chips this frame queued. Zero on a frame that hovered nothing.
     pub fn len(&self) -> usize {
         self.chips.len() + self.top_chips.len()

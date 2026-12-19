@@ -63,6 +63,10 @@ impl Store {
                 usage_input INTEGER NOT NULL DEFAULT 0,
                 usage_output INTEGER NOT NULL DEFAULT 0,
                 usage_cached INTEGER,
+                context_input INTEGER,
+                context_system_tokens INTEGER NOT NULL DEFAULT 0,
+                context_tools_tokens INTEGER NOT NULL DEFAULT 0,
+                context_message_tokens INTEGER NOT NULL DEFAULT 0,
                 -- The sidebar's archived filter and its Star/Unstar menu row:
                 -- `archived_at` is when the user archived the conversation
                 -- (NULL = listed normally, the archived row keeps its order
@@ -401,6 +405,10 @@ impl Store {
             ("usage_input", "INTEGER NOT NULL DEFAULT 0"),
             ("usage_output", "INTEGER NOT NULL DEFAULT 0"),
             ("usage_cached", "INTEGER"),
+            ("context_input", "INTEGER"),
+            ("context_system_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("context_tools_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("context_message_tokens", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let present: bool = conn
                 .query_row(

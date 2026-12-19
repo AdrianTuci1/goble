@@ -510,3 +510,42 @@ fn openai_uses_content_array_only_for_messages_with_images() {
     assert_eq!(body[0]["content"][0]["text"], "what is on screen?");
     assert_eq!(body[0]["content"][1]["type"], "image_url");
 }
+
+
+/// The context breakdown prices the three pieces of a real request: system
+/// prompts, tool schemas and the conversation messages. The estimates follow
+/// the fixed four-chars-per-token density and scale with the content.
+#[test]
+fn context_breakdown_prices_system_tools_and_messages() {
+    let tool = ToolDefinition {
+        name: "read_file".to_string(),
+        description: "Read a file from the workspace.".to_string(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }),
+    };
+    let request = CompletionRequest::new("provider", "model")
+        .with_system("You are a helpful coding assistant.")
+        .with_user("Please inspect src/main.rs")
+        .with_tools(vec![tool.clone()]);
+    let breakdown = request.context_breakdown();
+    assert!(breakdown.system_tokens > 0);
+    assert!(breakdown.tools_tokens > 0);
+    assert!(breakdown.message_tokens > 0);
+    assert_eq!(
+        breakdown.tools_tokens,
+        estimate_tools_tokens(std::slice::from_ref(&tool))
+    );
+    assert_eq!(breakdown.total(), breakdown.system_tokens + breakdown.tools_tokens + breakdown.message_tokens);
+
+    let longer = CompletionRequest::new("provider", "model")
+        .with_system("You are a helpful coding assistant.")
+        .with_user(&"Please inspect src/main.rs. ".repeat(20))
+        .with_tools(vec![tool]);
+    let bigger = longer.context_breakdown();
+    assert!(bigger.message_tokens > breakdown.message_tokens);
+    assert_eq!(bigger.system_tokens, breakdown.system_tokens);
+    assert_eq!(bigger.tools_tokens, breakdown.tools_tokens);
+}

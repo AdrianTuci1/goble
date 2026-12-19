@@ -15,8 +15,8 @@ use crate::elements::credential_card::CredentialRequest;
 use crate::elements::popover;
 use crate::elements::terminal_block::{terminal_filter_bar, TerminalFilter};
 use crate::elements::{
-    command_approval_card, context_usage_fraction, slash_menu_open, Align, Alignment, AppContext,
-    AppMark, AskUserCard,
+    command_approval_card, slash_menu_open, Align, Alignment, AppContext, AppMark, AskUserCard,
+    ContextUsage,
     Axis, Border, Button, ButtonVariant, ChatComposer, ChatMessageBubble, CommandApprovalState,
     ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider, EdgeFade,
     EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
@@ -2697,10 +2697,18 @@ impl ChatView {
                     composer.with_on_select_approval_mode(move |mode| (cb.borrow_mut())(mode));
             }
             if self.context_indicator {
-                composer = composer.with_context_indicator(context_usage_fraction(
-                    self.usage_last_call.map(|usage| usage.input),
-                    self.usage_context_window,
-                ));
+                let usage = self.context_usage.unwrap_or_else(|| {
+                    ContextUsage::new(
+                        self.usage_last_call
+                            .map(|usage| usage.input)
+                            .unwrap_or(0),
+                        self.usage_context_window,
+                        None,
+                    )
+                });
+                composer = composer
+                    .with_context_usage(usage)
+                    .with_context_menu_open(self.context_menu_open.clone());
             }
         }
         if let Some(proposal) = self.composer_proposal.clone() {

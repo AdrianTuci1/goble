@@ -223,6 +223,46 @@ fn test_chat_usage_accumulates_and_stays_absent_when_unreported() {
     assert_eq!(usage.total(), 1_600);
 }
 
+/// The latest context reading persists beside the running total and reads back
+/// for the composer ring/popover after a restart; a chat that never reported
+/// one stays absent rather than a zero.
+#[test]
+fn test_chat_context_roundtrips_and_stays_absent_before_reported() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .insert_chat(
+            "c1",
+            "Demo",
+            None,
+            None,
+            "2024-01-01T00:00:00Z",
+            "2024-01-01T00:00:00Z",
+        )
+        .unwrap();
+    assert_eq!(store.chat_context("c1").unwrap(), None);
+    assert_eq!(store.chat_context("missing").unwrap(), None);
+
+    let breakdown = crate::llm::ContextBreakdown {
+        system_tokens: 6_100,
+        tools_tokens: 9_300,
+        message_tokens: 515_000,
+    };
+    store.set_chat_context("c1", 718_000, breakdown).unwrap();
+    let context = store.chat_context("c1").unwrap().expect("the latest reading");
+    assert_eq!(context.input, 718_000);
+    assert_eq!(context.breakdown, breakdown);
+
+    let second = crate::llm::ContextBreakdown {
+        system_tokens: 6_200,
+        tools_tokens: 9_400,
+        message_tokens: 530_000,
+    };
+    store.set_chat_context("c1", 720_000, second).unwrap();
+    let context = store.chat_context("c1").unwrap().expect("the latest reading");
+    assert_eq!(context.input, 720_000, "the latest call replaces the previous one");
+    assert_eq!(context.breakdown, second);
+}
+
 #[test]
 fn test_credentials_roundtrip() {
     let store = Store::open_in_memory().unwrap();

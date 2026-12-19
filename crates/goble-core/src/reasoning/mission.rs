@@ -309,6 +309,7 @@ pub(crate) fn run_mission(
                 // One retry, after compacting, when the endpoint refuses the
                 // body's size: its own cap can be below ours. A second refusal
                 // is the turn's error, as before.
+                let mut breakdown = request.context_breakdown();
                 let mut attempt = llm.complete_stream(request.clone()).await;
                 let refused = matches!(
                     &attempt,
@@ -332,6 +333,7 @@ pub(crate) fn run_mission(
                         );
                         request = shape.reasoning().await;
                     }
+                    breakdown = request.context_breakdown();
                     attempt = llm.complete_stream(request).await;
                 }
 
@@ -363,6 +365,11 @@ pub(crate) fn run_mission(
                         }
                         CompletionStreamEvent::Usage(usage) => {
                             last_input_tokens = usage.input;
+                            if let Err(e) =
+                                store.set_chat_context(&chat_id, usage.input, breakdown)
+                            {
+                                log::warn!("could not record context accounting: {e}");
+                            }
                             yield HarnessEvent::TokenUsage {
                                 chat_id: chat_id.clone(),
                                 input: usage.input,
@@ -543,6 +550,7 @@ pub(crate) fn run_mission(
                 }
             }
 
+            let mut breakdown = request.context_breakdown();
             let mut attempt = llm.complete_stream(request.clone()).await;
             let refused = matches!(
                 &attempt,
@@ -566,6 +574,7 @@ pub(crate) fn run_mission(
                     );
                     request = shape.execution().await;
                 }
+                breakdown = request.context_breakdown();
                 attempt = llm.complete_stream(request).await;
             }
 
@@ -630,6 +639,11 @@ pub(crate) fn run_mission(
                     }
                     CompletionStreamEvent::Usage(usage) => {
                         last_input_tokens = usage.input;
+                        if let Err(e) =
+                            store.set_chat_context(&chat_id, usage.input, breakdown)
+                        {
+                            log::warn!("could not record context accounting: {e}");
+                        }
                         yield HarnessEvent::TokenUsage {
                             chat_id: chat_id.clone(),
                             input: usage.input,

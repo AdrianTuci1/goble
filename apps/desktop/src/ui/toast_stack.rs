@@ -1,12 +1,14 @@
 //! The bottom-right announcement/toast stack.
 //!
 //! Finished/failed turns (written into the global Inbox) and session-menu
-//! notices share one surface: a bottom-right card anchored above the composer
-//! with window margins. One card sits fully visible; additional live cards form
-//! a collapsed 3D staircase behind it. Hovering or focusing the stack expands
-//! every card into a vertical list (oldest at the top, newest at the bottom);
-//! leaving collapses it back to the staircase. Each card is natural-language
-//! text plus a close X only, tinted subtly by success/error.
+//! notices share one surface: a bottom-right card anchored to the window's
+//! bottom-right margin (over the composer when one is on screen, since toasts
+//! are transient). One card sits fully visible; additional live cards form a
+//! compact right-aligned stack peeking above it, keeping the same right edge
+//! and width. Hovering or focusing the stack expands every card into a vertical
+//! list (oldest at the top, newest at the bottom); leaving collapses it back.
+//! Each card is natural-language text plus a close X only, tinted subtly by
+//! success/error.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,11 +24,12 @@ use goble_ui::geometry::{vec2f, PointF, RectF, Size2F, Vector2F};
 use goble_ui::theme::ColorToken;
 
 use super::snapshot::UiSnapshot;
-use super::{AppTab, UiActions};
+use super::UiActions;
 use crate::state::{InboxItem, InboxKind};
 
-/// The card's preferred width. Narrow windows clamp it to leave the margins.
-pub const TOAST_WIDTH: f32 = 380.0;
+/// The card's preferred width, slightly narrower than the earlier 380pt card.
+/// Narrow windows clamp it to leave the margins.
+pub const TOAST_WIDTH: f32 = 340.0;
 /// The room the stack keeps from the window's edges.
 pub const TOAST_MARGIN_X: f32 = 16.0;
 pub const TOAST_MARGIN_Y: f32 = 20.0;
@@ -34,16 +37,13 @@ pub const TOAST_MARGIN_Y: f32 = 20.0;
 pub const TOAST_RADIUS: f32 = 12.0;
 /// The vertical gap between cards in the expanded list.
 pub const TOAST_GAP: f32 = 8.0;
-/// The staircase step of each collapsed card behind the front one.
-pub const STACK_DX: f32 = 10.0;
-pub const STACK_DY: f32 = 12.0;
+/// How far each collapsed card behind the front one peeks upward. The shells
+/// stay right-aligned with the front card and only step upward, keeping the
+/// stack compact instead of fanning out to the left.
+pub const STACK_DY: f32 = 8.0;
 /// The close X control's hit box and glyph size.
 const CLOSE_SIZE: f32 = 22.0;
 const CLOSE_GLYPH: f32 = 12.0;
-/// The air between the stack's bottom and the composer band when the chat
-/// composer is on screen, so cards sit above the composer instead of covering
-/// its controls.
-pub const TOAST_COMPOSER_GAP: f32 = 16.0;
 
 /// The subtle tone a card's casing carries. Both tones stay close to the
 /// neutral raised surface; the error/success colour only tints the fill/border.
@@ -156,18 +156,10 @@ pub fn build_toast_stack(
             element: build_card(app, model, on_dismiss, on_activate),
         });
     }
-    // On the chat workspace the composer occupies the bottom of the window, so
-    // the stack anchors above it. Other pages have no composer band and keep
-    // the plain bottom-right window margin.
-    let bottom_inset = if state.current_tab == AppTab::Chat
-        && !state.agent_dashboard.open
-        && !state.settings_overlay_open
-    {
-        goble_ui::elements::chat_composer::COMPOSER_CARD_RESERVED_HEIGHT + TOAST_COMPOSER_GAP
-    } else {
-        0.0
-    };
-    Some(ToastStack::new(cards, state.toast_stack_focused.clone(), bottom_inset).finish())
+    // The stack anchors to the window's bottom-right margin on every page,
+    // so it sits low to the bottom edge (overlapping the composer when one is
+    // on screen, which is acceptable for transient notices).
+    Some(ToastStack::new(cards, state.toast_stack_focused.clone()).finish())
 }
 
 /// One natural-language card: wrapped body text and an X close button. No
@@ -200,7 +192,7 @@ fn build_card(
         .with_child(Expanded::new(body_text).finish())
         .with_child(close)
         .finish();
-    let padding = EdgeInsets::new(14.0, 11.0, 10.0, 11.0);
+    let padding = EdgeInsets::new(14.0, 15.0, 10.0, 15.0);
     let body: Box<dyn Element> = match on_activate {
         Some(activate) => HoverRow::new(row)
             .without_hover_band()
@@ -230,8 +222,6 @@ struct ToastCardElement {
 struct ToastStack {
     cards: Vec<ToastCardElement>,
     focused: Rc<RefCell<bool>>,
-    /// Extra clearance above the window's bottom margin for the composer band.
-    bottom_inset: f32,
     size: Option<Vector2F>,
     origin: Option<Point>,
     expanded: bool,
@@ -244,11 +234,10 @@ struct ToastStack {
 }
 
 impl ToastStack {
-    fn new(cards: Vec<ToastCardElement>, focused: Rc<RefCell<bool>>, bottom_inset: f32) -> Self {
+    fn new(cards: Vec<ToastCardElement>, focused: Rc<RefCell<bool>>) -> Self {
         Self {
             cards,
             focused,
-            bottom_inset: bottom_inset.max(0.0),
             size: None,
             origin: None,
             expanded: false,
@@ -352,11 +341,10 @@ impl Element for ToastStack {
         } else {
             card_width + TOAST_MARGIN_X
         };
-        let bottom_inset = TOAST_MARGIN_Y + self.bottom_inset;
         let bottom = if win_h.is_finite() {
-            win_h - bottom_inset
+            win_h - TOAST_MARGIN_Y
         } else {
-            self.card_sizes[count - 1].y + bottom_inset
+            self.card_sizes[count - 1].y + TOAST_MARGIN_Y
         };
         let front_x = (right - card_width).max(TOAST_MARGIN_X);
         let front_size = self.card_sizes[count - 1];
@@ -367,25 +355,16 @@ impl Element for ToastStack {
         );
         self.front_rect = Some(front_rect);
 
-        // Collapsed staircase: same-width shells stepped up and left behind the
-        // front card. The horizontal step shrinks to fit a narrow window so no
-        // shell ever crosses the left margin; the vertical step still reads as
-        // a stack.
+        // Collapsed stack: same-width shells rising directly above the front
+        // card. They keep the front card's right edge and alignment (no
+        // leftward drift) and only peek upward by a small step, so the stack
+        // stays compact and right-anchored at every window width.
         let depth_count = count.saturating_sub(1);
-        let room = if win_w.is_finite() {
-            ((win_w - TOAST_MARGIN_X * 2.0 - card_width) / depth_count.max(1) as f32).max(0.0)
-        } else {
-            STACK_DX
-        };
-        let dx = STACK_DX.min(room);
         self.shells.clear();
         for depth in (1..=depth_count).rev() {
             let step = depth as f32;
             let rect = RectF::new(
-                PointF::new(
-                    front_rect.min_x() - dx * step,
-                    front_rect.min_y() - STACK_DY * step,
-                ),
+                PointF::new(front_rect.min_x(), front_rect.min_y() - STACK_DY * step),
                 Size2F::new(card_width, front_size.y),
             );
             self.shells.push(rect);
@@ -448,7 +427,7 @@ impl Element for ToastStack {
             }
             return;
         }
-        // Paint the collapsed staircase back to front, then the front card's
+        // Paint the collapsed stack back to front, then the front card's
         // real content over it. Only the front card exposes its message, and
         // its children are the only ones hit-tested while collapsed.
         if let Some(renderer) = ctx.renderer.as_mut() {
@@ -569,11 +548,10 @@ mod tests {
         vec2f(1024.0, 768.0)
     }
 
-    /// The chat workspace lifts the stack above the composer band.
-    fn chat_bottom_margin() -> f32 {
+    /// The stack now anchors to the plain bottom-right window margin on every
+    /// page (it may overlap the composer on chat).
+    fn bottom_margin() -> f32 {
         TOAST_MARGIN_Y
-            + goble_ui::elements::chat_composer::COMPOSER_CARD_RESERVED_HEIGHT
-            + TOAST_COMPOSER_GAP
     }
 
     fn root() -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
@@ -765,11 +743,22 @@ mod tests {
             "the only control/icon in the card is the close X"
         );
         assert!((card.width() - TOAST_WIDTH).abs() < 0.5);
+        assert!(
+            card.height() >= 50.0,
+            "the vertical padding makes cards a bit taller: {card:?}"
+        );
         assert!((window().x - card.max_x() - TOAST_MARGIN_X).abs() < 0.5);
-        assert!((window().y - card.max_y() - chat_bottom_margin()).abs() < 0.5);
+        assert!(
+            (window().y - card.max_y() - bottom_margin()).abs() < 0.5,
+            "the stack sits low to the bottom edge"
+        );
         assert!(
             card.min_y() > window().y / 2.0,
             "bottom-right, not top-center"
+        );
+        assert!(
+            TOAST_WIDTH < 380.0,
+            "cards are slightly narrower than the earlier 380pt width"
         );
     }
 
@@ -800,13 +789,13 @@ mod tests {
             "{card:?}"
         );
         assert!(
-            (card.max_y() - (narrow.y - chat_bottom_margin())).abs() < 0.5,
+            (card.max_y() - (narrow.y - bottom_margin())).abs() < 0.5,
             "{card:?}"
         );
         assert!(card.min_y() >= TOAST_MARGIN_Y);
         assert!(
-            card.max_y() < narrow.y - TOAST_MARGIN_Y,
-            "the card sits above the bottom edge/composer band"
+            card.max_y() <= narrow.y - TOAST_MARGIN_Y + 0.5,
+            "the card keeps the bottom window margin (over the composer on chat)"
         );
         assert!(
             card.height() > 56.0,
@@ -829,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_stack_of_three_is_a_staircase_with_only_the_newest_card_visible() {
+    fn a_collapsed_stack_of_three_is_right_aligned_with_only_the_newest_card_visible() {
         let app = AppContext::default();
         let (mut root, state, _dir) = root();
         let first = "First turn finished — one file changed";
@@ -874,10 +863,11 @@ mod tests {
         );
         let front = rect_of_text(&commands, &app, ToastTone::Success, TOAST_WIDTH, third);
         assert!((window().x - front.max_x() - TOAST_MARGIN_X).abs() < 0.5);
-        assert!((window().y - front.max_y() - chat_bottom_margin()).abs() < 0.5);
+        assert!((window().y - front.max_y() - bottom_margin()).abs() < 0.5);
 
         // The two shells behind it use the depth-mixed neutral fill, are the
-        // same size as the front card, and step up and left.
+        // same width and right edge as the front card, and only peek upward:
+        // no leftward fan-out. The stack footprint stays compact.
         let base = app.theme.color(ColorToken::SurfaceRaised);
         let toward = app.theme.color(ColorToken::Bg);
         let mut shells = Vec::new();
@@ -899,7 +889,14 @@ mod tests {
             shells.push((depth, shell));
         }
         for (_, shell) in &shells {
-            assert!(shell.min_x() < front.min_x(), "{shell:?} {front:?}");
+            assert!(
+                (shell.min_x() - front.min_x()).abs() < 0.5,
+                "shells keep the front card's left edge: {shell:?} {front:?}"
+            );
+            assert!(
+                (shell.max_x() - front.max_x()).abs() < 0.5,
+                "shells keep the front card's right edge: {shell:?} {front:?}"
+            );
             assert!(shell.min_y() < front.min_y(), "{shell:?} {front:?}");
             assert!((shell.width() - front.width()).abs() < 0.5);
         }
@@ -907,6 +904,12 @@ mod tests {
         let mid = shells.iter().find(|(d, _)| *d == 1.0).unwrap().1;
         assert!(back.min_y() < mid.min_y());
         assert!(mid.min_y() < front.min_y());
+        assert!((front.min_y() - mid.min_y() - STACK_DY).abs() < 0.5);
+        assert!((mid.min_y() - back.min_y() - STACK_DY).abs() < 0.5);
+        assert!(
+            front.min_y() - back.min_y() <= 2.0 * STACK_DY + 0.5,
+            "the collapsed stack keeps a compact two-step footprint"
+        );
     }
 
     #[test]
@@ -944,6 +947,11 @@ mod tests {
             assert!(
                 shell.max_x() <= narrow.x - TOAST_MARGIN_X + 0.5,
                 "{shell:?}"
+            );
+            assert!(
+                (shell.min_x() - front.min_x()).abs() < 0.5
+                    && (shell.max_x() - front.max_x()).abs() < 0.5,
+                "the narrow stack stays right-aligned with the front card: {shell:?} {front:?}"
             );
         }
     }
@@ -1002,7 +1010,7 @@ mod tests {
         assert!(error_rect.max_y() < third_rect.min_y());
         assert!((error_rect.min_y() - first_rect.max_y() - TOAST_GAP).abs() < 0.5);
         assert!((third_rect.min_y() - error_rect.max_y() - TOAST_GAP).abs() < 0.5);
-        assert!((third_rect.max_y() - (window().y - chat_bottom_margin())).abs() < 0.5);
+        assert!((third_rect.max_y() - (window().y - bottom_margin())).abs() < 0.5);
         assert!((third_rect.max_x() - (window().x - TOAST_MARGIN_X)).abs() < 0.5);
         for rect in [first_rect, error_rect, third_rect] {
             assert!((rect.width() - TOAST_WIDTH).abs() < 0.5);
@@ -1016,7 +1024,7 @@ mod tests {
             "every expanded card exposes its own X"
         );
 
-        // Leaving collapses back to the staircase: only the newest message.
+        // Leaving collapses back to the compact right-aligned stack: only the newest message.
         app.set_pointer_position(vec2f(20.0, 20.0));
         let collapsed = frame(&mut root, &app, window());
         let collapsed_texts = texts(&collapsed);
@@ -1154,6 +1162,143 @@ mod tests {
     }
 
     #[test]
+    fn stacked_cards_expire_one_at_a_time_oldest_first_and_shrink_the_stack() {
+        use crate::state::ANNOUNCEMENT_STAGGER;
+        let app = AppContext::default();
+        let (mut root, state, _dir) = root();
+        let first = "First turn finished — one file changed";
+        let second = "Second turn failed — the model refused";
+        let third = "Third task finished — audit clean";
+        let first_id;
+        let second_id;
+        let third_id;
+        {
+            let mut s = state.borrow_mut();
+            first_id = s.raise_inbox(
+                1,
+                "c1",
+                InboxKind::Done,
+                "First turn finished",
+                "one file changed",
+            );
+            second_id = s.raise_inbox(
+                1,
+                "c2",
+                InboxKind::Error,
+                "Second turn failed",
+                "the model refused",
+            );
+            third_id = s.raise_inbox(
+                1,
+                "c3",
+                InboxKind::Task,
+                "Third task finished",
+                "audit clean",
+            );
+        }
+        {
+            let s = state.borrow();
+            let oldest = &s.announcements[2];
+            let middle = &s.announcements[1];
+            let newest = &s.announcements[0];
+            assert_eq!(oldest.item_id, first_id);
+            assert_eq!(middle.item_id, second_id);
+            assert_eq!(newest.item_id, third_id);
+            assert!(
+                middle.until.duration_since(oldest.until) >= ANNOUNCEMENT_STAGGER,
+                "stacked deadlines are staggered"
+            );
+            assert!(
+                newest.until.duration_since(middle.until) >= ANNOUNCEMENT_STAGGER,
+                "newest deadline lands after the middle card"
+            );
+        }
+        let resting = frame(&mut root, &app, window());
+        let drawn = texts(&resting);
+        assert!(drawn.iter().any(|text| text == third));
+        assert!(!drawn.iter().any(|text| text == first));
+        assert!(!drawn.iter().any(|text| text == second));
+
+        // Let only the oldest card's deadline pass: the stack shrinks by one
+        // card, the front stays anchored bottom-right, and the card just
+        // exposed behind it keeps its own readable time.
+        {
+            let mut s = state.borrow_mut();
+            let oldest = s.announcements.last_mut().expect("oldest card");
+            oldest.until = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        }
+        let after_first = frame(&mut root, &app, window());
+        {
+            let s = state.borrow();
+            assert_eq!(s.announcements.len(), 2);
+            assert_eq!(
+                s.announcements
+                    .iter()
+                    .map(|entry| entry.item_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec![third_id.as_str(), second_id.as_str()],
+                "oldest leaves first"
+            );
+            let remaining = s.announcements.last().expect("next oldest").until;
+            assert!(
+                remaining.duration_since(std::time::Instant::now())
+                    >= ANNOUNCEMENT_STAGGER - std::time::Duration::from_millis(50),
+                "the remaining stack stays readable after the oldest leaves"
+            );
+        }
+        let after_first_texts = texts(&after_first);
+        assert!(after_first_texts.iter().any(|text| text == third));
+        assert!(!after_first_texts.iter().any(|text| text == second));
+        let front_after_first =
+            rect_of_text(&after_first, &app, ToastTone::Success, TOAST_WIDTH, third);
+        assert!((window().y - front_after_first.max_y() - bottom_margin()).abs() < 0.5);
+        assert_eq!(
+            icons(&after_first)
+                .iter()
+                .filter(|(n, _, _)| n == "close")
+                .count(),
+            1
+        );
+
+        // Another frame right away removes nothing else.
+        let steady = frame(&mut root, &app, window());
+        assert_eq!(state.borrow().announcements.len(), 2);
+        assert!(texts(&steady).iter().any(|text| text == third));
+
+        // Then the next-oldest card's deadline passes; one card remains.
+        {
+            let mut s = state.borrow_mut();
+            let oldest = s.announcements.last_mut().expect("next oldest");
+            oldest.until = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        }
+        let after_second = frame(&mut root, &app, window());
+        {
+            let s = state.borrow();
+            assert_eq!(s.announcements.len(), 1);
+            assert_eq!(s.announcements[0].item_id, third_id);
+        }
+        let after_second_texts = texts(&after_second);
+        assert!(after_second_texts.iter().any(|text| text == third));
+        assert!(!after_second_texts.iter().any(|text| text == second));
+        let front_after_second =
+            rect_of_text(&after_second, &app, ToastTone::Success, TOAST_WIDTH, third);
+        assert!(
+            (window().y - front_after_second.max_y() - bottom_margin()).abs() < 0.5,
+            "no stale gap"
+        );
+
+        // The last card goes on its own deadline too.
+        {
+            let mut s = state.borrow_mut();
+            let oldest = s.announcements.last_mut().expect("last card");
+            oldest.until = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        }
+        let empty = frame(&mut root, &app, window());
+        assert!(state.borrow().announcements.is_empty());
+        assert!(!texts(&empty).iter().any(|text| text == third));
+    }
+
+    #[test]
     fn a_session_notice_shares_the_bottom_right_stack() {
         let app = AppContext::default();
         let (mut root, state, _dir) = root();
@@ -1178,7 +1323,7 @@ mod tests {
             "Couldn’t copy the conversation ID.",
         );
         assert!((window().x - notice.max_x() - TOAST_MARGIN_X).abs() < 0.5);
-        assert!((window().y - notice.max_y() - chat_bottom_margin()).abs() < 0.5);
+        assert!((window().y - notice.max_y() - bottom_margin()).abs() < 0.5);
         assert!(icons(&commands)
             .into_iter()
             .filter(|(_, origin, size)| {

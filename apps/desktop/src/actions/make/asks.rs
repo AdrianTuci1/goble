@@ -164,7 +164,7 @@ pub(super) fn flush_queued_prompt_at(
         // named (and only that one asks the model for a subject), so a queued
         // second prompt leaves the first one's subject alone.
         if state.name_conversation_from_prompt(&chat_id, &prompt, desktop)
-            && harness_id != "antigravity"
+            && state.model_harness(&model).is_none()
         {
             crate::state::spawn_title_generation(
                 desktop,

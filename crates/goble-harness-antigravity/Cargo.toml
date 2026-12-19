@@ -5,13 +5,14 @@ edition = "2021"
 authors.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Antigravity ACP harness adapter: drives the `agy` CLI for Antigravity harness models."
+description = "Antigravity harness adapter: drives the `agy` CLI over the shared ACP adapter."
 
 [dependencies]
 anyhow = "1.0"
 chrono = { workspace = true }
 futures = { workspace = true }
 goble-core = { path = "../goble-core" }
+goble-harness-acp = { path = "../goble-harness-acp" }
 goble-harness-protocol = { path = "../goble-harness-protocol" }
 goble-harness-runtime = { path = "../goble-harness-runtime" }
 goble-harness-types = { path = "../goble-harness-types" }

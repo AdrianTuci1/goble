@@ -462,16 +462,28 @@ impl UiState {
     /// is ignored rather than selecting a tab that is not there.
     pub fn select_side_tab(&mut self, index: usize) {
         if index < self.side_tabs.len() {
+            let was_agent = self.active_side_tab_kind() == super::SideTabKind::Agent;
             if self.side_tabs[index] == super::SideTabKind::Files {
                 self.hydrate_side_file();
             }
             self.active_side_tab = index;
+            match self.active_side_tab_kind() {
+                super::SideTabKind::Agent => {
+                    // Opening the Side Question tab is the gesture that types
+                    // into it: focus its composer and release the main editor.
+                    self.side_composer_focused = true;
+                    self.composer_focused = false;
+                }
+                _ if was_agent => self.side_composer_focused = false,
+                _ => {}
+            }
         }
     }
 
     /// Add a tab kind, or show it when it is already in the strip: one tab per
     /// kind, so the "+" menu never stacks duplicates of the same pane view.
     pub fn add_side_tab(&mut self, kind: SideTabKind) {
+        let was_agent = self.active_side_tab_kind() == SideTabKind::Agent;
         let new_browser =
             kind == SideTabKind::Browser && !self.side_tabs.contains(&SideTabKind::Browser);
         if kind == SideTabKind::Browser && self.browser_url.borrow().trim().is_empty() {
@@ -499,6 +511,10 @@ impl UiState {
             {
                 if index == self.active_side_tab {
                     self.side_tabs[index] = kind;
+                    if kind == SideTabKind::Agent {
+                        self.side_composer_focused = true;
+                        self.composer_focused = false;
+                    }
                     return;
                 }
             }
@@ -509,6 +525,12 @@ impl UiState {
                 self.side_tabs.push(kind);
                 self.active_side_tab = self.side_tabs.len() - 1;
             }
+        }
+        if self.active_side_tab_kind() == SideTabKind::Agent {
+            self.side_composer_focused = true;
+            self.composer_focused = false;
+        } else if was_agent {
+            self.side_composer_focused = false;
         }
     }
 
@@ -575,6 +597,7 @@ impl UiState {
         let Some(kind) = self.side_tabs.get(index).copied() else {
             return;
         };
+        let was_agent = self.active_side_tab_kind() == SideTabKind::Agent;
         if kind == super::SideTabKind::Terminal {
             self.close_side_terminal_pane();
             if self.has_open_terminal() {
@@ -592,6 +615,9 @@ impl UiState {
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
             self.prune_preview_tabs();
+            if was_agent {
+                self.side_composer_focused = false;
+            }
             return;
         }
         if index < self.active_side_tab {
@@ -600,6 +626,9 @@ impl UiState {
             self.active_side_tab = index.min(self.side_tabs.len() - 1);
         }
         self.prune_preview_tabs();
+        if was_agent && self.active_side_tab_kind() != SideTabKind::Agent {
+            self.side_composer_focused = false;
+        }
     }
 
     /// Move the selection by `step` tabs, wrapping at both ends. A horizontal
@@ -611,7 +640,14 @@ impl UiState {
         if len <= 1 || step == 0 {
             return;
         }
+        let was_agent = self.active_side_tab_kind() == SideTabKind::Agent;
         self.active_side_tab = (self.active_side_tab as i32 + step).rem_euclid(len as i32) as usize;
+        if self.active_side_tab_kind() == SideTabKind::Agent {
+            self.side_composer_focused = true;
+            self.composer_focused = false;
+        } else if was_agent {
+            self.side_composer_focused = false;
+        }
     }
 
     /// Take the search the worker has finished, when it answered the newest

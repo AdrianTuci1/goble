@@ -727,8 +727,16 @@ pub fn build_agent_chat(
         // The clipboard is the pane's own: a copy, a cut and a paste in the
         // rich input read it, and the vim registers share the same handle.
         .with_composer_clipboard(actions.clipboard.clone())
-        // The transcript's own fold key (`e`) is the active pane's too.
-        .with_pane_active(active)
+        // The transcript's own keys (`e`, arrows, selection chords) belong to
+        // the active pane only while it owns the keyboard. While the side
+        // panel's side-question composer holds focus, the main pane must not
+        // steal those keys from it — typing an `e` into the side question has
+        // to reach its draft, not fold the main transcript.
+        .with_pane_active(
+            active
+                && (pane_id == crate::state::SIDE_AGENT_PANE_ID
+                    || !state.side_composer_focused),
+        )
         .with_composer_ssh_session(ssh_session)
         .with_composer_attachments(session.composer_attachments.clone())
         .with_composer_stop_visible(session.agent_busy)

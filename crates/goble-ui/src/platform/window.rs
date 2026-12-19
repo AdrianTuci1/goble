@@ -712,6 +712,10 @@ impl ApplicationHandler for App {
         }
 
         let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
+        // IME composition (CJK input and dead-key composition on platforms that
+        // deliver it through the IME) commits through `WindowEvent::Ime`, which
+        // the loop routes into the focused text field as text.
+        window.set_ime_allowed(true);
         // macOS keeps the native window shape: clip the content view to the
         // rounded frame so the app ends at its border radius.
         #[cfg(target_os = "macos")]
@@ -1067,7 +1071,7 @@ impl ApplicationHandler for App {
                 }
             }
             winit::event::WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = logical_key_string(&event.logical_key) {
+                if let Some(key) = key_event_string(&event) {
                     // Whole-app zoom (Cmd/Ctrl+Plus/Minus/0). Handled before the
                     // tree so a focused composer cannot swallow the keys. This is
                     // the app-level zoom; on macOS it is also reachable via the
@@ -1103,6 +1107,25 @@ impl ApplicationHandler for App {
                         winit::event::ElementState::Released => {
                             DispatchedEvent::KeyUp { key, modifiers }
                         }
+                    };
+                    let mut event_ctx = crate::elements::EventContext::default();
+                    let app_context = self.app_context.borrow().clone();
+                    let _ = self
+                        .root
+                        .dispatch_event(&event, &mut event_ctx, &app_context);
+                    drop(app_context);
+                    window.request_redraw();
+                }
+            }
+            // An IME commit is text, not a key: route the committed string to
+            // whichever text field owns the keyboard. The preedit is not drawn
+            // as an inline underline yet, so only the committed text lands in
+            // the value (the IME still shows its own candidate window).
+            winit::event::WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                if !text.is_empty() && !text.chars().any(char::is_control) {
+                    let event = DispatchedEvent::KeyDown {
+                        key: text,
+                        modifiers: crate::event::ModifiersState::none(),
                     };
                     let mut event_ctx = crate::elements::EventContext::default();
                     let app_context = self.app_context.borrow().clone();
@@ -1167,71 +1190,112 @@ fn map_modifiers(modifiers: &winit::event::Modifiers) -> crate::event::Modifiers
     }
 }
 
-/// Convert a winit logical key to the string form used by `DispatchedEvent::KeyDown`.
+/// Convert a winit key event to the string form used by
+/// `DispatchedEvent::KeyDown`.
 ///
-/// Printable keys arrive as `Key::Character`; navigation/editing keys arrive as
-/// `Key::Named` and would otherwise be swallowed by the input elements.
-fn logical_key_string(key: &winit::keyboard::Key) -> Option<String> {
-    match key {
-        winit::keyboard::Key::Character(c) => Some(c.to_string()),
+/// Named navigation/editing keys keep their symbolic names so shortcuts and
+/// editing elements handle them. Printable keys use the text the OS produced:
+/// `event.text` carries composed dead-key output (on Windows a dead key that
+/// cannot combine produces the dead character followed by the base character)
+/// and the active layout's character (including AltGr symbols), while a bare
+/// dead key with no text yet yields nothing so its marker is never inserted.
+fn key_event_string(event: &winit::event::KeyEvent) -> Option<String> {
+    key_press_string(&event.logical_key, event.text.as_deref())
+}
+
+/// Split out from [`key_event_string`] so the conversion is testable without a
+/// live window or OS event.
+fn key_press_string(
+    logical_key: &winit::keyboard::Key,
+    text: Option<&str>,
+) -> Option<String> {
+    match logical_key {
         winit::keyboard::Key::Named(named) => {
-            let s = match named {
-                winit::keyboard::NamedKey::Backspace => "Backspace",
-                winit::keyboard::NamedKey::Enter => "Enter",
-                winit::keyboard::NamedKey::Tab => "Tab",
-                winit::keyboard::NamedKey::Escape => "Escape",
-                winit::keyboard::NamedKey::Delete => "Delete",
-                winit::keyboard::NamedKey::ArrowLeft => "ArrowLeft",
-                winit::keyboard::NamedKey::ArrowRight => "ArrowRight",
-                winit::keyboard::NamedKey::ArrowUp => "ArrowUp",
-                winit::keyboard::NamedKey::ArrowDown => "ArrowDown",
-                winit::keyboard::NamedKey::Space => " ",
-                winit::keyboard::NamedKey::Home => "Home",
-                winit::keyboard::NamedKey::End => "End",
-                winit::keyboard::NamedKey::PageUp => "PageUp",
-                winit::keyboard::NamedKey::PageDown => "PageDown",
-                winit::keyboard::NamedKey::Insert => "Insert",
-                winit::keyboard::NamedKey::F1 => "F1",
-                winit::keyboard::NamedKey::F2 => "F2",
-                winit::keyboard::NamedKey::F3 => "F3",
-                winit::keyboard::NamedKey::F4 => "F4",
-                winit::keyboard::NamedKey::F5 => "F5",
-                winit::keyboard::NamedKey::F6 => "F6",
-                winit::keyboard::NamedKey::F7 => "F7",
-                winit::keyboard::NamedKey::F8 => "F8",
-                winit::keyboard::NamedKey::F9 => "F9",
-                winit::keyboard::NamedKey::F10 => "F10",
-                winit::keyboard::NamedKey::F11 => "F11",
-                winit::keyboard::NamedKey::F12 => "F12",
-                winit::keyboard::NamedKey::F13 => "F13",
-                winit::keyboard::NamedKey::F14 => "F14",
-                winit::keyboard::NamedKey::F15 => "F15",
-                winit::keyboard::NamedKey::F16 => "F16",
-                winit::keyboard::NamedKey::F17 => "F17",
-                winit::keyboard::NamedKey::F18 => "F18",
-                winit::keyboard::NamedKey::F19 => "F19",
-                winit::keyboard::NamedKey::F20 => "F20",
-                winit::keyboard::NamedKey::F21 => "F21",
-                winit::keyboard::NamedKey::F22 => "F22",
-                winit::keyboard::NamedKey::F23 => "F23",
-                winit::keyboard::NamedKey::F24 => "F24",
-                winit::keyboard::NamedKey::F25 => "F25",
-                winit::keyboard::NamedKey::F26 => "F26",
-                winit::keyboard::NamedKey::F27 => "F27",
-                winit::keyboard::NamedKey::F28 => "F28",
-                winit::keyboard::NamedKey::F29 => "F29",
-                winit::keyboard::NamedKey::F30 => "F30",
-                winit::keyboard::NamedKey::F31 => "F31",
-                winit::keyboard::NamedKey::F32 => "F32",
-                winit::keyboard::NamedKey::F33 => "F33",
-                winit::keyboard::NamedKey::F34 => "F34",
-                winit::keyboard::NamedKey::F35 => "F35",
-                _ => return None,
-            };
-            Some(s.to_string())
+            named_key_string(*named).map(|key| key.to_string())
         }
-        _ => None,
+        winit::keyboard::Key::Character(character) => {
+            // The OS-composed text wins when it differs from the logical key
+            // (dead-key fallback, IME-ish composition). Control characters are
+            // not text; the logical character is still the key's own name.
+            let composed = text.filter(|text| {
+                !text.is_empty()
+                    && *text != character.as_str()
+                    && !text.chars().any(char::is_control)
+            });
+            Some(
+                composed
+                    .map(str::to_string)
+                    .unwrap_or_else(|| character.to_string()),
+            )
+        }
+        // `Key::Dead` (and unidentified keys) alone have no logical character.
+        // If the OS produced text for the press, that text is the printable
+        // result; otherwise the dead key stays pending for the next press.
+        _ => text
+            .filter(|text| {
+                !text.is_empty() && !text.chars().any(char::is_control)
+            })
+            .map(str::to_string),
     }
+}
+
+/// Map a winit named key onto the symbolic string the tree handles.
+fn named_key_string(named: winit::keyboard::NamedKey) -> Option<&'static str> {
+    use winit::keyboard::NamedKey as Named;
+    let s = match named {
+        Named::Backspace => "Backspace",
+        Named::Enter => "Enter",
+        Named::Tab => "Tab",
+        Named::Escape => "Escape",
+        Named::Delete => "Delete",
+        Named::ArrowLeft => "ArrowLeft",
+        Named::ArrowRight => "ArrowRight",
+        Named::ArrowUp => "ArrowUp",
+        Named::ArrowDown => "ArrowDown",
+        Named::Space => " ",
+        Named::Home => "Home",
+        Named::End => "End",
+        Named::PageUp => "PageUp",
+        Named::PageDown => "PageDown",
+        Named::Insert => "Insert",
+        Named::F1 => "F1",
+        Named::F2 => "F2",
+        Named::F3 => "F3",
+        Named::F4 => "F4",
+        Named::F5 => "F5",
+        Named::F6 => "F6",
+        Named::F7 => "F7",
+        Named::F8 => "F8",
+        Named::F9 => "F9",
+        Named::F10 => "F10",
+        Named::F11 => "F11",
+        Named::F12 => "F12",
+        Named::F13 => "F13",
+        Named::F14 => "F14",
+        Named::F15 => "F15",
+        Named::F16 => "F16",
+        Named::F17 => "F17",
+        Named::F18 => "F18",
+        Named::F19 => "F19",
+        Named::F20 => "F20",
+        Named::F21 => "F21",
+        Named::F22 => "F22",
+        Named::F23 => "F23",
+        Named::F24 => "F24",
+        Named::F25 => "F25",
+        Named::F26 => "F26",
+        Named::F27 => "F27",
+        Named::F28 => "F28",
+        Named::F29 => "F29",
+        Named::F30 => "F30",
+        Named::F31 => "F31",
+        Named::F32 => "F32",
+        Named::F33 => "F33",
+        Named::F34 => "F34",
+        Named::F35 => "F35",
+        _ => return None,
+    };
+    Some(s)
 }
 
 struct SurfaceState {
@@ -1440,6 +1504,46 @@ mod tests {
             *seen.borrow(),
             vec![CursorKind::EwResize, CursorKind::Default],
             "clearing is a change too; clearing again is not"
+        );
+    }
+
+    /// The press conversion separates named keys from printable text and keeps
+    /// composed dead-key / layout text whole.
+    #[test]
+    fn key_press_string_keeps_named_keys_and_composed_text() {
+        use winit::keyboard::{Key, NamedKey};
+        assert_eq!(
+            key_press_string(&Key::Named(NamedKey::Enter), Some("\r")),
+            Some("Enter".to_string()),
+            "named keys keep their symbolic names"
+        );
+        assert_eq!(
+            key_press_string(&Key::Named(NamedKey::Space), None),
+            Some(" ".to_string())
+        );
+        assert_eq!(
+            key_press_string(&Key::Character("a".into()), Some("a")),
+            Some("a".to_string())
+        );
+        assert_eq!(
+            key_press_string(&Key::Character("é".into()), Some("é")),
+            Some("é".to_string()),
+            "Unicode layout characters pass through"
+        );
+        assert_eq!(
+            key_press_string(&Key::Character("e".into()), Some("´e")),
+            Some("´e".to_string()),
+            "a dead-key fallback text run stays whole"
+        );
+        assert_eq!(
+            key_press_string(&Key::Dead(Some('´')), None),
+            None,
+            "a bare dead key inserts nothing"
+        );
+        assert_eq!(
+            key_press_string(&Key::Dead(Some('´')), Some("´e")),
+            Some("´e".to_string()),
+            "a dead key with composed OS text delivers that text"
         );
     }
 }

@@ -119,6 +119,14 @@ pub(crate) fn build_fullscreen_panel_composer(
         .map(|controls| controls.attach_menu_highlight.clone())
         .unwrap_or_default();
 
+    // The editor's caret, selection anchor and modal state are per-pane like
+    // the main composer's. Sharing them is what keeps fast typing and clicks
+    // in place across the per-frame rebuild: a private local caret would reset
+    // to zero every frame and prepend each new character.
+    let side_caret = side_controls.map(|controls| controls.caret.clone());
+    let side_anchor = side_controls.map(|controls| controls.selection_anchor.clone());
+    let side_vim = side_controls.map(|controls| controls.vim.clone());
+
     let on_side = actions.on_side_chat.clone();
     let on_side_change = on_side.clone();
     let on_side_focus = on_side.clone();
@@ -168,6 +176,18 @@ pub(crate) fn build_fullscreen_panel_composer(
         .with_on_select_approval_mode(move |mode| {
             (on_select_approval.borrow_mut())(SIDE_AGENT_PANE_ID, mode);
         });
+    if let Some(caret) = side_caret {
+        composer = composer.with_caret(caret);
+    }
+    if let Some(anchor) = side_anchor {
+        composer = composer.with_anchor(anchor);
+    }
+    if state.vim_mode {
+        if let Some(vim) = side_vim {
+            composer = composer.with_vim(vim);
+        }
+    }
+    composer = composer.with_clipboard(actions.clipboard.clone());
     if state.context_quota_indicator {
         composer = composer
             .with_context_usage(ContextUsage::new(

@@ -571,7 +571,14 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             controls.slash_scroll.reset();
         })),
         on_composer_focus_change: Rc::new(RefCell::new(move |focused: bool| {
-            on_composer_focus_change.borrow_mut().composer_focused = focused;
+            let mut state = on_composer_focus_change.borrow_mut();
+            state.composer_focused = focused;
+            // One composer owns the keyboard at a time: focusing the main pane
+            // releases the side-question composer so its transcript shortcuts
+            // and caret go quiet too.
+            if focused {
+                state.side_composer_focused = false;
+            }
         })),
         // The side panel's Agent tab is a real conversation of its own, keyed by
         // the reserved side pane id: its draft, attachments and turn live on
@@ -594,6 +601,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 }
                 SideChatAction::Focus(focused) => {
                     state.side_composer_focused = focused;
+                    // The side composer and the main panes never share the
+                    // keyboard: focusing the side question drops the main
+                    // composer's focus flag so its editor stops taking keys.
+                    if focused {
+                        state.composer_focused = false;
+                    }
                 }
                 SideChatAction::Attach => {
                     if let Some(path) = goble_ui::platform::current::pick_file() {

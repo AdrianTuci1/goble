@@ -89,7 +89,11 @@ pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneCha
             history_status: goble_ui::elements::HistoryLoadStatus::Idle,
             composer_draft: state.composer_draft.clone(),
             composer_path: state.composer_path.clone(),
-            composer_focused: state.composer_focused,
+            composer_focused: if pane_id == crate::state::SIDE_AGENT_PANE_ID {
+                state.side_composer_focused
+            } else {
+                state.composer_focused
+            },
             // A pane with no snapshot entry draws no connection line; it is only
             // ever a pane that has not been refreshed yet, never a viewer pane
             // whose state went missing.

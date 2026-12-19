@@ -205,6 +205,7 @@ fn main() -> anyhow::Result<()> {
     ));
     desktop.set_config_path(config);
     let size = vec2f(1440.0, 1080.0);
+    let narrow = vec2f(760.0, 640.0);
 
     fn open_form(state: &mut UiState, edit: impl FnOnce(&mut ModelForm)) {
         state.settings.form = Some(SettingsForm::Model(Box::new(ModelForm::add())));
@@ -253,6 +254,18 @@ fn main() -> anyhow::Result<()> {
             s.settings_set_page(SettingsCategory::Providers);
             open_config_overlay(s, "deepseek");
         })?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "config-overlay-narrow",
+            dark,
+            |s| {
+                s.settings_set_page(SettingsCategory::Providers);
+                open_config_overlay(s, "deepseek");
+            },
+        )?;
         // KE: closing the configuration overlay returns to the same Models page
         // and list, with the overlay gone.
         render_scene(&assets, &desktop, &preview_dir, size, "config-return", dark, |s| {
@@ -300,8 +313,82 @@ fn main() -> anyhow::Result<()> {
             &assets,
             &desktop,
             &preview_dir,
+            narrow,
+            "mode-catalog-narrow",
+            dark,
+            |s| {
+                open_form(s, |form| {
+                    form.select_catalog_provider("anthropic", false);
+                    form.api_key = "sk-ant-preview".to_string();
+                    form.models = vec![
+                        row(
+                            "claude-sonnet-4-20250514",
+                            "Claude Sonnet 4",
+                            "200000",
+                            "8192",
+                            true,
+                        ),
+                        row(
+                            "claude-3-5-haiku-latest",
+                            "Claude 3.5 Haiku",
+                            "200000",
+                            "4096",
+                            false,
+                        ),
+                    ];
+                });
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
             size,
             "third-party-multi",
+            dark,
+            |s| {
+                open_form(s, |form| {
+                    form.select_catalog_provider("anthropic", false);
+                    form.api_key = "sk-ant-one-key".to_string();
+                    form.models = vec![
+                        row(
+                            "claude-sonnet-4-20250514",
+                            "Claude Sonnet 4",
+                            "200000",
+                            "8192",
+                            true,
+                        ),
+                        row(
+                            "claude-3-5-haiku-latest",
+                            "Claude 3.5 Haiku",
+                            "200000",
+                            "4096",
+                            false,
+                        ),
+                        row(
+                            "claude-opus-4-20250514",
+                            "Claude Opus 4",
+                            "200000",
+                            "16384",
+                            false,
+                        ),
+                        row(
+                            "claude-3-opus-latest",
+                            "Claude 3 Opus",
+                            "200000",
+                            "4096",
+                            false,
+                        ),
+                    ];
+                });
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "third-party-multi-narrow",
             dark,
             |s| {
                 open_form(s, |form| {
@@ -614,6 +701,33 @@ fn main() -> anyhow::Result<()> {
             &preview_dir,
             size,
             "agent-cli-overlay",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+                s.settings.form = Some(SettingsForm::Harness(Box::new(
+                    goble_app::ui::settings::state::HarnessForm {
+                        editing: Some("codex".to_string()),
+                        name: "Codex".to_string(),
+                        command: "codex".to_string(),
+                        args: "--acp".to_string(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                )));
+                s.settings.region = goble_app::ui::settings::SettingsRegion::Sheet;
+                s.settings.focused_field = Some("harness-form.command".to_string());
+            },
+        )?;
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            narrow,
+            "agent-cli-overlay-narrow",
             dark,
             |s| {
                 seed_agent_clis(s);

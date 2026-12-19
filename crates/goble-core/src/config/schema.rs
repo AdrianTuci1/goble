@@ -348,7 +348,7 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
     ConfigFieldSpec {
         path: &["app", "send_message_shortcut"],
         label: "Send message",
-        description: "Choose which key sends a message from the composer.",
+        description: "Choose which key sends messages.",
         kind: FieldKind::Enum(&["enter", "cmd-enter"]),
         default: Some("enter"),
         page: SettingsPage::General,

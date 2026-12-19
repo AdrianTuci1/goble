@@ -1814,6 +1814,15 @@ mod tests {
             )),
             "the selected segment is a full pill"
         );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - SEGMENT_CONTROL_RADIUS).abs() < 0.01
+            )),
+            "the segmented track is a full pill too"
+        );
+        assert_eq!(SEGMENT_RADIUS, 14.0);
+        assert_eq!(SEGMENT_CONTROL_RADIUS, 16.0);
     }
 
     #[test]

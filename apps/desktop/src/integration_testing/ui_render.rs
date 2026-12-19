@@ -1939,11 +1939,11 @@ fn environment_menu_paints_above_the_shell_surface() {
     );
 }
 
-/// Remote's configuration lives in the config file, and the Agent & Approval
-/// page names it: choosing Remote unconfigured lands there instead of a
-/// dialog, with the file and the reload row in view.
+/// LA/LB: choosing Remote unconfigured opens Settings → Application, where
+/// the single Enable Remote Control toggle lives with the other reference
+/// sections; the old file-report rows and forms are gone.
 #[test]
-fn the_remote_configuration_is_named_on_the_settings_page() {
+fn the_remote_control_toggle_is_on_the_application_page() {
     let (desktop, _dir) = common::desktop_state();
     let app = AppContext::default();
     let view = RootView::new(&app, &desktop, None);
@@ -1953,21 +1953,59 @@ fn the_remote_configuration_is_named_on_the_settings_page() {
 
     let commands = frame(&mut root, &app);
     for text in [
-        "Agent & Approval",
-        "Remote",
-        "Config file",
-        "config.toml",
-        "Reload remote agents",
+        "Application",
+        "Notifications",
+        "Notification settings",
+        "Open System Preferences",
+        "Remote control",
+        "Enable Remote Control",
+        "Work with local agents from another device.",
+        "Version",
+        "App version",
     ] {
         assert!(
             text_index(&commands, text).is_some(),
-            "the settings page draws {text:?}"
+            "the Application page draws {text:?}"
         );
     }
-    assert!(
-        text_index(&commands, "Save remote").is_none(),
-        "there is no form to save: the file is the configuration"
-    );
+    // The collapsible Advanced Settings section is below the first viewport at
+    // 768pt tall; the page model still carries it and the automatic update
+    // preference.
+    {
+        let state = state.borrow();
+        let model = goble_app::ui::settings::pages::page_model(
+            goble_app::ui::SettingsCategory::Agent,
+            &state.settings,
+        );
+        assert!(
+            model
+                .sections
+                .iter()
+                .any(|section| section.title == "Advanced Settings"),
+            "Application carries the collapsible Advanced Settings section"
+        );
+        assert!(
+            model
+                .interactive_rows()
+                .iter()
+                .any(|row| row.id == "app.automatic_update_check"),
+            "Advanced Settings carries Automatic check for updates"
+        );
+    }
+    for gone in [
+        "Environments",
+        "Set up with the agent",
+        "This file",
+        "Remote mode",
+        "Gateway URL",
+        "Worker token",
+        "Reload remote agents",
+    ] {
+        assert!(
+            text_index(&commands, gone).is_none(),
+            "the Application page no longer draws {gone:?}"
+        );
+    }
 }
 
 /// Lay the whole app out and paint one frame, returning its render commands.

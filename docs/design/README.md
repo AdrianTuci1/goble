@@ -309,30 +309,34 @@ default Medium selection and the picker/chip updated to High) and
 `composer-model-harness-high-*`, `composer-model-compact-normal-*`,
 `composer-model-compact-narrow-*`, `composer-model-many-*`,
 `composer-model-add-overlay-*`, `composer-model-zorder-*`,
-`popover-scale-model-*`, plus the Antigravity harness proof previews
-`antigravity-turn-*` (a turn whose reply proves the Antigravity harness ran
-`gemini-4-hydrogen` at `high` rather than an API fallback) and
-`antigravity-error-*` (a clear install/login failure block in the transcript) —
-and the permission tray, Settings
-(with an open select above later rows, integrations, General, Appearance in
-System/Light/Dark modes with the circular theme triple and mode-named palette
-section, the Appearance continuation with Code Preview open and the Chat
-Layout/Accessibility cards, Appearance with the colour palette open, Shortcuts,
-narrow; no general topbar, the muted "Settings" heading inside the one grey rail
-column, each page's title with a short muted description directly under it, and
-a floating close x over
+`popover-scale-model-*`), plus the Antigravity harness proof previews `antigravity-turn-*` (a turn whose reply proves the Antigravity harness ran `gemini-4-hydrogen` at `high` rather than an API fallback) and `antigravity-error-*` (a clear install/login failure block in the transcript) — and the permission tray, Settings
+(with an open select above later rows, General including the Execution section's
+full-pill Queued Messages and Send message Enter/Cmd+Enter segments
+(`settings-wide-*`, `settings-execution-*`), Application with the Notifications
+card and pill Open System Preferences button, the single Enable Remote Control
+toggle, Version/app version and the collapsible Advanced Settings automatic
+update check (`settings-application-*`), About with its short muted workspace
+description (`settings-about-empty-*`), Appearance in System/Light/Dark modes
+with the circular theme triple and mode-named palette section, the Appearance
+continuation with Code Preview open and the Chat Layout/Accessibility cards,
+Appearance with the colour palette open, Shortcuts, narrow; no general topbar,
+the muted "Settings" heading inside the one grey rail column, each page's title
+with a short muted description directly under it, and a floating close x over
 the sheet's top-right corner; Settings → Environment is also captured empty, with
 both add overlays, the delete confirmation and saved masked rows, dark and
 light — `environment-{empty,add-secret,add-variable,delete-secret,delete-variable,saved}-{dark,light}.png`;
-SELECTOR PILLS: every selector trigger across the Settings pages is a full pill
-in dark and light — General (`settings-wide-*`, `settings-select-open-*`),
-Application (`settings-application-*`), Appearance (`settings-wide-appearance-*`,
-including the preset trigger and colour pickers), Models / Integrations
-(`models-*`, including the provider and API-protocol selects in the Add/Edit
-overlay), Browser (`settings-browser-*`), Environment (`environment-add-secret-*`
-Auth format select), Notifications (`settings-notifications-*`), Shortcuts,
-Hosts / About / project pages, and Plugins (`plugins-cua-*` and
-`plugins-search-*` selectors)), the diff
+Settings lists use matching top/bottom and left/right insets with kept row
+spacing and section headers (`models-*`, `environment-*`, Hosts/Plugins previews,
+dark and light);
+SELECTOR PILLS: every selector trigger and segmented control across the
+Settings pages is a full pill in dark and light — General (`settings-wide-*`,
+`settings-select-open-*`), Application (`settings-application-*`), Appearance
+(`settings-wide-appearance-*`, including the preset trigger and colour pickers),
+Models (`models-*`, including the provider and API-protocol selects in the
+Add/Edit overlay), Browser (`settings-browser-*`), Environment
+(`environment-add-secret-*` Auth format select), Notifications
+(`settings-notifications-*`), Shortcuts, Hosts / About / project pages, and
+Plugins (`plugins-cua-*` and `plugins-search-*` selectors)), the diff
 reviewer, the floating file window (also over the sidebar and side panel, with
 no tiled duplicate) and the changed-files card. Next to them: the DSH-style right-aligned user bubble and
 inline image message (`chat-parity-*`), the `/` and `@` suggestion popovers

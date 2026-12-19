@@ -45,6 +45,7 @@ pub use providers::{
     render_agent_clis_section, render_harness_modal, render_model_modal, render_models_section,
     render_models_section_titled,
 };
+pub use agent::ADVANCED_FOLD_ID as APPLICATION_ADVANCED_FOLD_ID;
 pub use shortcuts::REMAP_UNAVAILABLE;
 
 /// The page model for `page`, from the projection the state holds.

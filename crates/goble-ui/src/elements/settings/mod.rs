@@ -111,8 +111,9 @@ pub const SETTINGS_SHEET_WIDTH: f32 = 380.0;
 /// The side sheet's inner padding.
 pub const SETTINGS_SHEET_PADDING: f32 = 16.0;
 
-/// A row's horizontal padding (`px-3 sm:px-4` = 16).
-pub const SETTINGS_ROW_H_PADDING: f32 = 16.0;
+/// A row's horizontal padding; it matches the 12pt vertical inset so a list's
+/// first/last rows never get a taller blank band than its side gap.
+pub const SETTINGS_ROW_H_PADDING: f32 = 12.0;
 /// A row's vertical padding (`py-3` = 12).
 pub const SETTINGS_ROW_V_PADDING: f32 = 12.0;
 /// A row's label size (`text-sm font-medium` = 14).

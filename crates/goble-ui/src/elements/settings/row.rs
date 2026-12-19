@@ -358,12 +358,11 @@ impl SettingsRow {
         // List rows share the same 12pt inset on all four sides so the first
         // and last rows do not sit in a taller blank band than the horizontal
         // gap; a body row keeps its tight bottom inset.
-        let side = SETTINGS_ROW_V_PADDING;
         let padded = crate::elements::Container::new(content)
             .with_padding(crate::elements::EdgeInsets::new(
-                side,
+                SETTINGS_ROW_H_PADDING,
                 SETTINGS_ROW_V_PADDING,
-                side,
+                SETTINGS_ROW_H_PADDING,
                 bottom,
             ))
             .finish();

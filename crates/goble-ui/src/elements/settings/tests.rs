@@ -701,6 +701,33 @@ fn a_row_body_draws_under_its_label() {
     assert!(inner.y > label.y + 20.0, "the body sits under the label");
 }
 
+
+/// KY: a list row's top/bottom inset matches its left/right inset, so list
+/// cards do not get a taller blank band above the first row or below the last.
+#[test]
+fn a_row_uses_matching_horizontal_and_vertical_insets() {
+    let app = dark();
+    let mut row: Box<dyn Element> = SettingsRow::new(&app, "List row", "").finish();
+    let commands = layout_and_paint(&mut row, &app, vec2f(700.0, 200.0));
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "List row" => Some(*origin),
+            _ => None,
+        })
+        .expect("the row label draws");
+    let size = row.size().expect("the row lays out");
+    let bottom = size.y - (origin.y - 0.0) - 20.0;
+    assert!(
+        (origin.x - 12.0).abs() < 0.01 && (origin.y - 12.0).abs() < 0.01,
+        "the row insets are 12pt on the left and top: origin {origin:?}"
+    );
+    assert!(
+        (bottom - 12.0).abs() < 0.5,
+        "the row's bottom inset matches the horizontal one: size {size:?}, origin {origin:?}, bottom {bottom}"
+    );
+}
+
 /// A focused row draws its 2px ring at the group's radius.
 #[test]
 fn a_focused_row_draws_a_2px_ring() {

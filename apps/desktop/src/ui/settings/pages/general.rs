@@ -84,12 +84,12 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 RowModel::new(
                     "execution.send_message",
                     "Send message",
-                    "Choose which key sends a message from the composer.",
+                    "Choose which key sends messages.",
                 )
                 .segmented(
                     "app.send_message_shortcut",
                     vec!["Enter".to_string(), "Cmd+Enter".to_string()],
-                    fields::send_message_shortcut_index(state),
+                    usize::from(state.send_with_cmd_enter),
                 ),
             ),
     );

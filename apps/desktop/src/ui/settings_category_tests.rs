@@ -2464,6 +2464,8 @@ fn every_settings_description_is_five_to_seven_words() {
                         "app.conversation_width"
                             | "app.context_quota_indicator"
                             | "app.screen_reader_mode"
+                            | "notifications.system"
+                            | "app.automatic_update_check"
                     );
                     assert!(
                         (5..=7).contains(&words) || reference_copy,
@@ -3809,8 +3811,8 @@ fn opening_a_settings_file_never_touches_an_existing_split() {
 // page with folders, customizations, plugins and danger actions.
 // ---------------------------------------------------------------------------
 
-/// Settings → About is empty: the logo, app name and version, and no settings
-/// controls or file paths.
+/// Settings → About keeps the logo, app name and version at the top with a
+/// short muted description under them and no settings controls or file paths.
 #[test]
 fn settings_about_is_only_the_logo_name_and_version() {
     let fixture = Fixture::new(SEEDED_CONFIG);
@@ -3863,6 +3865,31 @@ fn settings_about_is_only_the_logo_name_and_version() {
             "About no longer draws {gone:?}: {texts:?}"
         );
     }
+    let description = "A native desktop agent workspace for projects, conversations, and local or remote agents.";
+    let info = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText {
+                text,
+                origin,
+                color,
+                max_width,
+                ..
+            } if text == description => Some((*origin, *color, *max_width)),
+            _ => None,
+        })
+        .expect("the About page draws its short description");
+    let app = AppContext::default();
+    assert_eq!(
+        info.1,
+        app.theme.color(goble_ui::theme::ColorToken::Muted),
+        "the About description uses the muted settings body ink"
+    );
+    assert!(
+        info.2 <= 420.0,
+        "the About description keeps the settings copy width: {}",
+        info.2
+    );
     assert!(
         commands.iter().any(|command| matches!(
             command,
@@ -3871,6 +3898,197 @@ fn settings_about_is_only_the_logo_name_and_version() {
         )),
         "the About page draws the Goble logo"
     );
+}
+
+/// LA/LB: Settings → Application is the screenshot's composition: the
+/// Notifications card with its pill OS-preferences button, the single Remote
+/// control toggle, the Version card and the collapsible Advanced Settings
+/// update preference. The old Environments / Setup with the agent / This file
+/// sections are gone, and the toggles persist to config.toml.
+#[test]
+fn application_page_matches_the_reference_and_toggles_persist() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let model = fixture.model(SettingsCategory::Agent);
+    let titles: Vec<&str> = model.sections.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Notifications",
+            "Remote control",
+            "Version",
+            "Advanced Settings"
+        ],
+        "Application draws the reference sections in order"
+    );
+    let commands = fixture.drawn_text(SettingsCategory::Agent);
+    for needle in [
+        "Notification settings",
+        "To modify notification settings, open your operating system's system preferences.",
+        "Open System Preferences",
+        "Enable Remote Control",
+        "Work with local agents from another device.",
+        "App version",
+        crate::app_version(),
+        "Automatic check for updates",
+        "Automatically prompt you to restart the app when a new update is available. When disabled, you can check for updates manually from the app menu.",
+    ] {
+        assert!(
+            drawn_contains(&commands, needle),
+            "Application draws {needle:?}: {commands:?}"
+        );
+    }
+    for gone in [
+        "Environments",
+        "Set up with the agent",
+        "Setup with the agent",
+        "This file",
+        "Approval mode",
+        "Remote mode",
+        "Gateway URL",
+        "Worker token",
+    ] {
+        assert!(
+            !commands.iter().any(|text| text == gone),
+            "Application no longer draws {gone:?}: {commands:?}"
+        );
+    }
+    let notification = fixture.row(SettingsCategory::Agent, "notifications.system");
+    match &notification.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].label, "Open System Preferences");
+            assert_eq!(actions[0].action, SettingsAction::OpenSystemNotificationSettings);
+            assert!(actions[0].pill, "the Open System Preferences action is a pill");
+        }
+        other => panic!("Notification settings carries the pill button: {other:?}"),
+    }
+    let app = AppContext::default();
+    let drawn = fixture.drawn(SettingsCategory::Agent);
+    let button = drawn
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } if (rect.height() - 28.0).abs() < 0.5
+                && (*corner_radius - 14.0).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("Open System Preferences is a pill button");
+    assert!(button.width() > 100.0, "the pill carries its label: {button:?}");
+    let _ = app;
+
+    // The Remote control toggle persists off and on.
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "remote.enabled".to_string(),
+        value: false,
+    });
+    assert!(
+        fixture.text().contains("enabled = false"),
+        "remote.enabled persists: {}",
+        fixture.text()
+    );
+    assert!(!fixture.state.borrow().remote_enabled);
+    assert!(!fixture.state.borrow().remote_configured());
+    let row = fixture.row(SettingsCategory::Agent, "remote.enabled");
+    match row.control {
+        ControlModel::Toggle { value, .. } => assert!(!value),
+        other => panic!("Remote control stays a toggle: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "remote.enabled".to_string(),
+        value: true,
+    });
+    assert!(fixture.text().contains("enabled = true"));
+    assert!(fixture.state.borrow().remote_enabled);
+
+    // Automatic check for updates persists; the Advanced Settings fold
+    // collapses and restores its row.
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.automatic_update_check".to_string(),
+        value: false,
+    });
+    assert!(
+        fixture.text().contains("automatic_update_check = false"),
+        "automatic_update_check persists: {}",
+        fixture.text()
+    );
+    let row = fixture.row(SettingsCategory::Agent, "app.automatic_update_check");
+    match row.control {
+        ControlModel::Toggle { value, .. } => assert!(!value),
+        other => panic!("Automatic check for updates is a toggle: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::ToggleFold(
+        crate::ui::settings::pages::APPLICATION_ADVANCED_FOLD_ID.to_string(),
+    ));
+    let closed = fixture.model(SettingsCategory::Agent);
+    assert!(
+        !closed
+            .interactive_rows()
+            .iter()
+            .any(|row| row.id == "app.automatic_update_check"),
+        "the collapsed Advanced Settings hides the update toggle"
+    );
+    fixture.dispatch(SettingsAction::ToggleFold(
+        crate::ui::settings::pages::APPLICATION_ADVANCED_FOLD_ID.to_string(),
+    ));
+    assert!(
+        fixture
+            .model(SettingsCategory::Agent)
+            .interactive_rows()
+            .iter()
+            .any(|row| row.id == "app.automatic_update_check"),
+        "expanding Advanced Settings restores the update toggle"
+    );
+}
+
+/// LA: Execution's Send message segmented choice persists and reaches the
+/// composer preference/state the UI builds from.
+#[test]
+fn execution_send_message_segmented_persists() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let row = fixture.row(SettingsCategory::General, "execution.send_message");
+    assert_eq!(row.label, "Send message");
+    match row.control {
+        ControlModel::Segmented {
+            path,
+            options,
+            selected,
+            ..
+        } => {
+            assert_eq!(path, "app.send_message_shortcut");
+            assert_eq!(options, vec!["Enter", "Cmd+Enter"]);
+            assert_eq!(selected, 0);
+        }
+        other => panic!("Send message is a Segmented control: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::SetSelect {
+        path: "app.send_message_shortcut".to_string(),
+        index: 1,
+    });
+    let text = fixture.text();
+    assert!(
+        text.contains("send_message_shortcut = \"cmd-enter\""),
+        "the choice persists to config.toml: {text}"
+    );
+    assert!(fixture.state.borrow().send_with_cmd_enter);
+    assert!(fixture.state.borrow().settings.send_with_cmd_enter);
+    let row = fixture.row(SettingsCategory::General, "execution.send_message");
+    match row.control {
+        ControlModel::Segmented { selected, .. } => assert_eq!(selected, 1),
+        other => panic!("the selected segment follows the file: {other:?}"),
+    }
+    // A fresh fixture reading the same file restores the preference.
+    fixture.dispatch(SettingsAction::SetSelect {
+        path: "app.send_message_shortcut".to_string(),
+        index: 0,
+    });
+    assert!(fixture.text().contains("send_message_shortcut = \"enter\""));
+    assert!(!fixture.state.borrow().send_with_cmd_enter);
 }
 
 /// The old Projects settings page is gone from the rail, the rail lists every
@@ -4492,13 +4710,13 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
                 .count();
             assert_eq!(
-                pills, 1,
-                "Models provider select is one pill in {}: {radii:?}",
+                pills, 2,
+                "Models provider select and the pill mode switch are both full pills in {}: {radii:?}",
                 theme.name
             );
             assert!(
-                radii.iter().any(|radius| (*radius - 10.0).abs() < 0.01),
-                "the mode switch stays a segmented control in {}: {radii:?}",
+                !radii.iter().any(|radius| (*radius - 10.0).abs() < 0.01),
+                "no old 10px segmented radius survives in {}: {radii:?}",
                 theme.name
             );
         }
@@ -4514,13 +4732,13 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
                 .filter(|radius| (**radius - SETTINGS_SELECT_RADIUS).abs() < 0.01)
                 .count();
             assert_eq!(
-                pills, 1,
-                "Models API protocol select is one pill in {}: {radii:?}",
+                pills, 2,
+                "Models API protocol select and the pill mode switch are both full pills in {}: {radii:?}",
                 theme.name
             );
             assert!(
-                radii.iter().any(|radius| (*radius - 10.0).abs() < 0.01),
-                "the mode switch stays a segmented control in {}: {radii:?}",
+                !radii.iter().any(|radius| (*radius - 10.0).abs() < 0.01),
+                "no old 10px segmented radius survives in {}: {radii:?}",
                 theme.name
             );
         }

@@ -8,7 +8,6 @@
 
 use goble_core::config::ConfigFile;
 
-use super::super::fields;
 use super::super::model::{ActionModel, PageModel, RowModel, SectionModel};
 use super::super::state::{SettingsAction, SettingsUiState};
 use super::{problem_section, toggle_row};

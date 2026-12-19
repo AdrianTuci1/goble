@@ -4,7 +4,8 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::elements::chat_content::{
-    changed_files_for_message, ChatFragmentKind, ChatMessage, ChatRole, RunningWorkSummary,
+    changed_files_for_message, ChatAction, ChatFragmentKind, ChatMessage, ChatRole,
+    RunningWorkSummary,
 };
 use crate::elements::chat_content::{tool_fold_key, ToolDisplayMode};
 use crate::elements::chat_message_bubble::{
@@ -33,7 +34,7 @@ use super::artifact_card::build_artifact_card;
 use super::changed_files_card::build_changed_files_card;
 use super::composer_overlay::ComposerOverlay;
 use super::sticky::StickyTurn;
-use super::usage_popover::{usage_scroll, with_panel_shadow, UsagePopover};
+use super::usage_popover::{usage_scroll, with_panel_shadow};
 use super::ChatView;
 
 /// What the whole-transcript filter bar's field says when it is empty.
@@ -378,6 +379,186 @@ fn turn_text(message: &ChatMessage) -> String {
         }
     }
     "Untitled turn".to_string()
+}
+
+/// Append the readable prose a fragment carries; non-prose surfaces (tool
+/// cards, reasoning, terminal blocks) are not part of the copied summary.
+fn append_fragment_plain_text(kind: &ChatFragmentKind, out: &mut String) {
+    match kind {
+        ChatFragmentKind::Text(text)
+        | ChatFragmentKind::Bold(text)
+        | ChatFragmentKind::Italic(text)
+        | ChatFragmentKind::BoldItalic(text)
+        | ChatFragmentKind::Code(text)
+        | ChatFragmentKind::Ansi(text)
+        | ChatFragmentKind::Heading { text, .. } => out.push_str(text),
+        ChatFragmentKind::CodeBlock { code, .. } => {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(code);
+        }
+        ChatFragmentKind::Link { label, url } => {
+            if label.trim().is_empty() {
+                out.push_str(url);
+            } else {
+                out.push_str(label);
+            }
+        }
+        ChatFragmentKind::List { items, start } => {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            for (index, item) in items.iter().enumerate() {
+                let marker = match start {
+                    Some(first) => format!("{}. ", first + index as u64),
+                    None => "- ".to_string(),
+                };
+                out.push_str(&marker);
+                for fragment in &item.content {
+                    append_fragment_plain_text(&fragment.kind, out);
+                }
+                out.push('\n');
+            }
+            while out.ends_with('\n') {
+                out.pop();
+            }
+        }
+        ChatFragmentKind::BlockQuote(content) => {
+            let mut inner = String::new();
+            for fragment in content {
+                append_fragment_plain_text(&fragment.kind, &mut inner);
+            }
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            for line in inner.lines() {
+                out.push_str("> ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            while out.ends_with('\n') {
+                out.pop();
+            }
+        }
+        ChatFragmentKind::Table { header, rows } => {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&header.join(" | "));
+            for row in rows {
+                out.push('\n');
+                out.push_str(&row.join(" | "));
+            }
+        }
+        ChatFragmentKind::Rule => {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("---");
+        }
+        ChatFragmentKind::Image { alt, .. } => out.push_str(alt),
+        ChatFragmentKind::LineBreak => out.push('\n'),
+        ChatFragmentKind::Action { label, .. } => out.push_str(label),
+        ChatFragmentKind::Terminal(_)
+        | ChatFragmentKind::Reasoning { .. }
+        | ChatFragmentKind::Notice(_)
+        | ChatFragmentKind::Questions(_)
+        | ChatFragmentKind::TerminalCommand(_)
+        | ChatFragmentKind::WorkThread(_) => {}
+    }
+}
+
+fn message_plain_text(message: &ChatMessage) -> String {
+    let mut out = String::new();
+    for fragment in &message.fragments {
+        append_fragment_plain_text(&fragment.kind, &mut out);
+    }
+    out.trim().to_string()
+}
+
+/// The natural-language text the footer's Copy control puts on the clipboard:
+/// the completed turn's reply, followed by a readable list of the files it
+/// changed (never raw JSON). `None` when the turn has neither words nor a
+/// changed file to describe.
+fn footer_copy_summary(messages: &[ChatMessage]) -> Option<String> {
+    let turn_start = messages
+        .iter()
+        .rposition(|message| message.role == ChatRole::User)
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let turn_messages: Vec<&ChatMessage> = messages
+        .iter()
+        .skip(turn_start)
+        .filter(|message| message.role == ChatRole::Assistant)
+        .collect();
+    let reply_parts: Vec<String> = turn_messages
+        .iter()
+        .map(|message| message_plain_text(message))
+        .filter(|text| !text.is_empty())
+        .collect();
+    let mut changed: std::collections::BTreeMap<String, crate::elements::chat_content::ChangedFile> =
+        std::collections::BTreeMap::new();
+    for message in turn_messages.iter().rev() {
+        if let Some(summary) = changed_files_for_message(message) {
+            for file in summary.files {
+                changed.entry(file.path.clone()).or_insert(file);
+            }
+        }
+    }
+    let mut sections = Vec::new();
+    if !reply_parts.is_empty() {
+        sections.push(reply_parts.join("\n\n"));
+    }
+    if !changed.is_empty() {
+        let mut lines = vec![format!(
+            "Changed files ({}):",
+            changed.len()
+        )];
+        for file in changed.values() {
+            let verb = match file.status {
+                'A' => "added",
+                'D' => "deleted",
+                _ => "modified",
+            };
+            lines.push(format!(
+                "- {} ({}, +{} -{})",
+                file.path, verb, file.added, file.removed
+            ));
+        }
+        sections.push(lines.join("\n"));
+    }
+    let summary = sections.join("\n\n");
+    (!summary.is_empty()).then_some(summary)
+}
+
+/// One subtle icon control in the conversation footer: a 14 px glyph on a
+/// 28 pt row, with the hover band grown by 6 px around it so the glyph itself
+/// starts on the text column's left edge.
+fn footer_icon_button(
+    app: &AppContext,
+    icon: &'static str,
+    tooltip: String,
+    click: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+) -> Box<dyn Element> {
+    let glyph = Padding::new(
+        Icon::new(icon)
+            .with_size(chat_typography::PILL_ICON)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish(),
+        EdgeInsets::new(0.0, 3.0, 0.0, 3.0),
+    )
+    .finish();
+    let mut row = HoverRow::new(glyph)
+        .with_padding(EdgeInsets::new(0.0, 4.0, 0.0, 4.0))
+        .with_hover_inset(EdgeInsets::new(6.0, 0.0, 6.0, 0.0))
+        .with_corner_radius(app.theme.radius_px());
+    if let Some(callback) = click {
+        row = row.with_on_click(move || (callback.borrow_mut())());
+    }
+    Tooltip::new(row.finish(), tooltip)
+        .with_position(TooltipPosition::Above)
+        .finish()
 }
 
 /// 444/448: one marker per real user turn; the rail gets no synthetic dots.
@@ -1371,57 +1552,56 @@ impl ChatView {
         )
     }
 
-    /// The conversation's own footer, at the end of its transcript: the branch
-    /// the turn ran on (the branch glyph, its name, no "Fork"/"Branch" word),
-    /// the tokens the conversation has spent (the usage glyph and its value, no
-    /// "Usage" word), and the local hour the turn finished.
+    /// The conversation's own footer, at the end of its transcript: a left-aligned
+    /// row of subtle icon controls — Copy, Branch — and the muted finish time.
     ///
-    /// The branch and usage rows are DeepSeek Harness' completed-turn footer,
-    /// rebuilt on Goble's accounting. The usage pill reads the conversation's
-    /// billed tokens (`spend()`: prompt tokens that missed the cache plus
-    /// generated tokens) in DSH's `{count} tok` idiom; a press opens the shared
-    /// details popover above it. That panel is a floating layer, not a row: the
-    /// footer stays exactly as tall while it is open, and the transcript's
-    /// scroll and selection are untouched.
-    ///
-    /// Every item sits on one 28 pt baseline with one gap, under the app's
-    /// standard footer hover. The finish time is muted and trails the row. The
-    /// counts are the provider's own, summed over the conversation's model
-    /// calls; nothing here is a price. A conversation whose provider has
-    /// reported nothing yet says so rather than drawing a zero, and its slot
-    /// has no disclosure to open.
+    /// The row lives inside the assistant text column (the same 16 px band
+    /// inset as the reply above it), spans that column's width, and keeps every
+    /// item on the same left edge with no trailing spacer. Copy puts a readable
+    /// summary of the completed turn's reply and changed files on the clipboard;
+    /// the branch glyph reflects the pane's workspace branch and forks a new
+    /// conversation from it when the host supports that action; the timeout is
+    /// the last stored turn row's local finish hour. Token accounting is gone
+    /// from this footer entirely.
     fn build_conversation_footer(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         if self.messages.is_empty() {
-            self.forget_usage_open();
             return None;
         }
         // A turn that is still in flight — including one suspended on a
-        // command decision — has no closing fork/usage row yet: forking the
-        // conversation and its spend are read after the agent has finished, not
-        // while it is still working.
+        // command decision — has no closing copy/branch/time row yet: the
+        // completed turn is what those read, not a stream still in progress.
         let in_flight = self.turn_status.is_in_flight() || self.composer_proposal.is_some();
-        if in_flight {
-            self.forget_usage_open();
-        }
-        let has_usage = !in_flight && !self.usage.is_empty();
-        // The empty slot is not a disclosure: a stale open flag from an earlier
-        // conversation must not open a panel of invented figures (or re-open
-        // one on the next completed turn).
-        if !has_usage {
-            self.forget_usage_open();
-        }
-        // 1402: the closing row names the branch, not the Fork action. The
-        // branch label is the pane's own composer branch, so the footer reads
-        // the context the turn ran in; without one there is no branch row (and
-        // nothing invented to stand in for it).
+        let finished = !in_flight;
+        let copy_summary = finished
+            .then(|| footer_copy_summary(&self.messages))
+            .flatten();
+        let has_copy = copy_summary.as_ref().is_some_and(|summary| !summary.is_empty());
+        // The closing row names the branch the turn ran on, never a made-up
+        // stand-in: no branch label in this pane, no branch glyph.
         let branch_label = self
             .composer_branch_label
             .as_deref()
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .map(str::to_string);
-        let has_branch = !in_flight && self.on_fork.is_some() && branch_label.is_some();
+        let has_branch = finished && branch_label.is_some();
         let has_insert = self.on_insert_into_main.is_some();
+        // The finish time is the last stored turn row's own local hour; no
+        // row, no time. It waits with the other completed-turn affordances.
+        let finished_clock = finished
+            .then(|| {
+                self.messages
+                    .iter()
+                    .rev()
+                    .find_map(|message| {
+                        message
+                            .timestamp
+                            .as_deref()
+                            .or(message.work_finished_at.as_deref())
+                    })
+                    .and_then(local_clock)
+            })
+            .flatten();
         // The live work summary closes the transcript while anything is still
         // running, independent of the completed-turn footer below it. It takes
         // no row at all once the list is empty and the popover is closed, so a
@@ -1450,35 +1630,68 @@ impl ChatView {
                 )
                 .finish()
             });
-        if summary.is_none() && !has_branch && !has_usage && !has_insert {
+        let has_row = has_copy || has_branch || has_insert || finished_clock.is_some();
+        if summary.is_none() && !has_row {
             return None;
         }
         let sm = app.theme.spacing_px(SpacingToken::Sm);
         let md = app.theme.spacing_px(SpacingToken::Md);
-        // One row rhythm for every item: DSH's 28 px pill (a 20 px line with
-        // 4 px above and below), the same 14 px glyph and the same 12 pt label.
-        // Sharing the padding, line and glyph size is what keeps the branch,
-        // usage and finish-time inks on one baseline.
-        let item_padding = EdgeInsets::new(8.0, 4.0, 8.0, 4.0);
-        let item_radius = app.theme.radius_px();
-        let item_text = |label: String| {
-            Text::new(label)
-                .with_theme_color(ColorToken::Muted, app)
-                .with_font_family(chat_typography::chat_font(app))
-                .with_font_size(chat_typography::SMALL_SIZE)
-                .with_line_height(chat_typography::PILL_LH)
-                .with_max_lines(1)
-                .finish()
-        };
         let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Start)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(sm);
 
+        if has_copy {
+            let copy_text = copy_summary.clone().unwrap_or_default();
+            let copy_click: Option<Rc<RefCell<dyn FnMut() + 'static>>> =
+                self.on_action.as_ref().map(|callback| {
+                    let callback = Rc::clone(callback);
+                    let text = copy_text.clone();
+                    Rc::new(RefCell::new(move || {
+                        (callback.borrow_mut())(ChatAction::CopyText(text.clone()));
+                    })) as Rc<RefCell<dyn FnMut() + 'static>>
+                });
+            row = row.with_child(footer_icon_button(
+                app,
+                "copy",
+                "Copy reply summary and changed files".to_string(),
+                copy_click,
+            ));
+        }
+
+        if has_branch {
+            let branch = branch_label.clone().unwrap_or_default();
+            if let Some(cb) = self.on_fork.clone() {
+                let click: Option<Rc<RefCell<dyn FnMut() + 'static>>> =
+                    Some(Rc::new(RefCell::new(move || (cb.borrow_mut())())));
+                row = row.with_child(footer_icon_button(
+                    app,
+                    "branch",
+                    format!("Start a new conversation from branch {branch}"),
+                    click,
+                ));
+            } else {
+                let click: Option<Rc<RefCell<dyn FnMut() + 'static>>> =
+                    self.on_action.as_ref().map(|callback| {
+                        let callback = Rc::clone(callback);
+                        let branch = branch.clone();
+                        Rc::new(RefCell::new(move || {
+                            (callback.borrow_mut())(ChatAction::CopyText(branch.clone()));
+                        })) as Rc<RefCell<dyn FnMut() + 'static>>
+                    });
+                let tooltip = if click.is_some() {
+                    format!("Copy branch name: {branch}")
+                } else {
+                    format!("Branch: {branch}")
+                };
+                row = row.with_child(footer_icon_button(app, "branch", tooltip, click));
+            }
+        }
+
         if let Some(cb) = self.on_insert_into_main.clone() {
-            // The side question's way into the main thread: a footer action in
-            // the same muted pill family as the branch row, at the end of the
-            // side transcript.
+            // The side question's way into the main thread: a footer action at
+            // the end of the side transcript.
             let insert = HoverRow::new(
                 Flex::row()
                     .with_spacing(4.0)
@@ -1489,11 +1702,20 @@ impl ChatView {
                             .with_theme_color(ColorToken::Muted, app)
                             .finish(),
                     )
-                    .with_child(item_text("Insert into main conversation".to_string()))
+                    .with_child(
+                        Text::new("Insert into main conversation".to_string())
+                            .with_theme_color(ColorToken::Muted, app)
+                            .with_font_family(chat_typography::chat_font(app))
+                            .with_font_size(chat_typography::SMALL_SIZE)
+                            .with_line_height(chat_typography::PILL_LH)
+                            .with_max_lines(1)
+                            .finish(),
+                    )
                     .finish(),
             )
-            .with_padding(item_padding)
-            .with_corner_radius(item_radius)
+            .with_padding(EdgeInsets::new(6.0, 4.0, 6.0, 4.0))
+            .with_hover_inset(EdgeInsets::new(2.0, 0.0, 2.0, 0.0))
+            .with_corner_radius(app.theme.radius_px())
             .with_on_click(move || (cb.borrow_mut())())
             .finish();
             row = row.with_child(
@@ -1506,118 +1728,7 @@ impl ChatView {
             );
         }
 
-        if let Some(cb) = self.on_fork.clone().filter(|_| has_branch) {
-            // 1408: the branch row is the branch glyph only. The name is
-            // deliberately not drawn here: the footer is chrome for the
-            // conversation, and the pane's composer already names the branch
-            // the turn ran on. The tooltip still spells the action out.
-            let branch = HoverRow::new(
-                Flex::row()
-                    .with_spacing(4.0)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        // The glyph alone is shorter than the usage pill's
-                        // text line; the 3 px vertical inset keeps the row on
-                        // DSH's 28 pt pill height without adding a label.
-                        Padding::new(
-                            Icon::new("branch")
-                                .with_size(chat_typography::PILL_ICON)
-                                .with_theme_color(ColorToken::Muted, app)
-                                .finish(),
-                            EdgeInsets::new(0.0, 3.0, 0.0, 3.0),
-                        )
-                        .finish(),
-                    )
-                    .finish(),
-            )
-            .with_padding(item_padding)
-            .with_corner_radius(item_radius)
-            .with_on_click(move || (cb.borrow_mut())())
-            .finish();
-            row = row.with_child(
-                Tooltip::new(branch, "Start a new conversation from this branch")
-                    .with_position(TooltipPosition::Above)
-                    .finish(),
-            );
-        }
-
-        if has_usage {
-            let open = self.usage_open.clone();
-            // 1402: value only, in DSH's "35.4K tok" idiom. The glyph names
-            // what the value is, so the old "Usage" word is gone.
-            let label = format!("{} tok", compact_tokens(self.usage.spend()));
-            // The pill is the information tier: muted glyph and value, no
-            // chevron, and no tooltip (the click is self-explaining; the panel
-            // carries every number).
-            let pill = HoverRow::new(
-                Flex::row()
-                    .with_spacing(4.0)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Icon::new("database")
-                            .with_size(chat_typography::PILL_ICON)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_child(item_text(label))
-                    .finish(),
-            )
-            .with_padding(item_padding)
-            .with_corner_radius(item_radius)
-            .finish();
-            // The panel is built only while it is open: a closed footer pays
-            // nothing for the details surface.
-            let panel = (*open.borrow()).then(|| self.build_usage_panel(app));
-            row = row.with_child(UsagePopover::new(pill, open, panel).finish());
-        } else if has_branch {
-            // Nothing reported yet: the slot stays, saying so, so the footer of
-            // a conversation that has run turns reads the same as one that has
-            // not — with no number invented to fill it. It is a reading, not a
-            // control: no hover band, no click, no panel.
-            let usage = HoverRow::new(
-                Flex::row()
-                    .with_spacing(4.0)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Icon::new("database")
-                            .with_size(chat_typography::PILL_ICON)
-                            .with_theme_color(ColorToken::Muted, app)
-                            .finish(),
-                    )
-                    .with_child(item_text("no usage yet".to_string()))
-                    .finish(),
-            )
-            .with_padding(item_padding)
-            .with_corner_radius(item_radius)
-            .with_quiet_hover()
-            .finish();
-            row = row.with_child(
-                Tooltip::new(
-                    usage,
-                    "The provider reports the token counts on each model call; \
-                     none have been reported for this conversation yet",
-                )
-                .with_position(TooltipPosition::Above)
-                .finish(),
-            );
-        }
-
-        // 1402/1404: the finish time trails the row on the same 28 pt baseline.
-        // It is a muted reading, not a control, so it takes no hover band. The
-        // time is the last stored turn row's own local hour; no row, no time.
-        if let Some(finished) = self
-            .messages
-            .iter()
-            .rev()
-            .find_map(|message| {
-                message
-                    .timestamp
-                    .as_deref()
-                    .or(message.work_finished_at.as_deref())
-            })
-            .and_then(local_clock)
-        {
-            row = row.with_child(Spacer::new().with_flex(1.0).finish());
+        if let Some(finished) = finished_clock {
             row = row.with_child(
                 Text::new(finished)
                     .with_theme_color(ColorToken::Muted, app)
@@ -1629,38 +1740,39 @@ impl ChatView {
             );
         }
 
+        // The completed-turn row spans the assistant text column, not the full
+        // pane and not a pill around its controls: the 16 px horizontal inset
+        // matches the reply band above it, and `MainAxisSize::Max` makes the
+        // row exactly as wide as that text column.
+        let row = Padding::new(
+            row.finish(),
+            EdgeInsets::new(chat_typography::BAND_PADDING_X, 0.0, chat_typography::BAND_PADDING_X, 0.0),
+        )
+        .finish();
         // The room the transcript keeps under its own last row belongs to this
         // row, since it is what the anchored content ends on: without it the
         // affordances are pressed onto the input card, which reads as
         // the input's chrome rather than as the tail of the message above them.
         let mut footer = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
-            // Stretch gives the affordance row the transcript's full width, so
-            // the finish time can trail it; the items themselves keep the
-            // transcript's LEFT text edge (inside the 15 px gutter).
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(2.0);
         if let Some(summary) = summary {
             footer = footer.with_child(summary);
         }
-        if has_branch || has_usage || has_insert {
-            footer = footer.with_child(row.finish());
+        if has_row {
+            footer = footer.with_child(row);
         }
         Some(Padding::new(footer.finish(), EdgeInsets::new(0.0, 0.0, 0.0, md)).finish())
     }
 
-    /// Reset the app-owned disclosure when the footer is not drawn (or draws no
-    /// usage): otherwise a stale `true` would open the panel — and reveal a
-    /// disclosure — on the next completed turn.
-    fn forget_usage_open(&self) {
-        *self.usage_open.borrow_mut() = false;
-    }
-
-    /// The details panel the footer pill opens, DSH's stat-dialog anatomy:
+    /// The details panel the footer pill once opened, DSH's stat-dialog anatomy:
     /// a 16pt casing, a 12/18 section heading with the exact headline on the
     /// right, the hairline under it, then the label/value grid with tabular
     /// mono values. Session totals and the latest reported call are separate
     /// sections; anything the host does not report is `—`, never a zero.
+    /// Kept behind `allow(dead_code)` while the footer no longer shows usage.
+    #[allow(dead_code)]
     fn build_usage_panel(&self, app: &AppContext) -> Box<dyn Element> {
         let usage = &self.usage;
         let total = usage.total();
@@ -2355,8 +2467,8 @@ impl ChatView {
             if let Some(error) = self.turn_error.clone() {
                 message_column = message_column.with_child(failure_block(&error, app));
             }
-            // The conversation's own footer closes the transcript: fork it, and
-            // the tokens it has spent.
+            // The conversation's own footer closes the transcript: copy the
+            // reply summary, fork from the branch, and show the finish time.
             if let Some(footer) = self.build_conversation_footer(app) {
                 message_column = message_column.with_child(footer);
             }

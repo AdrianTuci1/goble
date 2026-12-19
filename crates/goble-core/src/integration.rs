@@ -1165,17 +1165,18 @@ fn claude_static_models() -> Vec<IntegrationModel> {
 }
 
 fn codex_static_models() -> Vec<IntegrationModel> {
+    let levels = ["low", "medium", "high"];
     vec![
-        model("gpt-6.1-sol", "GPT-6.1 Sol", &[]),
-        model("gpt-6-astra", "GPT-6 Astra", &[]),
-        model("gpt-6-luna", "GPT-6 Luna", &[]),
-        model("gpt-6-sol", "GPT-6 Sol", &[]),
-        model("gpt-5.6-sol", "GPT-5.6 Sol", &[]),
-        model("gpt-5.6-terra", "GPT-5.6 Terra", &[]),
-        model("gpt-5.6-luna", "GPT-5.6 Luna", &[]),
-        model("gpt-5.5", "GPT-5.5", &[]),
-        model("gpt-5.4-mini", "GPT-5.4 Mini", &[]),
-        model("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark", &[]),
+        model("gpt-6.1-sol", "GPT-6.1 Sol", &levels),
+        model("gpt-6-astra", "GPT-6 Astra", &levels),
+        model("gpt-6-luna", "GPT-6 Luna", &levels),
+        model("gpt-6-sol", "GPT-6 Sol", &levels),
+        model("gpt-5.6-sol", "GPT-5.6 Sol", &levels),
+        model("gpt-5.6-terra", "GPT-5.6 Terra", &levels),
+        model("gpt-5.6-luna", "GPT-5.6 Luna", &levels),
+        model("gpt-5.5", "GPT-5.5", &levels),
+        model("gpt-5.4-mini", "GPT-5.4 Mini", &levels),
+        model("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark", &levels),
     ]
 }
 
@@ -2254,6 +2255,16 @@ pub fn snapshot_all_cached() -> Option<Arc<Vec<IntegrationSnapshot>>> {
         spawn_detection();
     }
     guard.snapshot.clone()
+}
+
+/// Install a complete integration snapshot as the cache value. Used by the
+/// headless previews and deterministic UI tests so they can render installed,
+/// missing and signed-out provider rows without probing the host machine.
+pub fn install_snapshot_cache(snapshots: Vec<IntegrationSnapshot>) {
+    let cache = integration_cache();
+    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.snapshot = Some(Arc::new(snapshots));
+    guard.detecting = false;
 }
 
 /// Whether a detection pass is running, so the frame clock can keep drawing

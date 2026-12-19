@@ -397,6 +397,200 @@ fn composer_model_hover_row(name: &str) -> Option<&'static str> {
     }
 }
 
+/// One provider scene for the ported harness previews: models/variants,
+/// successful harness turn, and auth/install error, rendered dark + light.
+fn harness_preview_setup(state: &mut UiState, id: &str, scene: &str) {
+    use goble_desktop_service::ModelGroup;
+    use goble_harness_types::HarnessModel;
+    let (label, models, selected_model, selected_variant, reply, error): (
+        &str,
+        Vec<(&str, &str, Vec<&str>)>,
+        &str,
+        &str,
+        &str,
+        &str,
+    ) = match id {
+        "antigravity" => (
+            "Antigravity",
+            vec![
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen", vec!["medium", "high"]),
+                ("claude-sonnet-4-5", "Claude Sonnet 4.5", vec![]),
+            ],
+            "gemini-4-hydrogen",
+            "high",
+            "Antigravity harness ran **gemini-4-hydrogen** at **high** reasoning variant.\n\nThis reply came from the Antigravity harness, not an API fallback model.",
+            "Antigravity CLI `agy` was not found. Install Antigravity and run `agy login` before sending a turn.",
+        ),
+        "claude" => (
+            "Claude Code",
+            vec![
+                ("claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high", "xhigh", "max"]),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5", vec!["low", "medium", "high", "max"]),
+            ],
+            "claude-opus-5-5",
+            "high",
+            "Claude harness ran **claude-opus-5-5** at **high** effort.\n\nThis reply came from the Claude Code CLI harness, not an API fallback model.",
+            "Claude CLI `claude` was not found. Install Claude Code and run `claude auth login` before sending a turn.",
+        ),
+        "codex" => (
+            "Codex",
+            vec![
+                ("gpt-6-astra", "GPT-6 Astra", vec!["low", "medium", "high", "xhigh"]),
+                ("gpt-5.5", "GPT-5.5", vec!["low", "medium", "high"]),
+            ],
+            "gpt-6-astra",
+            "high",
+            "Codex app-server ran **gpt-6-astra** at **high** reasoning effort through `thread/start` and `turn/start`.",
+            "Codex CLI `codex` was not found. Install Codex CLI and run `codex login` before sending a turn.",
+        ),
+        "cursor" => (
+            "Cursor",
+            vec![
+                ("composer-2", "Composer 2", vec!["low", "medium", "high", "max"]),
+                ("auto", "Auto", vec!["low", "medium", "high", "max"]),
+            ],
+            "composer-2",
+            "high",
+            "Cursor harness ran **composer-2** at **high** reasoning variant through the Cursor CLI.",
+            "Cursor CLI `cursor-agent` was not found. Install Cursor CLI and run `cursor-agent login` before sending a turn.",
+        ),
+        "grok" => (
+            "Grok",
+            vec![
+                ("grok-4.5", "Grok 4.5", vec!["low", "medium", "high", "xhigh", "max"]),
+                ("grok-code-fast", "Grok Code Fast", vec!["low", "medium", "high"]),
+            ],
+            "grok-4.5",
+            "high",
+            "Grok harness ran **grok-4.5** at **high** reasoning variant over ACP (`grok agent stdio`).",
+            "Grok CLI `grok` was not found. Install Grok CLI and run `grok login` before sending a turn.",
+        ),
+        "kiro" => (
+            "Kiro",
+            vec![
+                ("default", "Kiro default", vec![]),
+                ("claude-sonnet-4.6", "Claude Sonnet 4.6", vec!["low", "medium", "high", "max"]),
+            ],
+            "claude-sonnet-4.6",
+            "high",
+            "Kiro harness ran **claude-sonnet-4.6** at **high** effort over ACP (`kiro-cli acp`).",
+            "Kiro CLI `kiro-cli` was not found. Install Kiro CLI and run `kiro-cli login` before sending a turn.",
+        ),
+        "fx" => (
+            "fx",
+            vec![
+                ("default", "Default (claude-sonnet-4.6)", vec!["auto", "low", "medium", "high", "xhigh", "max"]),
+                ("gpt-5.6", "gpt-5.6", vec!["auto", "low", "medium", "high", "xhigh", "max"]),
+            ],
+            "default",
+            "high",
+            "fx harness ran **default** at **high** effort over ACP (`fx acp`).",
+            "fx CLI `fx` was not found. Install fx and run `fx login` before sending a turn.",
+        ),
+        "opencode" => (
+            "OpenCode",
+            vec![
+                ("openai/gpt-5", "GPT-5", vec!["low", "medium", "high"]),
+                ("anthropic/claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high", "max"]),
+            ],
+            "openai/gpt-5",
+            "high",
+            "OpenCode harness ran **openai/gpt-5** at **high** variant over ACP (`opencode acp`).",
+            "OpenCode CLI `opencode` was not found. Install OpenCode and run `opencode auth login` before sending a turn.",
+        ),
+        "pi" => (
+            "Pi",
+            vec![
+                ("anthropic/claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high", "xhigh", "max"]),
+                ("openai/gpt-5", "GPT-5", vec!["low", "medium", "high"]),
+            ],
+            "anthropic/claude-opus-5-5",
+            "high",
+            "Pi harness ran **anthropic/claude-opus-5-5** at **high** thinking level over RPC (`pi --mode rpc`).",
+            "Pi CLI `pi` was not found. Install Pi and sign in with `pi` before sending a turn.",
+        ),
+        "acp-registry" => (
+            "ACP Registry",
+            vec![
+                ("mock-model", "Mock Model", vec!["low", "medium", "high"]),
+                ("mock-fast", "Mock Fast", vec!["low", "high"]),
+            ],
+            "mock-model",
+            "high",
+            "ACP Registry agent ran **mock-model** at **high** variant over the shared ACP adapter.",
+            "ACP agent CLI `acp` was not found. Set `[harness.acp-registry] command` to an ACP agent executable before sending a turn.",
+        ),
+        _ => (
+            "Muse Code",
+            Vec::new(),
+            "",
+            "",
+            "",
+            "Muse Code requires the @muse-code/sdk MSP host, which is not available in this build. Use another harness model, or run Muse from its own CLI.",
+        ),
+    };
+    let pane = state.active_pane_id;
+    state.integrations.clear();
+    let models: Vec<HarnessModel> = models
+        .into_iter()
+        .map(|(id, name, efforts)| {
+            HarnessModel::new(id, name)
+                .with_thinking(efforts.into_iter().map(str::to_string).collect())
+                .with_harness_backed(true)
+                .with_teamwork(false)
+        })
+        .collect();
+    state.model_groups = vec![ModelGroup {
+        harness: id.to_string(),
+        label: label.to_string(),
+        models,
+    }];
+    if !selected_model.is_empty() {
+        state.selected_model = selected_model.to_string();
+    }
+    {
+        let controls = state.pane_controls_mut(pane);
+        if !selected_model.is_empty() {
+            controls.model = selected_model.to_string();
+        }
+        controls.thinking = selected_variant.to_string();
+        if scene == "models" {
+            let mut tray = controls.model_tray_state.borrow_mut();
+            tray.seeded = true;
+            tray.pane = goble_ui::elements::ModelTrayPane::Root;
+            tray.row = 0;
+            tray.teamwork = false;
+            *controls.model_menu_open.borrow_mut() = true;
+            *controls.model_tray_open.borrow_mut() = true;
+        }
+    }
+    let runtime = state.pane_runtime.entry(pane).or_default();
+    if scene == "models" {
+        state.composer_focused = true;
+        return;
+    }
+    if scene == "turn" {
+        let messages = vec![
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text(format!("Run the check with {label}."))],
+            ),
+            ChatMessage::from_markdown(ChatRole::Assistant, reply),
+        ];
+        runtime.messages = messages.clone();
+        runtime.turn_error = None;
+        state.chat_messages = messages;
+    } else {
+        let messages = vec![ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text(format!("Run the check with {label}."))],
+        )];
+        runtime.messages = messages.clone();
+        runtime.turn_error = Some(error.to_string());
+        state.chat_messages = messages;
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // A private output root keeps another lane's concurrent preview run from
     // overwriting this one's PNGs in the shared /tmp/goble-work/out.
@@ -479,6 +673,38 @@ fn main() -> anyhow::Result<()> {
     let filter = std::env::var("GOBLE_PREVIEW_FILTER")
         .ok()
         .filter(|filter| !filter.trim().is_empty());
+    let mut harness_scenes: Vec<(&'static str, goble_ui::geometry::Vector2F, bool, SettingsCategory)> = Vec::new();
+    for id in [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "grok",
+        "kiro",
+        "fx",
+        "opencode",
+        "pi",
+        "acp-registry",
+        "muse",
+    ] {
+        if id == "muse" {
+            harness_scenes.push((
+                Box::leak(format!("harness-{id}-error").into_boxed_str()),
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ));
+            continue;
+        }
+        for scene in ["models", "turn", "error"] {
+            harness_scenes.push((
+                Box::leak(format!("harness-{id}-{scene}").into_boxed_str()),
+                vec2f(1600.0, 1000.0),
+                false,
+                SettingsCategory::General,
+            ));
+        }
+    }
     for (label, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         for (name, size, settings, page) in [
             (
@@ -1421,7 +1647,10 @@ fn main() -> anyhow::Result<()> {
                 false,
                 SettingsCategory::General,
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain(harness_scenes.iter().copied())
+        {
             if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
                 let only = only.to_string_lossy();
                 if !only.split(',').any(|scene| scene == name) {
@@ -1447,6 +1676,11 @@ fn main() -> anyhow::Result<()> {
                 s.settings_overlay_open = settings;
                 s.settings.page = page;
                 s.settings_overlay_wide = size.x >= 900.0;
+                if let Some(rest) = name.strip_prefix("harness-") {
+                    if let Some((id, scene)) = rest.rsplit_once('-') {
+                        harness_preview_setup(&mut s, id, scene);
+                    }
+                }
                 if name == "settings-interface-kw" {
                     s.settings.interface_layout =
                         goble_app::ui::settings::state::InterfaceLayout::KnowledgeWork;

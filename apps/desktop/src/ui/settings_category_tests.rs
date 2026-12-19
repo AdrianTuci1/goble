@@ -4960,3 +4960,101 @@ fn settings_modal_selector_triggers_are_pills_in_both_themes() {
         }
     }
 }
+
+/// TODO LH: Agent CLI rows and the configuration overlay surface the real
+/// integration state (health, auth, model count) for each harness.
+#[test]
+fn agent_cli_rows_and_overlay_surface_integration_health_auth_and_models() {
+    use crate::ui::settings::state::SettingsAction as A;
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.harnesses = vec![goble_core::harness::HarnessStatus {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            installed: true,
+            path: Some("/usr/local/bin/codex".to_string()),
+            version: Some("codex 0.160.0".to_string()),
+            command: "codex".to_string(),
+            args: Vec::new(),
+            enabled: true,
+            configured: false,
+            error: None,
+        }];
+        state.settings.integrations = vec![
+            goble_core::integration::IntegrationSnapshot {
+                id: "codex".to_string(),
+                name: "Codex".to_string(),
+                icon: "harness-codex".to_string(),
+                installed: true,
+                version: Some("codex 0.160.0".to_string()),
+                path: Some("/usr/local/bin/codex".to_string()),
+                health: goble_core::integration::IntegrationHealth::Connected,
+                auth: "authenticated · ChatGPT Plus".to_string(),
+                models: vec![goble_core::integration::IntegrationModel {
+                    id: "gpt-6-astra".to_string(),
+                    name: "GPT-6 Astra".to_string(),
+                    efforts: vec!["low".to_string(), "high".to_string()],
+                }],
+                config_path: None,
+                detail: "`codex` is connected and reports 1 model(s).".to_string(),
+            },
+            goble_core::integration::IntegrationSnapshot {
+                id: "acp-registry".to_string(),
+                name: "ACP Registry".to_string(),
+                icon: "plug".to_string(),
+                installed: true,
+                version: Some("1.0".to_string()),
+                path: Some("/usr/bin/mock-acp".to_string()),
+                health: goble_core::integration::IntegrationHealth::Connected,
+                auth: "CLI manages its own sign-in".to_string(),
+                models: vec![goble_core::integration::IntegrationModel {
+                    id: "mock-model".to_string(),
+                    name: "Mock Model".to_string(),
+                    efforts: vec!["low".to_string(), "high".to_string()],
+                }],
+                config_path: None,
+                detail: "The configured ACP agent is connected and reports 1 model(s).".to_string(),
+            },
+        ];
+    }
+    let model = fixture.model(SettingsCategory::Providers);
+    let harnesses = model
+        .sections
+        .iter()
+        .find(|section| section.id == "harnesses")
+        .expect("Agent CLIs section");
+    let codex = harnesses
+        .rows
+        .iter()
+        .find(|row| row.id == "harness.codex")
+        .expect("Codex row");
+    assert!(codex.hint.contains("connected"), "{}", codex.hint);
+    assert!(codex.hint.contains("ChatGPT Plus"), "{}", codex.hint);
+    assert!(codex.hint.contains("1 model(s)"), "{}", codex.hint);
+    assert!(
+        harnesses.rows.iter().any(|row| row.id == "harness.acp-registry"),
+        "the ACP Registry integration gets a Settings row: {:?}",
+        harnesses.rows.iter().map(|row| &row.id).collect::<Vec<_>>()
+    );
+    fixture.dispatch(A::EditHarness("codex".to_string()));
+    let state = fixture.state.borrow();
+    let actions = fixture.actions();
+    let app = AppContext::default();
+    let mut modal = pages::render_harness_modal(&app, &state.settings, &actions);
+    let commands = render_element(&mut modal, vec2f(560.0, 760.0), &app);
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("connected") && text.contains("ChatGPT Plus") && text.contains("1 model(s)")),
+        "the overlay shows integration state: {texts:?}"
+    );
+}

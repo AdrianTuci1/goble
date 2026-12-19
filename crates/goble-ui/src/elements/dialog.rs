@@ -33,6 +33,10 @@ pub struct Dialog {
     /// editor overlays the Settings sheet without covering it, so it keeps a
     /// visibly lower cap than the full-height sheet.
     height_fraction: f32,
+    /// An optional absolute height cap (in points) applied on top of the
+    /// fraction. A compact modal uses both so a tall window does not grow the
+    /// panel past the form's own measure while a short window still clamps it.
+    max_height: Option<f32>,
     /// When set, the panel fills the constraint minus this inset all round and
     /// `width` is ignored.
     inset: Option<f32>,
@@ -59,6 +63,7 @@ impl Dialog {
             open: false,
             width: DIALOG_DEFAULT_WIDTH,
             height_fraction: 0.9,
+            max_height: None,
             inset: None,
             top_inset: 0.0,
             on_close: None,
@@ -86,6 +91,13 @@ impl Dialog {
     /// whole panel and only its content scrolls.
     pub fn with_height_fraction(mut self, fraction: f32) -> Self {
         self.height_fraction = fraction.clamp(0.1, 1.0);
+        self
+    }
+
+    /// Cap the panel at this absolute height in points, on top of the height
+    /// fraction. The panel still sizes to its content below the cap.
+    pub fn with_max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height.max(0.0));
         self
     }
 
@@ -154,7 +166,10 @@ impl Element for Dialog {
         let panel_width = self.width.min(constraint.max.x).max(0.0);
         // Force the panel to the dialog width so the form fields fill it, and
         // cap the height so a tall panel stays centered on screen.
-        let max_height = (area.y * self.height_fraction).max(0.0);
+        let mut max_height = (area.y * self.height_fraction).max(0.0);
+        if let Some(cap) = self.max_height {
+            max_height = max_height.min(cap);
+        }
         let panel_constraint =
             SizeConstraint::new(vec2f(panel_width, 0.0), vec2f(panel_width, max_height));
         let child_size = self.child.layout(panel_constraint, ctx, app);

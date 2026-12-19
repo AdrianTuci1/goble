@@ -88,6 +88,7 @@ fn shell_call(id: &str, command: &str, background: bool, status: ToolCallStatus)
         status,
         result: None,
         diff: None,
+        auto_approved_sensitive: false,
     }
 }
 

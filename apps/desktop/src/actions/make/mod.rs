@@ -308,6 +308,8 @@ pub fn make_actions(
         on_shell_line: terminal.on_shell_line,
         on_ssh_reconnect: shell.on_ssh_reconnect,
         on_ssh_reconnect_dismiss: shell.on_ssh_reconnect_dismiss,
+        on_ssh_switch_to_this_computer: shell.on_ssh_switch_to_this_computer,
+        on_ssh_stop_server: shell.on_ssh_stop_server,
         on_close_pane: terminal.on_close_pane,
         on_close_unsaved_save: terminal.on_close_unsaved_save,
         on_close_unsaved_discard: terminal.on_close_unsaved_discard,

@@ -55,6 +55,7 @@ pub mod pickers;
 pub mod preview;
 mod project_menu;
 pub mod projects;
+pub mod remote_tint;
 pub mod reviewer;
 pub mod session_menu;
 pub mod shell;
@@ -96,8 +97,9 @@ pub use pane::{
 };
 pub use snapshot::{
     AiSnapshot, ComposerContext, MediaNode, MediaProject, MediaSession, MediaSnapshot,
-    PaneChatSnapshot, ProjectEntry, ProjectSessionEntry, ProjectsSnapshot, SubAgentViewSnapshot,
-    UiSnapshot, WorkerPaneSnapshot, WorkflowViewSnapshot, COMPOSER_CLEAR_PROJECT,
+    PaneChatSnapshot, ProjectEntry, ProjectSessionEntry, ProjectsSnapshot, SshWindowSnapshot,
+    SubAgentViewSnapshot, UiSnapshot, WorkerPaneSnapshot, WorkflowViewSnapshot,
+    COMPOSER_CLEAR_PROJECT,
     COMPOSER_NEW_PROJECT, COMPOSER_NEW_WORKTREE,
 };
 pub use tab_menu::{TabMenuAction, TabMenuTab};

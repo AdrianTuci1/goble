@@ -30,7 +30,6 @@ const MENTION_PATH_LIMIT: usize = 200;
 fn ssh_host_action(
     state: Rc<RefCell<crate::state::UiState>>,
     desktop: Option<std::sync::Arc<goble_desktop_service::DesktopState>>,
-    media: Rc<RefCell<crate::media::MediaState>>,
     alias: String,
 ) -> impl FnMut() + 'static {
     move || {
@@ -42,14 +41,8 @@ fn ssh_host_action(
         };
         state.note_ssh_recent(&alias, desktop.as_deref());
         state.add_ssh_workspace(&alias, &alias, desktop.as_deref());
-        {
-            let media = media.borrow();
-            crate::actions::pane_ops::open_ssh_host_pane(
-                &mut state,
-                desktop.as_ref(),
-                &media,
-                &host,
-            );
+        if let Err(error) = state.request_ssh_window(host, alias.clone()) {
+            log::warn!("{error}");
         }
         *state.harness_menu_open.borrow_mut() = false;
     }
@@ -354,7 +347,6 @@ impl RootView {
                             .collect();
                         let ssh_state = Rc::clone(&self.state);
                         let ssh_desktop = self.desktop.clone();
-                        let ssh_media = Rc::clone(&self.media_state);
                         let mut ssh_items: Vec<PopupMenuItem> = Vec::new();
                         if !recent.is_empty() {
                             ssh_items.push(PopupMenuItem::new("Recent").as_header());
@@ -365,7 +357,6 @@ impl RootView {
                                         .with_on_select(ssh_host_action(
                                             Rc::clone(&ssh_state),
                                             ssh_desktop.clone(),
-                                            Rc::clone(&ssh_media),
                                             alias,
                                         )),
                                 );
@@ -380,7 +371,6 @@ impl RootView {
                                         .with_on_select(ssh_host_action(
                                             Rc::clone(&ssh_state),
                                             ssh_desktop.clone(),
-                                            Rc::clone(&ssh_media),
                                             host.alias,
                                         )),
                                 );
@@ -983,6 +973,17 @@ impl RootView {
                 ssh_config_path: s.ssh_config_path.clone(),
                 ssh_config_hosts: s.ssh_config_hosts.clone(),
                 ssh_target_error: s.ssh_target_error.clone(),
+                ssh_window: s.ssh_window.as_ref().map(|session| {
+                    let state = session.state();
+                    crate::ui::SshWindowSnapshot {
+                        host: session.label.clone(),
+                        address: session.host.target(),
+                        status_label: state.label(),
+                        connected: state.is_connected(),
+                        state,
+                    }
+                }),
+                ssh_selector_menu_open: s.ssh_selector_menu_open.clone(),
                 ssh_host_picker_index: s.ssh_host_picker_index,
                 ssh_reconnect_prompt: s.ssh_reconnect_prompt.clone(),
                 active_pane_id: s.active_pane_id,

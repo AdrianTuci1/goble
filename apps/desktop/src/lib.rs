@@ -20,6 +20,7 @@ pub mod preview;
 pub mod projects;
 pub mod root_view;
 pub mod runtime;
+pub mod ssh_remote;
 pub mod state;
 pub mod telemetry;
 pub mod terminal;

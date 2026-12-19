@@ -705,7 +705,10 @@ is the right/newer one. The log records the chosen runtime and reason. The
 connect surface and sidebar selector show every phase — `Connecting…`,
 `Installing Goble to remote host`, `Starting Goble server on remote...`,
 `Connected` — and a failed attempt shows the error plus a clear `Retry` button
-that opens a fresh connection. Directly above Settings the workspace selector
+that opens a fresh connection. The SSH window is always ONE pane: the connect
+surface fills the single workspace sheet (no split or extra empty pane) and the
+connected workspace is the normal single agent view; the local window also stays
+single-pane. Directly above Settings the workspace selector
 shows the terminal glyph, `SSH: <host>` and a chevron; the popover shows
 `Connected to <host>` with a check, separator, `Switch To` / `This Computer`,
 separator, and `Stop SSH Server...`. Stop kills only the remote Goble server

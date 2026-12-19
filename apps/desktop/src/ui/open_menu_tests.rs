@@ -2276,21 +2276,6 @@ fn hovering_model_rows_opens_thinking_effort_and_survives_grace_in_main_and_side
                 let pane_id = open_model_tray_case(&state, side_panel);
                 let _ = frame_at(&mut root, &app, size, None);
                 let commands = frame_at(&mut root, &app, size, None);
-                let card = commands
-                    .iter()
-                    .find_map(|command| match command {
-                        RenderCommand::FillRect {
-                            rect,
-                            color,
-                            corner_radius,
-                        } if *color == app.theme.color(ColorToken::Surface)
-                            && (*corner_radius - goble_ui::elements::MODEL_MENU_RADIUS).abs() < 0.01 =>
-                        {
-                            Some(*rect)
-                        }
-                        _ => None,
-                    })
-                    .expect("model picker card paints");
                 let selected_text = top_text_origin(&commands, "Claude Sonnet 4")
                     .expect("the selected model row paints");
                 let selected_y = selected_text.y + 6.0;
@@ -2348,9 +2333,20 @@ fn hovering_model_rows_opens_thinking_effort_and_survives_grace_in_main_and_side
                     "{theme_label}/{context}: the chevron shares the check's exact slot"
                 );
 
-                // Move the pointer immediately into the side popover's area
-                // (beside the parent panel, level with the row).
-                let into_side = vec2f(card.max_x() + 20.0, selected_text.y + 7.0);
+                // One more frame with the pointer still on the row lays out
+                // the flyout beside it (whichever side fits the window).
+                let expanded = frame_at(&mut root, &app, size, Some(hover_point));
+                let expanded_texts = drawn_text(&expanded);
+                for label in ["Thinking effort", "Low", "Medium", "High"] {
+                    assert!(
+                        expanded_texts.iter().any(|text| text == label),
+                        "{theme_label}/{context}: the hovered row lays out its flyout ({label:?}): {expanded_texts:?}"
+                    );
+                }
+                let flyout_header = top_text_origin(&expanded, "Thinking effort")
+                    .expect("the Thinking effort flyout header paints");
+                // Move the pointer straight into the open side popover.
+                let into_side = flyout_header + vec2f(20.0, 6.0);
                 let entered = frame_at(&mut root, &app, size, Some(into_side));
                 let entered_texts = drawn_text(&entered);
                 for label in ["Thinking effort", "Low", "Medium", "High"] {
@@ -2399,22 +2395,6 @@ fn hovering_model_rows_opens_thinking_effort_and_survives_grace_in_main_and_side
                 let _ = frame_at(&mut root, &app, size, Some(outside));
                 std::thread::sleep(SUBMENU_GRACE * 2);
                 let left = frame_at(&mut root, &app, size, Some(outside));
-                let debug_state = {
-                    let s = state.borrow();
-                    let c = s.pane_controls(pane_id);
-                    let t = c.model_tray_state.borrow();
-                    format!(
-                        "sub={:?} keyboard={} hover={:?} open_menu={:?} tray_open={} surfaces={:?} grace={} left_has_flyout={}",
-                        *t.submenu_index.borrow(),
-                        t.submenu_keyboard.get(),
-                        *t.hover_index.borrow(),
-                        s.open_menu,
-                        *c.model_tray_open.borrow(),
-                        app.open_menus.surfaces(),
-                        goble_ui::elements::popup_menu::hover_grace_pending(),
-                        drawn_text(&left).iter().any(|text| text == "Thinking effort"),
-                    )
-                };
                 assert!(
                     state
                         .borrow()
@@ -2424,7 +2404,7 @@ fn hovering_model_rows_opens_thinking_effort_and_survives_grace_in_main_and_side
                         .submenu_index
                         .borrow()
                         .is_none(),
-                    "{theme_label}/{context}: leaving closes the nested flyout ({debug_state})"
+                    "{theme_label}/{context}: leaving closes the nested flyout"
                 );
                 assert!(
                     !drawn_text(&left).iter().any(|text| text == "Thinking effort"),

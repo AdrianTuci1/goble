@@ -2345,6 +2345,11 @@ impl PopupMenu {
 
     fn rebuild(&mut self, app: &AppContext) {
         if !*self.open.borrow() {
+            // A closed menu must not wipe the hover-grace timer or pending
+            // relayout of the one open menu that shares its id (the main and
+            // side-panel composers both use `composer.model`). Only clear the
+            // shared cells when this element was the one that was open.
+            let was_open = self.panel.is_some() || self.tray.is_some();
             self.panel = None;
             self.panel_size = None;
             self.tray = None;
@@ -2353,8 +2358,10 @@ impl PopupMenu {
             *self.highlight_index.borrow_mut() = None;
             *self.submenu_index.borrow_mut() = None;
             self.submenu_keyboard.set(false);
-            clear_grace(self.menu_id);
-            clear_submenu_relayout();
+            if was_open {
+                clear_grace(self.menu_id);
+                clear_submenu_relayout();
+            }
             if self.panel_scroll.is_none() {
                 // A closed menu opens at the top next time. The host that owns
                 // its own offset resets it on the open transition instead.
@@ -2682,6 +2689,9 @@ impl PopupMenu {
         ctx.enter_menu_surface();
         self.fit_panel_to_room(origin, app);
         self.place_panel_in_window(origin, app);
+        // Place the tray in the window before resolving hover, so hit-testing
+        // follows the flipped/clamped tray the frame actually paints.
+        self.place_tray_in_window(origin, app);
         // Resolve pointer hover before painting the panel and tray: a hover
         // that opens, swaps or closes the flyout then shows the right row state
         // in this frame and cannot leave the previous flyout's commands in the
@@ -2694,40 +2704,44 @@ impl PopupMenu {
             panel.paint(origin + self.panel_origin, ctx, app);
         }
         if let Some(tray) = self.tray.as_mut() {
-            // The tray's absolute placement also needs the window, which
-            // only paint has. Flip it left of the panel when it would run
-            // past the window's right edge, then move it up/down until its
-            // whole height is inside: a nested pane is never clipped.
-            let window = app.window_size();
-            let limit = self.window_width.or_else(|| window.map(|window| window.x));
-            if let (Some(limit), Some(tray_size), Some(panel_size)) =
-                (limit, self.tray_size, self.panel_size)
-            {
-                let margin = popover::EDGE_MARGIN;
-                let gap = if self.tray_is_submenu {
-                    SUBMENU_GAP
-                } else {
-                    TRAY_GAP
-                };
-                let right = origin.x + self.panel_origin.x + panel_size.x + gap;
-                let left = origin.x + self.panel_origin.x - gap - tray_size.x;
-                let x = if right + tray_size.x <= limit - margin {
-                    right
-                } else {
-                    left
-                }
-                .clamp(margin, (limit - tray_size.x - margin).max(margin));
-                self.tray_origin.x = x - origin.x;
-            }
-            if let (Some(window), Some(tray_size)) = (window, self.tray_size) {
-                let margin = popover::EDGE_MARGIN;
-                let y = (origin.y + self.tray_origin.y)
-                    .clamp(margin, (window.y - tray_size.y - margin).max(margin));
-                self.tray_origin.y = y - origin.y;
-            }
             tray.paint(origin + self.tray_origin, ctx, app);
         }
         ctx.leave_menu_surface();
+    }
+
+    /// Place the laid-out tray beside the panel in window coordinates: flip it
+    /// left when it would run past the right edge, then clamp it vertically so
+    /// a nested pane is never clipped. Done before hover tracking so the
+    /// pointer hit-tests the same rect that is painted.
+    fn place_tray_in_window(&mut self, origin: Vector2F, app: &AppContext) {
+        let Some(tray_size) = self.tray_size else {
+            return;
+        };
+        let window = app.window_size();
+        let limit = self.window_width.or_else(|| window.map(|window| window.x));
+        if let (Some(limit), Some(panel_size)) = (limit, self.panel_size) {
+            let margin = popover::EDGE_MARGIN;
+            let gap = if self.tray_is_submenu {
+                SUBMENU_GAP
+            } else {
+                TRAY_GAP
+            };
+            let right = origin.x + self.panel_origin.x + panel_size.x + gap;
+            let left = origin.x + self.panel_origin.x - gap - tray_size.x;
+            let x = if right + tray_size.x <= limit - margin {
+                right
+            } else {
+                left
+            }
+            .clamp(margin, (limit - tray_size.x - margin).max(margin));
+            self.tray_origin.x = x - origin.x;
+        }
+        if let Some(window) = window {
+            let margin = popover::EDGE_MARGIN;
+            let y = (origin.y + self.tray_origin.y)
+                .clamp(margin, (window.y - tray_size.y - margin).max(margin));
+            self.tray_origin.y = y - origin.y;
+        }
     }
 }
 
@@ -3968,6 +3982,40 @@ mod tests {
             app,
         );
         menu.paint(origin, &mut paint_ctx, app);
+    }
+
+    /// A paint-time hover open must request the frame that lays out and paints
+    /// the flyout, so a resting pointer still gets its submenu.
+    #[test]
+    fn hover_opening_a_flyout_schedules_the_layout_frame() {
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let (mut menu, _open, submenu, _highlight, _keyboard) =
+            menu_with_a_submenu(Rc::clone(&fired));
+        let app = AppContext::default();
+        let at = vec2f(0.0, 0.0);
+        lay_out_open(&mut menu, &app, 600.0, at);
+        clear_submenu_relayout();
+        let row = menu.row_bounds(1, &app).expect("parent row bounds");
+        let point = vec2f(row.min_x() + 8.0, row.min_y() + row.height() / 2.0);
+        let mut ctx = PaintContext::default();
+        ctx.cursor_position = point;
+        ctx.cursor_inside = true;
+        menu.paint(at, &mut ctx, &app);
+        assert_eq!(*submenu.borrow(), Some(1), "paint-time hover opens the submenu state");
+        assert!(
+            hover_grace_pending(),
+            "the flyout layout frame stays scheduled even with the pointer at rest"
+        );
+        menu.layout(
+            SizeConstraint::loose(vec2f(600.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert!(
+            !hover_grace_pending(),
+            "the next layout fulfils the relayout request and the window can idle"
+        );
+        assert!(menu.tray.is_some(), "that layout built the flyout");
     }
 
     #[test]

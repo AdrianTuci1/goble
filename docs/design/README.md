@@ -565,11 +565,19 @@ Terminal, Task output, Review, Browser) inside pill chips. `side-tabs-long-*`
 and `side-tabs-narrow-*` (dark and light) pin long titles: the label is
 ellipsized and hard-clipped to its one-line box inside the chip (never past
 the pill or over a neighbour/`+`), the inner chip keeps a selected or hover
-fill, and the hovered chip's close X sits on a circular radial dissolve
-centred under the button and matching the chip height and fill; the normal
-hover scene is the leftmost long chip and `side-tabs-long-right-hover-*` is
-the rightmost, with the narrow scenes covering the minimum-width panel and
-the overflowing strip. The Side
+fill, and the hovered chip's close X sits on a radial dissolve centred under
+the button, using that pill's own fill (`Selected` or `Hover`). The radial
+patch is clipped to the label box inside the pill, so it dissolves the
+trailing glyphs into the fill without touching the pill edge (no hard seam on
+the selected pill) or the leading icon; its solid core matches the close
+circle, so the fade starts at the X and runs out over the trailing label
+instead of hard-clipping at the button. The tight high-scale close-ups
+`side-tabs-closeup-selected-long-*`, `side-tabs-closeup-hover-long-*`,
+`side-tabs-closeup-normal-*` and `side-tabs-closeup-short-*` (dark and light)
+isolate the selected long-title dissolve, the hovered long title, a normal
+resting pill and a short title. The normal hover scene is the leftmost long
+chip and `side-tabs-long-right-hover-*` is the rightmost, with the narrow
+scenes covering the minimum-width panel and the overflowing strip. The Side
 Question's origin and insert pass adds `side-origin-*`: the muted branch header
 (`Started during “…”` + Show) on the side bubble and the
 `Insert into main conversation` footer action; `side-insert-chip-*` shows the

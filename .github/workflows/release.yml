@@ -144,14 +144,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             label: macOS aarch64
             platform: macos
             arch: arm64
-          # macos-14 is arm64 hardware; cross-building the x86_64 slice there is
-          # fine. Swap to macos-13 if a native Intel runner is ever required.
-          - os: macos-14
+          # macos-15 is arm64 hardware; cross-building the x86_64 slice there is
+          # fine. No native Intel runner is required.
+          - os: macos-15
             target: x86_64-apple-darwin
             label: macOS x86_64
             platform: macos

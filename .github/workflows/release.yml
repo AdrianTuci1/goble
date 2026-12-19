@@ -144,14 +144,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
             label: macOS aarch64
             platform: macos
             arch: arm64
-          # macos-15 is arm64 hardware; cross-building the x86_64 slice there is
-          # fine. No native Intel runner is required.
-          - os: macos-15
+          # macos-26 is the current GA arm64 image; the x86_64 slice is
+          # cross-built on it as before (macos-26-intel also exists).
+          - os: macos-26
             target: x86_64-apple-darwin
             label: macOS x86_64
             platform: macos

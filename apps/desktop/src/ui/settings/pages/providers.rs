@@ -359,10 +359,24 @@ fn harness_icon(id: &str) -> Option<&'static str> {
 /// entries first, the rest of the catalog after, preserving catalog order
 /// within each group.
 fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
+    let integration_for = |id: &str| {
+        state
+            .integrations
+            .iter()
+            .find(|integration| integration.id.eq_ignore_ascii_case(id))
+    };
+    let integration_detail = |integration: &goble_core::integration::IntegrationSnapshot| {
+        let mut parts = vec![integration.health.label().to_string()];
+        if !integration.auth.trim().is_empty() {
+            parts.push(integration.auth.clone());
+        }
+        parts.push(format!("{} model(s)", integration.models.len()));
+        parts.join(" · ")
+    };
     if !state.harnesses.is_empty() {
         let mut harnesses = state.harnesses.clone();
         harnesses.sort_by_key(|harness| !(harness.installed || harness.configured));
-        return harnesses
+        let mut rows: Vec<AgentCliRow> = harnesses
             .iter()
             .map(|harness| {
                 let mut detail = format!(
@@ -375,6 +389,10 @@ fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
                         "catalog"
                     }
                 );
+                if let Some(integration) = integration_for(&harness.id) {
+                    detail.push_str(" · ");
+                    detail.push_str(&integration_detail(integration));
+                }
                 if let Some((_, text)) = state
                     .test_results
                     .get(&format!("harness.{}", harness.id))
@@ -390,6 +408,33 @@ fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
                 }
             })
             .collect();
+        // Integrations that are not in the static CLI catalog (for example the
+        // shared ACP Registry adapter) still get a Settings row so their
+        // detection/auth/model state is visible.
+        for integration in &state.integrations {
+            if rows
+                .iter()
+                .any(|row| row.id.eq_ignore_ascii_case(&integration.id))
+            {
+                continue;
+            }
+            let icon = if goble_core::harness::harness_by_id(&integration.id).is_some() {
+                harness_icon(&integration.id)
+            } else {
+                "plug"
+            };
+            rows.push(AgentCliRow {
+                id: integration.id.clone(),
+                name: integration.name.clone(),
+                icon,
+                detail: format!(
+                    "{} · {} · catalog",
+                    integration_detail(integration),
+                    integration.detail
+                ),
+            });
+        }
+        return rows;
     }
     // Before the first scan, the config's own harness tables are still honest
     // rows: each carries its configured override and launch command.
@@ -748,8 +793,31 @@ pub fn render_harness_modal(
             app,
             "Override how this agent CLI launches. Empty fields fall back to the catalog.",
         ),
-        overlay_kit::gap(18.0),
     ];
+    if let Some(integration) = form.editing.as_deref().and_then(|id| {
+        settings
+            .integrations
+            .iter()
+            .find(|integration| integration.id.eq_ignore_ascii_case(id))
+    }) {
+        let mut summary = format!(
+            "{} · {} · {} model(s)",
+            integration.health.label(),
+            integration.auth,
+            integration.models.len()
+        );
+        if let Some(version) = integration.version.as_deref() {
+            summary.push_str(&format!(" · {version}"));
+        }
+        if !integration.health.eq(&goble_core::integration::IntegrationHealth::Connected)
+            && !integration.detail.trim().is_empty()
+        {
+            summary.push_str(&format!(" · {}", integration.detail));
+        }
+        children.push(overlay_kit::gap(8.0));
+        children.push(overlay_kit::hint_line(app, &summary));
+    }
+    children.push(overlay_kit::gap(18.0));
 
     let command_id = super::super::state::HarnessFormField::Command.id();
     let command_value = settings.draft(command_id, &form.command).to_string();

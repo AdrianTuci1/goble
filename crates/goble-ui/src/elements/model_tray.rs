@@ -182,9 +182,19 @@ impl ModelTrayModel {
 /// What a thinking level is called in the popover. The harness reports the ids
 /// it runs; the row spells them the way a person reads them.
 pub fn level_label(level: &str) -> String {
-    match level {
+    match level.trim().to_ascii_lowercase().as_str() {
         "off" => "Off".to_string(),
         "on" => "On".to_string(),
+        "none" => "None".to_string(),
+        "minimal" => "Minimal".to_string(),
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        "xhigh" | "x-high" | "extra-high" => "Extra High".to_string(),
+        "max" | "maximum" => "Max".to_string(),
+        "auto" => "Auto".to_string(),
+        "ultracode" => "Ultracode".to_string(),
+        "ultrathink" => "Ultrathink".to_string(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -203,6 +213,7 @@ fn reasoning_variant_id(label: &str) -> Option<String> {
         .replace([' ', '_'], "-");
     let id = match normalized.as_str() {
         "off" => "off",
+        "none" => "none",
         "minimal" => "minimal",
         "low" => "low",
         "medium" => "medium",
@@ -210,6 +221,9 @@ fn reasoning_variant_id(label: &str) -> Option<String> {
         "extra-high" | "xhigh" | "x-high" => "xhigh",
         "max" | "maximum" => "max",
         "on" => "on",
+        "auto" => "auto",
+        "ultracode" => "ultracode",
+        "ultrathink" => "ultrathink",
         _ => return None,
     };
     Some(id.to_string())

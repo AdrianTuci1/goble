@@ -421,7 +421,7 @@ pub fn build_agent_chat(
         {
             continue;
         }
-        let mut models: Vec<goble_harness_types::HarnessModel> = integration
+        let models: Vec<goble_harness_types::HarnessModel> = integration
             .models
             .iter()
             .map(|model| {
@@ -431,33 +431,9 @@ pub fn build_agent_chat(
                     .with_teamwork(false)
             })
             .collect();
-        // 549: the primary CLI adapters run the provider catalog their harness
-        // owns; if the CLI exposes no `models` command, borrow the configured
-        // provider's real models instead of inventing any.
-        if models.is_empty() {
-            let provider = match integration.id.as_str() {
-                "claude" => Some("anthropic"),
-                "codex" => Some("openai"),
-                "gemini" => Some("google"),
-                _ => None,
-            };
-            if let Some(provider) = provider {
-                if let Some(group) = state.model_groups.iter().find(|group| {
-                    group.harness == provider || group.label.eq_ignore_ascii_case(provider)
-                }) {
-                    // Borrowed provider models still run through the CLI
-                    // harness, so carry the harness metadata with them.
-                    models = group
-                        .models
-                        .iter()
-                        .cloned()
-                        .map(|model| {
-                            model.with_harness_backed(true).with_teamwork(false)
-                        })
-                        .collect();
-                }
-            }
-        }
+        // Each adapter reports its own real runtime model catalog; an
+        // integration with no discovered models stays Settings-only instead of
+        // borrowing invented rows from another provider.
         if models.is_empty() {
             continue;
         }
@@ -491,8 +467,10 @@ pub fn build_agent_chat(
                 })
                 .collect();
             (!models.is_empty()).then(|| {
+                let harness_backed = group.models.iter().all(|model| model.harness_backed);
                 ModelTrayHarness::new(group.harness.clone(), group.label.clone())
                     .with_models(models)
+                    .with_harness_backed(harness_backed)
             })
         })
         .collect();

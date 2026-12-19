@@ -278,9 +278,10 @@ impl DesktopState {
         let config = self.config();
         let mut groups: Vec<ModelGroup> = Vec::new();
         let mut push = |provider: &str, model: HarnessModel| {
-            let harness = goble_core::harness::harness_for(provider)
-                .map(|spec| spec.id.to_string())
-                .unwrap_or_else(|| provider.to_string());
+            // Direct API provider groups keep the provider id (`anthropic`,
+            // `openai`, `xai`) so they never collide with the same vendor's
+            // external harness group (`claude`, `codex`, `grok`).
+            let harness = provider.to_string();
             let label = provider_label(provider);
             match groups
                 .iter_mut()

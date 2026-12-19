@@ -817,3 +817,225 @@ for line in sys.stdin:
             && frame["params"]["prompt"][0]["text"] == "Say hi via Antigravity"
     }));
 }
+
+#[test]
+fn claude_model_routes_through_the_claude_cli_harness() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mock-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+log = os.environ.get("MOCK_CLAUDE_LOG")
+def record(entry):
+    if log:
+        with open(log, "a", encoding="utf-8") as h:
+            h.write(json.dumps(entry) + "\n")
+argv = sys.argv[1:]
+record({"kind": "spawn", "argv": argv})
+model = "unknown"
+effort = "none"
+for i, a in enumerate(argv):
+    if a == "--model" and i + 1 < len(argv): model = argv[i + 1]
+    if a == "--effort" and i + 1 < len(argv): effort = argv[i + 1]
+prompt = ""
+if "--input-format" in argv:
+    line = sys.stdin.readline()
+    if line:
+        msg = json.loads(line)
+        prompt = msg["message"]["content"][0]["text"]
+        record({"kind": "stdin", "message": msg})
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+send({"type": "system", "subtype": "init", "session_id": "claude-native-1"})
+text = "Claude harness ran %s (%s): %s" % (model, effort, prompt)
+send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+send({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": "claude-native-1", "usage": {"input_tokens": 11, "output_tokens": 5}})
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+    }
+    let log = dir.path().join("requests.jsonl");
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[harness.claude]\ncommand = {:?}\n\n[harness.claude.env]\nMOCK_CLAUDE_LOG = {:?}\n",
+            script.to_string_lossy(),
+            log.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    let (_store_dir, state) = tmp_state();
+    state.set_config_path(config_path.clone());
+    state.reload_config(&config_path).expect("load harness config");
+    let bus = Arc::new(crate::event_bus::CollectingEventBus::new());
+    state.set_event_bus(bus.clone());
+    let chat_id = state.create_chat("Claude", None, None).expect("create chat");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let handle = state
+        .run_chat_turn_with_selection(
+            &chat_id,
+            "Say hi via Claude",
+            "openai",
+            "claude-opus-5-5",
+            "local",
+            "default",
+            &chat_id,
+            Some(dir.path().to_str().unwrap()),
+            Some("claude"),
+            goble_core::harness::PermissionMode::Manual,
+            None,
+            Some("high"),
+        )
+        .expect("start Claude turn");
+    rt.block_on(handle).expect("Claude turn settles");
+    let messages = state.list_chat_messages(&chat_id).expect("list messages");
+    let assistant = messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .expect("the Claude reply is persisted");
+    assert_eq!(
+        assistant.content,
+        "Claude harness ran claude-opus-5-5 (high): Say hi via Claude"
+    );
+    assert!(
+        !assistant.content.contains("No LLM provider configured"),
+        "the turn must not fall back to an API/mock provider"
+    );
+    let frames: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let spawn = frames.iter().find(|frame| frame["kind"] == "spawn").unwrap();
+    let argv: Vec<String> = spawn["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    assert!(argv.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5"]));
+    assert!(argv.windows(2).any(|pair| pair == ["--effort", "high"]));
+}
+
+#[test]
+fn grok_model_routes_through_the_shared_acp_harness() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mock-grok");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+log = os.environ.get("MOCK_GROK_LOG")
+def record(entry):
+    if log:
+        with open(log, "a", encoding="utf-8") as h:
+            h.write(json.dumps(entry) + "\n")
+model = "grok-code-fast"
+thought = "medium"
+def options():
+    return [
+        {"configId": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": model, "options": [{"value": "grok-4.5", "name": "Grok 4.5"}, {"value": "grok-code-fast", "name": "Grok Code Fast"}]},
+        {"configId": "thought_level", "name": "Reasoning", "category": "thought_level", "type": "select",
+         "currentValue": thought, "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+    ]
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params") or {}
+    record({"method": method, "params": params})
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 2, "authMethods": [{"id": "cached_token", "name": "Grok"}, {"id": "xai.api_key", "name": "xAI key"}]}})
+    elif method == "authenticate":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "acp-grok", "configOptions": options()}})
+    elif method == "session/set_config_option":
+        if params.get("configId") == "model":
+            model = params.get("value", model)
+        elif params.get("configId") == "thought_level":
+            thought = params.get("value", thought)
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": options()}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "acp-grok", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Grok harness ran %s (%s)" % (model, thought)}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+    }
+    let log = dir.path().join("requests.jsonl");
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[harness.grok]\ncommand = {:?}\n\n[harness.grok.env]\nMOCK_GROK_LOG = {:?}\n",
+            script.to_string_lossy(),
+            log.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    let (_store_dir, state) = tmp_state();
+    state.set_config_path(config_path.clone());
+    state.reload_config(&config_path).expect("load harness config");
+    let chat_id = state.create_chat("Grok", None, None).expect("create chat");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let handle = state
+        .run_chat_turn_with_selection(
+            &chat_id,
+            "Say hi via Grok",
+            "openai",
+            "grok-4.5",
+            "local",
+            "default",
+            &chat_id,
+            Some(dir.path().to_str().unwrap()),
+            Some("grok"),
+            goble_core::harness::PermissionMode::Manual,
+            None,
+            Some("high"),
+        )
+        .expect("start Grok turn");
+    rt.block_on(handle).expect("Grok turn settles");
+    let messages = state.list_chat_messages(&chat_id).expect("list messages");
+    let assistant = messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .expect("the Grok reply is persisted");
+    assert_eq!(assistant.content, "Grok harness ran grok-4.5 (high)");
+    let frames: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(frames.iter().any(|frame| {
+        frame["method"] == "session/set_config_option"
+            && frame["params"]["configId"] == "thought_level"
+            && frame["params"]["value"] == "high"
+    }));
+}

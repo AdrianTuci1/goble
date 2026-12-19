@@ -23,8 +23,10 @@ irm https://get.octomus.dev/install.ps1 | iex
 ```
 
 The installer puts `Goble.app` in `~/Applications` on macOS and the AppImage in
-`~/.local/bin` on Linux. Releases also ship as `.dmg`, `.deb`, `.tar.gz` and
-`GobleSetup.exe` on [the releases page](https://github.com/AdrianTuci1/goble/releases).
+`~/.local/bin` on Linux. The current release is
+[v0.2.0](https://github.com/AdrianTuci1/goble/releases/tag/v0.2.0); builds also
+ship as `.dmg`, `.deb`, `.tar.gz` and `Goble-<version>-win-x64-setup.exe` on
+[the releases page](https://github.com/AdrianTuci1/goble/releases/latest).
 
 <p align="center">
   <img src="docs/design/previews/hero-dark.png" alt="The Goble app: projects and conversations in the sidebar, a focused agent conversation, and Review diffs in the side panel" width="1200">

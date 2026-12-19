@@ -42,9 +42,9 @@ export const primaryDownload = (os, arch) => {
   const arm = arch === 'arm64';
   switch (normalizePlatform(os)) {
     case 'linux':
-      return arm ? downloadLinks.linux.debArm64 : downloadLinks.linux.debX64;
+      return (arm ? downloadLinks.linux.debArm64 : '') || downloadLinks.linux.debX64;
     case 'windows':
-      return arm ? downloadLinks.windows.arm64 : downloadLinks.windows.x64;
+      return (arm ? downloadLinks.windows.arm64 : '') || downloadLinks.windows.x64;
     case 'mac':
     default:
       return (

@@ -719,6 +719,8 @@ pub struct UiActions {
     pub on_ssh_switch_to_this_computer: Rc<RefCell<dyn FnMut()>>,
     /// The remote window selector's "Stop SSH Server..." row.
     pub on_ssh_stop_server: Rc<RefCell<dyn FnMut()>>,
+    /// The connect surface's Retry button: start a fresh connection attempt.
+    pub on_ssh_retry: Rc<RefCell<dyn FnMut()>>,
     /// Close the active pane, focusing the surviving sibling. A file view with
     /// unsaved edits asks first unless auto-save on close is on.
     pub on_close_pane: Rc<RefCell<dyn FnMut()>>,

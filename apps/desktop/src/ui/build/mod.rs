@@ -172,6 +172,15 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     };
     let sidebar_shown = sidebar_fraction > 0.001;
     let sidebar_left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
+    // A remote window still preparing/installing/starting (or failed with a
+    // Retry offer) shows the SSH connect surface in the main pane while the
+    // sidebar keeps its selector/status row visible.
+    let main: Box<dyn Element> = match crate::ui::ssh_connect::build_ssh_connect_surface(
+        app, state, actions,
+    ) {
+        Some(surface) => surface,
+        None => main,
+    };
     let panel_surface = state.current_tab == AppTab::Chat && !dashboard_shown;
     let main: Box<dyn Element> = if !panel_surface {
         // Flat: the workspace sheet carries the only edge; no 1 px outline.

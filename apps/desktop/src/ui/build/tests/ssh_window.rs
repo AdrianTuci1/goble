@@ -5,7 +5,7 @@
 use super::helpers::*;
 use super::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goble_core::hosts::HostEntry;
@@ -20,6 +20,9 @@ use crate::ui::remote_tint;
 /// immediately so a window can be rendered in its final state.
 struct MockRemote {
     fail: Option<String>,
+    /// When true the first attempt fails and later attempts connect (Retry).
+    fail_first_only: bool,
+    attempts: AtomicUsize,
     stop_called: AtomicBool,
     prepare_states: Mutex<Vec<SshConnectionState>>,
 }
@@ -28,6 +31,8 @@ impl MockRemote {
     fn connected() -> Arc<Self> {
         Arc::new(Self {
             fail: None,
+            fail_first_only: false,
+            attempts: AtomicUsize::new(0),
             stop_called: AtomicBool::new(false),
             prepare_states: Mutex::new(Vec::new()),
         })
@@ -36,6 +41,18 @@ impl MockRemote {
     fn failing(message: &str) -> Arc<Self> {
         Arc::new(Self {
             fail: Some(message.to_string()),
+            fail_first_only: false,
+            attempts: AtomicUsize::new(0),
+            stop_called: AtomicBool::new(false),
+            prepare_states: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn failing_once(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            fail: Some(message.to_string()),
+            fail_first_only: true,
+            attempts: AtomicUsize::new(0),
             stop_called: AtomicBool::new(false),
             prepare_states: Mutex::new(Vec::new()),
         })
@@ -43,6 +60,10 @@ impl MockRemote {
 
     fn stop_called(&self) -> bool {
         self.stop_called.load(Ordering::SeqCst)
+    }
+
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
     }
 }
 
@@ -52,23 +73,34 @@ impl SshRemoteSession for MockRemote {
         _host: &HostEntry,
         report: &(dyn Fn(SshConnectionState) + Send + Sync),
     ) -> Result<SshRemoteReady, String> {
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         self.prepare_states
             .lock()
             .unwrap()
             .push(SshConnectionState::Connecting);
         report(SshConnectionState::Connecting);
         if let Some(message) = &self.fail {
-            return Err(message.clone());
+            if !self.fail_first_only || attempt == 0 {
+                return Err(message.clone());
+            }
         }
         self.prepare_states
             .lock()
             .unwrap()
-            .push(SshConnectionState::PreparingHarness);
-        report(SshConnectionState::PreparingHarness);
+            .push(SshConnectionState::InstallingGoble);
+        report(SshConnectionState::InstallingGoble);
+        self.prepare_states
+            .lock()
+            .unwrap()
+            .push(SshConnectionState::StartingServer);
+        report(SshConnectionState::StartingServer);
         Ok(SshRemoteReady {
             install_dir: "/home/deploy/.goble/remote".to_string(),
             harness: "goblin".to_string(),
             pid_file: "/home/deploy/.goble/remote/goble-server.pid".to_string(),
+            runtime_source: "local".to_string(),
+            runtime_reason: "development build pushes the local runtime".to_string(),
+            tunnel_local_addr: Some("127.0.0.1:45678".to_string()),
         })
     }
 
@@ -384,6 +416,17 @@ fn the_selector_popover_connects_switches_and_stops_the_ssh_server() {
         "the window reports the stopped state: {:?}",
         state.borrow().ssh_window_state()
     );
+    assert!(
+        wait_until(|| state.borrow().ssh_window_should_close()),
+        "Stop SSH Server closes the remote window once the server stopped"
+    );
+    // Rendering the remote frame asks the platform window to close (the local
+    // window is a separate RootView/AppContext and is not asked to close).
+    let _ = render_element(&mut root, window(), &app);
+    assert!(
+        app.window_control.close_requested(),
+        "the remote window received a close request"
+    );
 
     // Switch To This Computer turns a connected remote window back local and
     // stops the remote server as it leaves. A fresh AppContext starts with no
@@ -511,4 +554,199 @@ fn the_remote_tint_is_chrome_only_and_readable_dark_and_light() {
             theme.name
         );
     }
+}
+
+/// Every connect phase is reflected in the sidebar selector/status row and in
+/// the connect surface, dark and light; connected replaces the surface with
+/// the workspace and the sidebar reads Connected.
+#[test]
+fn ssh_connect_phases_show_in_sidebar_and_surface_dark_and_light() {
+    for theme in [
+        goble_ui::theme::Theme::dark(),
+        goble_ui::theme::Theme::light(),
+    ] {
+        let mut app = AppContext::default();
+        app.theme = theme.clone();
+        let desktop = Arc::new(DesktopState::new(
+            goble_core::store::Store::open_in_memory().unwrap(),
+            ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+        ));
+        let remote = MockRemote::connected();
+        let (mut root, state, _dir) = remote_root(&app, &desktop, remote);
+        // Connected draws the workspace, not the connect surface.
+        let connected_commands = render_element(&mut root, window(), &app);
+        assert!(sidebar_text(&connected_commands, "Connected").is_some());
+        assert!(
+            text_origins(&connected_commands, "Preparing SSH connection").is_empty(),
+            "connected window shows the workspace in {}",
+            theme.name
+        );
+
+        for (state_value, sidebar_label, surface_label) in [
+            (
+                SshConnectionState::Connecting,
+                "Connecting…",
+                "Preparing SSH connection",
+            ),
+            (
+                SshConnectionState::InstallingGoble,
+                "Installing Goble to remote host",
+                "Installing Goble to remote host",
+            ),
+            (
+                SshConnectionState::StartingServer,
+                "Starting Goble server on remote...",
+                "Starting Goble server on remote...",
+            ),
+        ] {
+            state
+                .borrow()
+                .ssh_window
+                .as_ref()
+                .expect("session")
+                .set_state(state_value);
+            let commands = render_element(&mut root, window(), &app);
+            assert!(
+                sidebar_text(&commands, sidebar_label).is_some(),
+                "sidebar reflects {sidebar_label:?} in {}",
+                theme.name
+            );
+            let surface_origins = text_origins(&commands, surface_label);
+            assert!(
+                surface_origins
+                    .iter()
+                    .any(|origin| origin.x >= crate::ui::SIDEBAR_WIDTH),
+                "connect surface draws {surface_label:?} in {}: {:?}",
+                theme.name,
+                drawn_texts(&commands)
+            );
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawText { text, color, .. }
+                        if text == "Preparing SSH connection"
+                            && *color == theme.color(ColorToken::Text)
+                )),
+                "active phase uses the theme text token in {}",
+                theme.name
+            );
+        }
+    }
+}
+
+/// The failed state shows the error and a clear Retry button; clicking Retry
+/// starts a fresh connection attempt in the same remote window and finishes
+/// the sequence.
+#[test]
+fn ssh_error_state_offers_retry_and_retry_reconnects() {
+    let mut app = AppContext::default();
+    app.theme = goble_ui::theme::Theme::dark();
+    let desktop = Arc::new(DesktopState::new(
+        goble_core::store::Store::open_in_memory().unwrap(),
+        ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+    ));
+    let remote = MockRemote::failing_once("ssh: connection refused");
+    let (mut root, state, _dir) = remote_root(&app, &desktop, remote.clone());
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Failed("ssh: connection refused".to_string()))
+    );
+    assert_eq!(remote.attempts(), 1);
+    let commands = render_element(&mut root, window(), &app);
+    assert!(
+        sidebar_text(&commands, "Connection failed: ssh: connection refused").is_some(),
+        "sidebar shows the failure"
+    );
+    assert!(
+        !text_origins(&commands, "Couldn't connect to controlpanel").is_empty(),
+        "the surface names the failed host: {:?}",
+        drawn_texts(&commands)
+    );
+    assert!(text_origins(&commands, "Connection failed").len() >= 2);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, color, .. }
+                if text.contains("ssh: connection refused") && *color == app.theme.color(ColorToken::Error)
+        )),
+        "the error message uses the error token"
+    );
+    let retry = text_origins(&commands, "Retry")
+        .into_iter()
+        .next()
+        .expect("Retry button label");
+    click(&mut root, &app, retry + vec2f(8.0, 8.0));
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Connected),
+        "Retry started a fresh attempt that connected"
+    );
+    assert_eq!(remote.attempts(), 2);
+    let commands = render_element(&mut root, window(), &app);
+    assert!(sidebar_text(&commands, "Connected").is_some());
+    assert!(text_origins(&commands, "Retry").is_empty());
+    assert!(text_origins(&commands, "Couldn't connect to controlpanel").is_empty());
+}
+
+/// Stop SSH Server... closes the remote window (and asks its window control to
+/// close) while the local window stays open with its own state; asking the
+/// local window to reconnect opens a fresh remote connection/window.
+#[test]
+fn stop_ssh_server_closes_remote_window_but_leaves_local_window_open() {
+    let local_app = AppContext::default();
+    let remote_app = AppContext::default();
+    let desktop = Arc::new(DesktopState::new(
+        goble_core::store::Store::open_in_memory().unwrap(),
+        ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+    ));
+    let (mut local_root, local_state, _local_dir) = app_root_for(&local_app);
+    let remote = MockRemote::connected();
+    let (mut remote_root_view, remote_state, _remote_dir) =
+        remote_root(&remote_app, &desktop, remote.clone());
+
+    remote_state.borrow_mut().stop_ssh_server();
+    assert!(
+        wait_until(|| remote.stop_called()),
+        "Stop SSH Server stops the remote Goble server"
+    );
+    assert!(
+        wait_until(|| remote_state.borrow().ssh_window_state() == Some(SshConnectionState::Stopped)),
+        "remote server stopped"
+    );
+    let _ = render_element(&mut remote_root_view, window(), &remote_app);
+    assert!(
+        remote_app.window_control.close_requested(),
+        "the remote window closes"
+    );
+
+    // The local window is untouched and stays open.
+    let local_commands = render_element(&mut local_root, window(), &local_app);
+    assert!(!local_app.window_control.close_requested(), "local window stays open");
+    assert!(local_state.borrow().ssh_window.is_none());
+    assert!(sidebar_text(&local_commands, "SSH: controlpanel").is_none());
+
+    // Reconnecting from the local window requests a fresh remote window/session.
+    let before = local_state.borrow().ssh_window_launch_requests.len();
+    local_state
+        .borrow_mut()
+        .request_ssh_window(controlpanel(), "controlpanel".to_string())
+        .expect("launch requested");
+    assert_eq!(
+        local_state.borrow().ssh_window_launch_requests.len(),
+        before + 1,
+        "reconnect launches a fresh SSH window"
+    );
+    let fresh_remote = MockRemote::connected();
+    let fresh_app = AppContext::default();
+    let (mut fresh_root, fresh_state, _fresh_dir) =
+        remote_root(&fresh_app, &desktop, fresh_remote.clone());
+    assert_eq!(
+        fresh_state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Connected),
+        "the fresh window connects over a new connection"
+    );
+    assert_eq!(fresh_remote.attempts(), 1);
+    assert!(!fresh_app.window_control.close_requested());
+    let fresh_commands = render_element(&mut fresh_root, window(), &fresh_app);
+    assert!(sidebar_text(&fresh_commands, "Connected").is_some());
 }

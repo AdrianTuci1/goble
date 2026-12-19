@@ -87,6 +87,7 @@ pub(super) struct ShellBindings {
     pub on_ssh_reconnect_dismiss: Rc<RefCell<dyn FnMut()>>,
     pub on_ssh_switch_to_this_computer: Rc<RefCell<dyn FnMut()>>,
     pub on_ssh_stop_server: Rc<RefCell<dyn FnMut()>>,
+    pub on_ssh_retry: Rc<RefCell<dyn FnMut()>>,
 }
 
 pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
@@ -162,6 +163,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
     let on_ssh_reconnect_dismiss = Rc::clone(&state);
     let on_ssh_switch_to_this_computer = Rc::clone(&state);
     let on_ssh_stop_server = Rc::clone(&state);
+    let on_ssh_retry = Rc::clone(&state);
     let on_onboarding_state = Rc::clone(&state);
     let on_open_models_settings = Rc::clone(&state);
     let on_add_model = Rc::clone(&state);
@@ -982,6 +984,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
         },
         on_ssh_stop_server: Rc::new(RefCell::new(move || {
             on_ssh_stop_server.borrow_mut().stop_ssh_server();
+        })),
+        on_ssh_retry: Rc::new(RefCell::new(move || {
+            on_ssh_retry.borrow_mut().retry_ssh_connection();
         })),
         // A line typed straight into the grid reaches the shell without the
         // rich input bar, so the SSH binding is read here too. A line that names

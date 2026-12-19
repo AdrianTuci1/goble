@@ -11,8 +11,7 @@ use crate::ui::{Pane, PaneKind, Space, SplitDir};
 
 /// Split the active pane of the active space along `dir`, focusing the new pane
 /// and binding it to a distinct conversation + cwd so the two panes never share
-/// a transcript. `kind` is the kind of the newly created leaf (so a terminal
-/// pane can be opened off a chat pane).
+/// a transcript. `kind` is the kind of the newly created leaf.
 pub(super) fn split_active_pane(
     state: &mut UiState,
     dir: SplitDir,
@@ -33,37 +32,6 @@ pub(super) fn split_active_pane(
             state.set_active_pane_path(path);
             state.sync_active_view();
         }
-    }
-}
-
-/// Open a saved SSH host in a new terminal pane and run the host's `ssh -t`
-/// line in it. The pane is bound through [`TerminalRegistry::set_ssh_session`]
-/// before the line is written, so the existing chip and the agent's shell route
-/// read the session from the same place a typed `ssh host` line puts it.
-pub(crate) fn open_ssh_host_pane(
-    state: &mut UiState,
-    desktop: Option<&Arc<DesktopState>>,
-    media: &MediaState,
-    host: &HostEntry,
-) {
-    split_active_pane(
-        state,
-        SplitDir::Vertical,
-        desktop,
-        media,
-        PaneKind::Terminal,
-    );
-    let pane_id = state.active_pane_id;
-    let cwd = state
-        .pane_sessions
-        .get(&pane_id)
-        .map(|session| session.path.clone())
-        .unwrap_or_default();
-    let session = host.ssh_session();
-    state.bind_ssh_pane(pane_id, Some(host.name.clone()), session);
-    run_saved_host_line(state, pane_id, &cwd, host);
-    if let Some(desktop) = desktop {
-        state.save_panes(desktop);
     }
 }
 

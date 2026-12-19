@@ -50,21 +50,13 @@ impl UiState {
         self.prune_preview_tabs();
     }
 
-    /// Whether at least one terminal is open: a live shell session or an
-    /// explicit terminal leaf in any space. The side-panel `Terminal` tab is
-    /// driven by this, so opening a terminal adds the tab and closing the last
-    /// one removes it, whatever path performed the open or close.
+    /// Whether at least one terminal is open: a live shell session. The
+    /// side-panel `Terminal` tab is driven by this, so opening a terminal adds
+    /// the tab and closing the last one removes it, whatever path performed the
+    /// open or close. Main-work-area terminal panes are gone; the side-panel
+    /// Terminal tab is the only terminal surface.
     pub fn has_open_terminal(&self) -> bool {
-        if !self.terminal.borrow().sessions.is_empty() {
-            return true;
-        }
-        self.spaces.iter().any(|space| {
-            let mut leaves = Vec::new();
-            collect_leaf_pane_ids(&space.root, &mut leaves);
-            leaves
-                .into_iter()
-                .any(|id| space.root.leaf_kind(id) == Some(&PaneKind::Terminal))
-        })
+        !self.terminal.borrow().sessions.is_empty()
     }
 
     /// Keep the side-panel strip in step with the live terminals. Opening a
@@ -98,13 +90,16 @@ impl UiState {
         self.ensure_side_tabs();
     }
 
-    /// The terminal pane the side panel's Terminal tab is attached to.
+    /// The pane id the side panel's Terminal tab is attached to.
     ///
-    /// The panel attaches to a terminal that already exists instead of
+    /// The panel attaches to a terminal session that already exists instead of
     /// spawning one per visit: the remembered pane while its session is live,
-    /// then the active pane's session, then a terminal leaf of the active
-    /// space, then any live session. Only when none exists does it fall back
-    /// to the active pane, which [`Self::ensure_side_terminal`] starts.
+    /// then the active pane's session, then any live session. Only when none
+    /// exists does it fall back to the active pane, which
+    /// [`Self::ensure_side_terminal`] starts. The terminal has no workspace
+    /// pane of its own any more — it lives only in the side panel, attached to
+    /// a session id that may be the active chat pane's id — so no leaf kind is
+    /// consulted here.
     pub fn side_terminal_pane_id(&self) -> u64 {
         let sessions = self.terminal.borrow();
         let has = |id: u64| sessions.sessions.contains_key(&id);
@@ -113,16 +108,6 @@ impl UiState {
         }
         if has(self.active_pane_id) {
             return self.active_pane_id;
-        }
-        if let Some(space) = self.spaces.get(self.active_space) {
-            let mut leaves = Vec::new();
-            collect_leaf_pane_ids(&space.root, &mut leaves);
-            if let Some(id) = leaves
-                .into_iter()
-                .find(|id| space.root.leaf_kind(*id) == Some(&PaneKind::Terminal) && has(*id))
-            {
-                return id;
-            }
         }
         let mut ids: Vec<u64> = sessions.sessions.keys().copied().collect();
         ids.sort_unstable();
@@ -145,27 +130,12 @@ impl UiState {
         pane_id
     }
 
-    /// Every terminal the panel's rail lists: the panel's own attached
-    /// terminal first, then the terminal panes the active space explicitly
-    /// holds. A dock or another space's session is not a second terminal
-    /// entry, so a conversation that never asked for one shows exactly one.
+    /// Every terminal the panel's rail lists: the panel's one attached
+    /// terminal. With the main-work-area terminal panel removed there is no
+    /// terminal leaf to list beside it, so the rail always names exactly one
+    /// side-panel shell.
     pub fn side_terminal_ids(&self) -> Vec<u64> {
-        let sessions = self.terminal.borrow();
-        let own = self.side_terminal_pane_id();
-        let mut ids = vec![own];
-        if let Some(space) = self.spaces.get(self.active_space) {
-            let mut leaves = Vec::new();
-            collect_leaf_pane_ids(&space.root, &mut leaves);
-            for id in leaves {
-                if id != own
-                    && space.root.leaf_kind(id) == Some(&PaneKind::Terminal)
-                    && sessions.sessions.contains_key(&id)
-                {
-                    ids.push(id);
-                }
-            }
-        }
-        ids
+        vec![self.side_terminal_pane_id()]
     }
 
     /// Point the Terminal tab at one of the rail's terminals without moving
@@ -551,35 +521,13 @@ impl UiState {
         }
     }
 
-    /// Terminate the terminal the side panel's Terminal tab shows. A terminal
-    /// leaf closes like a pane (its shell is killed and the leaf removed); any
-    /// other attached session is killed in place without closing the pane that
-    /// owns it. Returns the pane id that was closed.
+    /// Terminate the terminal the side panel's Terminal tab shows. The shell
+    /// session is killed in place; the pane id it was attached to (usually the
+    /// active chat pane's) is untouched, because the terminal is only a
+    /// side-panel surface now. Returns the session id that was closed.
     fn close_side_terminal_pane(&mut self) -> u64 {
         let pane_id = self.side_terminal_pane_id();
-        let is_terminal_leaf = self
-            .spaces
-            .iter()
-            .any(|space| matches!(space.leaf_kind(pane_id), Some(PaneKind::Terminal)));
-        if is_terminal_leaf {
-            self.close_pane(pane_id, None);
-            // A space whose only pane is that terminal keeps its root leaf:
-            // close_pane cannot remove the last leaf, so the dead shell's pane
-            // returns to an empty chat surface instead of leaving a terminal
-            // leaf that would keep the Terminal tab alive.
-            if let Some(space_idx) = self.space_index_of_pane(pane_id) {
-                if matches!(
-                    self.spaces[space_idx].leaf_kind(pane_id),
-                    Some(PaneKind::Terminal)
-                ) {
-                    self.spaces[space_idx].set_leaf_kind(pane_id, PaneKind::Chat);
-                    self.sync_active_view();
-                    self.refresh_space_labels();
-                }
-            }
-        } else {
-            self.terminal.borrow_mut().kill_pane(pane_id);
-        }
+        self.terminal.borrow_mut().kill_pane(pane_id);
         if self.side_terminal_pane == Some(pane_id) {
             self.side_terminal_pane = None;
         }

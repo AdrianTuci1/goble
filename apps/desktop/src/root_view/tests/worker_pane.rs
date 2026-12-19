@@ -220,42 +220,14 @@ fn a_detached_viewer_pane_never_falls_back_to_a_local_shell() {
         .borrow_mut()
         .bind_active_pane_conversation(conv, Some(&desktop));
 
-    // A sibling shell pane in the same space: "no session" is this pane's
-    // doing, and launch gives the sibling one.
-    let second = {
-        let state = root.state_rc();
-        let mut state = state.borrow_mut();
-        let (space, pane) = (state.active_space, state.active_pane_id);
-        let mut next = state.next_pane_id;
-        let second = state.spaces[space]
-            .split_with_kind(pane, SplitDir::Vertical, &mut next, PaneKind::Terminal)
-            .expect("open a terminal pane beside the viewer pane");
-        state.next_pane_id = next;
-        state.pane_sessions.entry(second).or_default().path = "/tmp".to_string();
-        second
-    };
-
     bus.emit("worker:status", status_report("vps", "Online"));
     root.drain_events();
     bus.emit("worker:status", status_report("vps", "Offline"));
     root.drain_events();
 
-    // A command submitted at the pane is refused: there is no local shell to
-    // run it in, whatever the line says.
-    let actions = actions_for(&root, &desktop);
-    (actions.on_run_shell_command.borrow_mut())(1, "echo hello".to_string());
-    assert!(
-        !has_shell(&root.state_rc().borrow(), 1),
-        "a command at a viewer pane runs nowhere, not in a local shell"
-    );
-
-    // Launch starts a shell for every terminal leaf; the viewer pane has none
-    // to start, whatever the frame does.
+    // There is no local shell behind the viewer pane, and launch does not give
+    // it one: main-work-area terminal leaves are gone.
     root.start_terminal_sessions();
-    assert!(
-        has_shell(&root.state_rc().borrow(), second),
-        "the sibling shell pane gets its pty at launch"
-    );
     assert!(
         !has_shell(&root.state_rc().borrow(), 1),
         "the viewer pane is never given a local shell"
@@ -266,11 +238,7 @@ fn a_detached_viewer_pane_never_falls_back_to_a_local_shell() {
     let drawn = pane_texts(&mut root);
 
     let state = state.borrow();
-    assert!(
-        has_shell(&state, second),
-        "the sibling shell pane has its own pty, so the frame is not vacuously shell-less"
-    );
-    assert!(!has_shell(&state, 1), "and the viewer pane still has none");
+    assert!(!has_shell(&state, 1), "the viewer pane still has no shell");
     assert!(
         state.pane_is_viewer(1),
         "a dropped connection left the pane a viewer"
@@ -562,7 +530,7 @@ fn a_viewer_conversation_with_no_session_says_so_and_starts_none() {
 
 // --- A4: a viewer pane that is gone leaves no session behind -----------------
 
-/// Add a tab holding one terminal pane, the way `on_add_space` does, and return
+/// Add a tab holding one agent pane, the way `on_add_space` does, and return
 /// that pane's id. The pane gets its own `pane_sessions` entry, so binding a
 /// conversation to it is the ordinary path.
 fn add_tab(state: &Rc<RefCell<UiState>>) -> u64 {
@@ -571,7 +539,7 @@ fn add_tab(state: &Rc<RefCell<UiState>>) -> u64 {
     state.next_pane_id += 1;
     state.spaces.push(Space::unnamed(Pane::Leaf {
         id,
-        kind: PaneKind::Terminal,
+        kind: PaneKind::Chat,
     }));
     state.active_space = state.spaces.len() - 1;
     state.active_pane_id = id;
@@ -725,7 +693,7 @@ fn closing_a_viewer_pane_leaves_no_session_behind() {
 
     let sibling = {
         let state = root.state_rc();
-        let sibling = split_beside(&state, PaneKind::Terminal);
+        let sibling = split_beside(&state, PaneKind::Chat);
         let conv = conversation(&desktop, "Also on the worker", "remote");
         state
             .borrow_mut()

@@ -159,7 +159,7 @@ pub enum CtlAction {
         #[arg(long)]
         cwd: Option<String>,
         /// Pane kind.
-        #[arg(long, value_enum, default_value_t = PaneKindArg::Terminal)]
+        #[arg(long, value_enum, default_value_t = PaneKindArg::Chat)]
         kind: PaneKindArg,
     },
     /// Split a pane.
@@ -227,7 +227,6 @@ pub enum CtlAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum PaneKindArg {
     Chat,
-    Terminal,
 }
 
 #[cfg(unix)]
@@ -235,7 +234,6 @@ impl From<PaneKindArg> for goble_control::PaneKind {
     fn from(kind: PaneKindArg) -> Self {
         match kind {
             PaneKindArg::Chat => Self::Chat,
-            PaneKindArg::Terminal => Self::Terminal,
         }
     }
 }

@@ -21,7 +21,7 @@ use goble_ui::{ChatMessage, ChatRole};
 
 use super::pane_ops::{
     close_space_at, ensure_pane_hover, open_diff_pane, open_explorer_pane, open_file_pane,
-    open_pane_harness, open_ssh_host_pane, reconnect_ssh_host, split_active_pane,
+    open_pane_harness, reconnect_ssh_host, split_active_pane,
 };
 use super::prompt::{
     run_terminal_command, send_agent_prompt, send_agent_prompt_with_attachments,
@@ -148,9 +148,6 @@ pub fn make_actions(
         on_fork_conversation: chat.on_fork_conversation,
         clipboard: chat.clipboard,
         on_set_pane_harness_mode: chat.on_set_pane_harness_mode,
-        on_show_pane_terminal: chat.on_show_pane_terminal,
-        on_toggle_terminal_dock: chat.on_toggle_terminal_dock,
-        on_terminal_dock_height: chat.on_terminal_dock_height,
         on_open_agent_view: chat.on_open_agent_view,
         on_send_queued: chat.on_send_queued,
         on_edit_queued: chat.on_edit_queued,
@@ -315,10 +312,6 @@ pub fn make_actions(
         on_close_unsaved_save: terminal.on_close_unsaved_save,
         on_close_unsaved_discard: terminal.on_close_unsaved_discard,
         on_close_unsaved_cancel: terminal.on_close_unsaved_cancel,
-        on_new_terminal: terminal.on_new_terminal,
-        on_terminal_command: terminal.on_terminal_command,
-        on_run_shell_command: terminal.on_run_shell_command,
-        on_launch_tui_agent: terminal.on_launch_tui_agent,
         on_select_space: terminal.on_select_space,
         on_switch_space: terminal.on_switch_space,
         on_add_space: terminal.on_add_space,

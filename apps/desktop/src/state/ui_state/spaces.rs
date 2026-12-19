@@ -101,37 +101,14 @@ impl UiState {
         self.ensure_pane_controls();
     }
 
-    /// Start the shell behind every leaf pane in the restored layout.
+    /// Start the shell behind every restored pane.
     ///
-    /// The window calls this once, before its first frame. Painting a pane no
-    /// longer starts a session: a test that renders the shell would otherwise
-    /// start a real shell in the user's daemon, and the daemon keeps a
-    /// detached shell alive for the next attach.
-    pub fn start_terminal_sessions(&self) {
-        let panes: Vec<(u64, String)> = self
-            .spaces
-            .iter()
-            .flat_map(|space| {
-                let mut ids = Vec::new();
-                collect_leaf_pane_ids(&space.root, &mut ids);
-                ids.into_iter()
-                    .filter(|id| space.root.leaf_kind(*id) == Some(&PaneKind::Terminal))
-                    .map(|id| {
-                        let cwd = self
-                            .pane_sessions
-                            .get(&id)
-                            .map(|session| session.path.clone())
-                            .unwrap_or_default();
-                        (id, cwd)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let mut terminal = self.terminal.borrow_mut();
-        for (pane_id, cwd) in panes {
-            terminal.ensure_session(pane_id, &cwd);
-        }
-    }
+    /// There is no workspace terminal pane any more: the only interactive
+    /// terminal is the side-panel Terminal tab, which starts its session
+    /// lazily when the tab is opened (`ensure_side_terminal`). The window
+    /// still calls this once before its first frame for the restored layout,
+    /// and the restored chat/agent panes need no shell started here.
+    pub fn start_terminal_sessions(&self) {}
 
     /// Close every pane's shell. The window calls this when it leaves the event
     /// loop: a session that is only detached stays alive in the daemon, which

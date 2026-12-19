@@ -247,7 +247,7 @@ fn a_restored_tab_starts_on_its_own_environment() {
                 "Remote",
                 Pane::Leaf {
                     id,
-                    kind: PaneKind::Terminal,
+                    kind: PaneKind::Chat,
                 },
             )
             .with_medium("remote"),

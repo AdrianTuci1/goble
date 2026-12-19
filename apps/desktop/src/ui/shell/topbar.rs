@@ -29,7 +29,7 @@ const ENV_TRAY_WIDTH: f32 = 220.0;
 /// The rows the environment menu puts above its environment list: "New
 /// terminal", "New Agent", "Cloud agent". The environment rows start here, and
 /// the trailing "New environment…" row follows the last of them.
-const ENV_MENU_LEADING_ROWS: usize = 3;
+const ENV_MENU_LEADING_ROWS: usize = 2;
 
 /// The widest the ghost card of a lifted pane grows before its title is
 /// squeezed, and how far its corner sits below/right of the pointer so it never
@@ -361,8 +361,8 @@ pub(super) fn paint_tab_surface(
 /// instead of replacing it.
 ///
 /// The "+" opens a new workspace in the active environment; the "▾" lists the
-/// two kinds of workspace it can start — a terminal and an agent view holding a
-/// fresh conversation — then the environments (the VMs the user added appear by
+/// two kinds of workspace it can start — an agent conversation and a cloud
+/// agent conversation — then the environments (the VMs the user added appear by
 /// name) — choosing one opens a new workspace that runs on it, and hovering one
 /// shows a tray whose "Make default" makes it the environment new workspaces
 /// start in — plus a trailing "New environment…" entry.
@@ -2089,7 +2089,7 @@ impl Element for WorkspaceChip {
 }
 
 /// The "+ ▾" control: "+" opens a new workspace in the active environment, and
-/// "▾" opens the environment menu (a new terminal, a new agent tab, a cloud
+/// "▾" opens the environment menu (a new agent tab, a cloud
 /// agent, the environments, plus "New environment…").
 fn build_add_workspace_control(
     app: &AppContext,
@@ -2120,14 +2120,13 @@ fn build_add_workspace_control(
     .with_size(20.0)
     .finish();
 
-    // The menu opens with the kinds of space the workspace can start — a plain
-    // PTY, an agent pane holding a fresh conversation, and the cloud agent
-    // surface that runs on a worker — and then the environments themselves:
+    // The menu opens with the kinds of space the workspace can start — an
+    // agent pane holding a fresh conversation and the cloud agent surface that
+    // runs on a worker — and then the environments themselves:
     // choosing one opens a new space that runs on it (the check mark still
     // marks the active environment), and the trailing entry adds a brand-new
     // one.
     let mut items = vec![
-        PopupMenuItem::new("New terminal").with_icon("terminal"),
         PopupMenuItem::new("New Agent").with_icon("agent"),
         PopupMenuItem::new("Cloud agent").with_icon("cloud"),
     ];
@@ -2163,9 +2162,9 @@ fn build_add_workspace_control(
         .with_open(state.env_selector_open.clone())
         .with_hover_index(state.env_selector_hover.clone())
         .with_hover_tray(ENV_TRAY_WIDTH, move |index, app| {
-            // The leading rows start a space (a terminal, an agent pane, a
-            // cloud agent) and the trailing row adds an environment: only the
-            // rows in between are environments, and only they carry a tray.
+            // The leading rows start a space (an agent pane, a cloud agent)
+            // and the trailing row adds an environment: only the rows in
+            // between are environments, and only they carry a tray.
             let (id, label) = tray_envs
                 .get(index.checked_sub(ENV_MENU_LEADING_ROWS)?)?
                 .clone();
@@ -2180,12 +2179,10 @@ fn build_add_workspace_control(
         })
         .with_on_select(move |index| {
             if index == 0 {
-                (on_add_space.borrow_mut())();
-            } else if index == 1 {
                 // A fresh conversation: an agent pane in a space of its own,
                 // opened in the same environment "+" would use.
                 (on_add_agent.borrow_mut())();
-            } else if index == 2 {
+            } else if index == 1 {
                 // The cloud agent's own surface: a fresh conversation whose
                 // pane starts as a viewer, because it runs on a worker.
                 (on_new_cloud_agent.borrow_mut())();
@@ -2794,7 +2791,7 @@ mod tests {
                     name.clone(),
                     Pane::Leaf {
                         id,
-                        kind: PaneKind::Terminal,
+                        kind: PaneKind::Chat,
                     },
                 ));
             }

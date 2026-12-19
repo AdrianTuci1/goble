@@ -352,11 +352,12 @@ fn a_reattached_pane_rebuilds_the_command_and_its_output_from_the_replay() {
     );
 }
 
-/// Launch starts the shell behind every terminal leaf, and only those: a chat
-/// leaf in the same space gets none. Rendering a pane no longer starts one, so
-/// a test that paints the shell never leaves a real shell behind.
+/// Launch starts no main-work-area terminal shells: there are no terminal
+/// leaves any more. A chat leaf runs no local shell; the side panel's Terminal
+/// tab starts its session lazily when opened. Rendering a pane never starts
+/// one, so a test that paints the shell never leaves a real shell behind.
 #[test]
-fn launch_starts_a_shell_for_terminal_leaves_only() {
+fn launch_starts_no_shell_for_chat_leaves() {
     let daemon = TestDaemon::start();
     let mut state = UiState::mock();
     state
@@ -366,43 +367,27 @@ fn launch_starts_a_shell_for_terminal_leaves_only() {
 
     let active = state.active_pane_id;
     let mut next = state.next_pane_id;
-    let terminal_pane = state.spaces[0]
-        .split_with_kind(active, SplitDir::Vertical, &mut next, PaneKind::Terminal)
-        .expect("open a terminal leaf");
     let chat_pane = state.spaces[0]
-        .split_with_kind(terminal_pane, SplitDir::Vertical, &mut next, PaneKind::Chat)
+        .split_with_kind(active, SplitDir::Vertical, &mut next, PaneKind::Chat)
         .expect("open a chat leaf");
     state.next_pane_id = next;
-    for pane in [terminal_pane, chat_pane] {
+    for pane in [active, chat_pane] {
         state.pane_sessions.entry(pane).or_default().path = "/tmp".to_string();
     }
-
-    assert!(
-        !state
-            .terminal
-            .borrow()
-            .sessions
-            .contains_key(&terminal_pane),
-        "nothing starts before launch"
-    );
 
     state.start_terminal_sessions();
 
     let terminal = state.terminal.borrow();
     assert!(
-        terminal.sessions.contains_key(&terminal_pane),
-        "the terminal leaf got a shell"
-    );
-    assert!(
-        !terminal.sessions.contains_key(&chat_pane),
-        "a chat leaf runs no local shell"
+        terminal.sessions.is_empty(),
+        "no chat leaf gets a local shell at launch"
     );
     drop(terminal);
 
     state.kill_terminal_sessions();
     assert!(
         daemon.list().is_empty(),
-        "leaving the app closes every pane shell: {:?}",
+        "leaving the app closes every shell: {:?}",
         daemon.list()
     );
 }
@@ -494,144 +479,6 @@ fn a_conversation_command_runs_in_its_own_shell() {
         daemon.list().iter().filter(|session| session.alive).count(),
         2,
         "the pane owns a terminal shell and a conversation shell"
-    );
-}
-
-/// The shell route an agent turn takes is the pane's *agent* shell, the same
-/// one `!` lines run in, never the terminal pane's shell. Esc back to the
-/// terminal therefore shows its own history and none of the turn's commands.
-#[test]
-fn an_agent_turns_command_runs_in_the_agents_own_shell() {
-    use crate::ui::{Pane, Space};
-    use goble_terminal::blocks::BlockView;
-
-    let daemon = TestDaemon::start();
-    let shell_cwd = tempfile::tempdir().expect("create a shell cwd");
-    let cwd = shell_cwd.path().to_str().expect("a path");
-
-    let mut state = UiState::mock();
-    state.spaces = vec![Space::new(
-        "Shell",
-        Pane::Leaf {
-            id: 1,
-            kind: PaneKind::Terminal,
-        },
-    )];
-    state
-        .terminal
-        .borrow_mut()
-        .use_socket(daemon.socket.clone());
-    state
-        .pane_sessions
-        .get_mut(&1)
-        .expect("pane 1 has a session")
-        .path = cwd.to_string();
-    let pane_id = state.active_pane_id;
-    {
-        let mut reg = state.terminal.borrow_mut();
-        reg.ensure_session(pane_id, cwd);
-        reg.ensure_agent_session(pane_id, cwd);
-    }
-    assert!(
-        wait_for(|| {
-            let mut reg = state.terminal.borrow_mut();
-            reg.pump_sessions();
-            reg.pane_session(pane_id, "conv-1").is_some()
-                && reg
-                    .agent_session(pane_id)
-                    .is_some_and(|session| session.is_bootstrapped())
-        }),
-        "both of the pane's shells bootstrap"
-    );
-
-    // A command of the terminal pane's own, so the two histories can be told
-    // apart afterwards.
-    state
-        .terminal
-        .borrow_mut()
-        .sessions
-        .get_mut(&pane_id)
-        .expect("the terminal session")
-        .write(b"printf 'TERMINAL-ONLY\\n'\n");
-    assert!(
-        wait_for(|| {
-            let mut reg = state.terminal.borrow_mut();
-            reg.pump_sessions();
-            reg.visible_blocks(pane_id, &BlockView::Terminal)
-                .iter()
-                .any(|block| block.output.contains("TERMINAL-ONLY"))
-        }),
-        "the terminal's own command runs in the terminal session"
-    );
-
-    // The turn's route is the pane's agent shell.
-    let route = state
-        .pane_session(pane_id, "conv-1")
-        .expect("a bootstrapped agent shell is the harness's route");
-    let runner = std::thread::spawn(move || {
-        tokio::runtime::Runtime::new()
-            .expect("build a runtime")
-            .block_on(route.run_in_pane("printf 'AGENT-ROUTE\\n'"))
-    });
-
-    let conversation = BlockView::Agent {
-        conversation_id: "conv-1".to_string(),
-    };
-    assert!(
-        wait_for(|| {
-            let mut reg = state.terminal.borrow_mut();
-            reg.pump_sessions();
-            reg.agent_visible_blocks(pane_id, &conversation)
-                .iter()
-                .any(|block| block.output.contains("AGENT-ROUTE"))
-        }),
-        "the agent's command ran in the agent shell; agent blocks: {:?}",
-        state
-            .terminal
-            .borrow()
-            .agent_visible_blocks(pane_id, &conversation)
-            .iter()
-            .map(|block| (block.command.clone(), block.output.clone()))
-            .collect::<Vec<_>>()
-    );
-    // The reply to the tool call is sent by a *later* pump than the one that
-    // first shows the output. Keep pumping until the runner has its answer:
-    // joining first would stop the pump and let a command that already ran time
-    // out on its reply (the suite's load widens that window).
-    assert!(
-        wait_for(|| {
-            state.terminal.borrow_mut().pump_sessions();
-            runner.is_finished()
-        }),
-        "the agent command's reply reaches the runner"
-    );
-    let output = runner
-        .join()
-        .expect("the runner thread")
-        .expect("the command answered");
-    assert!(
-        output.contains("AGENT-ROUTE"),
-        "the tool call reads the agent shell's output: {output:?}"
-    );
-
-    let terminal = state.terminal.borrow();
-    let terminal_blocks = terminal.visible_blocks(pane_id, &BlockView::Terminal);
-    assert!(
-        !terminal_blocks
-            .iter()
-            .any(|block| block.command.contains("AGENT-ROUTE")
-                || block.output.contains("AGENT-ROUTE")),
-        "Escape shows a terminal that never ran the turn's command; terminal blocks: {:?}",
-        terminal_blocks
-            .iter()
-            .map(|block| (block.command.clone(), block.output.clone()))
-            .collect::<Vec<_>>()
-    );
-    drop(terminal);
-    assert_eq!(
-        daemon.list().iter().filter(|session| session.alive).count(),
-        2,
-        "the pane owns a terminal shell and an agent shell"
     );
 }
 

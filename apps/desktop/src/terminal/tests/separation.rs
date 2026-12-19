@@ -148,89 +148,6 @@ fn a_bang_line_on_a_chat_panes_agent_surface_runs_in_the_conversations_shell() {
     );
 }
 
-/// The terminal and the harness's agent surface stay separate across a whole
-/// round trip: launch the harness from a terminal pane, Esc back to the shell,
-/// click the harness's sidebar row, type a `!` line. The row opens the
-/// conversation's agent view — not the terminal — and the line runs in the
-/// conversation's own shell.
-#[test]
-fn a_harness_reopened_from_the_sidebar_keeps_bang_lines_out_of_the_terminal() {
-    let fixture = fixture();
-    {
-        let mut state = fixture.state.borrow_mut();
-        state.spaces = vec![Space::new(
-            "Shell",
-            Pane::Leaf {
-                id: 1,
-                kind: PaneKind::Terminal,
-            },
-        )];
-        state.active_space = 0;
-        state.active_pane_id = 1;
-        state
-            .pane_sessions
-            .get_mut(&1)
-            .expect("pane 1 has a session")
-            .conversation_id
-            .clear();
-        let mut terminal = bootstrapped();
-        terminal.writer = Some(Box::new(CaptureWriter(Arc::clone(&fixture.terminal_bytes))));
-        let mut agent = bootstrapped();
-        agent.writer = Some(Box::new(CaptureWriter(Arc::clone(&fixture.agent_bytes))));
-        let mut registry = state.terminal.borrow_mut();
-        registry.sessions.insert(1, terminal);
-        registry.agent_sessions.insert(1, agent);
-    }
-
-    // The launch line at the pane's own bar, the way a harness is started.
-    let (_claude_dir, claude) = installed_harness("claude");
-    (fixture.actions.on_run_shell_command.borrow_mut())(1, claude);
-    let conversation = {
-        let state = fixture.state.borrow();
-        assert_eq!(
-            state.pane_view(1),
-            goble_terminal::blocks::BlockView::Agent {
-                conversation_id: conversation_of(&state)
-            },
-            "the launch opens the harness's agent view"
-        );
-        conversation_of(&state)
-    };
-
-    // Esc, back to the shell the harness runs in.
-    (fixture.actions.on_set_pane_harness_mode.borrow_mut())(1, false);
-    assert_eq!(
-        fixture.state.borrow().pane_view(1),
-        goble_terminal::blocks::BlockView::Terminal,
-        "the premise: Esc left the pane on its shell"
-    );
-    // The launch line itself is in the terminal; only the next command matters.
-    clear(&fixture.terminal_bytes);
-    clear(&fixture.agent_bytes);
-
-    // The harness's sidebar row.
-    (fixture.actions.on_select_conversation.borrow_mut())(conversation.clone());
-    assert_eq!(
-        fixture.state.borrow().pane_view(1),
-        goble_terminal::blocks::BlockView::Agent {
-            conversation_id: conversation.clone()
-        },
-        "the row brings the harness forward on its agent view, not its terminal"
-    );
-
-    (fixture.actions.on_send_message.borrow_mut())("!printf 'AGENT-ONLY\\n'".to_string());
-
-    assert_eq!(
-        captured(&fixture.agent_bytes),
-        b"printf 'AGENT-ONLY\\n'\n",
-        "the line runs in the conversation's own shell"
-    );
-    assert!(
-        captured(&fixture.terminal_bytes).is_empty(),
-        "the pane's terminal never sees the conversation's command"
-    );
-}
-
 /// `!grok` on an agent surface opens the grok harness's view; the harness's
 /// TUI is never started in the pane's terminal. Esc therefore returns to the
 /// shell's own history with the conversation's card in it, rather than to a
@@ -244,7 +161,7 @@ fn a_bang_harness_line_opens_the_view_without_starting_its_tui_in_the_terminal()
             "Shell",
             Pane::Leaf {
                 id: 1,
-                kind: PaneKind::Terminal,
+                kind: PaneKind::Chat,
             },
         )];
         state.active_space = 0;

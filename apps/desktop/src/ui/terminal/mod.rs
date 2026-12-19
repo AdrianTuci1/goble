@@ -48,7 +48,7 @@ mod surface;
 mod tests;
 
 pub use blocks::{executed_command_block, executed_command_block_at, section_data};
-pub use build::{build_terminal, build_terminal_dock};
+pub use build::build_terminal_dock;
 
 pub const FONT_SIZE: f32 = 12.0;
 pub const LINE_HEIGHT: f32 = 1.35;
@@ -101,7 +101,6 @@ struct TerminalView {
     /// the conversation cards and the composer entirely.
     grid_only: bool,
     on_activate: Rc<RefCell<dyn FnMut(u64)>>,
-    on_route: Rc<RefCell<dyn FnMut(u64, String)>>,
     on_harness_mode: Rc<RefCell<dyn FnMut(u64, bool)>>,
     on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
     /// A line submitted at the shell's own prompt, before the mirror clears —

@@ -459,7 +459,7 @@ fn unavailable_rows_are_disabled_and_honest() {
 fn the_shortcuts_trash_reports_the_honest_notice_and_deletes_nothing() {
     let fixture = Fixture::new(SEEDED_CONFIG);
     fixture.dispatch(SettingsAction::ShortcutRemap(
-        "shortcut.Command palette".to_string(),
+        "shortcut.Keyboard shortcuts".to_string(),
     ));
     {
         let state = fixture.state.borrow();
@@ -487,10 +487,10 @@ fn the_shortcuts_trash_reports_the_honest_notice_and_deletes_nothing() {
 #[test]
 fn the_shortcuts_search_filters_the_page_and_survives_a_rebuild() {
     let fixture = Fixture::new(SEEDED_CONFIG);
-    fixture.dispatch(SettingsAction::ShortcutsSearch("sidebar".to_string()));
+    fixture.dispatch(SettingsAction::ShortcutsSearch("file tree".to_string()));
     {
         let state = fixture.state.borrow();
-        assert_eq!(state.settings.shortcuts_search, "sidebar");
+        assert_eq!(state.settings.shortcuts_search, "file tree");
     }
     let model = fixture.model(SettingsCategory::Shortcuts);
     let labels: Vec<&str> = model.sections[0]
@@ -498,9 +498,9 @@ fn the_shortcuts_search_filters_the_page_and_survives_a_rebuild() {
         .iter()
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(labels, vec!["Toggle sidebar"]);
+    assert_eq!(labels, vec!["Expand / collapse file tree"]);
     let search = model.search.as_ref().expect("the page has a search field");
-    assert_eq!(search.value, "sidebar");
+    assert_eq!(search.value, "file tree");
     let commands = fixture.drawn_text(SettingsCategory::Shortcuts);
     assert!(drawn_contains(&commands, "⌘ + ⇧ + E"));
 
@@ -3858,7 +3858,7 @@ fn add_split(state: &mut UiState) -> u64 {
             pane,
             crate::ui::SplitDir::Horizontal,
             &mut next,
-            crate::state::PaneKind::Terminal,
+            crate::state::PaneKind::Explorer,
         )
         .expect("the layout splits");
     state.next_pane_id = next;

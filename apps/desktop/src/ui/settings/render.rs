@@ -1462,7 +1462,7 @@ mod tests {
         assert_eq!(
             dispatched.borrow().as_slice(),
             &[SettingsAction::ShortcutRemap(
-                "shortcut.Command palette".to_string()
+                "shortcut.Keyboard shortcuts".to_string()
             )],
             "the trash press is honest: it asks to remap, it does not delete"
         );

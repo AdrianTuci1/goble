@@ -562,8 +562,10 @@ impl TerminalView {
             }
             TerminalKeyAction::RouteToAgent => {
                 // Native-first: while a real TUI agent owns the pane, its own
-                // line editor handles the submit. Let the enter through instead
-                // of routing to the headless harness, so the agent's TUI stays.
+                // line editor handles the submit. Let the enter through. The
+                // removed rich-input panel was the only surface that routed a
+                // shell line into the agent view, so a plain shell ignores the
+                // chord instead of opening an agent surface over the side tab.
                 let mode = self.terminal.borrow().mode(self.pane_id);
                 if matches!(mode, TerminalMode::Agent(_)) {
                     let mut reg = self.terminal.borrow_mut();
@@ -572,27 +574,8 @@ impl TerminalView {
                     }
                     return true;
                 }
-                let input = {
-                    let reg = self.terminal.borrow();
-                    reg.input(self.pane_id)
-                };
-                // Activate the harness for this pane: from now on the pane's
-                // rich input owns the keys until Esc.
-                (self.on_harness_mode.borrow_mut())(self.pane_id, true);
-                if !input.trim().is_empty() {
-                    // Drop the shell's pending line so the same text is not left
-                    // sitting in the shell buffer after it went to the agent.
-                    if let Some(session) =
-                        self.terminal.borrow_mut().sessions.get_mut(&self.pane_id)
-                    {
-                        session.write(b"\x15");
-                    }
-                    (self.on_route.borrow_mut())(self.pane_id, input);
-                }
-                self.terminal
-                    .borrow_mut()
-                    .set_input(self.pane_id, String::new());
-                true
+                let _ = &self.on_harness_mode;
+                false
             }
             TerminalKeyAction::Ignore => false,
         }

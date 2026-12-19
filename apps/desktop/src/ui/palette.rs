@@ -176,10 +176,6 @@ fn command_actions(
     push("settings", Rc::new(RefCell::new(run(&actions.on_settings))));
     push("space", Rc::new(RefCell::new(run(&actions.on_add_space))));
     push("split", Rc::new(RefCell::new(run(&actions.on_split_right))));
-    push(
-        "terminal",
-        Rc::new(RefCell::new(run(&actions.on_new_terminal))),
-    );
     push("close", Rc::new(RefCell::new(run(&actions.on_close_pane))));
     push(
         "sidebar",
@@ -397,7 +393,6 @@ fn command_icon(name: &str, prefix: char) -> &'static str {
         "settings" => "settings",
         "space" => "layers-three-01",
         "split" => "left-panel-open",
-        "terminal" => "terminal",
         "close" => "x-close",
         "sidebar" => "left-panel-close",
         "fullscreen" => "fullscreen-enter",

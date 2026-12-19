@@ -355,12 +355,18 @@ pub unsafe fn install_main_menu(window_control: WindowControl, ui_zoom: Rc<RefCe
     // File
     {
         let sub = NSMenu::new(mtm);
-        sub.addItem(&*make_item(mtm, "New Space", Some(("n", cmd)), "new_space", &mut state));
         sub.addItem(&*make_item(
             mtm,
-            "New Terminal",
-            Some(("t", cmd | shift)),
-            "new_terminal",
+            "New Conversation",
+            Some(("n", cmd)),
+            "new_conversation",
+            &mut state,
+        ));
+        sub.addItem(&*make_item(
+            mtm,
+            "New Space",
+            None,
+            "new_space",
             &mut state,
         ));
         sub.addItem(&*make_item(

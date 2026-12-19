@@ -91,7 +91,7 @@ fn three_workspaces(state: &Rc<RefCell<crate::state::UiState>>) {
     for id in 1..=3 {
         spaces.push(Space::unnamed(Pane::Leaf {
             id,
-            kind: PaneKind::Terminal,
+            kind: PaneKind::Chat,
         }));
     }
     let mut s = state.borrow_mut();

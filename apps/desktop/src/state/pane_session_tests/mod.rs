@@ -7,8 +7,7 @@
 //! fallbacks and rebinding), [`chats`] (which conversations are sidebar cards),
 //! [`harness_resume`] (reopening a harness's own session), [`harness_sessions`]
 //! (which session a conversation claims), [`proposals`] (a suspended command),
-//! [`snapshots`] (the per-pane chat snapshot and controls) and
-//! [`terminal_switch`] (Esc giving a chat pane a shell).
+//! [`snapshots`] (the per-pane chat snapshot and controls).
 
 use super::*;
 use crate::emulator::Emulator;
@@ -23,6 +22,5 @@ mod paging;
 mod proposals;
 mod sessions;
 mod snapshots;
-mod terminal_switch;
 mod transcript;
 mod usage;

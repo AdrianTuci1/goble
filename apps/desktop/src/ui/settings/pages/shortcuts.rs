@@ -33,23 +33,33 @@ struct Binding {
 const BINDINGS: &[Binding] = &[
     Binding {
         keys: &["⌘", "K"],
-        label: "Command palette",
-        hint: "Jump to a conversation, file or command.",
+        label: "Keyboard shortcuts",
+        hint: "Show every keyboard shortcut.",
     },
     Binding {
-        keys: &["⌘", "T"],
-        label: "New tab",
-        hint: "Open a tab in the active space.",
+        keys: &["⌘", "⇧", "E"],
+        label: "Expand / collapse file tree",
+        hint: "Fold or unfold the whole Files tree.",
+    },
+    Binding {
+        keys: &["⌘", "Space"],
+        label: "Split right",
+        hint: "Split the active pane to the right.",
+    },
+    Binding {
+        keys: &["⌘", "⇧", "D"],
+        label: "Split down",
+        hint: "Split the active pane downward.",
     },
     Binding {
         keys: &["⌘", "W"],
-        label: "Close tab",
-        hint: "Close the tab on screen.",
+        label: "Close pane",
+        hint: "Close the active pane.",
     },
     Binding {
         keys: &["⌘", "⇧", "W"],
-        label: "Close space",
-        hint: "Close the space and all tabs.",
+        label: "Workflow runs",
+        hint: "Show or hide the workflow runs view in this pane.",
     },
     Binding {
         keys: &["⌘", "N"],
@@ -58,13 +68,13 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["⌘", "⇧", "N"],
-        label: "New space",
-        hint: "Add a space to the workspace.",
+        label: "Open SSH host",
+        hint: "Open the saved-host picker.",
     },
     Binding {
-        keys: &["⌘", "⇧", "E"],
-        label: "Toggle sidebar",
-        hint: "Show or hide the sidebar.",
+        keys: &["⌘", "⇧", "L"],
+        label: "Window layout",
+        hint: "Cycle BSP, stack, floating and carousel.",
     },
     Binding {
         keys: &["⌘", ","],
@@ -275,7 +285,7 @@ mod tests {
     fn search_filters_the_binding_rows_by_label_hint_and_key() {
         let mut state = SettingsUiState::default();
 
-        state.shortcuts_search = "sidebar".to_string();
+        state.shortcuts_search = "file tree".to_string();
         let model = page(&state);
         let labels: Vec<&str> = binding_rows(&model)
             .iter()
@@ -283,18 +293,19 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            vec!["Toggle sidebar"],
+            vec!["Expand / collapse file tree"],
             "the query is app-owned and filters"
         );
 
         // The hint is searchable too.
-        state.shortcuts_search = "active space".to_string();
+        state.shortcuts_search = "active pane".to_string();
         let model = page(&state);
         let labels: Vec<&str> = binding_rows(&model)
             .iter()
             .map(|row| row.label.as_str())
             .collect();
-        assert_eq!(labels, vec!["New tab"]);
+        assert!(labels.contains(&"Split right"), "labels: {labels:?}");
+        assert!(labels.contains(&"Close pane"), "labels: {labels:?}");
 
         // So is the chord, in glyphs and in the user's own spelling.
         state.shortcuts_search = "⌘ ⇧ W".to_string();
@@ -303,14 +314,14 @@ mod tests {
             .iter()
             .map(|row| row.label.as_str())
             .collect();
-        assert_eq!(labels, vec!["Close space"]);
+        assert_eq!(labels, vec!["Workflow runs"]);
         state.shortcuts_search = "cmd shift n".to_string();
         let model = page(&state);
         let labels: Vec<&str> = binding_rows(&model)
             .iter()
             .map(|row| row.label.as_str())
             .collect();
-        assert_eq!(labels, vec!["New space"]);
+        assert_eq!(labels, vec!["Open SSH host"]);
 
         // No match still draws the heading and says why the card is empty.
         state.shortcuts_search = "no such shortcut".to_string();
@@ -334,8 +345,8 @@ mod tests {
         let model = page(&state);
         let row = binding_rows(&model)
             .into_iter()
-            .find(|row| row.id == "shortcut.Command palette")
-            .expect("the command-palette row");
+            .find(|row| row.id == "shortcut.Keyboard shortcuts")
+            .expect("the keyboard-shortcuts row");
         match &row.control {
             ControlModel::KeyChips { keys, action, .. } => {
                 assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
@@ -344,7 +355,7 @@ mod tests {
                 assert_eq!(action.style, ActionStyle::Ghost);
                 assert_eq!(
                     action.action,
-                    SettingsAction::ShortcutRemap("shortcut.Command palette".to_string())
+                    SettingsAction::ShortcutRemap("shortcut.Keyboard shortcuts".to_string())
                 );
             }
             other => panic!("a binding row is a key-chip control, got {other:?}"),
@@ -371,12 +382,12 @@ mod tests {
     #[test]
     fn the_shortcut_recorder_is_inline_with_its_binding() {
         let mut state = SettingsUiState::default();
-        state.shortcuts_recording = Some("Command palette".to_string());
+        state.shortcuts_recording = Some("Keyboard shortcuts".to_string());
         state.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
         let model = page(&state);
         let rows = binding_rows(&model);
         let first = rows.first().expect("a binding row");
-        assert_eq!(first.label, "Command palette");
+        assert_eq!(first.label, "Keyboard shortcuts");
         match &first.control {
             ControlModel::KeyChips {
                 keys,

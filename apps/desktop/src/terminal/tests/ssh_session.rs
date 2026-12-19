@@ -77,10 +77,11 @@ fn harness() -> Harness {
 }
 
 impl Harness {
-    /// Submit `command` at pane 1's own bar — the path the pane's rich input
-    /// takes on Enter.
+    /// Submit `command` at pane 1's shell — the same `run_terminal_command`
+    /// path a line typed in the side-panel terminal grid takes on Enter.
     fn submit(&mut self, command: &str) {
-        (self.actions.on_run_shell_command.borrow_mut())(1, command.to_string());
+        let mut state = self.state.borrow_mut();
+        crate::actions::prompt::run_terminal_command(&mut state, command, 1, None, None);
     }
 
     fn binding(&self) -> Option<SshSession> {

@@ -61,9 +61,6 @@ pub(super) struct ChatBindings {
     pub on_fork_conversation: Rc<RefCell<dyn FnMut(u64)>>,
     pub clipboard: Rc<RefCell<dyn goble_ui::vim::Clipboard>>,
     pub on_set_pane_harness_mode: Rc<RefCell<dyn FnMut(u64, bool)>>,
-    pub on_show_pane_terminal: Rc<RefCell<dyn FnMut(u64)>>,
-    pub on_toggle_terminal_dock: Rc<RefCell<dyn FnMut(u64)>>,
-    pub on_terminal_dock_height: Rc<RefCell<dyn FnMut(u64, f32)>>,
     pub on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
     pub on_send_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
     pub on_edit_queued: Rc<RefCell<dyn FnMut(u64, usize)>>,
@@ -144,9 +141,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let on_toggle_auto_save_on_close = Rc::clone(&state);
     let on_fork_conversation = Rc::clone(&state);
     let on_set_harness_mode = Rc::clone(&state);
-    let on_show_pane_terminal = Rc::clone(&state);
-    let on_toggle_terminal_dock = Rc::clone(&state);
-    let on_terminal_dock_height = Rc::clone(&state);
     let on_open_agent_view = Rc::clone(&state);
     let on_send_queued = Rc::clone(&state);
     let on_edit_queued = Rc::clone(&state);
@@ -173,7 +167,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let desktop_auto_save = desktop.clone();
     let desktop_fork = desktop.clone();
     let desktop_set_harness = desktop.clone();
-    let desktop_show_terminal = desktop.clone();
     let desktop_send_queued = desktop.clone();
     let media_send = Rc::clone(&media);
     let media_side_chat = Rc::clone(&media);
@@ -730,12 +723,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 // so a line typed there is filed under the conversation the
                 // pane shows. Reading it as the shell's would run the line in
                 // a terminal behind the pane instead of the conversation.
+                // There is no terminal pane behind a chat pane any more, so a
+                // `!` line always belongs to the conversation the pane shows.
                 let conversation = match state.pane_view(pane_id) {
                     BlockView::Agent { conversation_id } => Some(conversation_id),
-                    BlockView::Terminal if !state.pane_is_terminal(pane_id) => {
-                        state.pane_conversation_id(pane_id)
-                    }
-                    BlockView::Terminal => None,
+                    BlockView::Terminal => state.pane_conversation_id(pane_id),
                 };
                 // A harness the line names has to be able to take a
                 // conversation of its own, so the desktop that owns the
@@ -1478,29 +1470,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 state.pane_controls_mut(pane_id).harness_mode = false;
                 state.leave_agent_view(pane_id);
             }
-        })),
-        // Esc at a chat pane's agent view: the pane has no shell behind it, so
-        // the way to a terminal is to make the pane one. The conversation stays
-        // bound, so Cmd+Enter opens its agent view over that shell again.
-        on_show_pane_terminal: Rc::new(RefCell::new(move |pane_id: u64| {
-            let mut state = on_show_pane_terminal.borrow_mut();
-            if state.show_pane_terminal(pane_id) {
-                state.sync_active_view();
-                if let Some(desktop) = &desktop_show_terminal {
-                    state.save_panes(desktop);
-                }
-            }
-        })),
-        // The header's terminal icon opens the pane's bottom dock instead of
-        // switching the whole pane to a shell. The first open starts a real PTY
-        // in the pane's own directory.
-        on_toggle_terminal_dock: Rc::new(RefCell::new(move |pane_id: u64| {
-            let mut state = on_toggle_terminal_dock.borrow_mut();
-            state.toggle_terminal_dock(pane_id);
-        })),
-        on_terminal_dock_height: Rc::new(RefCell::new(move |pane_id: u64, height: f32| {
-            let mut state = on_terminal_dock_height.borrow_mut();
-            state.set_terminal_dock_height(pane_id, height);
         })),
         // A click on the card a conversation left behind in the terminal enters
         // that conversation's agent view; the harness input comes with it, the

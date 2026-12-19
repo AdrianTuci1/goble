@@ -144,7 +144,7 @@ pub fn handle_ui_command(
         } => {
             let space_id = space_id.unwrap_or(state.active_space);
             let target = target_pane_in_space(state, space_id)?;
-            let kind = kind.unwrap_or(ControlPaneKind::Terminal);
+            let kind = kind.unwrap_or(ControlPaneKind::Chat);
             split_pane(
                 state,
                 desktop,
@@ -256,7 +256,6 @@ fn space_info(state: &UiState, space_id: usize) -> Option<SpaceInfo> {
 fn kind_name(kind: &PaneKind) -> String {
     match kind {
         PaneKind::Chat => "chat",
-        PaneKind::Terminal => "terminal",
         PaneKind::Worker => "worker",
         PaneKind::Explorer => "explorer",
         PaneKind::File { .. } => "file",
@@ -269,7 +268,6 @@ fn kind_name(kind: &PaneKind) -> String {
 fn control_kind(kind: ControlPaneKind) -> PaneKind {
     match kind {
         ControlPaneKind::Chat => PaneKind::Chat,
-        ControlPaneKind::Terminal => PaneKind::Terminal,
     }
 }
 
@@ -321,11 +319,11 @@ fn split_pane(
         Some(kind) => {
             state.spaces[space_id].split_with_kind(pane_id, dir, &mut next_id, control_kind(kind))
         }
-        None if matches!(target_kind, PaneKind::Chat | PaneKind::Terminal) => {
+        None if matches!(target_kind, PaneKind::Chat) => {
             state.spaces[space_id].split(pane_id, dir, &mut next_id)
         }
         None => {
-            state.spaces[space_id].split_with_kind(pane_id, dir, &mut next_id, PaneKind::Terminal)
+            state.spaces[space_id].split_with_kind(pane_id, dir, &mut next_id, PaneKind::Chat)
         }
     };
     let Some(new_id) = new_id else {
@@ -927,7 +925,7 @@ mod tests {
             Command::PanesNew {
                 space_id: Some(0),
                 cwd: Some("/tmp".into()),
-                kind: Some(ControlPaneKind::Terminal),
+                kind: Some(ControlPaneKind::Chat),
             },
         )
         .unwrap()
@@ -975,7 +973,7 @@ mod tests {
             Command::PanesNew {
                 space_id: Some(0),
                 cwd: Some("/tmp".into()),
-                kind: Some(ControlPaneKind::Terminal),
+                kind: Some(ControlPaneKind::Chat),
             },
         )
         .unwrap();

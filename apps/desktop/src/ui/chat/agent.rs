@@ -16,7 +16,7 @@ use crate::state::PaneControls;
 
 use super::super::{UiActions, UiSnapshot};
 use super::{
-    build_agent_error, build_agent_header, build_sub_agent_child_view, build_terminal_dock,
+    build_agent_error, build_agent_header, build_sub_agent_child_view,
     chat_action_relay, pane_session_snapshot, PaneChatSnapshot, PaneHeading,
 };
 
@@ -1136,21 +1136,7 @@ pub fn build_agent_chat(
     //
     // The agent surface runs to the pane's edges: its own rows carry the
     // padding they need, and a gutter here read as a grey inset on both sides.
-    let chat = chat.finish();
-    // The bottom terminal dock: T3 Code's drawer, opened from the header icon.
-    // It is a sibling under the whole chat view (transcript + composer), so the
-    // agent surface is never replaced by a second one.
-    if controls.terminal_dock_open && session.worker.is_none() {
-        let dock = build_terminal_dock(app, state, actions, pane_id, active);
-        Flex::column()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(Expanded::new(chat).finish())
-            .with_child(dock)
-            .finish()
-    } else {
-        chat
-    }
+    chat.finish()
 }
 
 /// The credentials the app's settings and vault already hold, in the shape the

@@ -11,10 +11,6 @@ pub(super) struct TerminalBindings {
     pub on_close_unsaved_save: Rc<RefCell<dyn FnMut()>>,
     pub on_close_unsaved_discard: Rc<RefCell<dyn FnMut()>>,
     pub on_close_unsaved_cancel: Rc<RefCell<dyn FnMut()>>,
-    pub on_new_terminal: Rc<RefCell<dyn FnMut()>>,
-    pub on_terminal_command: Rc<RefCell<dyn FnMut(u64, String)>>,
-    pub on_run_shell_command: Rc<RefCell<dyn FnMut(u64, String)>>,
-    pub on_launch_tui_agent: Rc<RefCell<dyn FnMut(u64, String)>>,
     pub on_select_space: Rc<RefCell<dyn FnMut(usize)>>,
     pub on_switch_space: Rc<RefCell<dyn FnMut(i32)>>,
     pub on_add_space: Rc<RefCell<dyn FnMut()>>,
@@ -45,18 +41,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
     let state = Rc::clone(ctx.state);
     let desktop = ctx.desktop.clone();
     let media = Rc::clone(ctx.media);
-    let on_run_shell_command = Rc::clone(&state);
-    let desktop_run_shell = desktop.clone();
     let on_shell_line = Rc::clone(&state);
     let desktop_shell_line = desktop.clone();
-    let on_new_terminal = Rc::clone(&state);
     let on_close_pane = Rc::clone(&state);
     let on_close_unsaved_save = Rc::clone(&state);
     let on_close_unsaved_discard = Rc::clone(&state);
     let on_close_unsaved_cancel = Rc::clone(&state);
-    let on_terminal_cmd = Rc::clone(&state);
-    let on_launch_tui_agent = Rc::clone(&state);
-    let desktop_launch_tui = desktop.clone();
     let on_select_space = Rc::clone(&state);
     let on_switch_space = Rc::clone(&state);
     let on_add_space = Rc::clone(&state);
@@ -81,11 +71,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
     let on_pane_lift_move = Rc::clone(&state);
     let on_pane_drop = Rc::clone(&state);
     let on_agent_delete = Rc::clone(&state);
-    let desktop_new_terminal = desktop.clone();
     let desktop_close_pane = desktop.clone();
     let desktop_close_unsaved_save = desktop.clone();
     let desktop_close_unsaved_discard = desktop.clone();
-    let desktop_term_cmd = desktop.clone();
     let desktop_select_space = desktop.clone();
     let desktop_switch_space = desktop.clone();
     let desktop_close_space = desktop.clone();
@@ -99,8 +87,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
     let desktop_pane_drag = desktop.clone();
     let desktop_pane_drop = desktop.clone();
     let desktop_agent_delete = desktop.clone();
-    let media_new_terminal = Rc::clone(&media);
-    let media_term_cmd = Rc::clone(&media);
     let media_add_space = Rc::clone(&media);
     let media_add_space_with_medium = Rc::clone(&media);
     let media_add_agent = Rc::clone(&media);
@@ -143,127 +129,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
             state.cancel_pending_file_close();
             state.cancel_pending_pane_close();
         })),
-        // Cmd+Enter in a terminal pane: route the pane's current input through
-        // the default harness (an agent turn), scoped to that pane's own
-        // conversation + cwd + medium/project. This mirrors `on_send_message`
-        // for the chat composer, but keyed to the terminal's pane so the turn
-        // lands on the right conversation and project.
-        // Cmd/Ctrl+Enter in a terminal pane: run the turn on the terminal's own
-        // conversation. A brand-new conversation is only created once, when the
-        // pane has no conversation yet, so subsequent messages keep appending to
-        // the thread the user is on (no accidental new conversation each send).
-        on_new_terminal: Rc::new(RefCell::new(move || {
-            let (mut state, media) = (on_new_terminal.borrow_mut(), media_new_terminal.borrow());
-            split_active_pane(
-                &mut state,
-                SplitDir::Vertical,
-                desktop_new_terminal.as_ref(),
-                &media,
-                PaneKind::Terminal,
-            );
-            drop(media);
-            if let Some(desktop) = &desktop_new_terminal {
-                state.save_panes(desktop);
-            }
-        })),
-        on_terminal_command: Rc::new(RefCell::new(move |pane_id: u64, text: String| {
-            let mut state = on_terminal_cmd.borrow_mut();
-            // The terminal pane's cwd is the working dir its shell was spawned
-            // in; keep that path so the agent turn is scoped to the same folder.
-            let cwd = state
-                .pane_sessions
-                .get(&pane_id)
-                .map(|s| s.path.clone())
-                .unwrap_or_default();
-            // A turn that cannot run opens no conversation either: no model means
-            // nothing to answer the prompt, so the composer shows the notice band
-            // and the sidebar gains no row for a turn that never happened.
-            if state.can_run_agent_turn(pane_id) && !state.pane_owns_conversation(pane_id) {
-                state.bind_pane_new_conversation(pane_id, desktop_term_cmd.as_deref());
-            }
-            // Re-seat the pane's path (a fresh pane session may not have one).
-            if let Some(session) = state.pane_sessions.get_mut(&pane_id) {
-                if session.path.is_empty() {
-                    session.path = cwd.clone();
-                }
-            }
-            send_agent_prompt(
-                &mut state,
-                desktop_term_cmd.as_ref(),
-                &media_term_cmd,
-                &text,
-                pane_id,
-            );
-        })),
-        // The terminal pane's rich input: a submitted line is a shell command
-        // for this pane's own PTY, exactly what the grid above the bar does
-        // with a line the user types there.
-        on_run_shell_command: Rc::new(RefCell::new(move |pane_id: u64, text: String| {
-            let mut state = on_run_shell_command.borrow_mut();
-            // The shell's own bar: the command is the shell's, so it stays in
-            // the shell's history (no conversation to own it). Attachments are
-            // an agent-turn payload and a shell command has nowhere to put them,
-            // so they stay on the composer for the next agent submit rather than
-            // being silently eaten here.
-            run_terminal_command(
-                &mut state,
-                &text,
-                pane_id,
-                None,
-                desktop_run_shell.as_deref(),
-            );
-            // The composer cleared its own editor on submit; the app-owned draft
-            // is what the next frame rebuilds that editor from, so it clears
-            // here too — for this pane, which the submit just activated.
-            if let Some(session) = state.pane_sessions.get_mut(&pane_id) {
-                session.draft.clear();
-            }
-            if state.active_pane_id == pane_id {
-                state.composer_draft.clear();
-            }
-        })),
-        // Launch a real TUI agent (codex/claude/...) inside a pane's PTY. The
-        // pane must already have a terminal session (a terminal pane); we ensure
-        // one so a freshly split pane also works, then hand the command to the
-        // shell and flip the pane to native-first agent mode.
-        on_launch_tui_agent: Rc::new(RefCell::new(move |pane_id: u64, command: String| {
-            // The shell starts in this pane's own directory, the directory its
-            // pill names: a shell started anywhere else reports where it landed,
-            // and the pane follows its own shell.
-            let (cwd, terminal) = {
-                let state = on_launch_tui_agent.borrow();
-                (
-                    state
-                        .pane_sessions
-                        .get(&pane_id)
-                        .map(|session| session.path.clone())
-                        .unwrap_or_default(),
-                    state.terminal.clone(),
-                )
-            };
-            {
-                let mut reg = terminal.borrow_mut();
-                reg.ensure_session(pane_id, &cwd);
-                reg.launch_agent(pane_id, &command);
-                reg.set_input(pane_id, String::new());
-            }
-            // The launched harness is a conversation of its own: it takes a
-            // sidebar chat named for it, exactly as the same command typed into
-            // the shell's bar does — and its agent view opens with it, so the
-            // harness is worked through goble's agent surface rather than its
-            // TUI screen. A harness this machine does not have keeps the shell's
-            // own `command not found` as its answer, with no view for a program
-            // that is not there.
-            let spec = crate::terminal::command_installed(&command)
-                .then(|| crate::terminal::TuiAgent::detect(&command))
-                .flatten()
-                .and_then(|agent| agent.spec());
-            if let Some(spec) = spec {
-                let mut state = on_launch_tui_agent.borrow_mut();
-                state.bind_pane_harness_chat(pane_id, spec, desktop_launch_tui.as_deref());
-                state.open_harness_agent_view(pane_id);
-            }
-        })),
         on_select_space: Rc::new(RefCell::new(move |index: usize| {
             let mut state = on_select_space.borrow_mut();
             if index < state.spaces.len() {
@@ -302,47 +167,20 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
             }
             adopt_space_routing(&mut state, active);
         })),
-        // Close a space (tab) by index. The last remaining space is never
-        // removed: it resets to a fresh empty chat pane, so closing a tab never
-        // exits the program (the previous behavior owned the single pane and a
-        // close on it tore the window down).
+        // A new space holds a fresh agent conversation (the surface a new
+        // workspace opens on). The old plain-PTY space is gone with the
+        // main-work-area terminal panel; this stays a chat space over the
+        // environment "+" would use, derived from its conversation subject.
         on_add_space: Rc::new(RefCell::new(move || {
             let mut state = on_add_space.borrow_mut();
-            let medium_id = media_add_space.borrow().selected_medium_id().to_string();
-            let routing = crate::media::medium_routing(&medium_id);
-            let id = state.next_pane_id;
-            state.next_pane_id += 1;
-            // An unnamed space: its tab derives its label from what it holds —
-            // here the working directory the pane opens in.
-            state.spaces.push(
-                Space::unnamed(Pane::Leaf {
-                    id,
-                    kind: PaneKind::Terminal,
-                })
-                .with_medium(medium_id.clone()),
+            create_conversation_space(
+                &mut state,
+                &media_add_space,
+                desktop_add_space.as_ref(),
+                NEW_CONVERSATION_TITLE,
+                None,
             );
-            state.active_space = state.spaces.len() - 1;
-            state.active_pane_id = id;
-            state.workspace_routing = Some(WorkspaceRouting::from_routing(routing));
-            ensure_pane_hover(&mut state, id);
-            // A new space is a plain PTY with its own cwd. No conversation is
-            // created here: the thread appears only once an agent turn runs in
-            // the pane (see `on_terminal_command`), so opening a workspace never
-            // leaves an empty "New conversation" row behind.
-            let project_id = media_add_space
-                .borrow()
-                .default_project_for_medium(&medium_id);
-            let path = default_pane_path(&project_id, desktop_add_space.as_deref());
-            state.set_active_pane_path(path);
-            state.refresh_space_labels();
-            state.sync_active_view();
-            if let Some(desktop) = &desktop_add_space {
-                state.save_panes(desktop);
-            }
         })),
-        // Add a new space whose default environment is `medium_id`: open a fresh
-        // PTY pane scoped to that medium's default project. The workspace has no
-        // conversation until an agent turn runs in it.
         on_close_space: Rc::new(RefCell::new(move |index: usize| {
             let mut state = on_close_space.borrow_mut();
             close_space_at(&mut state, index, desktop_close_space.as_deref());
@@ -361,11 +199,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
                 state.open_remote_settings_tab(desktop_add_space_with_medium.as_deref());
                 return;
             }
-            add_space_with_medium(
+            // A new space is an agent conversation on the chosen environment;
+            // the old plain-PTY workspace space went away with the main
+            // terminal panel.
+            create_conversation_space(
                 &mut state,
                 &media_add_space_with_medium,
-                desktop_add_space_with_medium.as_deref(),
-                &medium_id,
+                desktop_add_space_with_medium.as_ref(),
+                NEW_CONVERSATION_TITLE,
+                Some(&medium_id),
             );
         })),
         // A new space holding an agent pane: the surface a fresh conversation

@@ -147,47 +147,6 @@ pub(super) fn create_conversation_space(
     }
 }
 
-/// Open a new space whose default environment is `medium_id`: a fresh PTY pane
-/// scoped to that medium's default project. The workspace has no conversation
-/// until an agent turn runs in it. Shared by the topbar "+" menu and by the
-/// remote-setup dialog, which opens the space after it configures the
-/// environment the space asked for.
-pub(super) fn add_space_with_medium(
-    state: &mut UiState,
-    media: &Rc<RefCell<MediaState>>,
-    desktop: Option<&DesktopState>,
-    medium_id: &str,
-) {
-    let routing = crate::media::medium_routing(medium_id);
-    let id = state.next_pane_id;
-    state.next_pane_id += 1;
-    state.spaces.push(
-        Space::unnamed(Pane::Leaf {
-            id,
-            kind: PaneKind::Terminal,
-        })
-        .with_medium(medium_id.to_string()),
-    );
-    state.active_space = state.spaces.len() - 1;
-    state.active_pane_id = id;
-    state.workspace_routing = Some(WorkspaceRouting::from_routing(routing));
-    // Make the chosen environment the active medium so the new space's turns
-    // run there and the sidebar shows that environment's folders.
-    let _ = media.borrow_mut().select_medium(medium_id);
-    ensure_pane_hover(state, id);
-    // No conversation is created here: the thread appears only once an agent
-    // turn runs in the pane, so a new tab never leaves an empty "New
-    // conversation" row behind.
-    let project_id = media.borrow().default_project_for_medium(medium_id);
-    let path = default_pane_path(&project_id, desktop);
-    state.set_active_pane_path(path);
-    state.refresh_space_labels();
-    state.sync_active_view();
-    if let Some(desktop) = desktop {
-        state.save_panes(desktop);
-    }
-}
-
 /// Fall back to the tab's environment for the turn route when the pane did not
 /// name one of its own. A conversation's persisted routing is the pane's own
 /// choice and wins; a tab whose fresh pane has no conversation yet routes where

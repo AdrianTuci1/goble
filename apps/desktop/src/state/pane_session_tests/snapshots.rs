@@ -90,11 +90,11 @@ fn pane_controls_are_isolated_per_pane() {
             ratio: 0.5,
             first: Box::new(Pane::Leaf {
                 id: 1,
-                kind: PaneKind::Terminal,
+                kind: PaneKind::Chat,
             }),
             second: Box::new(Pane::Leaf {
                 id: 2,
-                kind: PaneKind::Terminal,
+                kind: PaneKind::Chat,
             }),
         },
     )];

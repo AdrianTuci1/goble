@@ -26,228 +26,6 @@ use super::surface::{cell_width, row_pitch, CellSpan, GridSurface};
 use super::TerminalView;
 use super::{FONT_SIZE, LINE_HEIGHT};
 
-/// Build the terminal pane content for `pane_id`.
-///
-/// The pane draws one of two surfaces, both shared with the chat workspace:
-///
-/// * While this pane is in agent mode — Cmd+Enter's switch is on — it draws the
-///   very agent view a chat pane draws — [`chat::build_agent_chat`], the same
-///   function the `PaneKind::Chat` leaf mounts — with Escape wired back to the
-///   shell. There is no terminal-only agent view.
-/// * Otherwise it draws the shell: the commands it ran as sections (the block
-///   view — one section per command, headed by its directory and duration), with
-///   the shared rich input bar pinned to the bottom of the pane. The bar is the
-///   chat surface's own composer element (`chat::build_terminal_composer`), wired
-///   to this pane's own session.
-///
-/// A full-screen program owns its own screen, so the alternate screen — and a
-/// shell whose integration has not delimited a block yet — keeps the cell grid
-/// instead of the sections.
-///
-/// Cmd+Enter opens this pane's harness and Esc (at the agent view) returns it
-/// to the plain pty, so the pane keeps its own switch. The surface drawn here is
-/// the pane's own decision, [`PaneControls::surface`] — the same reading
-/// `UiState::pane_view` hands every caller — so the pane that paints and the
-/// caller that routes a chord can never name different surfaces: a pane that is
-/// not in agent mode is a shell, whatever conversation its block list happens to
-/// be filtered to (a conversation card left in the terminal is clickable to
-/// reopen that conversation's agent view, which switches the mode on with it).
-pub fn build_terminal(
-    app: &AppContext,
-    state: &crate::ui::UiSnapshot,
-    actions: &crate::ui::UiActions,
-    pane_id: u64,
-    cwd: String,
-    active: bool,
-) -> Box<dyn Element> {
-    // Which surface this pane draws is the pane's own decision — the same one
-    // every reader of `pane_view` is handed — so the pane that paints and the
-    // caller that routes a chord can never name different surfaces. Out of
-    // agent mode the pane is a terminal running the user's shell, whatever
-    // conversation its block list happens to be filtered to.
-    let agent_mode = state
-        .pane_controls
-        .get(&pane_id)
-        .is_some_and(|controls| matches!(controls.surface(), BlockView::Agent { .. }));
-
-    // The open harness is the shared agent view. Esc is its way back to the
-    // shell: the harness closes and the bar's editor is left unfocused, so the
-    // grid takes the keys.
-    if agent_mode {
-        let on_harness_mode = actions.on_set_pane_harness_mode.clone();
-        let on_composer_focus = actions.on_composer_focus_change.clone();
-        let leave: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(move || {
-            (on_harness_mode.borrow_mut())(pane_id, false);
-            (on_composer_focus.borrow_mut())(false);
-        }));
-        return chat::build_agent_chat(app, state, actions, pane_id, active, true, Some(leave));
-    }
-
-    // Out of agent mode the pane is exactly its shell, and the block list it
-    // draws is the shell's own history: the `view` filter belongs to the agent
-    // view, so a shell pane never inherits one.
-    let view = BlockView::Terminal;
-
-    // The shell view wears the pane's one topbar, the same bar the harness's
-    // agent view draws — without the `esc`, which is only the way back *from*
-    // the harness. A shell names the directory it runs in, centred.
-    let header = chat::build_agent_header(
-        app,
-        state,
-        actions,
-        pane_id,
-        None,
-        // A shell names the CLI agent running in it, never the conversation the
-        // pane happens to hold: out of agent mode this pane is the shell.
-        None,
-        Some(chat::PaneHeading::Path(cwd.clone())),
-        // A shell pane is already the terminal; it has no dock of its own.
-        false,
-    );
-    // Whether the pane's whole-output filter bar holds the caret (see the input
-    // rule below).
-    let filter_typing = state
-        .terminal_global_filters
-        .get(&pane_id)
-        .is_some_and(|filter| *filter.focused.borrow());
-    // The rich input is this pane's only typing surface: it holds the keyboard
-    // whenever the pane is active and the screen still belongs to the shell. A
-    // full-screen program (a TUI agent, or anything in the alternate screen)
-    // takes the keys themselves, which is the native-first rule the pane
-    // already follows for a claimed TUI agent.
-    //
-    // While the pane's filter bar is up and holding the caret, that field is the
-    // typing surface instead: the composer is built unfocused, so exactly one
-    // surface draws a caret, and the keys are routed into the tree, where the
-    // bar sits ahead of the composer.
-    let owner = state.terminal.borrow();
-    let copy_or_find = owner
-        .pane_ui(pane_id)
-        .is_some_and(|ui| ui.copy.active || ui.find.open);
-    // A program that owns the screen — a TUI agent (codex, claude, pi, grok,
-    // hermes, ...) or any full-screen program in the alternate screen — draws
-    // its own screen and keeps the keys. A recognised CLI agent still gets the
-    // pane's rich input under its screen, the way warp-new's rich input sits
-    // under a CLI agent: the bar is the agent's prompt line, and the line it
-    // submits goes to the agent's own stdin. Any other full-screen program
-    // keeps the whole pane, bar included.
-    let owns_screen = owner.program_owns_screen(pane_id);
-    // The bar is the prompt line of a CLI agent only while that agent owns the
-    // screen. The pane's mode is sticky, so a harness that exited leaves the
-    // mode behind and must not keep a bar that would write into a shell prompt.
-    let agent = owns_screen
-        .then(|| owner.pane_harness(pane_id))
-        .flatten()
-        .filter(|spec| spec.tui);
-    // The agent owns the keys while its screen is up, so the bar stays
-    // unfocused until the user clicks into it (`composer_focused`). At a plain
-    // shell the bar is the only typing surface and holds the keys.
-    let bar_focused = active
-        && !filter_typing
-        && !copy_or_find
-        && (!owns_screen || (agent.is_some() && state.composer_focused));
-    drop(owner);
-    // A command the harness suspended on closes the shell's output, the way the
-    // same card closes the agent transcript. The bar's own keys decide it, so
-    // the shell shows what those keys will act on. A full-screen program owns
-    // the pane's screen, so it has no output of ours to close.
-    let approval = (!owns_screen)
-        .then(|| chat::build_pending_approval(app, state, actions, pane_id))
-        .flatten()
-        .map(|approval| (approval.element, approval.height));
-    // While the card waits it is the pane's only typing surface: the shell bar
-    // is not drawn, so there is no rich input under the decision. It comes back
-    // with the pane's draft once the command is approved or rejected.
-    let bar_focused = bar_focused && approval.is_none();
-    // What the bar's line asks for, by surface: a plain shell's rich input
-    // runs a command in the pane's own PTY ("Run any command"), while a CLI
-    // harness owns the line as its prompt ("Message <agent>…").
-    let bar_placeholder = match agent {
-        Some(spec) => format!("Message {}…", spec.name),
-        None => goble_ui::elements::chat_composer::TERMINAL_COMPOSER_PLACEHOLDER.to_string(),
-    };
-    let mut composer_overlay = None;
-    let bar = if approval.is_none() && (!owns_screen || agent.is_some()) {
-        let (bar, overlay) = chat::build_terminal_composer(
-            state,
-            actions,
-            pane_id,
-            bar_focused,
-            agent,
-            bar_placeholder,
-        );
-        composer_overlay = Some(overlay);
-        Some(bar)
-    } else {
-        None
-    };
-    // Why the pane's last Cmd+Enter was refused, if it was. The reason is only
-    // good while the state that produced it holds, so it is read while the
-    // pane's shell is still running the command that refused the switch: a
-    // reason is never drawn over a shell that is back at a prompt.
-    let refusal = if state.terminal.borrow().running_a_command(pane_id) {
-        state
-            .pane_controls
-            .get(&pane_id)
-            .and_then(|controls| controls.harness_refusal.clone())
-    } else {
-        None
-    };
-    let shell = TerminalView::new(
-        state.terminal.clone(),
-        pane_id,
-        cwd,
-        active,
-        view,
-        bar_focused,
-        bar,
-        actions.on_pane_activate.clone(),
-        actions.on_terminal_command.clone(),
-        actions.on_set_pane_harness_mode.clone(),
-        actions.on_open_agent_view.clone(),
-        actions.on_shell_line.clone(),
-        actions.on_copy_terminal.clone(),
-    )
-    .with_harness_refusal(refusal)
-    .with_conversation_info(card_infos(state))
-    .with_composer_overlay(composer_overlay)
-    .with_approval(approval)
-    // The pane's history scrolls on the app's own per-pane state, and each
-    // section draws through the same block plumbing the transcript uses, so a
-    // filter tray opened on a block survives the per-frame rebuild wherever the
-    // block is shown.
-    .with_scroll(
-        state
-            .pane_terminal_scroll
-            .get(&pane_id)
-            .cloned()
-            .unwrap_or_else(|| Rc::new(RefCell::new(goble_ui::ScrollState::following()))),
-    )
-    .with_block_plumbing(TerminalBlockPlumbing::new(
-        state.terminal_filters.clone(),
-        state.terminal_global_filters.get(&pane_id).cloned(),
-        Some(actions.on_copy_terminal.clone()),
-    ))
-    .finish();
-    // The pane's topbar floats on its own layer above the shell, so the tray
-    // the dots open hangs over the output instead of being painted over by it.
-    // The column below reserves the bar's height, so the shell starts under it.
-    let content = Flex::column()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(
-            Empty::new()
-                .with_size(Vector2F::new(0.0, super::super::shell::TOPBAR_HEIGHT))
-                .finish(),
-        )
-        .with_child(Expanded::new(shell).finish())
-        .finish();
-    Stack::new()
-        .with_children(vec![content])
-        .with_overlay(header, Vector2F::zero())
-        .finish()
-}
-
 /// How many lines the pane's whole-output filter keeps, and how many lines the
 /// pane's blocks carry — what its bar counts. A conversation card draws no
 /// lines, so it contributes nothing.
@@ -475,7 +253,6 @@ impl TerminalView {
         composer_focused: bool,
         bar: Option<Box<dyn Element>>,
         on_activate: Rc<RefCell<dyn FnMut(u64)>>,
-        on_route: Rc<RefCell<dyn FnMut(u64, String)>>,
         on_harness_mode: Rc<RefCell<dyn FnMut(u64, bool)>>,
         on_open_agent_view: Rc<RefCell<dyn FnMut(u64, String)>>,
         on_shell_submit: Rc<RefCell<dyn FnMut(u64, String)>>,
@@ -495,7 +272,6 @@ impl TerminalView {
             composer_focused,
             grid_only: false,
             on_activate,
-            on_route,
             on_harness_mode,
             on_open_agent_view,
             on_shell_submit,
@@ -1144,7 +920,6 @@ pub fn build_terminal_dock(
         false,
         None,
         actions.on_pane_activate.clone(),
-        actions.on_terminal_command.clone(),
         actions.on_set_pane_harness_mode.clone(),
         actions.on_open_agent_view.clone(),
         actions.on_shell_line.clone(),

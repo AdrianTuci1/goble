@@ -209,8 +209,13 @@ impl FloatingDrag {
 /// save/load with the same file open instead of coming back empty.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PaneKind {
+    /// The agent conversation surface. This is also the migration target for
+    /// the removed main-work-area terminal pane: a layout saved before the
+    /// terminal pane was dropped persisted `"Terminal"`, and reading it as a
+    /// chat leaf opens the home/agent view instead of resurrecting the removed
+    /// panel (the pane's cwd and conversation survive on its session).
+    #[serde(alias = "Terminal")]
     Chat,
-    Terminal,
     /// A conversation running on a remote worker: a viewer session with no
     /// local shell.
     ///
@@ -219,7 +224,7 @@ pub enum PaneKind {
     /// degrade into — the pane draws the connection's own state instead (see
     /// [`crate::state::PaneAttach`]) and keeps its conversation, which the worker
     /// goes on running. The pane is built as a conversation surface, never as
-    /// [`PaneKind::Terminal`]: `build_leaf` routes a viewer pane to
+    /// a local shell: `build_leaf` routes a viewer pane to
     /// [`crate::ui::worker::build_worker_pane`], which mounts no pty.
     ///
     /// `UiState::adopt_routing` is the one place a leaf becomes a viewer pane
@@ -606,7 +611,8 @@ impl Pane {
     }
 
     /// Like [`Pane::split_leaf`] but the fresh leaf has kind `second_kind`, so
-    /// splitting into a terminal pane can use a different kind from the source.
+    /// a split can open a different surface (files, changes, settings, ...)
+    /// beside the source.
     fn split_leaf_into(
         &mut self,
         target: u64,
@@ -764,8 +770,8 @@ impl Pane {
 pub struct Space {
     /// The label the tab draws. For a tab the user renamed by hand this is the
     /// name they typed; otherwise it is the label derived from what the tab
-    /// holds — the focused pane's working directory for a terminal, the
-    /// conversation's subject for an agent — kept current by
+    /// holds — the focused pane's working directory for a file/explorer pane,
+    /// the conversation's subject for an agent — kept current by
     /// [`crate::state::UiState::refresh_space_labels`].
     pub name: String,
     /// Whether `name` is the user's own — typed in the tab's inline rename —
@@ -861,7 +867,7 @@ impl Space {
     }
 
     /// Split the leaf `target` into a `Split` whose new second leaf has
-    /// `second_kind` (used to open a terminal pane off a chat pane).
+    /// `second_kind`.
     pub fn split_with_kind(
         &mut self,
         target: u64,

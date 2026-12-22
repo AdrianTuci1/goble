@@ -869,12 +869,6 @@ pub struct PickerCache {
     /// Window-scoped cancellation flag shared with the diff reader and first
     /// reads; dropping the cache cancels any in-flight git process group.
     cancel: Arc<AtomicBool>,
-}
-
-impl Drop for PickerCache {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
-    }
     /// The thread that lists directories/branches while their menus open. A
     /// listing is a disk read or a `git branch`; it runs beside the frame and
     /// the menu shows its rows as soon as they land.
@@ -883,7 +877,14 @@ impl Drop for PickerCache {
     /// asked for it, so a closed menu's late answer is dropped.
     directory_pending: Option<(String, u64)>,
     branch_pending: Option<(String, u64)>,
-    list_generation: u64,}
+    list_generation: u64,
+}
+
+impl Drop for PickerCache {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
 
 /// The most directories the two diff caches keep. A workspace has a handful of
 /// panes and composers; past this the tree read longest ago is dropped.

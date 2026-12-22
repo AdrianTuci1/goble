@@ -230,6 +230,7 @@ impl DesktopState {
                         command,
                         args,
                         env,
+                        ..goble_harness_codex::CodexHarnessConfig::default()
                     },
                 )?
                 .with_store(store);
@@ -248,6 +249,7 @@ impl DesktopState {
                     command,
                     args,
                     env,
+                    ..goble_harness_pi::PiHarnessConfig::default()
                 })?
                 .with_store(store);
                 self.daemon_state.register(Arc::new(harness));

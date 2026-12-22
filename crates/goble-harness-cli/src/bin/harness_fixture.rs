@@ -6,10 +6,14 @@
 //!   - `happy`   (default): `Run` streams a delta then `Done` and exits.
 //!   - `suspend`: `Run` streams a delta then waits (until killed or `Cancel`).
 //!   - `resume`:  `Resume` streams a delta echoing the response then `Done`.
+//!   - `tree <pid-file>`: `Run` spawns a long-lived grandchild, records both
+//!     pids (parent then grandchild, one per line), streams a delta, then
+//!     waits until killed. Used to assert process-group cleanup.
 
 use goble_harness_protocol::{HarnessClientRequest, HarnessMessage, HarnessServerEvent, ToolSchemaWire};
 use goble_harness_types::HarnessSnapshot;
 use std::io::{BufRead, Write};
+use std::process::Command;
 
 fn emit(out: &mut impl Write, msg: HarnessMessage) {
     if let Ok(line) = msg.to_line() {
@@ -19,10 +23,13 @@ fn emit(out: &mut impl Write, msg: HarnessMessage) {
 }
 
 fn main() {
-    let mode = std::env::args().nth(1).unwrap_or_else(|| "happy".to_string());
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).cloned().unwrap_or_else(|| "happy".to_string());
+    let pid_file = args.get(2).cloned();
     let stdin = std::io::stdin();
     let mut lock = stdin.lock();
     let mut out = std::io::stdout().lock();
+    let mut grandchild: Option<std::process::Child> = None;
 
     loop {
         let mut line = String::new();
@@ -54,6 +61,28 @@ fn main() {
             }
             HarnessMessage::Client(HarnessClientRequest::Run { turn }) => {
                 let sid = turn.session_id;
+                if mode == "tree" {
+                    let child = Command::new("sleep")
+                        .arg("300")
+                        .spawn()
+                        .expect("spawn fixture grandchild");
+                    if let Some(path) = &pid_file {
+                        let _ = std::fs::write(
+                            path,
+                            format!("{}\n{}\n", std::process::id(), child.id()),
+                        );
+                    }
+                    grandchild = Some(child);
+                    emit(
+                        &mut out,
+                        HarnessMessage::Server(HarnessServerEvent::AssistantDelta {
+                            session_id: sid.clone(),
+                            delta: "from-fixture-tree".into(),
+                        }),
+                    );
+                    // Wait until the host kills the process group.
+                    continue;
+                }
                 emit(
                     &mut out,
                     HarnessMessage::Server(HarnessServerEvent::AssistantDelta {
@@ -117,4 +146,5 @@ fn main() {
             HarnessMessage::Server(_) => {}
         }
     }
+    drop(grandchild);
 }

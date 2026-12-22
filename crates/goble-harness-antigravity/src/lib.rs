@@ -90,6 +90,8 @@ impl AntigravityHarnessConfig {
             variant_via_set_model_meta: false,
             permission_autopilot: false,
             prompt_busy_retry: false,
+            turn_timeout: goble_harness_runtime::DEFAULT_TURN_TIMEOUT,
+            kill_timeout: goble_harness_runtime::DEFAULT_KILL_TIMEOUT,
         }
     }
 }

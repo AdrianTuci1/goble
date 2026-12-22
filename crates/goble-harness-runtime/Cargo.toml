@@ -10,6 +10,10 @@ description = "Execution contract: object-safe HarnessRuntime trait + registry +
 goble-harness-types = { path = "../goble-harness-types" }
 goble-harness-protocol = { path = "../goble-harness-protocol" }
 futures = { workspace = true }
+tokio = { workspace = true, features = ["process", "rt", "time", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

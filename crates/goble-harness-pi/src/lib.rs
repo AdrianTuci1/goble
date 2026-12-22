@@ -8,11 +8,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use goble_harness_protocol::HarnessServerEvent;
-use goble_harness_runtime::{HarnessRun, HarnessRuntime};
+use goble_harness_runtime::{
+    cancel_on_drop_stream, HarnessRun, HarnessRuntime, ProcessGroupChild, DEFAULT_KILL_TIMEOUT,
+    DEFAULT_TURN_TIMEOUT,
+};
 use goble_harness_types::{
     HarnessCapabilities, HarnessCatalog, HarnessId, HarnessTurn, SessionId,
 };
@@ -26,6 +29,10 @@ pub struct PiHarnessConfig {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Wall-clock limit for one turn (spawn through terminal event).
+    pub turn_timeout: Duration,
+    /// Bound on waiting for a killed child process group to be reaped.
+    pub kill_timeout: Duration,
 }
 
 impl Default for PiHarnessConfig {
@@ -34,6 +41,8 @@ impl Default for PiHarnessConfig {
             command: "pi".to_string(),
             args: vec!["--mode".to_string(), "rpc".to_string()],
             env: BTreeMap::new(),
+            turn_timeout: DEFAULT_TURN_TIMEOUT,
+            kill_timeout: DEFAULT_KILL_TIMEOUT,
         }
     }
 }
@@ -57,12 +66,24 @@ impl PiHarnessConfig {
         self.env = env;
         self
     }
+
+    /// Override the per-turn wall-clock timeout.
+    pub fn with_turn_timeout(mut self, timeout: Duration) -> Self {
+        self.turn_timeout = timeout;
+        self
+    }
+
+    /// Override the bounded wait after killing the child group.
+    pub fn with_kill_timeout(mut self, timeout: Duration) -> Self {
+        self.kill_timeout = timeout;
+        self
+    }
 }
 
 pub struct PiHarness {
     config: PiHarnessConfig,
     store: Option<goble_core::store::Store>,
-    cancelled: Arc<AtomicBool>,
+    active_cancels: Mutex<Vec<Weak<AtomicBool>>>,
 }
 
 impl PiHarness {
@@ -73,7 +94,7 @@ impl PiHarness {
         Ok(Self {
             config,
             store: None,
-            cancelled: Arc::new(AtomicBool::new(false)),
+            active_cancels: Mutex::new(Vec::new()),
         })
     }
 
@@ -86,12 +107,22 @@ impl PiHarness {
         &self.config
     }
 
+    fn track_cancel(&self, flag: &Arc<AtomicBool>) {
+        let mut flags = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        flags.retain(|weak| weak.strong_count() > 0);
+        flags.push(Arc::downgrade(flag));
+    }
+
     fn drive(&self, turn: HarnessTurn, cancel: Arc<AtomicBool>) -> HarnessRun {
         let (tx, rx) = mpsc::channel::<HarnessServerEvent>(64);
         let config = self.config.clone();
         let store = self.store.clone();
-        self.cancelled.store(false, Ordering::Relaxed);
-        let harness_cancelled = Arc::clone(&self.cancelled);
+        let run_cancelled = Arc::new(AtomicBool::new(false));
+        self.track_cancel(&run_cancelled);
+        let harness_cancelled = Arc::clone(&run_cancelled);
         tokio::spawn(async move {
             let session_id = turn.session_id.clone();
             if let Some(store) = &store {
@@ -108,10 +139,11 @@ impl PiHarness {
                     .await;
             }
         });
+        let stream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        });
         HarnessRun {
-            events: Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|event| (event, rx))
-            })),
+            events: cancel_on_drop_stream(stream, run_cancelled),
         }
     }
 }
@@ -134,7 +166,18 @@ impl HarnessRuntime for PiHarness {
     }
 
     fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        let mut flags = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        flags.retain(|weak| {
+            if let Some(flag) = weak.upgrade() {
+                flag.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        });
     }
 }
 
@@ -580,8 +623,7 @@ async fn run_turn(
         .args(&config.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     if let Some(dir) = turn
         .workspace_dir
         .as_deref()
@@ -594,7 +636,7 @@ async fn run_turn(
         command.env(key, value);
     }
 
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = ProcessGroupChild::spawn(&mut command).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound
             || error.to_string().contains("No such file")
         {
@@ -603,15 +645,16 @@ async fn run_turn(
             format!("Could not start Pi harness `{}`: {error}", config.command)
         }
     })?;
-    let mut stdin = child
+    let child_ref = child.child_mut();
+    let mut stdin = child_ref
         .stdin
         .take()
         .ok_or_else(|| "Pi harness stdin is not piped.".to_string())?;
-    let stdout = child
+    let stdout = child_ref
         .stdout
         .take()
         .ok_or_else(|| "Pi harness stdout is not piped.".to_string())?;
-    let stderr_pipe = child
+    let stderr_pipe = child_ref
         .stderr
         .take()
         .ok_or_else(|| "Pi harness stderr is not piped.".to_string())?;
@@ -641,7 +684,7 @@ async fn run_turn(
 
     let mut reader = BufReader::new(stdout);
     let mut events = PiTurn::new(turn.session_id.clone(), &tx);
-    let result = async {
+    let result = match tokio::time::timeout(config.turn_timeout, async {
         let model = turn
             .model
             .as_deref()
@@ -719,8 +762,18 @@ async fn run_turn(
             return Err(failure);
         }
         Ok(())
-    }
-    .await;
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(format!(
+            "Pi harness turn timed out after {:?}.",
+            config.turn_timeout
+        )),
+    };
+    // Always kill the process group and reap it (bounded) before settling the
+    // turn, including on protocol errors, cancellation and timeout.
+    child.terminate(config.kill_timeout).await;
 
     match result {
         Ok(()) => {
@@ -738,12 +791,9 @@ async fn run_turn(
             if let Some(store) = &store {
                 persist_message(store, &turn.session_id.0, "assistant", &events.assistant_text);
             }
-            let _ = child.start_kill();
             return Err(error);
         }
     }
-    let _ = child.start_kill();
-    let _ = child.wait().await;
     Ok(())
 }
 
@@ -791,6 +841,14 @@ for line in sys.stdin:
             send({"type": "response", "id": mid, "command": "prompt", "success": False, "error": "credentials not configured"})
             continue
         send({"type": "response", "id": mid, "command": "prompt", "success": True, "data": {}})
+        tree_file = os.environ.get("MOCK_PI_TREE")
+        if tree_file:
+            import subprocess, time
+            child = subprocess.Popen(["sleep", "300"])
+            with open(tree_file, "w", encoding="utf-8") as handle:
+                handle.write("%d\n%d\n" % (os.getpid(), child.pid))
+            while True:
+                time.sleep(1)
         send({"type": "agent_start"})
         send({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "Thinking via Pi."}})
         send({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "read", "args": {"path": "README.md"}})
@@ -827,6 +885,51 @@ for line in sys.stdin:
             }
         }
         events
+    }
+
+    fn read_tree_pids(path: &Path) -> (u32, u32) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                let pids: Vec<u32> = text
+                    .lines()
+                    .filter_map(|line| line.trim().parse().ok())
+                    .collect();
+                if pids.len() >= 2 {
+                    return (pids[0], pids[1]);
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture did not write parent/grandchild pids"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(close) = stat.rfind(')') else {
+            return true;
+        };
+        let state = stat[close + 1..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("R");
+        !matches!(state, "Z" | "X" | "x")
+    }
+
+    async fn assert_process_gone(pid: u32) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if !process_alive(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("process {pid} survived cleanup");
     }
 
     #[tokio::test]
@@ -916,4 +1019,84 @@ for line in sys.stdin:
             .expect("auth failure is an error event");
         assert!(message.contains("Sign in to Pi"), "{message}");
     }
+    #[tokio::test]
+    async fn pi_turn_timeout_kills_child_and_grandchild_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = mock_script(dir.path());
+        let pid_file = dir.path().join("tree.pids");
+        let mut env = BTreeMap::new();
+        env.insert(
+            "MOCK_PI_TREE".to_string(),
+            pid_file.to_string_lossy().to_string(),
+        );
+        let config = PiHarnessConfig::new()
+            .with_command(script.to_string_lossy().to_string())
+            .with_env(env)
+            .with_turn_timeout(Duration::from_millis(500))
+            .with_kill_timeout(Duration::from_secs(2));
+        let harness = PiHarness::new(config).unwrap();
+        let turn = HarnessTurn::new(
+            HarnessId::new("pi"),
+            SessionId::new("chat-tree-timeout"),
+            "hang",
+        );
+        let events = tokio::time::timeout(
+            Duration::from_secs(5),
+            collect(harness.run(turn, Arc::new(AtomicBool::new(false)))),
+        )
+        .await
+        .expect("timed out turn settles promptly");
+        let message = events
+            .iter()
+            .find_map(|event| match event {
+                HarnessServerEvent::Error { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .expect("timeout error event");
+        assert!(message.contains("timed out"), "{message}");
+        let (parent, grandchild) = read_tree_pids(&pid_file);
+        assert_process_gone(parent).await;
+        assert_process_gone(grandchild).await;
+    }
+
+    #[tokio::test]
+    async fn pi_cancel_kills_child_and_grandchild_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = mock_script(dir.path());
+        let pid_file = dir.path().join("tree.pids");
+        let mut env = BTreeMap::new();
+        env.insert(
+            "MOCK_PI_TREE".to_string(),
+            pid_file.to_string_lossy().to_string(),
+        );
+        let harness = PiHarness::new(
+            PiHarnessConfig::new()
+                .with_command(script.to_string_lossy().to_string())
+                .with_env(env),
+        )
+        .unwrap();
+        let turn = HarnessTurn::new(
+            HarnessId::new("pi"),
+            SessionId::new("chat-tree-cancel"),
+            "hang",
+        );
+        let run = harness.run(turn, Arc::new(AtomicBool::new(false)));
+        let (parent, grandchild) = tokio::task::spawn_blocking({
+            let pid_file = pid_file.clone();
+            move || read_tree_pids(&pid_file)
+        })
+        .await
+        .unwrap();
+        harness.cancel();
+        let events = tokio::time::timeout(Duration::from_secs(5), collect(run))
+            .await
+            .expect("cancelled turn settles promptly");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            HarnessServerEvent::Error { message, .. } if message.contains("cancelled")
+        )));
+        assert_process_gone(parent).await;
+        assert_process_gone(grandchild).await;
+    }
+
 }

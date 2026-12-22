@@ -21,6 +21,12 @@ use goble_harness_types::{
     SessionId,
 };
 
+pub mod process;
+pub use process::{
+    cancel_on_drop_stream, configure_command, kill_process_group, ProcessGroupChild,
+    DEFAULT_KILL_TIMEOUT, DEFAULT_TURN_TIMEOUT,
+};
+
 /// A stream of events a harness produces for one run.
 pub struct HarnessRun {
     pub events: Pin<Box<dyn Stream<Item = HarnessServerEvent> + Send>>,

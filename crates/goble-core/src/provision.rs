@@ -1,10 +1,15 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::identity::{ClusterCa, Identity};
+use crate::process_guard::run_command_with_timeout;
 use crate::tls::PairingBundle;
 use crate::ClusterIdentity;
 use anyhow::{Context, Result};
+
+/// Default wall-clock bound for one provisioning transport command.
+pub const DEFAULT_PROVISION_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Self-contained certificate bundle used to start a worker with mTLS.
 #[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -73,6 +78,8 @@ pub struct SshTransport {
     pub host: String,
     pub username: String,
     pub ssh_key: Option<PathBuf>,
+    /// Wall-clock bound for each ssh/scp command.
+    pub timeout: Duration,
 }
 
 impl SshTransport {
@@ -85,7 +92,14 @@ impl SshTransport {
             host: host.into(),
             username: username.into(),
             ssh_key,
+            timeout: DEFAULT_PROVISION_TIMEOUT,
         }
+    }
+
+    /// Use a custom timeout (tests and callers with their own budget).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     fn ssh_args(&self) -> Vec<String> {
@@ -104,11 +118,9 @@ impl SshTransport {
         args.push(format!("{}@{}", self.username, self.host));
         args
     }
-}
 
-impl ProvisionTransport for SshTransport {
-    fn copy_file(&self, local: &Path, remote: &str) -> Result<()> {
-        let mut cmd = std::process::Command::new("scp");
+    fn scp_command(&self, local: &Path, remote: &str) -> Command {
+        let mut cmd = Command::new("scp");
         cmd.arg("-o")
             .arg("StrictHostKeyChecking=accept-new")
             .arg("-o")
@@ -119,8 +131,28 @@ impl ProvisionTransport for SshTransport {
             cmd.arg("-i").arg(key);
         }
         cmd.arg(local)
-            .arg(format!("{}@{}:{}", self.username, self.host, remote));
-        let output = cmd.output().context("scp command failed to start")?;
+            .arg(format!("{}@{}:{}", self.username, self.host, remote))
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    fn ssh_command(&self, command: &str) -> Command {
+        let mut ssh = Command::new("ssh");
+        ssh.args(self.ssh_args())
+            .arg(command)
+            .stdin(Stdio::null());
+        ssh
+    }
+}
+
+impl ProvisionTransport for SshTransport {
+    fn copy_file(&self, local: &Path, remote: &str) -> Result<()> {
+        let output = run_command_with_timeout(
+            self.scp_command(local, remote),
+            self.timeout,
+            "scp",
+        )
+        .map_err(|error| anyhow::anyhow!("scp command failed: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             anyhow::bail!("scp failed: {}", stderr);
@@ -129,12 +161,12 @@ impl ProvisionTransport for SshTransport {
     }
 
     fn run_command(&self, command: &str) -> Result<String> {
-        let mut ssh = std::process::Command::new("ssh");
-        ssh.args(self.ssh_args())
-            .arg(command)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = ssh.output().context("ssh command failed to start")?;
+        let output = run_command_with_timeout(
+            self.ssh_command(command),
+            self.timeout,
+            "ssh",
+        )
+        .map_err(|error| anyhow::anyhow!("ssh command failed: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             anyhow::bail!("ssh command failed: {}", stderr);
@@ -146,11 +178,22 @@ impl ProvisionTransport for SshTransport {
 /// Local transport for testing provisioning on the same machine.
 pub struct LocalTransport {
     pub root: PathBuf,
+    /// Wall-clock bound for one local bash command.
+    pub timeout: Duration,
 }
 
 impl LocalTransport {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            timeout: DEFAULT_PROVISION_TIMEOUT,
+        }
+    }
+
+    /// Use a custom timeout (tests and callers with their own budget).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
@@ -163,18 +206,17 @@ impl ProvisionTransport for LocalTransport {
     }
 
     fn run_command(&self, command: &str) -> Result<String> {
-        let output = std::process::Command::new("bash")
-            .arg("-c")
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
             .arg(command)
             .current_dir(&self.root)
             .env(
                 "GOBLE_LOCAL_PROVISION_ROOT",
                 self.root.display().to_string(),
             )
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .context("local bash command failed")?;
+            .stdin(Stdio::null());
+        let output = run_command_with_timeout(cmd, self.timeout, "local bash")
+            .map_err(|error| anyhow::anyhow!("local bash command failed: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             anyhow::bail!("local command failed: {}", stderr);
@@ -718,6 +760,68 @@ mod tests {
             !tmp.path().join("opt").exists(),
             "the worker was copied to the host before the workspace root was checked"
         );
+    }
+
+    #[test]
+    fn ssh_and_scp_provision_commands_are_batch_mode_with_explicit_limits() {
+        let transport = SshTransport::new("worker.example", "deploy", None);
+        let ssh = transport.ssh_command("echo hi");
+        let args: Vec<String> = ssh
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("BatchMode=yes"), "{joined}");
+        assert!(joined.contains("ConnectTimeout=10"), "{joined}");
+        assert!(joined.contains("StrictHostKeyChecking=accept-new"), "{joined}");
+        assert_eq!(ssh.get_program(), "ssh");
+        assert_eq!(transport.timeout, DEFAULT_PROVISION_TIMEOUT);
+
+        let scp = transport.scp_command(Path::new("/tmp/goblin"), "/opt/goblin/goblin.new");
+        let args: Vec<String> = scp
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("BatchMode=yes"), "{joined}");
+        assert!(joined.contains("ConnectTimeout=10"), "{joined}");
+        assert!(joined.ends_with("deploy@worker.example:/opt/goblin/goblin.new"), "{joined}");
+        assert_eq!(scp.get_program(), "scp");
+    }
+
+    /// A hanging provisioning command cannot outlive its bound, and its shell
+    /// plus descendants are killed as a process group.
+    #[test]
+    fn local_provision_command_times_out_and_kills_the_process_group() {
+        let tmp = TempDir::new().unwrap();
+        let transport = LocalTransport::new(tmp.path()).with_timeout(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let error = transport
+            .run_command("sleep 30 & echo $! > child.pid; wait")
+            .expect_err("the command must time out");
+        assert!(
+            error.to_string().contains("timed out"),
+            "error names the timeout: {error}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "timeout was enforced promptly: {:?}",
+            started.elapsed()
+        );
+        let child_pid: u32 = std::fs::read_to_string(tmp.path().join("child.pid"))
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .expect("child pid");
+        let mut gone = false;
+        for _ in 0..300 {
+            if !Path::new(&format!("/proc/{child_pid}")).exists() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(gone, "grandchild process {child_pid} survived the timeout");
     }
 
     fn test_config() -> ProvisionConfig {

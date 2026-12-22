@@ -1,8 +1,16 @@
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use goble_core::cluster_key::ClusterIdentity;
+use goble_core::process_guard::{run_command_with_input, run_command_with_timeout};
 use goble_core::provision::{provision_worker, ProvisionConfig, SshTransport};
+
+/// Wall-clock bound for one remote SSH probe/install helper.
+const SSH_INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Wall-clock bound for downloading the worker asset locally.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// Wall-clock bound for extracting the downloaded archive locally.
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlatformInfo {
@@ -91,15 +99,12 @@ pub fn install_worker(
 
     let local_binary =
         std::env::temp_dir().join(format!("goblin-{}-{}", release_tag, platform.arch));
-    let download_output = std::process::Command::new("curl")
-        .args([
-            "-fsSL",
-            &asset_url,
-            "-o",
-            &local_binary.display().to_string(),
-        ])
-        .output()
-        .map_err(InstallError::Io)?;
+    let download_output = run_command_with_timeout(
+        download_command(&asset_url, &local_binary),
+        DOWNLOAD_TIMEOUT,
+        "curl",
+    )
+    .map_err(InstallError::Io)?;
     if !download_output.status.success() {
         return Err(InstallError::Ssh(format!(
             "failed to download asset: {}",
@@ -107,14 +112,12 @@ pub fn install_worker(
         )));
     }
 
-    let mut cmd = std::process::Command::new("tar");
-    cmd.args([
-        "-xzf",
-        &local_binary.display().to_string(),
-        "-C",
-        &std::env::temp_dir().display().to_string(),
-    ]);
-    let tar_output = cmd.output().map_err(InstallError::Io)?;
+    let tar_output = run_command_with_timeout(
+        extract_command(&local_binary, &std::env::temp_dir()),
+        EXTRACT_TIMEOUT,
+        "tar",
+    )
+    .map_err(InstallError::Io)?;
     if !tar_output.status.success() {
         return Err(InstallError::Ssh(format!(
             "failed to extract asset: {}",
@@ -148,12 +151,44 @@ pub fn install_worker(
     })
 }
 
-fn run_ssh(
+fn download_command(url: &str, destination: &std::path::Path) -> Command {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "180",
+        "--retry",
+        "2",
+        "--retry-delay",
+        "1",
+        "-fsSL",
+        url,
+        "-o",
+        &destination.display().to_string(),
+    ])
+    .stdin(Stdio::null());
+    cmd
+}
+
+fn extract_command(archive: &std::path::Path, destination: &std::path::Path) -> Command {
+    let mut cmd = Command::new("tar");
+    cmd.args([
+        "-xzf",
+        &archive.display().to_string(),
+        "-C",
+        &destination.display().to_string(),
+    ])
+    .stdin(Stdio::null());
+    cmd
+}
+
+fn ssh_command_for(
+    program: &str,
     creds: &SshCredentials,
     remote_cmd: &[&str],
-    stdin: Option<&[u8]>,
-) -> Result<std::process::Output, InstallError> {
-    let mut cmd = Command::new("ssh");
+) -> Command {
+    let mut cmd = Command::new(program);
     cmd.arg("-o")
         .arg("StrictHostKeyChecking=no")
         .arg("-o")
@@ -166,16 +201,124 @@ fn run_ssh(
         .arg("-")
         .arg(format!("{}@{}", creds.user, creds.host))
         .args(remote_cmd)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    cmd
+}
 
-    let mut child = cmd.spawn()?;
-    if let Some(data) = stdin {
-        if let Some(mut child_stdin) = child.stdin.take() {
-            child_stdin.write_all(data)?;
+fn run_ssh_program(
+    program: &str,
+    creds: &SshCredentials,
+    remote_cmd: &[&str],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, InstallError> {
+    let cmd = ssh_command_for(program, creds, remote_cmd);
+    run_command_with_input(cmd, stdin, timeout, "ssh").map_err(InstallError::Io)
+}
+
+fn run_ssh(
+    creds: &SshCredentials,
+    remote_cmd: &[&str],
+    stdin: Option<&[u8]>,
+) -> Result<Output, InstallError> {
+    run_ssh_program("ssh", creds, remote_cmd, stdin, SSH_INSTALL_TIMEOUT)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn creds() -> SshCredentials {
+        SshCredentials {
+            host: "worker.example".to_string(),
+            user: "deploy".to_string(),
+            port: 2222,
+            private_key: String::new(),
         }
     }
-    let output = child.wait_with_output()?;
-    Ok(output)
+
+    #[test]
+    fn installer_ssh_command_uses_batch_mode_and_explicit_options() {
+        let cmd = ssh_command_for("ssh", &creds(), &["curl", "-fsS", "http://localhost:8787/platform"]);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("BatchMode=yes"), "{joined}");
+        assert!(joined.contains("ConnectTimeout=10"), "{joined}");
+        assert!(joined.contains("StrictHostKeyChecking=no"), "{joined}");
+        assert!(joined.contains("-p 2222"), "{joined}");
+        assert!(joined.ends_with("deploy@worker.example curl -fsS http://localhost:8787/platform"), "{joined}");
+        assert_eq!(cmd.get_program(), "ssh");
+    }
+
+    #[test]
+    fn installer_download_and_extract_have_explicit_limits() {
+        let download = download_command("https://example.test/goblin.tgz", Path::new("/tmp/out"));
+        let args: Vec<String> = download
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("--connect-timeout 15"), "{joined}");
+        assert!(joined.contains("--max-time 180"), "{joined}");
+        assert!(joined.contains("--retry 2"), "{joined}");
+        assert_eq!(download.get_program(), "curl");
+
+        let extract = extract_command(Path::new("/tmp/out"), Path::new("/tmp"));
+        let args: Vec<String> = extract
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["-xzf", "/tmp/out", "-C", "/tmp"]);
+        assert_eq!(extract.get_program(), "tar");
+    }
+
+    #[test]
+    fn installer_ssh_timeout_kills_the_child_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let script_path = dir.path().join("fake-ssh.sh");
+        let script = format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pid_file.display()
+        );
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let error = run_ssh_program(
+            script_path.to_str().unwrap(),
+            &creds(),
+            &["true"],
+            None,
+            Duration::from_millis(300),
+        )
+        .expect_err("hung ssh is stopped by the timeout");
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "timeout enforced promptly: {:?}",
+            started.elapsed()
+        );
+        let child_pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .expect("child pid");
+        let mut gone = false;
+        for _ in 0..300 {
+            if !Path::new(&format!("/proc/{child_pid}")).exists() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(gone, "child process {child_pid} survived the installer timeout");
+    }
 }

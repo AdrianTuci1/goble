@@ -144,6 +144,10 @@ fn main() -> anyhow::Result<()> {
     }
 
     let result = run_with_root(Box::new(root), app_context);
+    // Closing an SSH window or quitting the app returns from the event loop:
+    // stop the remote Goble server (same safe stop as Stop SSH Server, never
+    // sshd/host) and join its worker before the process exits.
+    ui_state.borrow().shutdown_ssh_window();
     ui_state.borrow().kill_terminal_sessions();
     // Reap MCP stdio children before the process exits; per-turn harnesses
     // share this manager, so this reaches every server the app started.

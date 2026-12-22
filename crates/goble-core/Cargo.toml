@@ -49,7 +49,7 @@ goble-cua = { path = "../goble-cua" }
 goble-sandbox = { path = "../goble-sandbox", features = ["tokio"] }
 goble-workflow = { path = "../goble-workflow" }
 
-# Process-group kill for MCP stdio children (unix only).
+# Process-group kill for MCP stdio children and guarded child processes (unix only).
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
 

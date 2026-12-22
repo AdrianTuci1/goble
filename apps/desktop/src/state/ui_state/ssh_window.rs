@@ -10,13 +10,202 @@
 //! records a launch request and hands it to the installed launcher, leaving
 //! the local window's panes, active space and This Computer environment alone.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use goble_core::hosts::HostEntry;
 
 use super::*;
-use crate::ssh_remote::{SshConnectionState, SshRemoteReady, SshRemoteSession};
+use crate::ssh_remote::{
+    SshConnectionState, SshRemoteReady, SshRemoteSession, HARNESS_BINARY, REMOTE_DIR,
+};
+
+fn synthetic_stop_ready() -> SshRemoteReady {
+    SshRemoteReady {
+        install_dir: REMOTE_DIR.to_string(),
+        harness: HARNESS_BINARY.to_string(),
+        pid_file: "$HOME/.goble/remote/goble-server.pid".to_string(),
+        runtime_source: String::new(),
+        runtime_reason: String::new(),
+        tunnel_local_addr: None,
+    }
+}
+
+/// One connection attempt's shared state. Every retry creates a fresh token
+/// and generation, so an old worker can never publish over the new attempt and
+/// still cleans up any remote server it managed to start.
+struct Attempt {
+    generation: u64,
+    token: Arc<AtomicBool>,
+    host: HostEntry,
+    remote: Arc<dyn SshRemoteSession>,
+    state: Arc<Mutex<SshConnectionState>>,
+    ready: Arc<Mutex<Option<SshRemoteReady>>>,
+    status_file: Option<std::path::PathBuf>,
+    generation_counter: Arc<AtomicU64>,
+    server_may_be_running: Arc<AtomicBool>,
+}
+
+impl Attempt {
+    fn is_current(&self) -> bool {
+        !self.token.load(Ordering::SeqCst)
+            && self.generation_counter.load(Ordering::SeqCst) == self.generation
+    }
+
+    fn inactive(&self) -> bool {
+        !self.is_current()
+    }
+
+    fn report(&self, next: &SshConnectionState) {
+        if self.inactive() {
+            return;
+        }
+        if matches!(
+            next,
+            SshConnectionState::StartingServer | SshConnectionState::Connected
+        ) {
+            self.server_may_be_running.store(true, Ordering::SeqCst);
+        }
+        if let Some(path) = &self.status_file {
+            crate::ssh_remote::write_ssh_connection_status(path, next);
+        }
+        if let Ok(mut slot) = self.state.lock() {
+            if !matches!(
+                *slot,
+                SshConnectionState::Stopping
+                    | SshConnectionState::Stopped
+                    | SshConnectionState::Failed(_)
+            ) {
+                *slot = next.clone();
+            }
+        }
+    }
+
+    fn publish(&self, next: &SshConnectionState) {
+        if self.inactive() {
+            return;
+        }
+        if let Some(path) = &self.status_file {
+            crate::ssh_remote::write_ssh_connection_status(path, next);
+        }
+    }
+
+    /// Stop a server/tunnel left by the previous attempt before this attempt
+    /// connects (retry / reconnect). Safe to call when there is nothing to stop.
+    fn stop_stale(&self) {
+        let prepared = self
+            .ready
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(prepared) = prepared {
+            let _ = self.remote.stop_server(&self.host, &prepared);
+            self.server_may_be_running.store(false, Ordering::SeqCst);
+        } else if self.server_may_be_running.load(Ordering::SeqCst) {
+            let _ = self
+                .remote
+                .stop_server(&self.host, &synthetic_stop_ready());
+            self.server_may_be_running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn drain_and_stop(&self) {
+        let prepared = self
+            .ready
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(prepared) = prepared {
+            let _ = self.remote.stop_server(&self.host, &prepared);
+            self.server_may_be_running.store(false, Ordering::SeqCst);
+        } else if self.server_may_be_running.load(Ordering::SeqCst) {
+            let _ = self
+                .remote
+                .stop_server(&self.host, &synthetic_stop_ready());
+            self.server_may_be_running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn run(&self) {
+        let prepared = match self
+            .remote
+            .prepare_and_connect(&self.host, &|next| self.report(&next))
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if self.inactive() {
+                    return;
+                }
+                if let Ok(mut slot) = self.state.lock() {
+                    if !self.inactive() {
+                        *slot = SshConnectionState::Failed(error.clone());
+                    }
+                }
+                if !self.inactive() {
+                    if let Some(path) = &self.status_file {
+                        crate::ssh_remote::write_ssh_connection_status(
+                            path,
+                            &SshConnectionState::Failed(error),
+                        );
+                    }
+                }
+                return;
+            }
+        };
+
+        if self.inactive() {
+            let _ = self.remote.stop_server(&self.host, &prepared);
+            self.server_may_be_running.store(false, Ordering::SeqCst);
+            return;
+        }
+
+        {
+            let mut slot = self
+                .ready
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.inactive() {
+                drop(slot);
+                let _ = self.remote.stop_server(&self.host, &prepared);
+                self.server_may_be_running.store(false, Ordering::SeqCst);
+                return;
+            }
+            *slot = Some(prepared);
+        }
+
+        if self.inactive() {
+            self.drain_and_stop();
+            return;
+        }
+
+        {
+            let mut state_slot = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.inactive() {
+                drop(state_slot);
+                self.drain_and_stop();
+                return;
+            }
+            if !matches!(
+                *state_slot,
+                SshConnectionState::Stopping
+                    | SshConnectionState::Stopped
+                    | SshConnectionState::Failed(_)
+            ) {
+                *state_slot = SshConnectionState::Connected;
+            }
+        }
+
+        if self.inactive() {
+            self.drain_and_stop();
+            return;
+        }
+        self.publish(&SshConnectionState::Connected);
+    }
+}
 
 /// The live state one SSH window holds for its remote host.
 pub struct SshWindowSession {
@@ -26,7 +215,20 @@ pub struct SshWindowSession {
     state: Arc<Mutex<SshConnectionState>>,
     ready: Arc<Mutex<Option<SshRemoteReady>>>,
     remote: Arc<dyn SshRemoteSession>,
-    cancelled: Arc<AtomicBool>,
+    /// Per-attempt cancellation token (replaced on retry).
+    cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Monotonic attempt generation; stale workers never publish over a newer
+    /// attempt.
+    generation: Arc<AtomicU64>,
+    /// Worker handle for the current spawned attempt.
+    worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Worker handle for an asynchronous remote stop, joined on close/quit.
+    stop_worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Guards against duplicate stop requests (Stop action + Drop).
+    stop_requested: Arc<AtomicBool>,
+    /// True once a remote server may have been started, until the safe stop
+    /// succeeds. Lets close/quit stop only when there is something to stop.
+    server_may_be_running: Arc<AtomicBool>,
     /// True for the running app (connect on a worker thread); false for the
     /// synchronous test/preview fixtures that settle immediately.
     spawn: bool,
@@ -61,7 +263,12 @@ impl SshWindowSession {
             state: Arc::new(Mutex::new(SshConnectionState::Connecting)),
             ready: Arc::new(Mutex::new(None)),
             remote,
-            cancelled: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(0)),
+            worker: Arc::new(Mutex::new(None)),
+            stop_worker: Arc::new(Mutex::new(None)),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+            server_may_be_running: Arc::new(AtomicBool::new(false)),
             spawn,
             close_after_stop: Arc::new(AtomicBool::new(false)),
             status_file: std::env::var_os("GOBLE_SSH_STATUS_FILE").map(std::path::PathBuf::from),
@@ -84,6 +291,74 @@ impl SshWindowSession {
         }
     }
 
+    fn begin_attempt(&self) -> (u64, Arc<AtomicBool>) {
+        let token = Arc::new(AtomicBool::new(false));
+        let previous = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(Arc::clone(&token));
+        if let Some(previous) = previous {
+            previous.store(true, Ordering::SeqCst);
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        (generation, token)
+    }
+
+    fn cancel_current(&self) -> Option<JoinHandle<()>> {
+        if let Some(previous) = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            previous.store(true, Ordering::SeqCst);
+        }
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.remote.cancel();
+        self.worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    fn attempt(&self, generation: u64, token: Arc<AtomicBool>) -> Attempt {
+        Attempt {
+            generation,
+            token,
+            host: self.host.clone(),
+            remote: Arc::clone(&self.remote),
+            state: Arc::clone(&self.state),
+            ready: Arc::clone(&self.ready),
+            status_file: self.status_file.clone(),
+            generation_counter: Arc::clone(&self.generation),
+            server_may_be_running: Arc::clone(&self.server_may_be_running),
+        }
+    }
+
+    fn spawn_attempt(
+        &self,
+        generation: u64,
+        token: Arc<AtomicBool>,
+        previous: Option<JoinHandle<()>>,
+    ) {
+        let attempt = self.attempt(generation, token);
+        let handle = std::thread::spawn(move || {
+            if let Some(previous) = previous {
+                let _ = previous.join();
+            }
+            attempt.stop_stale();
+            if attempt.inactive() {
+                return;
+            }
+            attempt.run();
+        });
+        *self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+    }
+
     /// Whether this remote window should close now (Stop SSH Server finished).
     pub fn should_close_window(&self) -> bool {
         self.close_after_stop.load(Ordering::SeqCst) && self.state().is_stopped()
@@ -95,17 +370,27 @@ impl SshWindowSession {
     }
 
     /// Retry a failed (or interrupted) connection from scratch in this same
-    /// remote window: fresh probe/install/start/tunnel attempt.
+    /// remote window: cancel any in-flight attempt, stop the prior server/
+    /// tunnel it may have prepared, and start a fresh probe/install/start/
+    /// tunnel attempt.
     pub fn retry(&self) {
-        self.cancelled.store(false, Ordering::SeqCst);
-        if let Ok(mut slot) = self.ready.lock() {
-            *slot = None;
-        }
+        let previous = self.cancel_current();
+        self.stop_requested.store(false, Ordering::SeqCst);
+        self.close_after_stop.store(false, Ordering::SeqCst);
+        let (generation, token) = self.begin_attempt();
         self.set_state(SshConnectionState::Connecting);
+        self.publish_status(&SshConnectionState::Connecting);
         if self.spawn {
-            self.start();
+            self.spawn_attempt(generation, token, previous);
         } else {
-            self.connect_inline();
+            if let Some(previous) = previous {
+                let _ = previous.join();
+            }
+            let attempt = self.attempt(generation, token);
+            attempt.stop_stale();
+            if !attempt.inactive() {
+                attempt.run();
+            }
         }
     }
 
@@ -130,117 +415,16 @@ impl SshWindowSession {
     /// Prepare/start the remote harness on the current thread (tests/previews)
     /// and settle into `Connected` or `Failed`.
     pub fn connect_inline(&self) {
-        let state = Arc::clone(&self.state);
-        let ready = Arc::clone(&self.ready);
-        let cancelled = Arc::clone(&self.cancelled);
-        let status_file = self.status_file.clone();
-        let report = move |next: SshConnectionState| {
-            if cancelled.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Some(path) = &status_file {
-                crate::ssh_remote::write_ssh_connection_status(path, &next);
-            }
-            let mut slot = state.lock().expect("ssh state");
-            if !matches!(
-                *slot,
-                SshConnectionState::Stopping
-                    | SshConnectionState::Stopped
-                    | SshConnectionState::Failed(_)
-            ) {
-                *slot = next;
-            }
-        };
-        match self.remote.prepare_and_connect(&self.host, &report) {
-            Ok(prepared) => {
-                if let Ok(mut slot) = ready.lock() {
-                    *slot = Some(prepared);
-                }
-                self.set_state(SshConnectionState::Connected);
-                self.publish_status(&SshConnectionState::Connected);
-            }
-            Err(error) => {
-                self.set_state(SshConnectionState::Failed(error.clone()));
-                self.publish_status(&SshConnectionState::Failed(error));
-            }
-        }
+        let (generation, token) = self.begin_attempt();
+        let attempt = self.attempt(generation, token);
+        attempt.run();
     }
 
     /// Prepare/start the remote harness on a worker thread so the window's
     /// first frame paints at once and shows the connection state live.
     fn start(&self) {
-        let host = self.host.clone();
-        let remote = Arc::clone(&self.remote);
-        let state = Arc::clone(&self.state);
-        let ready = Arc::clone(&self.ready);
-        let cancelled = Arc::clone(&self.cancelled);
-        let cancel_report = Arc::clone(&cancelled);
-        let report_state = Arc::clone(&state);
-        let report_status_file = self.status_file.clone();
-        let report = move |next: SshConnectionState| {
-            if cancel_report.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Some(path) = &report_status_file {
-                crate::ssh_remote::write_ssh_connection_status(path, &next);
-            }
-            let mut slot = report_state.lock().expect("ssh state");
-            if !matches!(
-                *slot,
-                SshConnectionState::Stopping
-                    | SshConnectionState::Stopped
-                    | SshConnectionState::Failed(_)
-            ) {
-                *slot = next;
-            }
-        };
-        let worker_status_file = self.status_file.clone();
-        std::thread::spawn(move || {
-            match remote.prepare_and_connect(&host, &report) {
-                Ok(prepared) => {
-                    if cancelled.load(Ordering::SeqCst) {
-                        // The user switched away or stopped while the server
-                        // was coming up: do not leave it running.
-                        let _ = remote.stop_server(&host, &prepared);
-                        if let Ok(mut slot) = state.lock() {
-                            *slot = SshConnectionState::Stopped;
-                        }
-                        if let Some(path) = &worker_status_file {
-                            crate::ssh_remote::write_ssh_connection_status(
-                                path,
-                                &SshConnectionState::Stopped,
-                            );
-                        }
-                    } else {
-                        if let Ok(mut slot) = ready.lock() {
-                            *slot = Some(prepared);
-                        }
-                        if let Ok(mut slot) = state.lock() {
-                            *slot = SshConnectionState::Connected;
-                        }
-                        if let Some(path) = &worker_status_file {
-                            crate::ssh_remote::write_ssh_connection_status(
-                                path,
-                                &SshConnectionState::Connected,
-                            );
-                        }
-                    }
-                }
-                Err(error) => {
-                    if !cancelled.load(Ordering::SeqCst) {
-                        if let Ok(mut slot) = state.lock() {
-                            *slot = SshConnectionState::Failed(error.clone());
-                        }
-                        if let Some(path) = &worker_status_file {
-                            crate::ssh_remote::write_ssh_connection_status(
-                                path,
-                                &SshConnectionState::Failed(error),
-                            );
-                        }
-                    }
-                }
-            }
-        });
+        let (generation, token) = self.begin_attempt();
+        self.spawn_attempt(generation, token, None);
     }
 
     /// Stop the remote server, asynchronously when there is a process to wait
@@ -250,34 +434,119 @@ impl SshWindowSession {
         if close_window {
             self.close_after_stop.store(true, Ordering::SeqCst);
         }
-        self.cancelled.store(true, Ordering::SeqCst);
-        let prepared = self.ready.lock().ok().and_then(|mut slot| slot.take());
-        let Some(prepared) = prepared else {
+        if self.stop_requested.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let worker = self.cancel_current();
+        let prepared_now = self
+            .ready
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let has_running = prepared_now.is_some()
+            || self.server_may_be_running.load(Ordering::SeqCst);
+        if !has_running && worker.is_none() {
             if let Ok(mut slot) = self.state.lock() {
                 if !matches!(*slot, SshConnectionState::Stopped) {
                     *slot = SshConnectionState::Stopped;
                 }
             }
             return;
-        };
+        }
         if let Ok(mut slot) = self.state.lock() {
             *slot = SshConnectionState::Stopping;
         }
         let host = self.host.clone();
         let remote = Arc::clone(&self.remote);
         let state = Arc::clone(&self.state);
-        std::thread::spawn(move || match remote.stop_server(&host, &prepared) {
-            Ok(()) => {
-                if let Ok(mut slot) = state.lock() {
-                    *slot = SshConnectionState::Stopped;
-                }
+        let ready = Arc::clone(&self.ready);
+        let server_may_be_running = Arc::clone(&self.server_may_be_running);
+        let handle = std::thread::spawn(move || {
+            if let Some(worker) = worker {
+                let _ = worker.join();
             }
-            Err(error) => {
-                if let Ok(mut slot) = state.lock() {
-                    *slot = SshConnectionState::Failed(error);
+            let mut prepared = prepared_now;
+            if prepared.is_none() {
+                prepared = ready
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+            }
+            let result = if let Some(prepared) = prepared {
+                remote.stop_server(&host, &prepared)
+            } else if server_may_be_running.load(Ordering::SeqCst) {
+                remote.stop_server(&host, &synthetic_stop_ready())
+            } else {
+                Ok(())
+            };
+            let next = match result {
+                Ok(()) => {
+                    server_may_be_running.store(false, Ordering::SeqCst);
+                    SshConnectionState::Stopped
                 }
+                Err(error) => SshConnectionState::Failed(error),
+            };
+            if let Ok(mut slot) = state.lock() {
+                *slot = next;
             }
         });
+        *self
+            .stop_worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+    }
+
+    /// Synchronously stop the remote Goble server and join any in-flight
+    /// connection/stop worker. Used when the SSH window closes or the app
+    /// quits, so the remote server never outlives its window. All child
+    /// commands are bounded/killed by [`SystemSshRunner`] timeouts.
+    pub fn shutdown_blocking(&self) {
+        self.close_after_stop.store(true, Ordering::SeqCst);
+        self.stop_requested.store(true, Ordering::SeqCst);
+        // Let an explicit stop that is already running finish first; only then
+        // cancel any still-prepare worker so we never interrupt a STOP_SCRIPT
+        // we are waiting on.
+        let stop_handle = self
+            .stop_worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = stop_handle {
+            let _ = handle.join();
+        }
+        let worker = self.cancel_current();
+        if let Some(handle) = worker {
+            let _ = handle.join();
+        }
+        let prepared = self
+            .ready
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(prepared) = prepared {
+            if self.remote.stop_server(&self.host, &prepared).is_ok() {
+                self.server_may_be_running.store(false, Ordering::SeqCst);
+            }
+        } else if self.server_may_be_running.load(Ordering::SeqCst)
+            && self
+                .remote
+                .stop_server(&self.host, &synthetic_stop_ready())
+                .is_ok()
+        {
+            self.server_may_be_running.store(false, Ordering::SeqCst);
+        }
+        if !self.state().is_stopped() {
+            self.set_state(SshConnectionState::Stopped);
+            self.publish_status(&SshConnectionState::Stopped);
+        }
+    }
+}
+
+impl Drop for SshWindowSession {
+    fn drop(&mut self) {
+        // Safety net for windows dropped without the explicit app-exit hook:
+        // request the same safe remote stop as Stop SSH Server (idempotent).
+        self.stop(false);
     }
 }
 
@@ -472,6 +741,14 @@ impl UiState {
         *self.ssh_selector_menu_open.borrow_mut() = false;
         if let Some(session) = &self.ssh_window {
             session.stop(true);
+        }
+    }
+
+    /// Stop the remote server and join any in-flight SSH worker when the
+    /// window closes or the app quits. A no-op for a local window.
+    pub fn shutdown_ssh_window(&self) {
+        if let Some(session) = &self.ssh_window {
+            session.shutdown_blocking();
         }
     }
 

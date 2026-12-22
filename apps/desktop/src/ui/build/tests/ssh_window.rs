@@ -6,7 +6,7 @@ use super::helpers::*;
 use super::*;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use goble_core::hosts::HostEntry;
 use goble_ui::elements::LayoutContext;
@@ -111,6 +111,100 @@ impl SshRemoteSession for MockRemote {
     }
 }
 
+/// A transport fixture that can hold its first connection "in flight" until
+/// cancelled, so close/quit/retry tests exercise worker cancellation and the
+/// cleanup stop call deterministically.
+struct ControlledRemote {
+    state: Mutex<ControlledState>,
+    signal: Condvar,
+    block_first: bool,
+    attempts: AtomicUsize,
+    stop_calls: AtomicUsize,
+    cancel_calls: AtomicUsize,
+}
+
+struct ControlledState {
+    cancelled: bool,
+    released: bool,
+}
+
+impl ControlledRemote {
+    fn new(block_first: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ControlledState {
+                cancelled: false,
+                released: false,
+            }),
+            signal: Condvar::new(),
+            block_first,
+            attempts: AtomicUsize::new(0),
+            stop_calls: AtomicUsize::new(0),
+            cancel_calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+
+    fn stop_calls(&self) -> usize {
+        self.stop_calls.load(Ordering::SeqCst)
+    }
+
+    fn cancel_calls(&self) -> usize {
+        self.cancel_calls.load(Ordering::SeqCst)
+    }
+
+}
+
+impl SshRemoteSession for ControlledRemote {
+    fn prepare_and_connect(
+        &self,
+        _host: &HostEntry,
+        report: &(dyn Fn(SshConnectionState) + Send + Sync),
+    ) -> Result<SshRemoteReady, String> {
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+        report(SshConnectionState::Connecting);
+        if self.block_first && attempt == 0 {
+            let mut state = self.state.lock().unwrap();
+            while !state.released && !state.cancelled {
+                state = self.signal.wait(state).unwrap();
+            }
+            report(SshConnectionState::StartingServer);
+            return Ok(SshRemoteReady {
+                install_dir: "/home/deploy/.goble/remote".to_string(),
+                harness: "goblin".to_string(),
+                pid_file: "/home/deploy/.goble/remote/goble-server.pid".to_string(),
+                runtime_source: "local".to_string(),
+                runtime_reason: "test-controlled connection".to_string(),
+                tunnel_local_addr: Some("127.0.0.1:45678".to_string()),
+            });
+        }
+        report(SshConnectionState::InstallingGoble);
+        report(SshConnectionState::StartingServer);
+        Ok(SshRemoteReady {
+            install_dir: "/home/deploy/.goble/remote".to_string(),
+            harness: "goblin".to_string(),
+            pid_file: "/home/deploy/.goble/remote/goble-server.pid".to_string(),
+            runtime_source: "local".to_string(),
+            runtime_reason: "test-controlled connection".to_string(),
+            tunnel_local_addr: Some("127.0.0.1:45678".to_string()),
+        })
+    }
+
+    fn stop_server(&self, _host: &HostEntry, _ready: &SshRemoteReady) -> Result<(), String> {
+        self.stop_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn cancel(&self) {
+        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
+        let mut state = self.state.lock().unwrap();
+        state.cancelled = true;
+        self.signal.notify_all();
+    }
+}
+
 fn controlpanel() -> HostEntry {
     HostEntry {
         name: "controlpanel".to_string(),
@@ -145,6 +239,31 @@ fn remote_root(
             "controlpanel".to_string(),
             remote,
             false,
+        );
+    }
+    (Box::new(view), state, dir)
+}
+
+fn remote_spawn_root(
+    app: &AppContext,
+    desktop: &Arc<DesktopState>,
+    remote: Arc<dyn SshRemoteSession>,
+) -> (Box<dyn Element>, Rc<RefCell<UiState>>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("temp thread-store dir");
+    let view = RootView::new(app, desktop, None);
+    let state = view.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.right_sidebar_open = false;
+        s.crons_open = false;
+        s.enter_ssh_window_with_remote(
+            controlpanel(),
+            "controlpanel".to_string(),
+            remote,
+            true,
         );
     }
     (Box::new(view), state, dir)
@@ -1175,4 +1294,142 @@ fn stop_ssh_server_closes_remote_window_but_leaves_local_window_open() {
     assert!(!fresh_app.window_control.close_requested());
     let fresh_commands = render_element(&mut fresh_root, window(), &fresh_app);
     assert!(sidebar_text(&fresh_commands, "Connected").is_some());
+}
+
+/// Closing the SSH window (or quitting the app) runs the same safe remote stop
+/// as Stop SSH Server: the remote server is stopped, the window state reports
+/// Stopped, and the local window is untouched.
+#[test]
+fn closing_or_quitting_an_ssh_window_stops_the_remote_server() {
+    let app = AppContext::default();
+    let desktop = Arc::new(DesktopState::new(
+        goble_core::store::Store::open_in_memory().unwrap(),
+        ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+    ));
+    let (mut local_root, local_state, _local_dir) = app_root_for(&app);
+    let remote = MockRemote::connected();
+    let (root, state, _dir) = remote_root(&app, &desktop, remote.clone());
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Connected)
+    );
+    assert!(!remote.stop_called(), "connected server runs before close");
+
+    // main calls this after the event loop exits on window close or app quit.
+    state.borrow().shutdown_ssh_window();
+    assert!(
+        remote.stop_called(),
+        "closing/quitting stops the remote Goble server synchronously"
+    );
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Stopped)
+    );
+    assert!(
+        state.borrow().ssh_window_should_close(),
+        "the remote window is marked for close"
+    );
+    // Local window stays exactly local and open.
+    let local_commands = render_element(&mut local_root, window(), &app);
+    assert!(local_state.borrow().ssh_window.is_none());
+    assert!(sidebar_text(&local_commands, "SSH: controlpanel").is_none());
+}
+
+/// Quitting while an SSH connection is still in flight cancels the worker,
+/// aborts its child work, and stops any server the worker had prepared before
+/// exiting (no hang, no leaked remote server).
+#[test]
+fn quitting_with_an_in_flight_ssh_connection_cancels_and_stops_the_server() {
+    let app = AppContext::default();
+    let desktop = Arc::new(DesktopState::new(
+        goble_core::store::Store::open_in_memory().unwrap(),
+        ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+    ));
+    let remote = ControlledRemote::new(true);
+    let (_root, state, _dir) = remote_spawn_root(&app, &desktop, remote.clone());
+    assert!(
+        wait_until(|| remote.attempts() >= 1),
+        "the in-flight connection worker started"
+    );
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Connecting)
+    );
+
+    let started = std::time::Instant::now();
+    state.borrow().shutdown_ssh_window();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "shutdown joined the cancelled worker promptly: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        remote.cancel_calls() >= 1,
+        "the in-flight worker/child was cancelled"
+    );
+    assert!(
+        remote.stop_calls() >= 1,
+        "the server prepared by the cancelled worker was stopped"
+    );
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Stopped)
+    );
+}
+
+/// Retrying a connection aborts the previous in-flight worker, stops any
+/// server it prepared, and only then connects again without letting the stale
+/// worker publish over the new attempt.
+#[test]
+fn retry_aborts_the_previous_in_flight_worker_and_stops_its_server() {
+    let app = AppContext::default();
+    let desktop = Arc::new(DesktopState::new(
+        goble_core::store::Store::open_in_memory().unwrap(),
+        ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+    ));
+    let remote = ControlledRemote::new(true);
+    let (_root, state, _dir) = remote_spawn_root(&app, &desktop, remote.clone());
+    assert!(wait_until(|| remote.attempts() == 1));
+    assert_eq!(
+        state.borrow().ssh_window_state(),
+        Some(SshConnectionState::Connecting)
+    );
+
+    state.borrow_mut().retry_ssh_connection();
+    assert!(
+        wait_until(|| state.borrow().ssh_window_state() == Some(SshConnectionState::Connected)),
+        "the fresh attempt connected: {:?}",
+        state.borrow().ssh_window_state()
+    );
+    assert!(wait_until(|| remote.attempts() == 2));
+    assert!(
+        remote.cancel_calls() >= 1,
+        "retry cancels the in-flight attempt"
+    );
+    assert!(
+        remote.stop_calls() >= 1,
+        "retry stops the server the cancelled attempt prepared"
+    );
+}
+
+/// Dropping the SSH session without the explicit app-exit hook still requests
+/// the safe remote stop (the safety net for non-main/test drop paths).
+#[test]
+fn dropping_the_ssh_session_requests_the_remote_stop() {
+    let app = AppContext::default();
+    let desktop = Arc::new(DesktopState::new(
+        goble_core::store::Store::open_in_memory().unwrap(),
+        ThreadStore::new(tempfile::tempdir().unwrap().path()).unwrap(),
+    ));
+    let remote = MockRemote::connected();
+    let (_root, state, _dir) = remote_root(&app, &desktop, remote.clone());
+    assert!(!remote.stop_called());
+    // Drop the session itself (the same path as an OS window close whose
+    // RootView is dropped without the explicit main-exit hook).
+    let session = state.borrow_mut().ssh_window.take().expect("ssh session");
+    drop(session);
+    assert!(
+        wait_until(|| remote.stop_called()),
+        "dropping the SSH window session still stops the remote server"
+    );
 }

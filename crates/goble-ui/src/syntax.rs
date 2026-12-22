@@ -14,7 +14,9 @@
 //! foreground survives — its background is dropped, the way grok-build's
 //! `syntect_to_ratatui_fg` keeps the colour and the modifiers and nothing else.
 
+use std::cell::RefCell;
 use std::io::Cursor;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use syntect::easy::HighlightLines;
@@ -193,6 +195,135 @@ pub type HighlightedSpans = Vec<Vec<HighlightSpan>>;
 /// bold/italic; syntect's background is dropped.
 pub fn highlight(text: &str, language: &str) -> Option<Vec<HighlightedLine>> {
     highlight_spans(text, language).map(|lines| spans_to_lines(&lines))
+}
+
+/// The bounds of the per-thread highlight memo: a small number of drawn
+/// blocks, each no larger than a code card/excerpt, with a total byte ceiling
+/// so a long conversation cannot grow the memo without limit. A block past
+/// [`HIGHLIGHT_MEMO_MAX_BYTES`] is coloured without being kept.
+const HIGHLIGHT_MEMO_ENTRIES: usize = 64;
+const HIGHLIGHT_MEMO_MAX_BYTES: usize = 64 * 1024;
+const HIGHLIGHT_MEMO_MAX_TOTAL_BYTES: usize = 512 * 1024;
+
+struct HighlightMemoEntry {
+    language: String,
+    text: String,
+    runs: Rc<Vec<HighlightedLine>>,
+}
+
+impl HighlightMemoEntry {
+    fn bytes(&self) -> usize {
+        self.text.len()
+    }
+}
+
+struct HighlightMemo {
+    entries: Vec<HighlightMemoEntry>,
+    bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl Default for HighlightMemo {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+thread_local! {
+    /// The drawn blocks highlighted on this thread, keyed by language and
+    /// text. The tree is rebuilt every frame, so a code card, a tool diff or a
+    /// terminal command would otherwise be tokenised again on each frame; the
+    /// runs are shared (`Rc`) so a hit costs no allocation. No lock, no worker.
+    static HIGHLIGHT_MEMO: RefCell<HighlightMemo> = RefCell::new(HighlightMemo::default());
+}
+
+/// A snapshot of the per-thread highlight memo, for tests and benchmarks.
+/// Counters are per thread; `hits` are reused colourings and `misses` are
+/// actual syntax parses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HighlightCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+/// The current thread's highlight memo counters and size.
+pub fn highlight_cache_stats() -> HighlightCacheStats {
+    HIGHLIGHT_MEMO.with(|memo| {
+        let memo = memo.borrow();
+        HighlightCacheStats {
+            hits: memo.hits,
+            misses: memo.misses,
+            entries: memo.entries.len(),
+            bytes: memo.bytes,
+        }
+    })
+}
+
+/// Clear the current thread's highlight memo and its counters. Used by tests
+/// to measure one render in isolation; the app keeps the memo for the thread's
+/// lifetime.
+pub fn clear_highlight_cache() {
+    HIGHLIGHT_MEMO.with(|memo| *memo.borrow_mut() = HighlightMemo::default());
+}
+
+/// [`highlight`] with a bounded per-thread memo, returning the shared runs so
+/// an unchanged card, diff side or terminal command reuses its colouring
+/// instead of parsing the text again. Output is identical to [`highlight`];
+/// the cache is keyed by the exact language string and text, so two different
+/// documents never alias.
+pub fn highlight_shared(text: &str, language: &str) -> Option<Rc<Vec<HighlightedLine>>> {
+    if text.len() <= HIGHLIGHT_MEMO_MAX_BYTES {
+        let hit = HIGHLIGHT_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if let Some(index) = memo
+                .entries
+                .iter()
+                .position(|entry| entry.language == language && entry.text == text)
+            {
+                memo.hits += 1;
+                Some(Rc::clone(&memo.entries[index].runs))
+            } else {
+                memo.misses += 1;
+                None
+            }
+        });
+        if let Some(runs) = hit {
+            return Some(runs);
+        }
+    } else {
+        HIGHLIGHT_MEMO.with(|memo| memo.borrow_mut().misses += 1);
+    }
+
+    let runs = Rc::new(highlight(text, language)?);
+    if text.len() <= HIGHLIGHT_MEMO_MAX_BYTES {
+        HIGHLIGHT_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            while memo.entries.len() >= HIGHLIGHT_MEMO_ENTRIES
+                || memo.bytes + text.len() > HIGHLIGHT_MEMO_MAX_TOTAL_BYTES
+            {
+                if memo.entries.is_empty() {
+                    break;
+                }
+                let removed = memo.entries.remove(0);
+                memo.bytes = memo.bytes.saturating_sub(removed.bytes());
+            }
+            memo.entries.push(HighlightMemoEntry {
+                language: language.to_string(),
+                text: text.to_string(),
+                runs: Rc::clone(&runs),
+            });
+            memo.bytes += text.len();
+        });
+    }
+    Some(runs)
 }
 
 /// The same colouring as [`highlight`], in a form a worker thread can build and
@@ -402,6 +533,79 @@ mod tests {
             colour_of("hi"),
             Some(ColorU::new(0x9e, 0xce, 0x6a, 0xff)),
             "the string's text wears its string colour"
+        );
+    }
+
+    fn runs_signature(lines: &[HighlightedLine]) -> Vec<(String, ColorU, bool, bool)> {
+        lines
+            .iter()
+            .flatten()
+            .map(|span| {
+                (
+                    span.text.clone(),
+                    span.color,
+                    span.weight == FontWeight::Bold,
+                    span.italic,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_highlights_reuse_the_same_runs_and_keep_the_uncached_output() {
+        clear_highlight_cache();
+        let source = "fn cached_highlight() -> u32 {\n    let value = 42;\n    value\n}";
+        let first = highlight_shared(source, "rust").expect("rust resolves");
+        let stats = highlight_cache_stats();
+        assert_eq!((stats.hits, stats.misses, stats.entries), (0, 1, 1));
+        let second = highlight_shared(source, "rust").expect("rust resolves");
+        assert!(
+            Rc::ptr_eq(&first, &second),
+            "the second call hands back the same shared runs, not a re-parse"
+        );
+        let stats = highlight_cache_stats();
+        assert_eq!((stats.hits, stats.misses), (1, 1));
+
+        let expected = highlight(source, "rust").expect("rust resolves");
+        assert_eq!(
+            runs_signature(&first),
+            runs_signature(&expected),
+            "the cached colouring is identical to the uncached highlighter"
+        );
+
+        // A different language is a different key: it misses and parses.
+        let _ = highlight_shared(source, "python");
+        assert_eq!(highlight_cache_stats().misses, 2);
+
+        // A block past the per-entry cap is coloured without being retained.
+        let before = highlight_cache_stats();
+        let oversized = format!(
+            "fn big() {{\n{}\n}}",
+            "let x = 1;\n".repeat(6000)
+        );
+        assert!(oversized.len() > HIGHLIGHT_MEMO_MAX_BYTES);
+        let _ = highlight_shared(&oversized, "rust").expect("rust resolves");
+        let after = highlight_cache_stats();
+        assert_eq!(after.entries, before.entries, "oversized block is not kept");
+        assert_eq!(after.misses, before.misses + 1);
+
+        // The entry and byte caps bound repeated unique blocks.
+        for index in 0..HIGHLIGHT_MEMO_ENTRIES + 4 {
+            let unique = format!("fn bounded_{index}() -> u32 {{ {index} }}");
+            let _ = highlight_shared(&unique, "rust");
+        }
+        let stats = highlight_cache_stats();
+        assert!(
+            stats.entries <= HIGHLIGHT_MEMO_ENTRIES,
+            "the memo holds at most {} entries, got {}",
+            HIGHLIGHT_MEMO_ENTRIES,
+            stats.entries
+        );
+        assert!(
+            stats.bytes <= HIGHLIGHT_MEMO_MAX_TOTAL_BYTES,
+            "the memo holds at most {} bytes, got {}",
+            HIGHLIGHT_MEMO_MAX_TOTAL_BYTES,
+            stats.bytes
         );
     }
 }

@@ -24,7 +24,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::model::{header_text, DiffLine, DiffLineKind, DiffRow, Hunk, SplitDiffRow};
-use super::paint::{highlight_changed_rows, DiffHighlightSets, DiffSide, PreparedDiff};
+use super::paint::{
+    highlight_changed_rows, measure_gutters, rows_are_one_sided, unified_line_number,
+    DiffHighlightSets, DiffSide, GutterWidths, PreparedDiff,
+};
+
 use super::spec::DiffSpec;
 use crate::color::ColorU;
 use crate::elements::{
@@ -50,15 +54,6 @@ pub enum DiffLayout {
 const FONT_SIZE: f32 = DiffSpec::DIFF_FONT_SIZE;
 const LINE_HEIGHT: f32 = DiffSpec::DIFF_LINE_HEIGHT;
 const LINE_FACTOR: f32 = DiffSpec::DIFF_LINE_HEIGHT_FACTOR;
-/// The narrow gutter the comparison measures from its widest line number.
-/// Stored per layout so the digits stay right-aligned and the code column is
-/// the same on every row.
-struct GutterWidths {
-    unified: f32,
-    split_old: f32,
-    split_new: f32,
-}
-
 /// One painted row's offset and height inside the comparison body.
 #[derive(Clone, Copy, Debug, Default)]
 struct RowBox {
@@ -122,7 +117,9 @@ impl FileDiffView {
         let rows = prepared.rows_shared();
         let split_rows = prepared.split_rows();
         let (old, new) = prepared.highlighted_lines();
-        Self::from_rows(
+        let gutters = prepared.gutters();
+        let one_sided = prepared.is_one_sided();
+        Self::from_parts(
             hunks,
             rows,
             split_rows,
@@ -131,6 +128,8 @@ impl FileDiffView {
                 old,
                 new,
             },
+            gutters,
+            one_sided,
         )
     }
 
@@ -141,6 +140,25 @@ impl FileDiffView {
         highlights: DiffHighlightSets,
     ) -> Self {
         let gutters = measure_gutters(&rows, &split_rows);
+        let one_sided = rows_are_one_sided(&rows);
+        Self::from_parts(
+            hunks,
+            rows,
+            split_rows,
+            highlights,
+            gutters,
+            one_sided,
+        )
+    }
+
+    fn from_parts(
+        hunks: Rc<Vec<Hunk>>,
+        rows: Rc<Vec<DiffRow>>,
+        split_rows: Rc<Vec<SplitDiffRow>>,
+        highlights: DiffHighlightSets,
+        gutters: GutterWidths,
+        one_sided: bool,
+    ) -> Self {
         Self {
             hunks,
             layout: DiffLayout::Unified,
@@ -148,7 +166,7 @@ impl FileDiffView {
             show_line_numbers: true,
             hunk_headers: true,
             fill_width: true,
-            one_sided: rows_are_one_sided(&rows),
+            one_sided,
             rows,
             split_rows,
             highlights: highlights.unified,
@@ -164,16 +182,17 @@ impl FileDiffView {
         }
     }
 
-    /// Reuse rows and colours prepared once, instead of deriving them here.
+    /// Reuse rows, colours, gutter widths and one-sidedness prepared once,
+    /// instead of deriving or re-scanning them here.
     pub fn with_prepared(mut self, prepared: PreparedDiff) -> Self {
         self.rows = prepared.rows_shared();
         self.split_rows = prepared.split_rows();
-        self.one_sided = rows_are_one_sided(&self.rows);
+        self.one_sided = prepared.is_one_sided();
         self.highlights = prepared.highlight_runs();
         let (old, new) = prepared.highlighted_lines();
         self.old_highlights = old;
         self.new_highlights = new;
-        self.gutters = measure_gutters(&self.rows, &self.split_rows);
+        self.gutters = prepared.gutters();
         self
     }
 
@@ -903,19 +922,6 @@ impl Element for FileDiffView {
     }
 }
 
-/// The one number a unified row shows in the shared gutter.
-///
-/// Context and added lines are numbered by the new file; a removed line has no
-/// new-file number, so it keeps its old-file number in the same column instead
-/// of opening a second one. The column is therefore always populated, and its
-/// width and right edge do not depend on the change kind.
-fn unified_line_number(row: &DiffLine) -> Option<u32> {
-    match row.kind {
-        DiffLineKind::Context | DiffLineKind::Added => row.new_line,
-        DiffLineKind::Removed => row.old_line,
-    }
-}
-
 fn draw_runs(
     renderer: &mut crate::render::Renderer,
     x: f32,
@@ -1069,74 +1075,6 @@ fn draw_sliced_runs(
             FontFamily::Mono,
             run.italic,
         );
-    }
-}
-
-/// Whether `rows` carry only additions or only deletions (or neither). A
-/// comparison with both kinds keeps the side-by-side layout; a comparison with
-/// one kind is drawn as a single full-width column.
-fn rows_are_one_sided(rows: &[DiffRow]) -> bool {
-    let mut added = false;
-    let mut removed = false;
-    for row in rows {
-        if let DiffRow::Line(line) = row {
-            match line.kind {
-                DiffLineKind::Added => added = true,
-                DiffLineKind::Removed => removed = true,
-                DiffLineKind::Context => {}
-            }
-        }
-        if added && removed {
-            return false;
-        }
-    }
-    added != removed
-}
-
-/// The gutter width for a digit count: the measured digits plus the small
-/// left/right pads. `font` width is the same on every row, so a one-digit and a
-/// three-digit number share the column's right edge.
-fn number_gutter(digits: u32) -> f32 {
-    let digits = digits.max(1);
-    line_width(&"0".repeat(digits as usize))
-        + DiffSpec::DIFF_GUTTER_PAD_LEFT
-        + DiffSpec::DIFF_GUTTER_PAD_RIGHT
-}
-
-fn digit_count(mut n: u32) -> u32 {
-    let mut digits = 1;
-    while n >= 10 {
-        n /= 10;
-        digits += 1;
-    }
-    digits
-}
-
-fn measure_gutters(rows: &[DiffRow], split_rows: &[SplitDiffRow]) -> GutterWidths {
-    let mut unified = 1;
-    for row in rows {
-        if let DiffRow::Line(line) = row {
-            if let Some(number) = unified_line_number(line) {
-                unified = unified.max(digit_count(number));
-            }
-        }
-    }
-    let mut split_old = 1;
-    let mut split_new = 1;
-    for row in split_rows {
-        if let SplitDiffRow::Row(row) = row {
-            if let Some(number) = row.left.as_ref().and_then(|line| line.old_line) {
-                split_old = split_old.max(digit_count(number));
-            }
-            if let Some(number) = row.right.as_ref().and_then(|line| line.new_line) {
-                split_new = split_new.max(digit_count(number));
-            }
-        }
-    }
-    GutterWidths {
-        unified: number_gutter(unified),
-        split_old: number_gutter(split_old),
-        split_new: number_gutter(split_new),
     }
 }
 

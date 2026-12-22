@@ -210,15 +210,59 @@ pub(crate) struct CachedMessage {
     role: String,
     content: String,
     tool_calls: Option<String>,
-    message: ChatMessage,
+    created_at: String,
+    revision: u64,
+    message: Rc<ChatMessage>,
 }
 
 impl CachedMessage {
+    fn parse(row: &goble_desktop_service::ChatMessage) -> Self {
+        let revision = chat_row_revision(row);
+        let message = parse_chat_row(row);
+        Self {
+            role: row.role.clone(),
+            content: row.content.clone(),
+            tool_calls: row.tool_calls.clone(),
+            created_at: row.created_at.clone(),
+            revision,
+            message: Rc::new(message),
+        }
+    }
+
     /// Whether `row` still carries the fields this entry was parsed from. An
     /// edit to any of them (a streaming delta appends to `content`) invalidates
     /// the entry so the message is re-parsed.
     pub(crate) fn matches(&self, row: &goble_desktop_service::ChatMessage) -> bool {
-        self.role == row.role && self.content == row.content && self.tool_calls == row.tool_calls
+        self.role == row.role
+            && self.content == row.content
+            && self.tool_calls == row.tool_calls
+            && self.created_at == row.created_at
+    }
+}
+
+/// One resolved output group before it is cached: the row indices that produce
+/// it, in store order. Consecutive tool-only assistant steps and the tool
+/// result rows folded into their calls belong to the same group, so an edit to
+/// one row rebuilds only that reply group and every other group is reused.
+struct RowGroup {
+    rows: Vec<usize>,
+}
+
+impl RowGroup {
+    fn signature(
+        &self,
+        rows: &[goble_desktop_service::ChatMessage],
+        parsed: &[Option<Rc<CachedMessage>>],
+    ) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for &index in &self.rows {
+            let revision = parsed[index]
+                .as_ref()
+                .map(|cached| cached.revision)
+                .unwrap_or_else(|| chat_row_revision(&rows[index]));
+            revision.hash(&mut hasher);
+        }
+        hasher.finish()
     }
 }
 
@@ -226,13 +270,22 @@ impl CachedMessage {
 ///
 /// Each store row is parsed into a [`ChatMessage`] once and remembered under its
 /// row id together with the row fields it was parsed from. A refresh re-parses
-/// only the rows whose content (or role / tool calls) changed and reuses every
-/// other message, so a frame that carries no new delta does no parsing at all.
-/// Entries for rows that disappeared are dropped.
+/// only the rows whose content (or role / tool calls / timestamp) changed and
+/// reuses every other message, so a frame that carries no new delta does no
+/// parsing at all. Entries for rows that disappeared are dropped.
+///
+/// The resolved output is cached by row group as well: an unchanged transcript
+/// reuses every group's merged/projected/summarised messages without re-running
+/// [`merge_tool_chains`], [`hide_internal_tools`], [`promote_answered_questions`]
+/// or `summarize_tool_calls`, and a streaming delta rebuilds only the reply
+/// group whose row changed.
 #[derive(Clone, Debug, Default)]
 pub struct MessageParseCache {
-    entries: HashMap<String, CachedMessage>,
+    entries: HashMap<String, Rc<CachedMessage>>,
+    groups: HashMap<u64, Vec<ChatMessage>>,
     parses: u64,
+    rebuilds: u64,
+    reuses: u64,
 }
 
 impl MessageParseCache {
@@ -245,74 +298,92 @@ impl MessageParseCache {
     /// an agent's call is one continuous row in its reply and never a terminal
     /// block — a block belongs to a command the user ran, which the pane builds.
     pub fn resolve(&mut self, rows: &[goble_desktop_service::ChatMessage]) -> Vec<ChatMessage> {
-        let mut messages: Vec<ChatMessage> = Vec::with_capacity(rows.len());
-        let mut next: HashMap<String, CachedMessage> = HashMap::with_capacity(rows.len());
-        // Where each persisted call was drawn, by call id: the index of the
-        // message carrying it and of the call inside that message.
-        let mut call_sites: HashMap<String, (usize, usize)> = HashMap::new();
-        for row in rows {
+        let previous_entries = std::mem::take(&mut self.entries);
+        let previous_groups = std::mem::take(&mut self.groups);
+        let mut entries: HashMap<String, Rc<CachedMessage>> = HashMap::with_capacity(rows.len());
+        let mut parsed: Vec<Option<Rc<CachedMessage>>> = vec![None; rows.len()];
+        let mut groups: Vec<RowGroup> = Vec::new();
+        // The group each persisted call was drawn in, by call id: a following
+        // result row folds into that group's call instead of becoming a row.
+        let mut call_sites: HashMap<String, usize> = HashMap::new();
+        // The last raw message's group and whether it is an assistant message
+        // with calls, which is what a tool-only assistant step merges into.
+        let mut last_message: Option<(usize, bool)> = None;
+
+        for (index, row) in rows.iter().enumerate() {
             // The hidden system context a Side Question is given at its start
             // is request material, not a turn either side took: it must never
             // be drawn as prose in the side transcript.
             if row.role == "context" {
                 continue;
             }
-            let call_id = (row.role == "tool").then(|| tool_result_call_id(&row.content));
-            if let Some((message_index, call_index)) =
-                call_id.and_then(|id| call_sites.get(id).copied())
-            {
-                let call = &mut messages[message_index].tool_calls[call_index];
-                let body = tool_result_body(&row.content);
-                if !body.is_empty() && call.result.as_deref().unwrap_or("").is_empty() {
-                    call.result = Some(body);
+            if row.role == "tool" {
+                let call_id = tool_result_call_id(&row.content);
+                if let Some(&group_index) = call_sites.get(call_id) {
+                    groups[group_index].rows.push(index);
+                    continue;
                 }
-                // A result row is the last thing the harness wrote for that
-                // call, so it is the run's observed end until a later step
-                // says otherwise.
-                messages[message_index].work_finished_at = Some(row.created_at.clone());
-                continue;
             }
-            let message = match self.entries.get(&row.id) {
-                Some(cached) if cached.matches(row) => cached.message.clone(),
+            let cached = match previous_entries.get(&row.id) {
+                Some(cached) if cached.matches(row) => Rc::clone(cached),
                 _ => {
                     self.parses += 1;
-                    parse_chat_row(row)
+                    Rc::new(CachedMessage::parse(row))
                 }
             };
-            for (call_index, call) in message.tool_calls.iter().enumerate() {
-                call_sites.insert(call.id.clone(), (messages.len(), call_index));
+            entries.insert(row.id.clone(), Rc::clone(&cached));
+            let message = &cached.message;
+            let tool_only = message.role == ChatRole::Assistant
+                && !message.tool_calls.is_empty()
+                && message.fragments.is_empty();
+            let merge_into = if tool_only {
+                last_message.and_then(|(group_index, assistant_has_calls)| {
+                    assistant_has_calls.then_some(group_index)
+                })
+            } else {
+                None
+            };
+            let group_index = match merge_into {
+                Some(group_index) => {
+                    groups[group_index].rows.push(index);
+                    group_index
+                }
+                None => {
+                    let group_index = groups.len();
+                    groups.push(RowGroup { rows: vec![index] });
+                    group_index
+                }
+            };
+            for call in &message.tool_calls {
+                call_sites.insert(call.id.clone(), group_index);
             }
-            next.insert(
-                row.id.clone(),
-                CachedMessage {
-                    role: row.role.clone(),
-                    content: row.content.clone(),
-                    tool_calls: row.tool_calls.clone(),
-                    message: message.clone(),
-                },
-            );
-            messages.push(message);
-        }
-        self.entries = next;
-        let mut messages =
-            promote_answered_questions(hide_internal_tools(merge_tool_chains(messages)));
-        // The run's summary is a stored part of the turn, not a rendering
-        // choice: both interface layouts get it here, and the Knowledge Work
-        // view only decides whether to draw it.
-        for message in &mut messages {
-            if message.tool_calls.is_empty() {
-                continue;
-            }
-            if message.work_started_at.is_none() {
-                message.work_started_at = message.timestamp.clone();
-            }
-            if message.work_finished_at.is_none() {
-                message.work_finished_at = message.timestamp.clone();
-            }
-            message.work_summary = Some(goble_ui::elements::chat_content::summarize_tool_calls(
-                &message.tool_calls,
+            last_message = Some((
+                group_index,
+                message.role == ChatRole::Assistant && !message.tool_calls.is_empty(),
             ));
+            parsed[index] = Some(Rc::clone(&cached));
         }
+
+        let mut resolved_groups: HashMap<u64, Vec<ChatMessage>> =
+            HashMap::with_capacity(groups.len());
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(rows.len());
+        for group in &groups {
+            let signature = group.signature(rows, &parsed);
+            let resolved = match previous_groups.get(&signature) {
+                Some(cached) => {
+                    self.reuses += 1;
+                    cached.clone()
+                }
+                None => {
+                    self.rebuilds += 1;
+                    build_group(rows, &parsed, &group.rows)
+                }
+            };
+            resolved_groups.insert(signature, resolved.clone());
+            messages.extend(resolved);
+        }
+        self.entries = entries;
+        self.groups = resolved_groups;
         messages
     }
 
@@ -321,6 +392,79 @@ impl MessageParseCache {
     pub fn parse_count(&self) -> u64 {
         self.parses
     }
+
+    /// How many reply groups were rebuilt (merged/projected/summarised).
+    /// Unchanged groups are reused instead.
+    pub fn rebuild_count(&self) -> u64 {
+        self.rebuilds
+    }
+
+    /// How many reply groups reused a cached resolved output.
+    pub fn reuse_count(&self) -> u64 {
+        self.reuses
+    }
+}
+
+/// Resolve one row group exactly as the full transcript would, parsing nothing
+/// (the rows were already parsed into `parsed`), and reusing unchanged groups
+/// elsewhere.
+fn build_group(
+    rows: &[goble_desktop_service::ChatMessage],
+    parsed: &[Option<Rc<CachedMessage>>],
+    indices: &[usize],
+) -> Vec<ChatMessage> {
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    // Where each persisted call was drawn, by call id: the index of the
+    // message carrying it and of the call inside that message.
+    let mut call_sites: HashMap<String, (usize, usize)> = HashMap::new();
+    for &index in indices {
+        let row = &rows[index];
+        if row.role == "context" {
+            continue;
+        }
+        let call_id = (row.role == "tool").then(|| tool_result_call_id(&row.content));
+        if let Some((message_index, call_index)) =
+            call_id.and_then(|id| call_sites.get(id).copied())
+        {
+            let call = &mut messages[message_index].tool_calls[call_index];
+            let body = tool_result_body(&row.content);
+            if !body.is_empty() && call.result.as_deref().unwrap_or("").is_empty() {
+                call.result = Some(body);
+            }
+            // A result row is the last thing the harness wrote for that
+            // call, so it is the run's observed end until a later step
+            // says otherwise.
+            messages[message_index].work_finished_at = Some(row.created_at.clone());
+            continue;
+        }
+        let cached = parsed[index]
+            .as_ref()
+            .expect("a row in a group was parsed before the group was built");
+        let message = (*cached.message).clone();
+        for (call_index, call) in message.tool_calls.iter().enumerate() {
+            call_sites.insert(call.id.clone(), (messages.len(), call_index));
+        }
+        messages.push(message);
+    }
+    let mut messages = promote_answered_questions(hide_internal_tools(merge_tool_chains(messages)));
+    // The run's summary is a stored part of the turn, not a rendering
+    // choice: both interface layouts get it here, and the Knowledge Work
+    // view only decides whether to draw it.
+    for message in &mut messages {
+        if message.tool_calls.is_empty() {
+            continue;
+        }
+        if message.work_started_at.is_none() {
+            message.work_started_at = message.timestamp.clone();
+        }
+        if message.work_finished_at.is_none() {
+            message.work_finished_at = message.timestamp.clone();
+        }
+        message.work_summary = Some(goble_ui::elements::chat_content::summarize_tool_calls(
+            &message.tool_calls,
+        ));
+    }
+    messages
 }
 
 /// Collapse the agent's tool-only steps into the reply they belong to.

@@ -1545,3 +1545,96 @@ fn adjacent_highlight_runs_start_at_the_exact_pen_advance() {
          overshoots, or this test cannot catch the corruption"
     );
 }
+
+/// A transcript tool diff is rebuilt every frame; its changed and context
+/// lines must reuse the shared highlight memo instead of re-tokenising both
+/// sides, while painting the exact same coloured runs.
+#[test]
+fn rebuilt_tool_diffs_reuse_the_shared_highlight_memo() {
+    use crate::syntax::{clear_highlight_cache, highlight_cache_stats};
+
+    let app = AppContext::default();
+    clear_highlight_cache();
+    let render = || {
+        let mut element: Box<dyn Element> =
+            Box::new(Diff::new(parse_unified_diff(&sample_text())).with_language("src/lib.rs"));
+        let commands = render_element(&mut element, vec2f(600.0, 400.0), &app);
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, color, .. } => Some((text.clone(), *color)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first_commands = render();
+    let first = highlight_cache_stats();
+    assert!(first.misses > 0, "the first diff parses its sides");
+
+    let second_commands = render();
+    let second = highlight_cache_stats();
+    assert_eq!(
+        second.misses, first.misses,
+        "the rebuilt tool diff does not parse its sides again"
+    );
+    assert!(
+        second.hits > first.hits,
+        "the rebuilt tool diff reuses the cached highlight runs"
+    );
+    assert_eq!(
+        first_commands, second_commands,
+        "the cached colouring paints identical text and colours"
+    );
+}
+
+/// `PreparedDiff` measures the gutter widths and one-sidedness once; a
+/// per-frame `FileDiffView` handed the prepared diff reuses them without
+/// walking every row again, and a one-sided split still collapses.
+#[test]
+fn prepared_diff_precomputes_gutters_and_one_sidedness_for_the_view() {
+    use super::paint::{diff_scan_counts, reset_diff_scan_counts};
+    use std::rc::Rc;
+
+    let hunks = parse_unified_diff(&sample_text());
+    reset_diff_scan_counts();
+    let prepared = PreparedDiff::new(&hunks, "src/lib.rs");
+    let after_prepare = diff_scan_counts();
+    assert_eq!(
+        after_prepare,
+        (1, 1),
+        "preparing measures gutters and one-sidedness once"
+    );
+
+    let shared = Rc::new(hunks.clone());
+    let prepared_view = FileDiffView::from_prepared(Rc::clone(&shared), prepared.clone());
+    assert_eq!(
+        diff_scan_counts(),
+        after_prepare,
+        "from_prepared reuses the prepared gutters and one-sidedness"
+    );
+    assert_eq!(prepared_view.is_one_sided(), prepared.is_one_sided());
+
+    let direct = FileDiffView::new(hunks.clone());
+    reset_diff_scan_counts();
+    let with_prepared = direct.with_prepared(prepared.clone());
+    assert_eq!(
+        diff_scan_counts(),
+        (0, 0),
+        "with_prepared walks no rows to re-measure them"
+    );
+    assert_eq!(with_prepared.is_one_sided(), prepared.is_one_sided());
+
+    let one_sided_hunks = parse_unified_diff(
+        "--- a/one.rs\n+++ b/one.rs\n@@ -0,0 +1,2 @@\n+fn one() {}\n+fn two() {}\n",
+    );
+    let one_prepared = PreparedDiff::new(&one_sided_hunks, "src/one.rs");
+    assert!(one_prepared.is_one_sided());
+    let view = FileDiffView::from_prepared(Rc::new(one_sided_hunks), one_prepared)
+        .with_layout(DiffLayout::Split);
+    assert!(view.is_one_sided());
+    assert_eq!(
+        view.resolved_layout(),
+        DiffLayout::Unified,
+        "a prepared one-sided split still collapses to one column"
+    );
+}

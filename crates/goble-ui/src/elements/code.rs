@@ -42,7 +42,7 @@ pub struct Code {
     line_height: f32,
     inline: bool,
     wrap: bool,
-    highlighted: Option<Vec<crate::syntax::HighlightedLine>>,
+    highlighted: Option<Rc<Vec<crate::syntax::HighlightedLine>>>,
     /// When set, every visual row this element draws is recorded here so a
     /// surface can select and copy the code. See [`SelectableText`].
     selection: Option<Rc<RefCell<SelectableText>>>,
@@ -143,19 +143,21 @@ impl Code {
         self
     }
 
-    /// Highlight the body as `language` through [`crate::syntax::highlight`].
-    /// The body is painted run by run in the runs' own colours. A language that
-    /// cannot be resolved leaves the body in the plain colour it had before, so
-    /// an unknown fence falls back rather than drawing nothing.
+    /// Highlight the body as `language` through the shared, bounded
+    /// highlighter memo. The body is painted run by run in the runs' own
+    /// colours. A language that cannot be resolved leaves the body in the plain
+    /// colour it had before, so an unknown fence falls back rather than drawing
+    /// nothing. The runs are shared (`Rc`), so a rebuilt card reuses its
+    /// colouring instead of tokenising the same text again.
     pub fn with_highlight(mut self, language: &str) -> Self {
-        self.highlighted = crate::syntax::highlight(&self.text, language);
+        self.highlighted = crate::syntax::highlight_shared(&self.text, language);
         self
     }
 
     /// Carry pre-highlighted lines — the runs [`crate::syntax::highlight`]
     /// returns — when the caller already resolved the language.
     pub fn with_highlighted_lines(mut self, lines: Vec<crate::syntax::HighlightedLine>) -> Self {
-        self.highlighted = Some(lines);
+        self.highlighted = Some(Rc::new(lines));
         self
     }
 
@@ -241,7 +243,7 @@ impl Element for Code {
         let max_width = self.measure_max_width(constraint);
         let mut size = match &self.highlighted {
             Some(lines) => {
-                measure_highlighted_lines(lines, self.font_size, self.line_height, max_width)
+                measure_highlighted_lines(lines.as_slice(), self.font_size, self.line_height, max_width)
             }
             None => measure_text_family(
                 &self.text,
@@ -302,7 +304,7 @@ impl Element for Code {
                 // Each logical line is folded into the visual rows that fit the
                 // box, then every row's characters are grouped back into
                 // same-styled runs so the colours survive the fold.
-                let chars = styled_chars(lines);
+                let chars = styled_chars(lines.as_slice());
                 let mut row = 0usize;
                 for line in &chars {
                     for (start, end) in wrap_styled(line, self.wrap_width, self.font_size) {

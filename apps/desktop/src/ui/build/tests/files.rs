@@ -1373,3 +1373,93 @@ fn a_non_markdown_file_has_no_preview_toggle() {
     }
     assert!(!state.borrow().side_file_formatted);
 }
+
+
+/// The formatted artifact/skill Markdown view parses the file once per path +
+/// revision: an unchanged frame reuses the parsed metadata/fragments and paints
+/// the same document, while a changed file re-parses from its new revision.
+#[test]
+fn formatted_artifact_reuses_its_markdown_parse_until_the_file_revision_changes() {
+    let app = AppContext::default();
+    let (mut root, state, dir) = app_root();
+    let skill_dir = dir.path().join("skills/cached-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let path = skill_dir.join("SKILL.md");
+    std::fs::write(
+        &path,
+        "---\nname: cached-skill\ndescription: cached description\n---\n\n# Cached Body\n\nBody **markdown**.\n",
+    )
+    .unwrap();
+    crate::ui::file_view::clear_artifact_cache();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(dir.path().to_string_lossy().to_string());
+        s.open_file_side(path.to_string_lossy().to_string());
+        s.side_file_tree_open = false;
+        s.side_file_formatted = true;
+    }
+    let size = vec2f(1200.0, 1000.0);
+    let first = render_element(&mut root, size, &app);
+    let first_texts = drawn_texts(&first);
+    assert!(
+        first_texts.iter().any(|text| text == "cached-skill"),
+        "the first frame parses the metadata: {first_texts:?}"
+    );
+    assert!(
+        first_texts.iter().any(|text| text == "Cached Body"),
+        "the first frame parses the Markdown body: {first_texts:?}"
+    );
+    let (hits, misses, entries) = crate::ui::file_view::artifact_cache_stats();
+    assert_eq!(misses, 1, "the first frame parses the document once");
+    assert_eq!(entries, 1, "the parse is cached by path and revision");
+
+    let second = render_element(&mut root, size, &app);
+    let second_texts = drawn_texts(&second);
+    let (hits_after, misses_after, entries_after) =
+        crate::ui::file_view::artifact_cache_stats();
+    assert_eq!(
+        misses_after, misses,
+        "an unchanged revision does not parse the Markdown again"
+    );
+    assert!(
+        hits_after > hits,
+        "the rebuilt artifact view reused the cached parse"
+    );
+    assert_eq!(entries_after, 1);
+    assert_eq!(
+        first_texts, second_texts,
+        "the cached parse draws the exact same document"
+    );
+
+    // A changed file gets a new read revision and is parsed once more.
+    std::fs::write(
+        &path,
+        "---\nname: updated-skill\ndescription: updated description\n---\n\n# Updated Body\n\nChanged **content**.\n",
+    )
+    .unwrap();
+    let third = render_element(&mut root, size, &app);
+    let third_texts = drawn_texts(&third);
+    let (hits_changed, misses_changed, entries_changed) =
+        crate::ui::file_view::artifact_cache_stats();
+    assert_eq!(
+        misses_changed,
+        misses_after + 1,
+        "a new revision parses the changed document"
+    );
+    assert!(
+        hits_changed >= hits_after,
+        "the rebuilt view still reads from the memo"
+    );
+    assert_eq!(
+        entries_changed, 1,
+        "the changed path replaces its old revision instead of piling up"
+    );
+    assert!(
+        third_texts.iter().any(|text| text == "updated-skill"),
+        "the updated metadata is drawn: {third_texts:?}"
+    );
+    assert!(
+        third_texts.iter().any(|text| text == "Updated Body"),
+        "the updated Markdown body is drawn: {third_texts:?}"
+    );
+}

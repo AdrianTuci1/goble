@@ -791,3 +791,39 @@ fn a_settled_reasoning_step_draws_nothing_even_when_opened() {
         }
     }
 }
+
+/// The transcript rebuilds its element tree every frame; an unchanged fenced
+/// code card must reuse the shared highlight memo instead of tokenising its
+/// body again, and paint the exact same runs.
+#[test]
+fn rebuilt_code_cards_reuse_the_shared_highlight_memo() {
+    let app = AppContext::default();
+    crate::syntax::clear_highlight_cache();
+    let source = "```rust\nfn rebuilt_card(rows: usize) -> usize {\n    rows + 1\n}\n```";
+    let message = ChatMessage::from_markdown(ChatRole::Assistant, source);
+    let mut first = ChatMessageBubble::new(ChatRole::Assistant, message.fragments.clone());
+    let first_commands = paint_bubble_at(&mut first, &app, 640.0);
+    let first_stats = crate::syntax::highlight_cache_stats();
+    assert_eq!(
+        first_stats.misses, 1,
+        "the first frame parses the fence's body once"
+    );
+
+    let mut second = ChatMessageBubble::new(ChatRole::Assistant, message.fragments.clone());
+    let second_commands = paint_bubble_at(&mut second, &app, 640.0);
+    let second_stats = crate::syntax::highlight_cache_stats();
+    assert_eq!(
+        second_stats.misses, first_stats.misses,
+        "the rebuilt card does not parse the same fence again"
+    );
+    assert_eq!(
+        second_stats.hits,
+        first_stats.hits + 1,
+        "the rebuilt card reuses the shared highlight runs"
+    );
+    assert_eq!(
+        text_runs(&first_commands),
+        text_runs(&second_commands),
+        "the cached colouring paints the exact same runs"
+    );
+}

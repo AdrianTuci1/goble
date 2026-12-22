@@ -22,8 +22,10 @@
 //! of it the pane holds over the rest would destroy the file.
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,6 +158,10 @@ pub struct FileContent {
     /// The file's size and modification time at the read that produced this
     /// content, which is what tells a buffer the file moved under it.
     stamp: Option<FileStamp>,
+    /// A content revision computed once at read time, so a derived view can
+    /// cache its parse by path + revision without re-hashing the file on each
+    /// frame.
+    revision: u64,
 }
 
 /// A run carries a click callback, so the runs themselves are not printable;
@@ -175,6 +181,13 @@ impl FileContent {
     /// artifact cannot be rendered from.
     pub(crate) fn text(&self) -> Option<&str> {
         self.text.as_deref().map(String::as_str)
+    }
+
+    /// The content revision this read produced, stable for an unchanged file
+    /// and different when the bytes or stamp change. Derived parsers key their
+    /// caches on path + this value.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The file's lines as the highlighted runs of its own type, one entry per
@@ -951,6 +964,21 @@ pub(crate) fn read_without_highlight(path: &str) -> FileContent {
     read_inner(path, false)
 }
 
+/// A cheap revision for a file read: its stamp plus, when text was read, the
+/// text itself. Computed once when the file is read, not per frame.
+fn content_revision(stamp: Option<FileStamp>, text: Option<&str>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    if let Some((len, modified)) = stamp {
+        len.hash(&mut hasher);
+        let nanos = modified
+            .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos());
+        nanos.hash(&mut hasher);
+    }
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn read_inner(path: &str, highlight: bool) -> FileContent {
     /// A file the view will not draw.
     fn none(body: FileBody, stamp: Option<FileStamp>) -> FileContent {
@@ -959,6 +987,7 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
             runs: None,
             text: None,
             stamp,
+            revision: content_revision(stamp, None),
         }
     }
 
@@ -1009,6 +1038,7 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
     // over the rest of it.
     let whole = total == shown.len();
     let runs = highlight.then(|| highlight_lines(&shown, path)).flatten();
+    let revision = content_revision(stamp, whole.then_some(text.as_str()));
     FileContent {
         body: FileBody::Lines {
             shown: Rc::new(shown),
@@ -1017,6 +1047,7 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
         runs,
         text: whole.then(|| Rc::new(text)),
         stamp,
+        revision,
     }
 }
 
@@ -1056,7 +1087,7 @@ fn image_size(path: &str) -> Option<(u32, u32)> {
 /// exactly as it bounds the body, and the whole thing runs inside [`FileCache`]
 /// with the read rather than per frame.
 fn highlight_lines(lines: &[String], path: &str) -> Option<Rc<Vec<HighlightedLine>>> {
-    goble_ui::syntax::highlight(&lines.join("\n"), path).map(Rc::new)
+    goble_ui::syntax::highlight_shared(&lines.join("\n"), path)
 }
 
 /// Why a file that was read cannot be written back, or `None` when it can.
@@ -1358,12 +1389,137 @@ pub(crate) fn build_side_file_view(
     build_file_view_impl(app, state, actions, pane_id, path, false, false, find)
 }
 
+/// Bounds of the per-thread parsed artifact/skill Markdown memo: a handful of
+/// opened documents, bounded further by total text bytes so opening a large
+/// file cannot grow the memo without limit. A document past the per-file cap
+/// is parsed without being kept.
+const ARTIFACT_CACHE_ENTRIES: usize = 8;
+const ARTIFACT_CACHE_MAX_BYTES: usize = 512 * 1024;
+
+struct ParsedArtifact {
+    path: String,
+    revision: u64,
+    bytes: usize,
+    metadata: goble_core::front_matter::DocumentMetadata,
+    message: ChatMessage,
+}
+
+struct ArtifactMemo {
+    entries: Vec<Rc<ParsedArtifact>>,
+    bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl Default for ArtifactMemo {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+thread_local! {
+    /// The parsed Markdown artifact/skill documents on this thread, keyed by
+    /// path and the file read's content revision. The side panel rebuilds the
+    /// element tree every frame; without this memo the front matter parser and
+    /// `ChatMessage::from_markdown` would re-parse the whole document on each
+    /// frame. No lock, no worker, bounded.
+    static ARTIFACT_MEMO: RefCell<ArtifactMemo> = RefCell::new(ArtifactMemo::default());
+}
+
+#[cfg(test)]
+pub(crate) fn artifact_cache_stats() -> (u64, u64, usize) {
+    ARTIFACT_MEMO.with(|memo| {
+        let memo = memo.borrow();
+        (memo.hits, memo.misses, memo.entries.len())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn clear_artifact_cache() {
+    ARTIFACT_MEMO.with(|memo| *memo.borrow_mut() = ArtifactMemo::default());
+}
+
+/// The parsed document and its Markdown message for `text` at `path` and
+/// `revision`, reusing the bounded per-thread parse when the same document is
+/// still the one drawn. Output is identical to parsing every frame: the front
+/// matter metadata and body fragments are exactly what `parse_document` and
+/// `ChatMessage::from_markdown` produce.
+fn parsed_artifact(path: &str, revision: u64, text: &str) -> Rc<ParsedArtifact> {
+    if text.len() <= ARTIFACT_CACHE_MAX_BYTES {
+        let hit = ARTIFACT_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if let Some(index) = memo
+                .entries
+                .iter()
+                .position(|entry| entry.path == path && entry.revision == revision)
+            {
+                memo.hits += 1;
+                Some(Rc::clone(&memo.entries[index]))
+            } else {
+                memo.misses += 1;
+                None
+            }
+        });
+        if let Some(parsed) = hit {
+            return parsed;
+        }
+    } else {
+        ARTIFACT_MEMO.with(|memo| memo.borrow_mut().misses += 1);
+    }
+
+    let document = goble_core::front_matter::parse_document(text);
+    let metadata = document.metadata;
+    let message = ChatMessage::from_markdown(ChatRole::Assistant, document.body.to_string());
+    let parsed = Rc::new(ParsedArtifact {
+        path: path.to_string(),
+        revision,
+        bytes: text.len(),
+        metadata,
+        message,
+    });
+    if text.len() <= ARTIFACT_CACHE_MAX_BYTES {
+        ARTIFACT_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            // One cached revision per path: a file that moved on replaces its
+            // older parse rather than piling stale revisions in the memo.
+            let mut index = 0;
+            while index < memo.entries.len() {
+                if memo.entries[index].path == parsed.path {
+                    let removed = memo.entries.remove(index);
+                    memo.bytes = memo.bytes.saturating_sub(removed.bytes);
+                } else {
+                    index += 1;
+                }
+            }
+            while memo.entries.len() >= ARTIFACT_CACHE_ENTRIES
+                || memo.bytes + parsed.bytes > ARTIFACT_CACHE_MAX_BYTES
+            {
+                if memo.entries.is_empty() {
+                    break;
+                }
+                let removed = memo.entries.remove(0);
+                memo.bytes = memo.bytes.saturating_sub(removed.bytes);
+            }
+            memo.entries.push(Rc::clone(&parsed));
+            memo.bytes += parsed.bytes;
+        });
+    }
+    parsed
+}
+
 /// The side panel's formatted Markdown artifact view.
 ///
 /// The file's real text is parsed by the same `goble-ui` Markdown renderer the
 /// chat transcript uses, so headings, paragraphs, lists, fenced code, tables,
 /// links and blockquotes keep their shape. It is read here from the snapshot's
-/// file cache (the side file was read once this frame), not per paint.
+/// file cache (the side file was read once this frame), not per paint, and the
+/// front matter + Markdown parse is cached by path and content revision so an
+/// unchanged frame reuses it.
 pub(crate) fn build_artifact_view(
     app: &AppContext,
     state: &UiSnapshot,
@@ -1371,26 +1527,25 @@ pub(crate) fn build_artifact_view(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
-    let text = state
-        .pane_files
-        .get(&pane_id)
+    let file = state.pane_files.get(&pane_id);
+    let text = file
         .and_then(|content| content.text())
-        .map(str::to_string)
         .filter(|text| !text.trim().is_empty());
     let body: Box<dyn Element> = match text {
         Some(text) => {
             // A leading YAML front matter block is metadata, not Markdown: the
             // viewer draws only its name/description definition rows above the
             // body, and the rest of the block (skill UI metadata, nested
-            // mappings) never reaches the Markdown renderer.
-            let document = goble_core::front_matter::parse_document(&text);
-            let metadata = document.metadata;
-            let markdown = document.body.to_string();
-            let message = ChatMessage::from_markdown(ChatRole::Assistant, markdown);
+            // mappings) never reaches the Markdown renderer. The parse is
+            // memoised by path + the read's content revision.
+            let revision = file.map(|content| content.revision()).unwrap_or(0);
+            let parsed = parsed_artifact(path, revision, text);
+            let metadata = parsed.metadata.clone();
+            let message = &parsed.message;
             let on_url = actions.on_open_url.clone();
             let on_copy = actions.on_copy_terminal.clone();
             let on_file = actions.on_explorer_file_click.clone();
-            let bubble = ChatMessageBubble::new(message.role, message.fragments)
+            let bubble = ChatMessageBubble::new(message.role, message.fragments.clone())
                 .with_band_padding(EdgeInsets::new(0.0, 0.0, 0.0, 0.0))
                 .with_on_action(move |action: ChatAction| match action {
                     ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),

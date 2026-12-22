@@ -310,13 +310,18 @@ fn handle(
                 return;
             };
             match std::process::Command::new(path).arg("login").spawn() {
-                Ok(_) => state.settings.set_status(
-                    StatusKind::Info,
-                    format!(
-                        "Started {} login. Finish in the browser, then refresh.",
-                        snapshot.name
-                    ),
-                ),
+                Ok(child) => {
+                    // The integration login helper may wait for the browser;
+                    // reap it in the background instead of leaving a zombie.
+                    goble_ui::platform::reap_child(child);
+                    state.settings.set_status(
+                        StatusKind::Info,
+                        format!(
+                            "Started {} login. Finish in the browser, then refresh.",
+                            snapshot.name
+                        ),
+                    )
+                }
                 Err(error) => state.settings.set_status(
                     StatusKind::Error,
                     format!("Could not start {} login: {error}", snapshot.name),

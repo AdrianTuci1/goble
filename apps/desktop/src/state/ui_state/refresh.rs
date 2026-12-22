@@ -30,6 +30,7 @@ impl UiState {
             .get(self.active_side_tab)
             .copied()
             .unwrap_or(super::SideTabKind::Overview);
+        let had_browser = self.side_tabs.contains(&super::SideTabKind::Browser);
         let mut seen: Vec<super::SideTabKind> = Vec::new();
         self.side_tabs.retain(|kind| {
             if seen.contains(kind) {
@@ -39,6 +40,9 @@ impl UiState {
                 true
             }
         });
+        if had_browser && !self.side_tabs.contains(&super::SideTabKind::Browser) {
+            self.browser_close_requested.set(true);
+        }
         if self.side_tabs.is_empty() {
             self.side_tabs.push(super::SideTabKind::Overview);
         }
@@ -560,6 +564,11 @@ impl UiState {
         if removed == super::SideTabKind::SubAgent {
             self.side_sub_agent_view = None;
         }
+        if removed == super::SideTabKind::Browser {
+            // Closing the Browser tab must actually destroy the native WebView,
+            // not only hide it behind the next surface.
+            self.browser_close_requested.set(true);
+        }
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
             self.prune_preview_tabs();
@@ -893,6 +902,7 @@ impl UiState {
             browser_url_scroll: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             browser_url_select_all: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
+            browser_close_requested: std::rc::Rc::new(std::cell::Cell::new(false)),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             review_rail_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
@@ -2688,4 +2698,22 @@ mod animation_tests {
             "the duration stays inside the owner's 180–240 ms window"
         );
     }
+    #[test]
+    fn closing_the_browser_tab_requests_native_webview_destroy() {
+        let mut state = UiState::mock();
+        state.side_tabs = vec![SideTabKind::Overview, SideTabKind::Browser];
+        state.active_side_tab = 1;
+        assert!(!state.browser_close_requested.get());
+
+        // Switching to another tab hides the WebView; it does not destroy it.
+        state.select_side_tab(0);
+        assert!(!state.browser_close_requested.get());
+
+        state.close_side_tab(1);
+        assert!(
+            state.browser_close_requested.get(),
+            "closing the Browser tab destroys the native WebView"
+        );
+    }
+
 }

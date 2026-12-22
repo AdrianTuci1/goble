@@ -26,7 +26,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use goble_ui::elements::diff::{DiffHighlightJob, PreparedDiff};
@@ -388,8 +390,13 @@ pub(crate) struct DiffFileCache {
     /// The cards the worker is colouring, keyed by absolute path.
     diff_pending: HashMap<String, PendingDiff>,
     /// The colouring thread, started by the first file the review opens. It
-    /// lives here so closing every review closes it too.
+    /// lives here so closing every review closes it too, and its Drop cancels
+    /// and joins it.
     highlighter: Option<HighlightWorker>,
+    /// The current request token per path (files and diff cards share the
+    /// namespace). The worker checks this before parsing a queued job, so a
+    /// job whose file/card left the view is cancelled instead of parsed.
+    highlight_tokens: Arc<Mutex<HashMap<String, u64>>>,
     next_token: u64,
     /// The order files were last in view, least recent first. It bounds the
     /// cache by what the review moved past rather than by what one frame shows.
@@ -444,20 +451,39 @@ enum HighlightAnswer {
 /// never spends its highlight inside a frame. Jobs are coloured in the order
 /// they arrive; the UI drops an answer whose text moved on.
 struct HighlightWorker {
-    jobs: Sender<HighlightWork>,
+    jobs: Option<Sender<HighlightWork>>,
     results: Receiver<HighlightAnswer>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    done: Receiver<()>,
 }
 
 impl HighlightWorker {
-    fn spawn() -> Self {
+    fn spawn(tokens: Arc<Mutex<HashMap<String, u64>>>) -> Self {
         let (jobs, incoming) = mpsc::channel::<HighlightWork>();
         let (answers, results) = mpsc::channel::<HighlightAnswer>();
-        std::thread::Builder::new()
+        let (done_tx, done) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
             .name("goble-highlight".to_string())
             .spawn(move || {
-                while let Ok(work) = incoming.recv() {
+                while !thread_cancel.load(Ordering::Relaxed) {
+                    let Ok(work) = incoming.recv() else {
+                        break;
+                    };
+                    if thread_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let answer = match work {
                         HighlightWork::File(job) => {
+                            let current = tokens
+                                .lock()
+                                .ok()
+                                .is_some_and(|tokens| tokens.get(&job.path) == Some(&job.token));
+                            if !current {
+                                continue;
+                            }
                             let spans = goble_ui::syntax::highlight_spans(&job.text, &job.language);
                             HighlightAnswer::File(HighlightResult {
                                 path: job.path,
@@ -466,6 +492,13 @@ impl HighlightWorker {
                             })
                         }
                         HighlightWork::Diff(job) => {
+                            let current = tokens
+                                .lock()
+                                .ok()
+                                .is_some_and(|tokens| tokens.get(&job.path) == Some(&job.token));
+                            if !current {
+                                continue;
+                            }
                             let answers = job
                                 .job
                                 .sides
@@ -485,9 +518,36 @@ impl HighlightWorker {
                         break;
                     }
                 }
+                let _ = done_tx.send(());
             })
-            .expect("the highlighter thread must start");
-        Self { jobs, results }
+            .ok();
+        Self {
+            jobs: Some(jobs),
+            results,
+            cancel,
+            thread,
+            done,
+        }
+    }
+
+    fn send(&self, work: HighlightWork) -> bool {
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(work).is_ok())
+    }
+}
+
+impl Drop for HighlightWorker {
+    fn drop(&mut self) {
+        // Cancel queued/in-flight jobs and close the channel, then wait a
+        // bounded grace for the thread to finish its current parse.
+        self.cancel.store(true, Ordering::SeqCst);
+        self.jobs.take();
+        crate::preview::join_worker(
+            self.thread.take(),
+            &self.done,
+            crate::preview::WORKER_JOIN_GRACE,
+        );
     }
 }
 
@@ -511,6 +571,19 @@ impl DiffFileCache {
         let keep: std::collections::HashSet<String> =
             wanted.iter().map(|(_, path)| path.clone()).collect();
         self.collect();
+        let stale_editors: Vec<String> = self
+            .versions
+            .keys()
+            .filter(|path| !keep.contains(*path))
+            .cloned()
+            .collect();
+        for path in stale_editors {
+            self.pending.remove(&path);
+            self.versions.remove(&path);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.remove(&path);
+            }
+        }
         for path in &keep {
             self.touch(path);
             let content = self.content(path);
@@ -593,6 +666,9 @@ impl DiffFileCache {
                 self.highlighted.remove(&path);
                 self.pending.remove(&path);
                 self.diff_pending.remove(&path);
+                if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                    tokens.remove(&path);
+                }
             } else {
                 index += 1;
             }
@@ -678,6 +754,11 @@ impl DiffFileCache {
                         continue;
                     }
                     self.pending.remove(&result.path);
+                    if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                        if tokens.get(&result.path) == Some(&result.token) {
+                            tokens.remove(&result.path);
+                        }
+                    }
                     let Some(spans) = result.spans else {
                         continue;
                     };
@@ -699,6 +780,11 @@ impl DiffFileCache {
                     let Some(pending) = self.diff_pending.remove(&result.path) else {
                         continue;
                     };
+                    if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                        if tokens.get(&result.path) == Some(&result.token) {
+                            tokens.remove(&result.path);
+                        }
+                    }
                     pending
                         .prepared
                         .install_highlights(&pending.job, &result.answers);
@@ -739,23 +825,42 @@ impl DiffFileCache {
                     job: job.clone(),
                 },
             );
-            let worker = self.highlighter.get_or_insert_with(HighlightWorker::spawn);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.insert(path.clone(), token);
+            }
+            let tokens = Arc::clone(&self.highlight_tokens);
+            let worker = self
+                .highlighter
+                .get_or_insert_with(|| HighlightWorker::spawn(tokens));
             let work = HighlightWork::Diff(DiffJob {
                 path: path.clone(),
                 token,
                 language: path.clone(),
                 job,
             });
-            if worker.jobs.send(work).is_err() {
+            if !worker.send(work) {
                 self.highlighter = None;
                 self.diff_pending.remove(path);
+                if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                    tokens.remove(path);
+                }
             }
         }
         // A card that left the view no longer needs its answer; dropping the
-        // entry lets the late answer fall on the floor and bounds the work
-        // held between frames.
-        self.diff_pending
-            .retain(|path, _| wanted.iter().any(|(_, wanted_path)| wanted_path == path));
+        // entry and cancel token skips any queued job the worker has not
+        // started, and lets a late answer fall on the floor.
+        let stale: Vec<String> = self
+            .diff_pending
+            .keys()
+            .filter(|path| !wanted.iter().any(|(_, wanted_path)| wanted_path == *path))
+            .cloned()
+            .collect();
+        for path in stale {
+            self.diff_pending.remove(&path);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.remove(&path);
+            }
+        }
     }
 
     /// Ask the worker to colour `path`'s text, once per text version. A file
@@ -776,19 +881,28 @@ impl DiffFileCache {
         self.versions
             .insert(path.to_string(), (Rc::clone(&text), token));
         self.pending.insert(path.to_string(), token);
-        let worker = self.highlighter.get_or_insert_with(HighlightWorker::spawn);
+        if let Ok(mut tokens) = self.highlight_tokens.lock() {
+            tokens.insert(path.to_string(), token);
+        }
+        let tokens = Arc::clone(&self.highlight_tokens);
+        let worker = self
+            .highlighter
+            .get_or_insert_with(|| HighlightWorker::spawn(tokens));
         let job = HighlightWork::File(HighlightJob {
             path: path.to_string(),
             token,
             text: (*text).clone(),
             language: path.to_string(),
         });
-        if worker.jobs.send(job).is_err() {
+        if !worker.send(job) {
             // The thread died: forget it and the request, so the next frame
             // starts a fresh one instead of waiting forever.
             self.highlighter = None;
             self.pending.remove(path);
             self.versions.remove(path);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.remove(path);
+            }
         }
     }
 

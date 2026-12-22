@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -62,6 +62,10 @@ pub fn default_helper_path() -> PathBuf {
     }
     PathBuf::from("goble-cua-helper")
 }
+
+/// How long a helper gets to exit after stdin closes (its cue to release held
+/// inputs) before the process is killed.
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A live helper child process.
 pub struct HelperProcess {
@@ -140,7 +144,28 @@ impl HelperProcess {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// Close stdin and give the helper its grace period to release held inputs
+    /// and exit; kill and reap it only if it outlives that grace.
     pub fn shutdown(&mut self) {
+        self.stdin.take();
+        let deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Kill and reap immediately. Used after a timeout or transport failure,
+    /// where the helper may be stuck mid-operation and cannot release inputs
+    /// on its own.
+    fn terminate(&mut self) {
         self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -165,47 +190,57 @@ impl CuaTransport for HelperProcess {
         .map_err(|error| {
             CuaError::new("NATIVE_PROTOCOL", format!("Cannot encode request: {error}"))
         })?;
-        let stdin = self.stdin.as_mut().ok_or_else(|| {
-            CuaError::new(
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(CuaError::new(
                 "NATIVE_CLOSED",
                 "Helper is closed; acquire fresh application handles",
-            )
-        })?;
-        writeln!(stdin, "{frame}").map_err(|error| {
-            CuaError::new(
+            ));
+        };
+        let write = writeln!(stdin, "{frame}").and_then(|_| stdin.flush());
+        if let Err(error) = write {
+            let failure = CuaError::new(
                 "NATIVE_IO",
                 format!("Writing helper request failed: {error}"),
-            )
-        })?;
-        stdin.flush().map_err(|error| {
-            CuaError::new(
-                "NATIVE_IO",
-                format!("Flushing helper request failed: {error}"),
-            )
-        })?;
+            );
+            self.terminate();
+            return Err(failure);
+        }
         loop {
-            let line = self
-                .lines
-                .recv_timeout(self.timeout)
-                .map_err(|error| match error {
-                    mpsc::RecvTimeoutError::Timeout => CuaError::new(
+            let line = match self.lines.recv_timeout(self.timeout) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let failure = CuaError::new(
                         "NATIVE_TIMEOUT",
                         format!("{method} exceeded {} ms", self.timeout.as_millis()),
-                    ),
-                    mpsc::RecvTimeoutError::Disconnected => CuaError::new(
+                    );
+                    // A stalled helper is single-flight and holds any inputs it
+                    // pressed; kill and reap it so the next call starts fresh.
+                    self.terminate();
+                    return Err(failure);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let failure = CuaError::new(
                         "NATIVE_EOF",
                         "Helper connection ended; acquire fresh application handles",
-                    ),
-                })?;
+                    );
+                    self.terminate();
+                    return Err(failure);
+                }
+            };
             if line.trim().is_empty() {
                 continue;
             }
-            let response: Response = serde_json::from_str(&line).map_err(|error| {
-                CuaError::new(
-                    "NATIVE_PROTOCOL",
-                    format!("Invalid helper response: {error}"),
-                )
-            })?;
+            let response: Response = match serde_json::from_str(&line) {
+                Ok(response) => response,
+                Err(error) => {
+                    let failure = CuaError::new(
+                        "NATIVE_PROTOCOL",
+                        format!("Invalid helper response: {error}"),
+                    );
+                    self.terminate();
+                    return Err(failure);
+                }
+            };
             if response.id != id {
                 // Ignore late replies/diagnostics for another request; the helper
                 // is single-flight, so a foreign id is protocol noise.

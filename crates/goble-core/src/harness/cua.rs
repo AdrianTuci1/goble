@@ -211,12 +211,21 @@ impl CuaToolRuntime {
             // Application consent is checked before any app-scoped operation,
             // including getApp (which returns the application identity).
             if method == "getApp" {
-                let result = state
+                let result = match state
                     .client
                     .as_mut()
                     .unwrap()
                     .request(method, params.clone())
-                    .map_err(cua_to_anyhow)?;
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if is_transport_error(&error) {
+                            state.client = None;
+                            state.handles.clear();
+                        }
+                        return Err(cua_to_anyhow(error));
+                    }
+                };
                 let authorization_value =
                     result.get("authorization").cloned().ok_or_else(|| {
                         anyhow::anyhow!(
@@ -251,12 +260,21 @@ impl CuaToolRuntime {
                         .map_err(cua_to_anyhow)?;
                 }
             }
-            let mut result = state
+            let mut result = match state
                 .client
                 .as_mut()
                 .unwrap()
                 .request(method, params.clone())
-                .map_err(cua_to_anyhow)?;
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    if is_transport_error(&error) {
+                        state.client = None;
+                        state.handles.clear();
+                    }
+                    return Err(cua_to_anyhow(error));
+                }
+            };
             if method == "screenshot" {
                 admit_cua_screenshot(&mut result, workspace_dir)?;
             }
@@ -323,6 +341,23 @@ fn default_audit_path() -> Option<PathBuf> {
 
 fn cua_to_anyhow(error: CuaError) -> anyhow::Error {
     anyhow::anyhow!("{}: {}", error.code, error.message)
+}
+
+/// Transport failures mean the helper process is gone or stuck (the client has
+/// already killed and reaped it on timeout/IO failure). Drop the client and
+/// the old handles so the next call spawns a fresh helper and applications are
+/// selected again rather than replaying stale state.
+fn is_transport_error(error: &CuaError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "HELPER_UNAVAILABLE"
+            | "NATIVE_EOF"
+            | "NATIVE_IO"
+            | "NATIVE_PROTOCOL"
+            | "NATIVE_TIMEOUT"
+            | "NATIVE_CLOSED"
+            | "NATIVE_STARTUP"
+    )
 }
 
 /// Execute a `computer_use` call from the harness dispatcher.

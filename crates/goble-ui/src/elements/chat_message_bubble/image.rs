@@ -303,6 +303,44 @@ pub fn decode_image_path(path: &str) -> Result<DecodedImage, ImageDecodeError> {
     decode_file(path, &metadata, modified)
 }
 
+/// Decode a local image while honouring a cancellation flag. The caller sets
+/// the flag when its preview tab closes; the decode skips work when the tab is
+/// already gone and discards a decode that finished after cancellation.
+pub fn decode_image_path_cancellable(
+    path: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<DecodedImage, ImageDecodeError> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    let path = Path::new(path);
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ImageDecodeError::Missing
+        } else {
+            ImageDecodeError::Unreadable
+        }
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    if !metadata.is_file() {
+        return Err(ImageDecodeError::Missing);
+    }
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let decoded = decode_file(path, &metadata, modified)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    Ok(decoded)
+}
+
 fn decode_file(
     path: &Path,
     metadata: &std::fs::Metadata,

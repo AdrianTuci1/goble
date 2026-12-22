@@ -21,7 +21,9 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -81,6 +83,8 @@ pub enum VideoError {
     Unsupported(String),
     Corrupt(String),
     Decode(String),
+    /// The preview tab closed and cancelled the probe/decode.
+    Cancelled,
 }
 
 impl std::fmt::Display for VideoError {
@@ -91,6 +95,7 @@ impl std::fmt::Display for VideoError {
             Self::Unsupported(reason) => f.write_str(reason),
             Self::Corrupt(reason) => write!(f, "The video container is corrupt: {reason}"),
             Self::Decode(reason) => write!(f, "The video frame could not be decoded: {reason}"),
+            Self::Cancelled => f.write_str("The preview was closed."),
         }
     }
 }
@@ -136,6 +141,8 @@ pub struct VideoSession {
     commands: Sender<VideoCommand>,
     pub events: Receiver<VideoEvent>,
     thread: Option<thread::JoinHandle<()>>,
+    done: Receiver<()>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl VideoSession {
@@ -146,11 +153,16 @@ impl VideoSession {
 
 impl Drop for VideoSession {
     fn drop(&mut self) {
+        // Cancel the probe/decode as well as asking the decoder loop to stop,
+        // then give the thread a short bounded grace to join. A frame decode
+        // that is still in flight is detached rather than freezing tab close.
+        self.cancel.store(true, Ordering::SeqCst);
         let _ = self.commands.send(VideoCommand::Stop);
-        // Never join: the UI must not wait for a frame decode to finish while
-        // dropping a tab. The thread owns its file and exits on `Stop`/channel
-        // close; the handle is detached by dropping it.
-        self.thread.take();
+        crate::preview::join_worker(
+            self.thread.take(),
+            &self.done,
+            crate::preview::WORKER_JOIN_GRACE,
+        );
     }
 }
 
@@ -160,14 +172,22 @@ pub fn spawn(path: impl Into<String>) -> VideoSession {
     let path = path.into();
     let (commands, command_rx) = mpsc::channel();
     let (event_tx, events) = mpsc::channel();
+    let (done_tx, done) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_cancel = Arc::clone(&cancel);
     let thread = thread::Builder::new()
         .name("goble-video-preview".to_string())
-        .spawn(move || decoder_thread(path, command_rx, event_tx))
+        .spawn(move || {
+            decoder_thread(path, command_rx, event_tx, thread_cancel);
+            let _ = done_tx.send(());
+        })
         .ok();
     VideoSession {
         commands,
         events,
         thread,
+        done,
+        cancel,
     }
 }
 
@@ -175,18 +195,29 @@ fn decoder_thread(
     path: String,
     commands: Receiver<VideoCommand>,
     events: Sender<VideoEvent>,
+    cancel: Arc<AtomicBool>,
 ) {
-    let info = match probe(&path) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let info = match probe_with_cancel(&path, Some(&cancel)) {
         Ok(info) => info,
+        Err(VideoError::Cancelled) => return,
         Err(error) => {
             let _ = events.send(VideoEvent::Failed(error));
             return;
         }
     };
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     if info.codec_unsupported() {
         let _ = events.send(VideoEvent::Failed(VideoError::Unsupported(
             info.unsupported_reason(),
         )));
+        return;
+    }
+    if cancel.load(Ordering::Relaxed) {
         return;
     }
     let poster = match decode_frame(&path, &info, 0) {
@@ -196,6 +227,9 @@ fn decoder_thread(
             return;
         }
     };
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     let mut playing = false;
     let mut looping = false;
     let mut index = 0usize;
@@ -205,6 +239,9 @@ fn decoder_thread(
         poster,
     });
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let timeout = if playing {
             next_frame_at.saturating_duration_since(Instant::now())
         } else {
@@ -219,6 +256,9 @@ fn decoder_thread(
             Ok(VideoCommand::Pause) => playing = false,
             Ok(VideoCommand::SetLoop(loop_frames)) => looping = loop_frames,
             Ok(VideoCommand::Seek(position)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 index = info.frame_at(position);
                 match decode_frame(&path, &info, index) {
                     Ok(image) => {
@@ -255,6 +295,9 @@ fn decoder_thread(
                     continue;
                 }
             }
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             match decode_frame(&path, &info, index) {
                 Ok(image) => {
                     let position = info.frame_position(index);
@@ -286,6 +329,17 @@ impl VideoInfo {
 
 /// Read an AVI's headers and MJPEG frame table without decoding a picture.
 pub fn probe(path: &str) -> Result<VideoInfo, VideoError> {
+    probe_with_cancel(path, None)
+}
+
+fn probe_with_cancel(
+    path: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<VideoInfo, VideoError> {
+    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    if cancelled() {
+        return Err(VideoError::Cancelled);
+    }
     let metadata = std::fs::metadata(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             VideoError::Missing
@@ -324,7 +378,11 @@ pub fn probe(path: &str) -> Result<VideoInfo, VideoError> {
         &mut stream,
         &mut frames,
         0,
+        cancel,
     )?;
+    if cancelled() {
+        return Err(VideoError::Cancelled);
+    }
     let avih = avih.ok_or_else(|| {
         VideoError::Corrupt("the AVI has no main header (avih)".to_string())
     })?;
@@ -452,11 +510,15 @@ fn walk_chunks(
     stream: &mut Option<StreamHeader>,
     frames: &mut Vec<FrameRef>,
     depth: usize,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), VideoError> {
     if depth > 8 {
         return Ok(());
     }
     while position + 8 <= end {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(VideoError::Cancelled);
+        }
         file.seek(SeekFrom::Start(position))
             .map_err(|_| VideoError::Unreadable)?;
         let mut header = [0u8; 8];
@@ -477,7 +539,7 @@ fn walk_chunks(
             file.read_exact(&mut list_type)
                 .map_err(|_| VideoError::Unreadable)?;
             if &list_type == b"movi" {
-                collect_movi_frames(file, payload + 4, payload_end, frames, depth + 1)?;
+                collect_movi_frames(file, payload + 4, payload_end, frames, depth + 1, cancel)?;
             } else {
                 walk_chunks(
                     file,
@@ -487,6 +549,7 @@ fn walk_chunks(
                     stream,
                     frames,
                     depth + 1,
+                    cancel,
                 )?;
             }
         } else if id == b"avih" {
@@ -516,11 +579,15 @@ fn collect_movi_frames(
     end: u64,
     frames: &mut Vec<FrameRef>,
     depth: usize,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), VideoError> {
     if depth > 8 {
         return Ok(());
     }
     while position + 8 <= end {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(VideoError::Cancelled);
+        }
         file.seek(SeekFrom::Start(position))
             .map_err(|_| VideoError::Unreadable)?;
         let mut header = [0u8; 8];
@@ -535,7 +602,7 @@ fn collect_movi_frames(
             break;
         }
         if id == b"LIST" && size >= 4 {
-            collect_movi_frames(file, payload + 4, payload_end, frames, depth + 1)?;
+            collect_movi_frames(file, payload + 4, payload_end, frames, depth + 1, cancel)?;
         } else if (&id[2..4] == b"dc" || &id[2..4] == b"db") && size >= 4 {
             // Only real JPEG payloads become playable frames. A zeroed or
             // truncated chunk in the middle of a capture is skipped rather
@@ -763,4 +830,15 @@ mod tests {
         assert_eq!(info.frame_at(0.15), 1);
         assert_eq!(info.frame_at(99.0), 2);
     }
+    #[test]
+    fn a_cancelled_probe_reports_cancelled_without_reading_frames() {
+        let dir = fixture_dir();
+        let path = dir.path().join("clip.avi");
+        let frames = vec![jpeg([220, 20, 20], 8, 8)];
+        std::fs::write(&path, build_mjpeg_avi(8, 8, 5, &frames)).expect("write avi");
+        let cancel = AtomicBool::new(true);
+        let result = probe_with_cancel(&path.to_string_lossy(), Some(&cancel));
+        assert_eq!(result.unwrap_err(), VideoError::Cancelled);
+    }
+
 }

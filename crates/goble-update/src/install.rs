@@ -540,10 +540,11 @@ impl InstallPlan {
                 if let Some(directory) = installer.parent() {
                     command.arg(format!("/DIR={}", directory.display()));
                 }
-                command.spawn().map_err(|err| InstallError::Spawn {
+                let child = command.spawn().map_err(|err| InstallError::Spawn {
                     program: installer.display().to_string(),
                     reason: err.to_string(),
                 })?;
+                reap_detached(child, "goble-installer-reaper");
                 Ok(InstallOutcome::Applied { restart_required: true })
             }
             Self::ReplaceAppBundle { dmg, target, team_id } => {
@@ -664,15 +665,30 @@ fn io_error(path: &Path, err: std::io::Error) -> InstallError {
 /// replacing.
 #[cfg(unix)]
 fn spawn_script(script: &str) -> Result<(), InstallError> {
-    Command::new("/bin/sh")
+    let child = Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|err| InstallError::Spawn { program: "/bin/sh".to_owned(), reason: err.to_string() })
+        .map_err(|err| InstallError::Spawn { program: "/bin/sh".to_owned(), reason: err.to_string() })?;
+    reap_detached(child, "goble-swap-reaper");
+    Ok(())
+}
+
+/// Wait for a detached installer/swap child in the background so it is reaped
+/// if it exits while this process is still alive. The thread never blocks the
+/// update path or app quit; the child is independent and outlives this process.
+fn reap_detached(mut child: std::process::Child, name: &str) {
+    if let Err(err) = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+    {
+        log::warn!("could not start the {name} thread: {err}");
+    }
 }
 
 #[cfg(not(unix))]

@@ -581,6 +581,9 @@ impl UiState {
         self.pane_ssh.clear();
         self.pane_controls.clear();
         self.ensure_pane_controls();
+        if self.side_tabs.contains(&SideTabKind::Browser) {
+            self.browser_close_requested.set(true);
+        }
         self.side_tabs.clear();
         self.active_side_tab = 0;
         // A remote window is ONE pane: clear every local split/maximize/

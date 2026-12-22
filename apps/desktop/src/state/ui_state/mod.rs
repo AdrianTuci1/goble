@@ -1135,6 +1135,10 @@ pub struct UiState {
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.
     pub browser_meta: Rc<RefCell<goble_ui::platform::BrowserMeta>>,
+    /// Shared with `WindowControl`: set when the Browser tab closes so the
+    /// platform loop destroys the native WebView instead of keeping its
+    /// renderer/network processes alive for the app lifetime.
+    pub browser_close_requested: Rc<std::cell::Cell<bool>>,
     /// 534: the Review Files Changed rail width (per conversation). `0.0`
     /// means the rail has not been sized yet and uses its default 40% share;
     /// a drag or a double-click reset stores a real width.

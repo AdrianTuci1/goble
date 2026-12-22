@@ -399,6 +399,7 @@ impl UiState {
             browser_url_scroll: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             browser_url_select_all: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
+            browser_close_requested: std::rc::Rc::new(std::cell::Cell::new(false)),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             review_rail_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),

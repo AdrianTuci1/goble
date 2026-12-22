@@ -16,6 +16,18 @@ pub mod windows;
 pub use browser_meta::{BrowserFavicon, BrowserMeta};
 pub use window::{run_with_root, CursorKind, WindowControl};
 
+/// Reap a fire-and-forget child process (an OS opener, settings pane or login
+/// helper) in a detached thread. The UI never blocks on these commands, and
+/// dropping the [`std::process::Child`] without waiting would leave a zombie
+/// for the rest of the app's lifetime once the child exits.
+pub fn reap_child(mut child: std::process::Child) {
+    let _ = std::thread::Builder::new()
+        .name("goble-child-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 pub mod current {
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
@@ -67,17 +79,26 @@ pub mod fallback {
             let folder = std::path::Path::new(path)
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new(path));
-            return std::process::Command::new("xdg-open")
-                .arg(folder)
-                .spawn()
-                .is_ok();
+            return match std::process::Command::new("xdg-open").arg(folder).spawn() {
+                Ok(child) => {
+                    super::reap_child(child);
+                    true
+                }
+                Err(_) => false,
+            };
         }
         #[cfg(target_os = "windows")]
         {
-            return std::process::Command::new("explorer")
+            return match std::process::Command::new("explorer")
                 .arg(format!("/select,{path}"))
                 .spawn()
-                .is_ok();
+            {
+                Ok(child) => {
+                    super::reap_child(child);
+                    true
+                }
+                Err(_) => false,
+            };
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
@@ -111,5 +132,31 @@ pub mod fallback {
         let line_count = raw_lines.max(1);
         let width = (chars_per_line as f32 * char_width).min(full_width);
         crate::geometry::vec2f(width, font_size * line_height * line_count as f32)
+    }
+}
+
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fire_and_forget_child_is_reaped() {
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .expect("spawn short child");
+        let pid = child.id();
+        reap_child(child);
+        let proc_path = format!("/proc/{pid}");
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(2) {
+            if !std::path::Path::new(&proc_path).exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{pid} stayed around as a zombie");
     }
 }

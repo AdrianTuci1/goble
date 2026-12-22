@@ -54,31 +54,34 @@ pub(crate) fn open_local_path(path: &str) -> Result<(), String> {
 /// Hand `url` to the OS opener as a single argument (never through a shell).
 #[cfg(target_os = "macos")]
 pub(crate) fn platform_open_external(url: &str) -> Result<(), String> {
-    std::process::Command::new("open")
+    let child = std::process::Command::new("open")
         .arg(url)
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not launch `open`: {e}"))
+        .map_err(|e| format!("could not launch `open`: {e}"))?;
+    goble_ui::platform::reap_child(child);
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn platform_open_external(url: &str) -> Result<(), String> {
-    std::process::Command::new("xdg-open")
+    let child = std::process::Command::new("xdg-open")
         .arg(url)
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not launch `xdg-open`: {e}"))
+        .map_err(|e| format!("could not launch `xdg-open`: {e}"))?;
+    goble_ui::platform::reap_child(child);
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 pub(crate) fn platform_open_external(url: &str) -> Result<(), String> {
     // `explorer` opens an http(s) URL in the default browser; it is launched
     // directly, without an intermediate shell.
-    std::process::Command::new("explorer")
+    let child = std::process::Command::new("explorer")
         .arg(url)
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not launch `explorer`: {e}"))
+        .map_err(|e| format!("could not launch `explorer`: {e}"))?;
+    goble_ui::platform::reap_child(child);
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -95,11 +98,12 @@ pub(crate) fn open_system_notification_settings() -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn platform_open_notification_settings() -> Result<(), String> {
-    std::process::Command::new("open")
+    let child = std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not launch `open`: {e}"))
+        .map_err(|e| format!("could not launch `open`: {e}"))?;
+    goble_ui::platform::reap_child(child);
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -110,7 +114,8 @@ fn platform_open_notification_settings() -> Result<(), String> {
         ("systemsettings", &["kcm_notifications"]),
     ];
     for (program, args) in attempts {
-        if std::process::Command::new(program).args(args).spawn().is_ok() {
+        if let Ok(child) = std::process::Command::new(program).args(args).spawn() {
+            goble_ui::platform::reap_child(child);
             return Ok(());
         }
     }
@@ -119,11 +124,12 @@ fn platform_open_notification_settings() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn platform_open_notification_settings() -> Result<(), String> {
-    std::process::Command::new("explorer")
+    let child = std::process::Command::new("explorer")
         .arg("ms-settings:notifications")
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not launch `explorer`: {e}"))
+        .map_err(|e| format!("could not launch `explorer`: {e}"))?;
+    goble_ui::platform::reap_child(child);
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]

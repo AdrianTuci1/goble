@@ -149,6 +149,11 @@ fn main() -> anyhow::Result<()> {
     // sshd/host) and join its worker before the process exits.
     ui_state.borrow().shutdown_ssh_window();
     ui_state.borrow().kill_terminal_sessions();
+    // Stop and join the update checker, health watch and installer threads so
+    // no worker outlives the cleanup path (including an update restart).
+    if let Some(service) = &updates {
+        service.shutdown();
+    }
     drop(_runtime_guard);
     // Release every live remote sandbox on app close, bounded so a slow
     // provider cannot hold the exit open. The snapshot/pause rules are the

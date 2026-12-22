@@ -176,6 +176,15 @@ impl RootView {
         // The update checker publishes from its own thread; the frame reads the
         // last word here rather than waiting for one.
         self.state.borrow_mut().refresh_update_view();
+        if self
+            .state
+            .borrow_mut()
+            .take_update_restart_request()
+        {
+            // The install thread only signals; closing the window makes the
+            // event loop leave and `main` run the full shutdown before exit.
+            self.window_control.request_close();
+        }
         // 1031: integration detection runs on its own thread. Fold a completed
         // pass into the app/settings views here, so the open frame never waits
         // on a CLI probe but the Providers page fills in as soon as it lands.

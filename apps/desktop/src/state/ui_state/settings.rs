@@ -162,6 +162,14 @@ impl UiState {
         }
     }
 
+    /// Whether the update installer finished and the main loop should close
+    /// the window so normal cleanup runs before the process exits.
+    pub fn take_update_restart_request(&mut self) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(|service| service.take_restart_requested())
+    }
+
     pub fn check_for_updates(&mut self) {
         if let Some(service) = &self.update {
             service.check_now();

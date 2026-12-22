@@ -619,6 +619,7 @@ impl UiState {
             .copied()
             .or_else(|| restored.first().copied())
             .unwrap_or(SideTabKind::Overview);
+        let had_browser = self.side_tabs.contains(&SideTabKind::Browser);
         let mut seen: Vec<SideTabKind> = Vec::new();
         self.side_tabs = restored
             .into_iter()
@@ -633,6 +634,9 @@ impl UiState {
             .collect();
         if self.side_tabs.is_empty() {
             self.side_tabs.push(SideTabKind::Overview);
+        }
+        if had_browser && !self.side_tabs.contains(&SideTabKind::Browser) {
+            self.browser_close_requested.set(true);
         }
         self.active_side_tab = self
             .side_tabs

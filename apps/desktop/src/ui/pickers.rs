@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goble_ui::elements::diff::{parse_unified_diff, DiffLine, DiffLineKind, Hunk, PreparedDiff};
@@ -798,18 +800,30 @@ enum ReadAnswer {
 /// the order asked and sends the answer back; the frame that asked serves its
 /// last answer until this one lands.
 struct DiffReader {
-    jobs: Sender<ReadWork>,
+    jobs: Option<Sender<ReadWork>>,
     results: Receiver<ReadAnswer>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    done: Receiver<()>,
 }
 
 impl DiffReader {
     fn spawn() -> Self {
         let (jobs, incoming) = mpsc::channel::<ReadWork>();
         let (answers, results) = mpsc::channel::<ReadAnswer>();
-        std::thread::Builder::new()
+        let (done_tx, done) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
             .name("goble-diff-reader".to_string())
             .spawn(move || {
-                while let Ok(work) = incoming.recv() {
+                while !thread_cancel.load(Ordering::Relaxed) {
+                    let Ok(work) = incoming.recv() else {
+                        break;
+                    };
+                    if thread_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let answer = match work {
                         ReadWork::Summary(cwd) => ReadAnswer::Summary {
                             summary: diff_summary(&cwd),
@@ -825,9 +839,34 @@ impl DiffReader {
                         break;
                     }
                 }
+                let _ = done_tx.send(());
             })
-            .expect("the diff reader thread must start");
-        Self { jobs, results }
+            .ok();
+        Self {
+            jobs: Some(jobs),
+            results,
+            cancel,
+            thread,
+            done,
+        }
+    }
+
+    fn send(&self, work: ReadWork) -> bool {
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(work).is_ok())
+    }
+}
+
+impl Drop for DiffReader {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.jobs.take();
+        crate::preview::join_worker(
+            self.thread.take(),
+            &self.done,
+            crate::preview::WORKER_JOIN_GRACE,
+        );
     }
 }
 
@@ -973,11 +1012,7 @@ impl PickerCache {
     fn request_summary(&mut self, cwd: &str) {
         self.summary_pending.insert(cwd.to_string());
         let reader = self.reader.get_or_insert_with(DiffReader::spawn);
-        if reader
-            .jobs
-            .send(ReadWork::Summary(cwd.to_string()))
-            .is_err()
-        {
+        if !reader.send(ReadWork::Summary(cwd.to_string())) {
             self.reader = None;
             self.summary_pending.remove(cwd);
         }
@@ -990,7 +1025,7 @@ impl PickerCache {
             cwd: cwd.to_string(),
             generation,
         };
-        if reader.jobs.send(work).is_err() {
+        if !reader.send(work) {
             self.reader = None;
             self.detail_pending.remove(cwd);
         }

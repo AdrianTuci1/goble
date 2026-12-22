@@ -44,8 +44,9 @@ pub use accent::{
     MIN_ACCENT_CONTRAST,
 };
 pub use chat_message_bubble::{
-    decode_image_path, image_extension_supported, image_format_label, ChatMessageBubble,
-    DecodedImage, FileImageView, ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
+    decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,
+    ChatMessageBubble, DecodedImage, FileImageView, ImageDecodeError, ImageFitMode, ImagePreview,
+    ImagePreviewState,
 };
 pub use checkbox::Checkbox;
 pub use chip::Chip;

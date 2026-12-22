@@ -11,8 +11,10 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use goble_ui::elements::{
     DecodedImage, ImageDecodeError, ImagePreviewState, VideoPlaybackState, VideoStatus,
@@ -100,6 +102,9 @@ pub struct PreviewTabEntry {
     pub video_state: Rc<RefCell<VideoPlaybackState>>,
     pub data: Rc<RefCell<PreviewData>>,
     image_receiver: Option<Receiver<Result<DecodedImage, ImageDecodeError>>>,
+    image_thread: Option<JoinHandle<()>>,
+    image_done: Option<Receiver<()>>,
+    image_cancel: Option<Arc<AtomicBool>>,
     video_session: Option<VideoSession>,
     /// Frames decoded ahead of the playhead by the playback thread. The topbar
     /// and tests can inspect it; the canvas draws the newest.
@@ -136,6 +141,9 @@ impl PreviewTabEntry {
             video_state: Rc::new(RefCell::new(VideoPlaybackState::default())),
             data,
             image_receiver: None,
+            image_thread: None,
+            image_done: None,
+            image_cancel: None,
             video_session: None,
             recent_frames: VecDeque::new(),
         };
@@ -148,12 +156,26 @@ impl PreviewTabEntry {
             PreviewKind::Image => {
                 let path = self.path.clone();
                 let (sender, receiver) = mpsc::channel();
-                let _ = std::thread::Builder::new()
+                let (done_tx, done) = mpsc::channel();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let thread_cancel = Arc::clone(&cancel);
+                let thread = std::thread::Builder::new()
                     .name("goble-image-preview".to_string())
                     .spawn(move || {
-                        let _ = sender.send(goble_ui::elements::decode_image_path(&path));
-                    });
+                        let decoded = goble_ui::elements::decode_image_path_cancellable(
+                            &path,
+                            &thread_cancel,
+                        );
+                        if !thread_cancel.load(Ordering::Relaxed) {
+                            let _ = sender.send(decoded);
+                        }
+                        let _ = done_tx.send(());
+                    })
+                    .ok();
                 self.image_receiver = Some(receiver);
+                self.image_thread = thread;
+                self.image_done = Some(done);
+                self.image_cancel = Some(cancel);
             }
             PreviewKind::Video => {
                 self.video_session = Some(video::spawn(self.path.clone()));
@@ -161,12 +183,32 @@ impl PreviewTabEntry {
         }
     }
 
+    /// Join a finished image worker once its result has been taken. The worker
+    /// sends its result just before sending done, so this is immediate; a
+    /// bounded wait guards against an odd scheduling delay.
+    fn finish_image_worker(&mut self) {
+        if let Some(done) = self.image_done.take() {
+            crate::preview::join_worker(
+                self.image_thread.take(),
+                &done,
+                crate::preview::WORKER_JOIN_GRACE,
+            );
+        } else {
+            let _ = self.image_thread.take();
+        }
+        self.image_cancel = None;
+    }
+
     /// Poll the decode session. Returns whether anything changed, so the host
     /// can repaint.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        if let Some(receiver) = &self.image_receiver {
-            match receiver.try_recv() {
+        let image_result = self
+            .image_receiver
+            .as_ref()
+            .map(|receiver| receiver.try_recv());
+        if let Some(result) = image_result {
+            match result {
                 Ok(Ok(decoded)) => {
                     let mut data = self.data.borrow_mut();
                     data.bytes = std::fs::metadata(&self.path)
@@ -176,17 +218,21 @@ impl PreviewTabEntry {
                     data.image_error = None;
                     changed = true;
                     self.image_receiver = None;
+                    drop(data);
+                    self.finish_image_worker();
                 }
                 Ok(Err(error)) => {
                     self.data.borrow_mut().image_error = Some(error);
                     changed = true;
                     self.image_receiver = None;
+                    self.finish_image_worker();
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.data.borrow_mut().image_error = Some(ImageDecodeError::DecodeFailed);
                     changed = true;
                     self.image_receiver = None;
+                    self.finish_image_worker();
                 }
             }
         }
@@ -358,6 +404,31 @@ impl PreviewTabEntry {
                 state.fullscreen = !state.fullscreen;
             }
             _ => {}
+        }
+    }
+}
+
+impl Drop for PreviewTabEntry {
+    fn drop(&mut self) {
+        // Tab closed: cancel the image decode and drop its receiver, then join
+        // within a short grace (detach if a large decode is still running).
+        if let Some(cancel) = self.image_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.image_receiver = None;
+        if let Some(done) = self.image_done.take() {
+            crate::preview::join_worker(
+                self.image_thread.take(),
+                &done,
+                crate::preview::WORKER_JOIN_GRACE,
+            );
+        } else {
+            let _ = self.image_thread.take();
+        }
+        // VideoSession's Drop cancels the probe/decode, sends Stop and joins
+        // within the same bounded grace.
+        if let Some(session) = self.video_session.take() {
+            drop(session);
         }
     }
 }

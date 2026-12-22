@@ -1431,12 +1431,14 @@ fn formatted_artifact_reuses_its_markdown_parse_until_the_file_revision_changes(
         "the cached parse draws the exact same document"
     );
 
-    // A changed file gets a new read revision and is parsed once more.
+    // A changed file gets a new read revision and is parsed once more. Wait
+    // past the file-stat throttle window so the frame re-reads the file.
     std::fs::write(
         &path,
         "---\nname: updated-skill\ndescription: updated description\n---\n\n# Updated Body\n\nChanged **content**.\n",
     )
     .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(270));
     let third = render_element(&mut root, size, &app);
     let third_texts = drawn_texts(&third);
     let (hits_changed, misses_changed, entries_changed) =

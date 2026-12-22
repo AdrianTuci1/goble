@@ -668,7 +668,6 @@ impl RootView {
                                         .with_separator_before()
                                         .with_on_select(new_worktree_action(
                                             Rc::clone(&self.state),
-                                            self.desktop.clone(),
                                         )),
                                 );
                             }

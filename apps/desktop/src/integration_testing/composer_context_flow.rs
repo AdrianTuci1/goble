@@ -223,11 +223,25 @@ fn the_new_conversation_composer_shows_the_three_context_chips_and_menus() {
     );
     click(&mut root, &app, folder + vec2f(8.0, 6.0));
 
-    // Branch dropdown: the repository's branches.
+    // Branch dropdown: the repository's branches. The branch listing runs on
+    // a background worker, so render frames until its answer lands in the open
+    // menu rather than assuming the first frame already has it.
     let commands = frame(&mut root, &app);
     let branch = composer_text(&commands, "feature/x").expect("branch chip");
     click(&mut root, &app, branch + vec2f(8.0, 6.0));
-    let commands = frame(&mut root, &app);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let commands = loop {
+        let commands = frame(&mut root, &app);
+        if drawn_texts(&commands).iter().any(|text| *text == "main") {
+            break commands;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the branch worker lands the repository's main branch: {:?}",
+            drawn_texts(&commands)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     let texts = drawn_texts(&commands);
     assert!(
         texts.iter().any(|text| *text == "main"),

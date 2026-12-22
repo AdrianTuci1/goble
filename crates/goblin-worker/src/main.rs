@@ -243,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/ws", get(websocket::ws_handler))
         .with_state(state.clone());
 
-    if let Some(bundle_path) = args.tls_bundle {
+    let serve_result: std::io::Result<()> = if let Some(bundle_path) = args.tls_bundle {
         let bundle_json = tokio::fs::read_to_string(&bundle_path).await?;
         let bundle: WorkerBundle = serde_json::from_str(&bundle_json)?;
         let rustls_config = RustlsConfig::from_config(Arc::new(bundle.server_config()?));
@@ -251,12 +251,15 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("goblin listening with mTLS on {}", args.bind);
         axum_server::bind_rustls(args.bind.parse()?, rustls_config)
             .serve(app.into_make_service())
-            .await?;
+            .await
     } else {
         let listener = tokio::net::TcpListener::bind(&args.bind).await?;
         tracing::info!("goblin listening on {}", args.bind);
-        axum::serve(listener, app).await?;
-    }
+        axum::serve(listener, app).await
+    };
+    // Stop MCP stdio children before the worker process returns.
+    state.shutdown();
+    serve_result?;
 
     Ok(())
 }

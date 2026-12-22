@@ -115,6 +115,14 @@ impl InternalHarness {
         self
     }
 
+    /// Share the MCP manager (and its live stdio children) with the inner
+    /// harness, so consecutive turns reuse one set of clients and app/worker
+    /// shutdown or connector removal can stop them in one place.
+    pub fn with_mcp_manager(mut self, manager: goble_core::mcp_manager::McpManager) -> Self {
+        self.harness = self.harness.with_mcp_manager(manager);
+        self
+    }
+
     pub fn with_reasoning(mut self, enabled: bool) -> Self {
         self.harness = self.harness.with_reasoning(enabled);
         self

@@ -82,4 +82,28 @@ impl McpManager {
     pub async fn search_mcp_servers(&self, query: &str) -> Vec<McpSearchResult> {
         McpRegistry::builtin().search_mcp_servers(query).await
     }
+
+    /// Stop and reap every live stdio client, drop SSE clients, and clear the
+    /// tool index. Public so the app/worker can shut MCP children down on exit;
+    /// the last handle's `Drop` calls this too.
+    pub fn shutdown(&self) {
+        let clients: Vec<Arc<McpClient>> = {
+            let mut clients = self.stdio_clients.lock();
+            clients.drain().map(|(_, client)| client).collect()
+        };
+        for client in clients {
+            client.shutdown();
+        }
+        self.sse_clients.lock().clear();
+        self.tool_index.lock().clear();
+    }
+}
+
+impl Drop for McpManager {
+    fn drop(&mut self) {
+        // Clones share one set of maps; only the last handle owns the children.
+        if Arc::strong_count(&self.stdio_clients) == 1 {
+            self.shutdown();
+        }
+    }
 }

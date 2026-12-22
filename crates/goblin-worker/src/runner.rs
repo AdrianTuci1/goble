@@ -5,7 +5,6 @@ use goble_core::agent_memory::{merge_compaction, CompactionResult, COMPACTION_PR
 use goble_core::execution::{ExecutionStatus, ExecutionTrace};
 use goble_core::harness::{harness_sandbox, SandboxedCommandRunner};
 use goble_core::llm::{CompletionRequest, LlmProvider};
-use goble_core::mcp_manager::McpManager;
 use goble_core::protocol::WorkerMessage;
 use goble_core::secret::Secret;
 use goble_core::store::Store;
@@ -375,8 +374,9 @@ impl Runner {
             store.insert_vault_secret(&secret.name, &secret.encrypted_value, "", "")?;
         }
 
-        // Install/register MCP servers in the store.
-        let mcp_manager = McpManager::new();
+        // Install/register MCP servers in the store and reuse the worker's
+        // shared manager so consecutive runs do not leak child processes.
+        let mcp_manager = self.state.mcp_manager();
         for server in mcp_servers {
             let source_str = match &server.source {
                 goble_core::agent::McpSource::Github { .. } => "github",
@@ -436,7 +436,8 @@ impl Runner {
             .with_runner(Arc::new(
                 SandboxedCommandRunner::default_tools().with_sandbox(harness_sandbox()),
             ))
-            .with_workspace_dir(&workspace_dir);
+            .with_workspace_dir(&workspace_dir)
+            .with_mcp_manager(mcp_manager);
         self.state.daemon_state().register(Arc::new(harness));
 
         let mut turn = HarnessTurn::new(harness_id.clone(), SessionId::new(trace_id), prompt);

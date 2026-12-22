@@ -108,6 +108,7 @@ impl DesktopState {
             .with_parallel_tool_calls(self.config().parallel_tool_calls())
             .with_cua_config(self.config().cua.clone(), format!("workflow-{run_id}"))
             .with_runner(runner)
+            .with_mcp_manager(self.mcp_manager.clone())
             .with_id(harness_id.clone());
         // A workflow's turns belong to the workflow, not to the project the app
         // was launched from: they work in `<worktrees>/workflows/<name>`, so a

@@ -638,6 +638,7 @@ impl DesktopState {
                 .with_cua_config(self.config().cua.clone(), chat_id.to_string())
                 .with_context_window(self.model_context_window(&model_name))
                 .with_runner(runner)
+                .with_mcp_manager(self.mcp_manager.clone())
                 .with_id(hid.clone());
             // A chat with a pane directory works there. One without — a
             // conversation opened with no workspace — gets its own directory

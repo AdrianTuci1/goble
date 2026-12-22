@@ -145,6 +145,9 @@ fn main() -> anyhow::Result<()> {
 
     let result = run_with_root(Box::new(root), app_context);
     ui_state.borrow().kill_terminal_sessions();
+    // Reap MCP stdio children before the process exits; per-turn harnesses
+    // share this manager, so this reaches every server the app started.
+    desktop.shutdown();
 
     if let Some(telemetry) = &telemetry {
         telemetry.app_exited(Some(if result.is_ok() { 0 } else { 1 }));

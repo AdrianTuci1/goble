@@ -18,6 +18,7 @@ use goble_core::agent::{AgentId, AgentSpec, McpServer};
 use goble_core::cluster_key::ClusterKey;
 use goble_core::execution::ExecutionTrace;
 use goble_core::identity::Identity;
+use goble_core::mcp_manager::McpManager;
 use goble_core::protocol::WorkerMessage;
 use goble_core::provision::WorkerBundle;
 use goble_core::secret::Secret;
@@ -71,6 +72,9 @@ pub struct AppState {
     /// can stop the harness process group behind a turn. Empty (and unused)
     /// on a worker that runs the native harness.
     pub dsh_runs: Arc<DshRuns>,
+    /// Shared MCP manager for agent runs, so clients are reused across runs
+    /// and can be stopped together on shutdown.
+    mcp_manager: McpManager,
 }
 
 #[derive(Debug, Clone)]
@@ -122,11 +126,23 @@ impl AppState {
             daemon_client: Mutex::new(None),
             daemon_translator_spawned: Arc::new(AtomicBool::new(false)),
             dsh_runs: DshRuns::new(),
+            mcp_manager: McpManager::new(),
         })
     }
 
     pub fn set_cluster_mode(&self, cluster_mode: bool) {
         *self.cluster_mode.lock() = cluster_mode;
+    }
+
+    /// The shared MCP manager agent runs use; clone it to share its clients.
+    pub fn mcp_manager(&self) -> McpManager {
+        self.mcp_manager.clone()
+    }
+
+    /// Stop and reap every live MCP stdio child. Call before the worker exits
+    /// (the signal-driven graceful shutdown in H5 should invoke this too).
+    pub fn shutdown(&self) {
+        self.mcp_manager.shutdown();
     }
 
     pub fn cluster_mode(&self) -> bool {

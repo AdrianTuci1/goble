@@ -1,20 +1,33 @@
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
+/// How long a stdio request waits for its response before aborting the child.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Minimal MCP JSON-RPC client over stdio or SSE.
+///
+/// The stdio client owns its child process. Dropping the last reference closes
+/// stdin, kills the process group, and waits for the child; a request whose
+/// response does not arrive within the request timeout aborts the same way so a
+/// hung server can never hold a turn open or leak a child process.
 pub struct McpClient {
-    stdin: Mutex<ChildStdin>,
-    stdout: Mutex<ChildStdout>,
-    #[allow(dead_code)]
-    child: Child,
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+    /// Complete stdout lines, read off the child by a dedicated thread so a
+    /// blocking pipe read can be bounded by `recv_timeout` in `request`.
+    lines: Mutex<mpsc::Receiver<std::io::Result<String>>>,
     next_id: Mutex<u64>,
+    /// Serializes requests: one JSON-RPC response is expected at a time.
+    request_lock: Mutex<()>,
+    request_timeout: Duration,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,8 +83,17 @@ impl McpClient {
         args: &[impl AsRef<str>],
         env: HashMap<String, String>,
     ) -> Result<Self> {
+        Self::spawn_with_timeout(command, args, env, DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    pub fn spawn_with_timeout(
+        command: &str,
+        args: &[impl AsRef<str>],
+        env: HashMap<String, String>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let owned_args: Vec<String> = args.iter().map(|s| s.as_ref().to_string()).collect();
-        Self::spawn_owned(command, &owned_args, env)
+        Self::spawn_owned_with_timeout(command, &owned_args, env, timeout)
     }
 
     pub fn spawn_owned(
@@ -79,24 +101,99 @@ impl McpClient {
         args: &[String],
         env: HashMap<String, String>,
     ) -> Result<Self> {
+        Self::spawn_owned_with_timeout(command, args, env, DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    pub fn spawn_owned_with_timeout(
+        command: &str,
+        args: &[String],
+        env: HashMap<String, String>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let mut cmd = std::process::Command::new(command);
         cmd.args(args)
             .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Own process group: a timeout/drop kills the wrapper (npx, shell)
+            // and every server child it started, not only the direct pid.
+            cmd.process_group(0);
+        }
         let mut child = cmd.spawn().context("failed to spawn mcp process")?;
-        let stdin = child.stdin.take().context("missing stdin")?;
-        let stdout = child.stdout.take().context("missing stdout")?;
+        let stdin = match child.stdin.take().context("missing stdin") {
+            Ok(stdin) => stdin,
+            Err(error) => {
+                kill_child(&mut child);
+                return Err(error);
+            }
+        };
+        let stdout = match child.stdout.take().context("missing stdout") {
+            Ok(stdout) => stdout,
+            Err(error) => {
+                drop(stdin);
+                kill_child(&mut child);
+                return Err(error);
+            }
+        };
+        let (line_tx, line_rx) = mpsc::channel();
+        let reader = std::thread::Builder::new()
+            .name(format!("goble-mcp-reader-{}", child.id()))
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if line_tx.send(Ok(line)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = line_tx.send(Err(error));
+                            break;
+                        }
+                    }
+                }
+            });
+        if let Err(error) = reader {
+            drop(stdin);
+            kill_child(&mut child);
+            return Err(error).context("failed to spawn mcp stdout reader");
+        }
         Ok(Self {
-            stdin: Mutex::new(stdin),
-            stdout: Mutex::new(stdout),
-            child,
+            stdin: Mutex::new(Some(stdin)),
+            child: Mutex::new(Some(child)),
+            lines: Mutex::new(line_rx),
             next_id: Mutex::new(1),
+            request_lock: Mutex::new(()),
+            request_timeout: timeout,
         })
     }
 
+    /// The child process id while the client is still alive.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().as_ref().map(Child::id)
+    }
+
+    /// Close stdin, kill the child's process group, and reap it. Idempotent;
+    /// also called from `Drop`.
+    pub fn shutdown(&self) {
+        // Closing stdin first gives a well-behaved server a chance to exit on
+        // EOF; the kill below is the guarantee for a stuck one.
+        self.stdin.lock().unwrap().take();
+        let mut guard = self.child.lock().unwrap();
+        if let Some(mut child) = guard.take() {
+            kill_child(&mut child);
+        }
+    }
+
     pub fn request<T: Serialize>(&self, method: &str, params: T) -> Result<serde_json::Value> {
+        let _serial = self.request_lock.lock().unwrap();
         let id = {
             let mut guard = self.next_id.lock().unwrap();
             let id = *guard;
@@ -111,21 +208,62 @@ impl McpClient {
         };
         let line = serde_json::to_string(&req)?;
         {
-            let mut stdin = self.stdin.lock().unwrap();
+            let mut guard = self.stdin.lock().unwrap();
+            let stdin = guard.as_mut().context("mcp client is closed")?;
             writeln!(stdin, "{}", line)?;
             stdin.flush()?;
         }
 
-        let mut stdout = self.stdout.lock().unwrap();
-        let mut reader = std::io::BufReader::new(&mut *stdout);
-        let mut line_buffer = String::new();
-        reader.read_line(&mut line_buffer)?;
-        let resp: JsonRpcResponse = serde_json::from_str(&line_buffer)
-            .with_context(|| format!("invalid jsonrpc response: {}", line_buffer.trim()))?;
-        if let Some(err) = resp.error {
-            anyhow::bail!("mcp error {}: {}", err.code, err.message);
+        let deadline = Instant::now() + self.request_timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.shutdown();
+                anyhow::bail!(
+                    "mcp request `{method}` timed out after {:?}",
+                    self.request_timeout
+                );
+            }
+            let received = {
+                let lines = self.lines.lock().unwrap();
+                lines.recv_timeout(remaining)
+            };
+            match received {
+                Ok(Ok(line)) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let value: serde_json::Value = serde_json::from_str(trimmed)
+                        .with_context(|| format!("invalid jsonrpc response: {}", trimmed))?;
+                    // A notification has no id; an unrelated response (e.g. a
+                    // late answer from an aborted request) does not match this
+                    // request. Keep reading until our id arrives or time is up.
+                    if value.get("id").and_then(serde_json::Value::as_u64) != Some(id) {
+                        continue;
+                    }
+                    let resp: JsonRpcResponse = serde_json::from_value(value)
+                        .with_context(|| format!("invalid jsonrpc response: {}", trimmed))?;
+                    if let Some(err) = resp.error {
+                        anyhow::bail!("mcp error {}: {}", err.code, err.message);
+                    }
+                    return Ok(resp.result.unwrap_or(serde_json::Value::Null));
+                }
+                Ok(Err(error)) => {
+                    anyhow::bail!("mcp stdout read failed: {error}");
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.shutdown();
+                    anyhow::bail!(
+                        "mcp request `{method}` timed out after {:?}",
+                        self.request_timeout
+                    );
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("mcp server closed stdout before answering `{method}`");
+                }
+            }
         }
-        Ok(resp.result.unwrap_or(serde_json::Value::Null))
     }
 
     pub fn initialize(&self) -> Result<serde_json::Value> {
@@ -158,6 +296,27 @@ impl McpClient {
             serde_json::json!({ "name": name, "arguments": arguments }),
         )
     }
+}
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn kill_child(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{kill, Signal};
+        use nix::unistd::Pid;
+        // The child leads its own group (`process_group(0)`), so the negative
+        // pid reaches everything it spawned as well.
+        let pid = child.id() as i32;
+        let _ = kill(Pid::from_raw(-pid), Signal::SIGKILL);
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// SSE-based MCP client. Each request posts JSON-RPC and waits for a matching id on the SSE stream.
@@ -289,7 +448,70 @@ mod tests {
             &["-e", "process.stdin.once('data', () => {})"],
             HashMap::new(),
         );
-        assert!(client.is_err() || client.unwrap().child.id() > 0);
+        assert!(client.is_err() || client.unwrap().pid().unwrap() > 0);
+    }
+
+    #[cfg(unix)]
+    fn hanging_server(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("hang-mcp");
+        std::fs::write(&script, "#!/bin/sh\nsleep 60\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn process_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_client_kills_and_reaps_its_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = hanging_server(dir.path());
+        let client = McpClient::spawn_owned(script.to_str().unwrap(), &[], HashMap::new()).unwrap();
+        let pid = client.pid().expect("child pid");
+        assert!(process_alive(pid));
+        drop(client);
+        assert!(!process_alive(pid), "drop must kill and reap the child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_request_aborts_and_kills_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = hanging_server(dir.path());
+        let client = McpClient::spawn_owned_with_timeout(
+            script.to_str().unwrap(),
+            &[],
+            HashMap::new(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let pid = client.pid().expect("child pid");
+        let started = Instant::now();
+        let error = client.initialize().unwrap_err();
+        assert!(
+            error.to_string().contains("timed out"),
+            "expected a timeout error, got: {error:#}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "bounded read returned too late: {:?}",
+            started.elapsed()
+        );
+        assert!(client.pid().is_none(), "timed out client is closed");
+        assert!(!process_alive(pid), "timed out request must kill the child");
     }
 
     #[test]

@@ -28,7 +28,7 @@ use goble_core::config::{ConfigFile, ConfigOp, ConfigValue};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
-use goble_ui::geometry::Vector2F;
+use goble_ui::geometry::{rectf, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::vec2f;
 
@@ -302,6 +302,163 @@ fn main() -> anyhow::Result<()> {
         s.settings.region = SettingsRegion::Sheet;
     })?;
     render_appearance_previews(&assets, &desktop, size)?;
+    render_theme_icon_previews(&assets, &desktop)?;
+    Ok(())
+}
+
+/// NC (TODOs 2461-2462): the Appearance theme triple's Lucide monitor/sun/moon
+/// glyphs in dark and light, with the default and a custom appearance accent,
+/// at the normal wide sheet and the narrow sheet, plus tight high-scale
+/// close-ups (including a hovered unselected disc). Every close-up is cropped
+/// from the real painted root commands around the three icons.
+fn render_theme_icon_previews(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+) -> anyhow::Result<()> {
+    let wide = vec2f(1440.0, 900.0);
+    let narrow = vec2f(760.0, 640.0);
+    for (case, dark, accent, window, hover_index) in [
+        ("dark", true, None, wide, None),
+        ("light", false, None, wide, None),
+        ("custom-accent-dark", true, Some("#e0552f"), wide, None),
+        ("custom-accent-light", false, Some("#e0552f"), wide, None),
+        ("narrow-dark", true, None, narrow, None),
+        ("narrow-light", false, None, narrow, None),
+        ("hover-dark", true, None, wide, Some(0)),
+        ("hover-light", false, None, wide, Some(0)),
+    ] {
+        apply_theme_mode_preview(desktop, dark, accent)?;
+        let full = (!case.starts_with("hover-"))
+            .then(|| format!("settings-theme-icons-{case}"));
+        render_theme_icon_case(
+            assets,
+            desktop,
+            window,
+            full.as_deref(),
+            &format!("settings-theme-icons-closeup-{case}"),
+            hover_index,
+        )?;
+    }
+    Ok(())
+}
+
+fn apply_theme_mode_preview(
+    desktop: &Arc<DesktopState>,
+    dark: bool,
+    accent: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut ops = vec![
+        ConfigOp::unset(&["theme", "preset"]),
+        ConfigOp::unset(&["theme", "accent"]),
+        ConfigOp::unset(&["theme", "primary"]),
+        ConfigOp::unset(&["theme", "secondary"]),
+        ConfigOp::unset(&["theme", "bg"]),
+        ConfigOp::unset(&["theme", "surface"]),
+        ConfigOp::set(
+            &["theme", "mode"],
+            ConfigValue::Str(if dark { "dark" } else { "light" }.to_string()),
+        ),
+        ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(dark)),
+        ConfigOp::set(
+            &["theme", "contrast"],
+            ConfigValue::Str("default".to_string()),
+        ),
+    ];
+    if let Some(accent) = accent {
+        ops.push(ConfigOp::set(
+            &["theme", "accent"],
+            ConfigValue::Str(accent.to_string()),
+        ));
+    }
+    apply_appearance_ops(desktop, &ops)
+}
+
+fn render_theme_icon_case(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    window: Vector2F,
+    full_name: Option<&str>,
+    closeup_name: &str,
+    hover_index: Option<usize>,
+) -> anyhow::Result<()> {
+    let app_context = Rc::new(RefCell::new(AppContext::default()));
+    let view = RootView::new(&app_context.borrow(), desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state: Rc<RefCell<UiState>> = view.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        s.open_settings_tab(Some(desktop));
+        s.settings_set_page(SettingsCategory::Appearance);
+        s.settings_overlay_wide = window.x >= 900.0;
+        s.refresh_settings_all(desktop);
+    }
+    let mut root: Box<dyn Element> = Box::new(view);
+    let app = prepare(&mut root, &app_context, window);
+    let _ = paint_frame(&app, &mut root, window);
+    let commands = paint_frame(&app, &mut root, window);
+
+    let icons: Vec<Vector2F> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if matches!(name.as_str(), "monitor" | "sun" | "moon") =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        icons.len(),
+        3,
+        "the Appearance theme triple paints monitor, sun and moon: {icons:?}"
+    );
+    // The 36pt pill starts 10pt left/above the first 16pt icon and is 104pt
+    // wide; crop 4pt outside it for a tight close-up.
+    let crop = rectf(
+        icons[0].x - 14.0,
+        icons[0].y - 14.0,
+        (icons[2].x + 30.0) - (icons[0].x - 14.0),
+        44.0,
+    );
+
+    if let Some(name) = full_name {
+        let out = Path::new(OUT_DIR).join(format!("{name}.png"));
+        raster::render_element_to_png(
+            assets,
+            &app,
+            &mut root,
+            window.x,
+            window.y,
+            SCALE,
+            None,
+            &out,
+        )?;
+        println!("theme icons {name} · {}", out.display());
+    }
+    let cursor = hover_index.map(|index| {
+        let icon = icons[index];
+        vec2f(icon.x + 8.0, icon.y + 8.0)
+    });
+    let closeup = Path::new(OUT_DIR).join(format!("{closeup_name}.png"));
+    raster::render_element_region_to_png(
+        assets,
+        &app,
+        &mut root,
+        window.x,
+        window.y,
+        8.0,
+        cursor,
+        crop,
+        None,
+        &closeup,
+    )?;
+    println!("theme icons {closeup_name} · {}", closeup.display());
     Ok(())
 }
 

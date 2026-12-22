@@ -4111,6 +4111,64 @@ fn appearance_mode_heading_follows_the_triple() {
     }
 }
 
+/// NC (TODOs 2461-2462): the Appearance theme triple draws the three Lucide
+/// glyphs (monitor/sun/moon) while keeping the three-way labels, model options
+/// and selection writes unchanged.
+#[test]
+fn appearance_theme_triple_draws_monitor_sun_and_moon_and_writes_the_mode() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    let row = fixture.row(SettingsCategory::Appearance, "appearance.theme");
+    assert_eq!(row.segment_icons, vec!["monitor", "sun", "moon"]);
+    assert!(row.segment_icon_only, "the icons stand in for the labels");
+    match &row.control {
+        ControlModel::Segmented {
+            path,
+            options,
+            selected,
+            ..
+        } => {
+            assert_eq!(path, "theme.mode");
+            assert_eq!(options, &vec!["System", "Light", "Dark"]);
+            assert_eq!(*selected, 2);
+        }
+        other => panic!("Theme is a segmented control: {other:?}"),
+    }
+    let commands = fixture.drawn(SettingsCategory::Appearance);
+    let icons: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawIcon { name, .. }
+                if matches!(name.as_str(), "monitor" | "sun" | "moon") =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons, vec!["monitor", "sun", "moon"]);
+
+    for (index, mode) in [(0usize, "system"), (1, "light"), (2, "dark")] {
+        fixture.dispatch(SettingsAction::SetSelect {
+            path: "theme.mode".to_string(),
+            index,
+        });
+        assert!(
+            fixture.text().contains(&format!("mode = \"{mode}\"")),
+            "choosing {mode} persists to config.toml: {}",
+            fixture.text()
+        );
+        let row = fixture.row(SettingsCategory::Appearance, "appearance.theme");
+        match row.control {
+            ControlModel::Segmented { selected, .. } => assert_eq!(selected, index),
+            other => panic!("Theme stays segmented: {other:?}"),
+        }
+    }
+}
+
 /// Code Preview expands in place to the TypeScript block, and the continuation
 /// cards draw their reference rows.
 #[test]

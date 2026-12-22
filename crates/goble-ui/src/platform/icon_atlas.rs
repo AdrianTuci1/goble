@@ -129,6 +129,13 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     // them); this pair is the reference app's artwork for the control itself.
     icon_bytes!("environment-computer", "environment-computer.svg"),
     icon_bytes!("environment-cloud", "environment-cloud.svg"),
+    // Settings → Appearance's theme triple: Lucide's `monitor`, `sun` and
+    // `moon` at their native 24-box geometry and 2pt stroke. The page asks for
+    // these canonical names; without the atlas entries the real renderer drops
+    // the glyphs even though the preview rasterizer finds the files on disk.
+    icon_bytes!("monitor", "monitor.svg"),
+    icon_bytes!("sun", "sun.svg"),
+    icon_bytes!("moon", "moon.svg"),
     icon_bytes!("mic", "mic.svg"),
     icon_bytes!("key", "key.svg"),
     icon_bytes!("sliders", "sliders.svg"),
@@ -1369,5 +1376,80 @@ mod tests {
             found += 1;
         }
         assert_eq!(found, 5, "expected all five session-menu icons");
+    }
+
+    /// NC (TODOs 2461-2462): the Appearance theme triple's three glyphs are
+    /// registered atlas entries authored from Lucide's native 24-box geometry.
+    /// They must tint from currentColor (never a baked white stroke) and
+    /// rasterize with real ink: an unregistered name leaves the real renderer
+    /// with no glyph at all, which the disk-backed preview rasterizer hides.
+    #[test]
+    fn the_theme_triple_icons_are_lucide_geometry_and_rasterize() {
+        for (name, expected) in [
+            (
+                "monitor",
+                &[
+                    r#"viewBox="0 0 24 24""#,
+                    r#"stroke="currentColor""#,
+                    r#"stroke-width="2""#,
+                    r#"stroke-linecap="round""#,
+                    r#"stroke-linejoin="round""#,
+                    r#"<rect width="20" height="14" x="2" y="3" rx="2"/>"#,
+                    r#"<line x1="8" x2="16" y1="21" y2="21"/>"#,
+                    r#"<line x1="12" x2="12" y1="17" y2="21"/>"#,
+                ][..],
+            ),
+            (
+                "sun",
+                &[
+                    r#"viewBox="0 0 24 24""#,
+                    r#"stroke="currentColor""#,
+                    r#"stroke-width="2""#,
+                    r#"stroke-linecap="round""#,
+                    r#"stroke-linejoin="round""#,
+                    r#"<circle cx="12" cy="12" r="4"/>"#,
+                    r#"<path d="M12 2v2"/>"#,
+                    r#"<path d="M12 20v2"/>"#,
+                    r#"<path d="M2 12h2"/>"#,
+                    r#"<path d="M20 12h2"/>"#,
+                ][..],
+            ),
+            (
+                "moon",
+                &[
+                    r#"viewBox="0 0 24 24""#,
+                    r#"stroke="currentColor""#,
+                    r#"stroke-width="2""#,
+                    r#"stroke-linecap="round""#,
+                    r#"stroke-linejoin="round""#,
+                    r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
+                ][..],
+            ),
+        ] {
+            assert!(
+                is_registered(name),
+                "{name} is registered in the icon atlas"
+            );
+            let (_, bytes) = ICON_FILES
+                .iter()
+                .find(|(candidate, _)| *candidate == name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            let svg = std::str::from_utf8(bytes).expect("theme icon is UTF-8");
+            for needle in expected {
+                assert!(svg.contains(needle), "{name}.svg is missing {needle}: {svg}");
+            }
+            assert!(
+                !svg.contains(r#"stroke="white""#) && !svg.to_ascii_lowercase().contains("#ff0000"),
+                "{name}.svg is tinted from currentColor, not a baked colour: {svg}"
+            );
+            let (alpha, width, height) =
+                rasterize_icon(bytes).unwrap_or_else(|| panic!("{name}.svg should rasterize"));
+            assert_eq!((width, height), (CELL_SIZE, CELL_SIZE), "{name} fills the cell");
+            let inked = alpha.iter().filter(|&&a| a > 8).count();
+            assert!(
+                inked > 100,
+                "{name}.svg rendered too little ink ({inked} px) at the atlas cell"
+            );
+        }
     }
 }

@@ -327,7 +327,9 @@ card and pill Open System Preferences button, the single Enable Remote Control
 toggle, Version/app version and the collapsible Advanced Settings automatic
 update check (`settings-application-*`), About with its short muted workspace
 description (`settings-about-empty-*`), Appearance in System/Light/Dark modes
-with the circular theme triple and mode-named palette section, the Appearance
+with the circular theme triple and mode-named palette section (plus the Lucide
+theme-icon close-ups `settings-theme-icons-*` in dark/light, custom accent,
+hover and narrow settings widths), the Appearance
 continuation with Code Preview open and the Chat Layout/Accessibility cards,
 Appearance with the colour palette open, Shortcuts, narrow; no general topbar,
 the muted "Settings" heading inside the one grey rail column, each page's title

@@ -31,7 +31,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use goble_ui::elements::diff::{DiffHighlightJob, PreparedDiff};
 use goble_ui::elements::interactive::{contains, handle_mouse_event, InteractiveState};
@@ -79,6 +79,10 @@ const FIRST_FRAME_LINES: usize = 64;
 /// The rows a window keeps beyond the viewport, so a pane scrolled to a line
 /// that is not its first still fills, top and bottom.
 const WINDOW_SLACK: usize = 4;
+/// How long a file's size/mtime answer is reused before the next metadata check.
+/// External writes are still noticed, at most this window later; a frame that
+/// changes nothing performs no `stat` for every open file.
+const FILE_STAT_TTL: Duration = Duration::from_millis(250);
 
 /// What a file view draws for one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +233,13 @@ fn bytes_label(bytes: u64) -> String {
 #[derive(Default)]
 pub(crate) struct FileCache {
     files: HashMap<String, FileContent>,
+    /// When each cached file's stamp was last checked against the disk. The
+    /// metadata call is throttled by [`FILE_STAT_TTL`] so a frame that changes
+    /// nothing does not stat every open file.
+    stat_checked: HashMap<String, Instant>,
+    /// Counts metadata checks in tests, to pin the throttle.
+    #[cfg(test)]
+    stat_checks: usize,
     /// Every buffer a pane holds, keyed by the pane and the file it edits: a
     /// pane can keep several files open as chips, and switching between them
     /// must not drop the text of the one it leaves.
@@ -262,6 +273,8 @@ impl FileCache {
         }
         self.files
             .retain(|path, _| open.iter().any(|(_, wanted)| wanted == path));
+        self.stat_checked
+            .retain(|path, _| open.iter().any(|(_, wanted)| wanted == path));
         self.settle(open, &contents);
         active
             .iter()
@@ -281,19 +294,54 @@ impl FileCache {
     }
 
     fn content(&mut self, path: &str) -> FileContent {
+        self.content_at(path, Instant::now())
+    }
+
+    fn content_at(&mut self, path: &str, now: Instant) -> FileContent {
+        if let Some(cached) = self.files.get(path) {
+            if self
+                .stat_checked
+                .get(path)
+                .is_some_and(|checked| now.saturating_duration_since(*checked) < FILE_STAT_TTL)
+            {
+                return cached.clone();
+            }
+        }
+        #[cfg(test)]
+        {
+            self.stat_checks += 1;
+        }
         let stamp = fs::metadata(path)
             .ok()
             .map(|metadata| (metadata.len(), metadata.modified().ok()));
         if let Some(cached) = self.files.get(path) {
             if stamp.is_some() && cached.stamp == stamp {
+                self.stat_checked.insert(path.to_string(), now);
                 return cached.clone();
             }
         }
         let content = read(path);
         if stamp.is_some() {
             self.files.insert(path.to_string(), content.clone());
+            self.stat_checked.insert(path.to_string(), now);
         }
         content
+    }
+
+    /// Poll every open buffer's asynchronous save. Returns whether any save
+    /// settled this frame.
+    pub fn poll_saves(&mut self) -> bool {
+        let mut changed = false;
+        for buffer in self.buffers.values() {
+            changed |= buffer.borrow_mut().poll_save();
+        }
+        changed
+    }
+
+    /// Whether any open buffer still has a save in flight, so the frame clock
+    /// stays live until its result is drawn.
+    pub fn saves_pending(&self) -> bool {
+        self.buffers.values().any(|buffer| buffer.borrow().is_saving())
     }
 
     /// Settle every open view's buffer against the read that just happened.
@@ -323,6 +371,7 @@ impl FileCache {
             // next frame re-reads and re-highlights what the save wrote.
             if buffer.borrow_mut().take_written() {
                 self.files.remove(path);
+                self.stat_checked.remove(path);
                 continue;
             }
             if buffer.borrow().stamp() == content.stamp {
@@ -386,6 +435,11 @@ const MAX_REVIEW_FILES: usize = 48;
 #[derive(Default)]
 pub(crate) struct DiffFileCache {
     files: HashMap<String, FileContent>,
+    /// When each cached review file's stamp was last checked, throttling the
+    /// per-frame metadata read exactly like [`FileCache`].
+    stat_checked: HashMap<String, Instant>,
+    #[cfg(test)]
+    stat_checks: usize,
     buffers: HashMap<String, Rc<RefCell<FileBuffer>>>,
     /// The run mapping for each path's live text, keyed by the text it was
     /// built from: a frame with no edit reuses it, and an edit rebuilds it once.
@@ -673,6 +727,7 @@ impl DiffFileCache {
             if !wanted.contains(&path) && !dirty {
                 self.order.remove(index);
                 self.files.remove(&path);
+                self.stat_checked.remove(&path);
                 self.buffers.remove(&path);
                 self.runs.remove(&path);
                 self.versions.remove(&path);
@@ -734,19 +789,51 @@ impl DiffFileCache {
     }
 
     fn content(&mut self, path: &str) -> FileContent {
+        self.content_at(path, Instant::now())
+    }
+
+    fn content_at(&mut self, path: &str, now: Instant) -> FileContent {
+        if let Some(cached) = self.files.get(path) {
+            if self
+                .stat_checked
+                .get(path)
+                .is_some_and(|checked| now.saturating_duration_since(*checked) < FILE_STAT_TTL)
+            {
+                return cached.clone();
+            }
+        }
+        #[cfg(test)]
+        {
+            self.stat_checks += 1;
+        }
         let stamp = fs::metadata(path)
             .ok()
             .map(|metadata| (metadata.len(), metadata.modified().ok()));
         if let Some(cached) = self.files.get(path) {
             if stamp.is_some() && cached.stamp == stamp {
+                self.stat_checked.insert(path.to_string(), now);
                 return cached.clone();
             }
         }
         let content = read_without_highlight(path);
         if stamp.is_some() {
             self.files.insert(path.to_string(), content.clone());
+            self.stat_checked.insert(path.to_string(), now);
         }
         content
+    }
+
+    /// Poll every review buffer's asynchronous save.
+    pub fn poll_saves(&mut self) -> bool {
+        let mut changed = false;
+        for buffer in self.buffers.values() {
+            changed |= buffer.borrow_mut().poll_save();
+        }
+        changed
+    }
+
+    pub fn saves_pending(&self) -> bool {
+        self.buffers.values().any(|buffer| buffer.borrow().is_saving())
     }
 
     /// Take every answer the worker has finished. An answer for a text that
@@ -932,6 +1019,7 @@ impl DiffFileCache {
         };
         if buffer.borrow_mut().take_written() {
             self.files.remove(path);
+            self.stat_checked.remove(path);
             return buffer;
         }
         if buffer.borrow().stamp() == content.stamp {
@@ -1109,6 +1197,16 @@ fn read_only_reason(content: &FileContent) -> Option<&'static str> {
     }
 }
 
+/// One in-flight asynchronous save. The worker owns the bytes it writes and
+/// reports back the file's new stamp; the buffer folds the result in on the
+/// next frame (or blocks once when a synchronous close/quit save must win).
+struct PendingSave {
+    text: String,
+    result: Receiver<Result<Option<FileStamp>, String>>,
+    done: Receiver<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
 /// One file pane's editing state: the text the pane holds, the bytes it is
 /// compared against, and everything the pane must refuse to do with it.
 ///
@@ -1149,6 +1247,11 @@ pub struct FileBuffer {
     /// changed on disk under an unsaved edit.
     status: Option<String>,
     note: Option<String>,
+    /// The background write this buffer asked for, if it is still in flight.
+    saving: Option<PendingSave>,
+    /// A save chord arrived while a write was in flight; run a follow-up once
+    /// that write settles.
+    save_again: bool,
 }
 
 /// A buffer can hold a whole file, so a failing assertion prints what the
@@ -1163,6 +1266,15 @@ impl std::fmt::Debug for FileBuffer {
             .field("error", &self.error)
             .field("note", &self.note)
             .finish()
+    }
+}
+
+impl Drop for FileBuffer {
+    fn drop(&mut self) {
+        // Never abandon a write the user already asked for: wait for the
+        // worker to finish if the last handle to the buffer is dropped while
+        // its save is still in flight.
+        self.drain_pending_save_blocking();
     }
 }
 
@@ -1194,6 +1306,8 @@ impl FileBuffer {
             error: None,
             status: None,
             note: None,
+            saving: None,
+            save_again: false,
         }
     }
 
@@ -1283,11 +1397,158 @@ impl FileBuffer {
         self.status = None;
     }
 
-    /// Write the buffer to its file. Refuses on a read-only buffer — the caps
-    /// are a rule of this state machine, not of the view that draws no editor —
-    /// and on any write that fails, carrying the reason back so the pane can
-    /// show it. The bytes written are the buffer's own, whole.
+    /// Write the buffer to its file from the frame thread: the write runs on a
+    /// short-lived worker, so a slow disk cannot stall input/paint. The result
+    /// is folded in by [`Self::poll_save`] on a later frame (or by the blocking
+    /// [`Self::wait_for_save`] in tests). Refuses on a read-only buffer at
+    /// once, exactly as the synchronous path did.
+    pub fn request_save(&mut self) -> Result<(), String> {
+        if let Some(reason) = self.read_only {
+            return Err(self.fail(format!("Not saved: this file is {reason}.")));
+        }
+        if self.saving.is_some() {
+            self.save_again = true;
+            return Ok(());
+        }
+        self.begin_save()
+    }
+
+    /// Whether a save is currently in flight for this buffer.
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Collect a finished asynchronous save, if one landed. Returns whether
+    /// the buffer changed this frame.
+    pub fn poll_save(&mut self) -> bool {
+        let Some(save) = self.saving.as_mut() else {
+            return false;
+        };
+        match save.result.try_recv() {
+            Ok(result) => {
+                let save = self.saving.take().expect("save exists");
+                self.complete_save(save, result, true);
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let save = self.saving.take().expect("save exists");
+                self.complete_save(
+                    save,
+                    Err("Not saved: the save worker stopped.".to_string()),
+                    true,
+                );
+                true
+            }
+        }
+    }
+
+    /// Wait for any in-flight save and fold it in. Tests drive the async path
+    /// through this instead of sleeping; close/quit paths use it to make sure a
+    /// pending write cannot race a synchronous one.
+    #[cfg(test)]
+    pub(crate) fn wait_for_save(&mut self) {
+        while self.saving.is_some() {
+            let save = self.saving.take().expect("save exists");
+            let result = save.result.recv().unwrap_or_else(|_| {
+                Err("Not saved: the save worker stopped.".to_string())
+            });
+            self.complete_save(save, result, true);
+        }
+    }
+
+    fn begin_save(&mut self) -> Result<(), String> {
+        let path = self.path.clone();
+        let written = (*self.text).clone();
+        let bytes = written.clone().into_bytes();
+        let (result_tx, result_rx) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("goble-file-save".to_string())
+            .spawn(move || {
+                let outcome = fs::write(&path, &bytes)
+                    .map_err(|error| format!("Not saved: {error}"))
+                    .map(|()| {
+                        fs::metadata(&path).ok().map(|metadata| {
+                            (metadata.len(), metadata.modified().ok())
+                        })
+                    });
+                let _ = result_tx.send(outcome);
+                let _ = done_tx.send(());
+            });
+        match thread {
+            Ok(thread) => {
+                self.saving = Some(PendingSave {
+                    text: written,
+                    result: result_rx,
+                    done,
+                    thread: Some(thread),
+                });
+                Ok(())
+            }
+            // A machine that refuses the worker thread still saves, exactly as
+            // the synchronous path did before.
+            Err(_) => self.save_sync(),
+        }
+    }
+
+    fn complete_save(
+        &mut self,
+        save: PendingSave,
+        result: Result<Option<FileStamp>, String>,
+        allow_respawn: bool,
+    ) {
+        let PendingSave {
+            text: written,
+            result: _,
+            done,
+            thread,
+        } = save;
+        crate::preview::join_worker(thread, &done, crate::preview::WORKER_JOIN_GRACE);
+        match result {
+            Ok(stamp) => {
+                self.saved = written;
+                self.dirty = *self.text != self.saved;
+                self.written = true;
+                self.stamp = stamp;
+                self.error = None;
+                self.status = Some("saved".to_string());
+                self.note = None;
+            }
+            Err(message) => {
+                self.status = None;
+                self.error = Some(message);
+            }
+        }
+        if allow_respawn && self.save_again {
+            self.save_again = false;
+            if self.dirty && self.read_only.is_none() {
+                let _ = self.begin_save();
+            }
+        }
+    }
+
+    fn drain_pending_save_blocking(&mut self) {
+        self.save_again = false;
+        while let Some(save) = self.saving.take() {
+            let result = save
+                .result
+                .recv()
+                .unwrap_or_else(|_| Err("Not saved: the save worker stopped.".to_string()));
+            self.complete_save(save, result, false);
+        }
+    }
+
+    /// Write the buffer to its file synchronously. Refuses on a read-only
+    /// buffer — the caps are a rule of this state machine, not of the view that
+    /// draws no editor — and on any write that fails, carrying the reason back
+    /// so the pane can show it. The bytes written are the buffer's own, whole.
     pub fn save(&mut self) -> Result<(), String> {
+        self.drain_pending_save_blocking();
+        self.save_sync()
+    }
+
+    fn save_sync(&mut self) -> Result<(), String> {
         if let Some(reason) = self.read_only {
             return Err(self.fail(format!("Not saved: this file is {reason}.")));
         }
@@ -2461,7 +2722,7 @@ impl Element for FileKeys {
                 && !modifiers.shift
                 && key.eq_ignore_ascii_case("s")
             {
-                let _ = self.buffer.borrow_mut().save();
+                let _ = self.buffer.borrow_mut().request_save();
                 return true;
             }
         }
@@ -2698,8 +2959,11 @@ mod tests {
         );
 
         // A different size re-reads it (the modification time can share a
-        // timestamp with the previous write on a coarse clock).
+        // timestamp with the previous write on a coarse clock). The stat
+        // window is aged here so the pre-existing external-write semantics are
+        // tested without waiting; the throttle itself has its own test.
         fs::write(&path, "one\ntwo\n").expect("write again");
+        cache.stat_checked.clear();
         let third = cache.read(&wanted);
         match third.get(&1).map(|content| &content.body) {
             Some(FileBody::Lines { total, .. }) => assert_eq!(*total, 2, "the new text is read"),
@@ -3127,8 +3391,10 @@ mod tests {
         cache.read(&wanted);
         assert_eq!(buffer_at(&cache, 3).borrow().text(), "one\n");
 
-        // Clean: the pane shows the file as it now is.
+        // Clean: the pane shows the file as it now is once the stat window
+        // has elapsed (the throttle's own test covers the window itself).
         fs::write(&path, "one\ntwo\n").expect("write outside the app");
+        cache.stat_checked.clear();
         cache.read(&wanted);
         assert_eq!(
             buffer_at(&cache, 3).borrow().text(),
@@ -3143,6 +3409,7 @@ mod tests {
             .borrow_mut()
             .set_text("mine\n".to_string());
         fs::write(&path, "one\ntwo\nthree\n").expect("write outside the app");
+        cache.stat_checked.clear();
         cache.read(&wanted);
         assert_eq!(
             buffer_at(&cache, 3).borrow().text(),
@@ -3203,6 +3470,98 @@ mod tests {
         assert_eq!(buffer_at(&cache, 5).borrow().note(), None);
     }
 
+    /// The asynchronous save path writes the exact bytes off the frame thread
+    /// and folds its result into the buffer: saving while in flight, then a
+    /// clean dirty marker and "saved" status once the worker answers.
+    #[test]
+    fn a_buffer_saves_asynchronously_and_polls_its_result() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("async.txt");
+        fs::write(&path, "one\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+
+        let mut cache = FileCache::default();
+        cache.read(&[(1, path.clone())]);
+        let buffer = buffer_at(&cache, 1);
+        buffer.borrow_mut().set_text("two\n".to_string());
+
+        buffer.borrow_mut().request_save().expect("save starts");
+        assert!(
+            buffer.borrow().is_saving(),
+            "the write is on its worker, not done in the frame"
+        );
+        // The accepted chord is a no-op while the worker writes; the follow-up
+        // runs once the first write lands.
+        buffer.borrow_mut().request_save().expect("queued follow-up");
+        buffer.borrow_mut().wait_for_save();
+        assert!(!buffer.borrow().is_saving());
+        assert!(!buffer.borrow().dirty(), "the save clears the dirty mark");
+        assert_eq!(buffer.borrow().status(), Some("saved"));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            "two\n",
+            "the worker wrote the buffer's exact bytes"
+        );
+    }
+
+    /// File stamps are checked against metadata at most once per cache window;
+    /// an external edit still lands when the window expires.
+    #[test]
+    fn file_cache_throttles_metadata_checks_within_the_window() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("stat.txt");
+        fs::write(&path, "original\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+
+        let mut cache = FileCache::default();
+        let t0 = Instant::now();
+        let first = cache.content_at(&path, t0);
+        assert_eq!(first.text(), Some("original\n"));
+        assert_eq!(cache.stat_checks, 1);
+
+        fs::write(&path, "changed\n").expect("external write");
+        let throttled = cache.content_at(&path, t0 + Duration::from_millis(10));
+        assert_eq!(
+            throttled.text(),
+            Some("original\n"),
+            "inside the window the cached read is served without a stat"
+        );
+        assert_eq!(cache.stat_checks, 1);
+
+        let refreshed = cache.content_at(&path, t0 + FILE_STAT_TTL + Duration::from_millis(1));
+        assert_eq!(refreshed.text(), Some("changed\n"));
+        assert_eq!(cache.stat_checks, 2, "the expired window stats once");
+    }
+
+    #[test]
+    fn diff_file_cache_throttles_metadata_checks_within_the_window() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("review.txt");
+        fs::write(&path, "old\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+
+        let mut cache = DiffFileCache::default();
+        let t0 = Instant::now();
+        assert_eq!(cache.content_at(&path, t0).text(), Some("old\n"));
+        assert_eq!(cache.stat_checks, 1);
+        fs::write(&path, "newer\n").expect("external write");
+        assert_eq!(
+            cache
+                .content_at(&path, t0 + Duration::from_millis(10))
+                .text(),
+            Some("old\n")
+        );
+        assert_eq!(cache.stat_checks, 1);
+        assert_eq!(
+            cache
+                .content_at(&path, t0 + FILE_STAT_TTL + Duration::from_millis(1))
+                .text(),
+            Some("newer\n")
+        );
+        assert_eq!(cache.stat_checks, 2);
+    }
+
+    /// The pane's own chord belongs to the active pane: a background file pane
     /// The pane's own chord belongs to the active pane: a background file pane
     /// leaves Cmd+S to whatever has the keyboard, and never writes its file from
     /// it.
@@ -3246,6 +3605,7 @@ mod tests {
             active.dispatch_event(&chord, &mut ctx, &app),
             "the active pane answers it"
         );
+        buffer.borrow_mut().wait_for_save();
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             "changed\n",
@@ -3286,8 +3646,8 @@ mod tests {
         let path = path.to_string_lossy().to_string();
 
         let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
         {
-            let state = view.state_rc();
             let mut state = state.borrow_mut();
             state.show_workspace_choice = false;
             state.show_llm_key_banner = false;
@@ -3360,6 +3720,7 @@ mod tests {
             ),
             "Cmd+S is the pane's own chord"
         );
+        state.borrow_mut().wait_for_pending_file_saves_for_test();
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             "!alpha\nbeta\n",

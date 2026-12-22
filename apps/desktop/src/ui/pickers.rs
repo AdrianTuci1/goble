@@ -529,9 +529,72 @@ pub(crate) const NEW_WORKTREE_ROW: &str = "\u{0}goble-new-worktree";
 pub(crate) const NEW_PROJECT_ROW: &str = "\u{0}goble-new-project";
 pub(crate) const NO_PROJECT_ROW: &str = "\u{0}goble-no-project";
 
+/// How long a directory's repository-root answer is reused. A worktree does not
+/// change repositories under the app between frames, and the git probe is only
+/// needed when a directory is first seen or after this window.
+const REPO_ROOT_CACHE_TTL: Duration = Duration::from_secs(10);
+/// The most directories the root cache holds; oldest entries are dropped.
+const MAX_REPO_ROOT_ENTRIES: usize = 64;
+
+#[derive(Default)]
+struct RepoRootCache {
+    entries: HashMap<String, (Instant, Option<PathBuf>)>,
+    /// How many times the git probe actually ran, so a cache hit is
+    /// distinguishable from a repeated probe in tests.
+    probes: usize,
+}
+
+impl RepoRootCache {
+    fn root_at(&mut self, cwd: &str, now: Instant) -> Option<PathBuf> {
+        if let Some((at, root)) = self.entries.get(cwd) {
+            if now.saturating_duration_since(*at) < REPO_ROOT_CACHE_TTL {
+                return root.clone();
+            }
+        }
+        self.probes += 1;
+        let root = probe_repo_root(cwd);
+        if !self.entries.contains_key(cwd) && self.entries.len() >= MAX_REPO_ROOT_ENTRIES {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(path, _)| path.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(cwd.to_string(), (now, root.clone()));
+        root
+    }
+}
+
+thread_local! {
+    /// The repository root each working directory resolved to, with when it was
+    /// probed. Thread-local so the frame thread and the diff worker each keep
+    /// their own without a lock on the hot path.
+    static REPO_ROOT_CACHE: std::cell::RefCell<RepoRootCache> =
+        std::cell::RefCell::new(RepoRootCache::default());
+}
+
 /// The repository root `cwd` sits in, or `None` outside a work tree.
 pub(crate) fn repo_root(cwd: &str) -> Option<PathBuf> {
-    repo_root_cancellable(cwd, None)
+    repo_root_at(cwd, Instant::now())
+}
+
+/// The clock-driven form of [`repo_root`], so the cache window is testable
+/// without sleeping.
+pub(crate) fn repo_root_at(cwd: &str, now: Instant) -> Option<PathBuf> {
+    if cwd.trim().is_empty() {
+        return None;
+    }
+    REPO_ROOT_CACHE.with(|cache| cache.borrow_mut().root_at(cwd, now))
+}
+
+fn probe_repo_root(cwd: &str) -> Option<PathBuf> {
+    let output = git_output(cwd, &["rev-parse", "--show-toplevel"], None)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let root = text.trim();
+    (!root.is_empty()).then(|| PathBuf::from(root))
 }
 
 /// [`repo_root`] with a cancellation flag and the bounded read timeout.
@@ -812,7 +875,15 @@ impl Drop for PickerCache {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
-}
+    /// The thread that lists directories/branches while their menus open. A
+    /// listing is a disk read or a `git branch`; it runs beside the frame and
+    /// the menu shows its rows as soon as they land.
+    list_reader: Option<PickerListReader>,
+    /// The directory/branch request in flight, with the listing generation that
+    /// asked for it, so a closed menu's late answer is dropped.
+    directory_pending: Option<(String, u64)>,
+    branch_pending: Option<(String, u64)>,
+    list_generation: u64,}
 
 /// The most directories the two diff caches keep. A workspace has a handful of
 /// panes and composers; past this the tree read longest ago is dropped.
@@ -834,6 +905,100 @@ enum ReadAnswer {
         generation: u64,
         read: Option<GitDiff>,
     },
+}
+
+/// What the directory/branch listing worker reads.
+enum ListWork {
+    Directories { cwd: String, generation: u64 },
+    Branches { cwd: String, generation: u64 },
+}
+
+enum ListAnswer {
+    Directories {
+        cwd: String,
+        generation: u64,
+        rows: Vec<DirectoryRow>,
+    },
+    Branches {
+        cwd: String,
+        generation: u64,
+        rows: Vec<BranchRow>,
+    },
+}
+
+/// The thread that keeps `read_dir` and `git branch` off the frame while a
+/// composer pill menu is open. Jobs are answered in order; the UI drops an
+/// answer whose menu closed or moved on.
+struct PickerListReader {
+    jobs: Option<Sender<ListWork>>,
+    results: Receiver<ListAnswer>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    done: Receiver<()>,
+}
+
+impl PickerListReader {
+    fn spawn() -> Self {
+        let (jobs, incoming) = mpsc::channel::<ListWork>();
+        let (answers, results) = mpsc::channel::<ListAnswer>();
+        let (done_tx, done) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
+            .name("goble-picker-lists".to_string())
+            .spawn(move || {
+                while !thread_cancel.load(Ordering::Relaxed) {
+                    let Ok(work) = incoming.recv() else {
+                        break;
+                    };
+                    if thread_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let answer = match work {
+                        ListWork::Directories { cwd, generation } => ListAnswer::Directories {
+                            rows: directory_rows(&cwd),
+                            cwd,
+                            generation,
+                        },
+                        ListWork::Branches { cwd, generation } => ListAnswer::Branches {
+                            rows: branch_rows(&cwd),
+                            cwd,
+                            generation,
+                        },
+                    };
+                    if answers.send(answer).is_err() {
+                        break;
+                    }
+                }
+                let _ = done_tx.send(());
+            })
+            .ok();
+        Self {
+            jobs: Some(jobs),
+            results,
+            cancel,
+            thread,
+            done,
+        }
+    }
+
+    fn send(&self, work: ListWork) -> bool {
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(work).is_ok())
+    }
+}
+
+impl Drop for PickerListReader {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.jobs.take();
+        crate::preview::join_worker(
+            self.thread.take(),
+            &self.done,
+            crate::preview::WORKER_JOIN_GRACE,
+        );
+    }
 }
 
 /// The thread that keeps the working-tree reads out of the frame. It reads in
@@ -912,11 +1077,14 @@ impl Drop for DiffReader {
 
 impl PickerCache {
     /// The working-directory rows for `cwd`. Only an open menu pays for the
-    /// listing, and the listing is dropped when the menu closes so it is fresh
-    /// every time it is opened.
+    /// listing, the read runs on the list worker beside the frame, and the
+    /// listing is dropped when the menu closes so it is fresh every time it is
+    /// opened.
     pub fn directories(&mut self, cwd: &str, open: bool) -> Vec<DirectoryRow> {
+        self.collect_list_reads();
         if !open {
             self.directories = None;
+            self.directory_pending = None;
             return Vec::new();
         }
         if let Some((cached, rows)) = &self.directories {
@@ -924,15 +1092,29 @@ impl PickerCache {
                 return rows.clone();
             }
         }
-        let rows = directory_rows(cwd);
-        self.directories = Some((cwd.to_string(), rows.clone()));
-        rows
+        if self.directory_pending.as_ref().map(|(pending, _)| pending.as_str()) != Some(cwd) {
+            self.list_generation = self.list_generation.wrapping_add(1);
+            let generation = self.list_generation;
+            self.directory_pending = Some((cwd.to_string(), generation));
+            if !self.request_list(ListWork::Directories {
+                cwd: cwd.to_string(),
+                generation,
+            }) {
+                self.directory_pending = None;
+                let rows = directory_rows(cwd);
+                self.directories = Some((cwd.to_string(), rows.clone()));
+                return rows;
+            }
+        }
+        Vec::new()
     }
 
     /// The branch rows for the repository `cwd` sits in, under the same rules.
     pub fn branches(&mut self, cwd: &str, open: bool) -> Vec<BranchRow> {
+        self.collect_list_reads();
         if !open {
             self.branches = None;
+            self.branch_pending = None;
             return Vec::new();
         }
         if let Some((cached, rows)) = &self.branches {
@@ -940,10 +1122,90 @@ impl PickerCache {
                 return rows.clone();
             }
         }
-        let rows = branch_rows_cancellable(cwd, Some(self.cancel.as_ref()));
-        self.branches = Some((cwd.to_string(), rows.clone()));
-        rows
+        if self.branch_pending.as_ref().map(|(pending, _)| pending.as_str()) != Some(cwd) {
+            self.list_generation = self.list_generation.wrapping_add(1);
+            let generation = self.list_generation;
+            self.branch_pending = Some((cwd.to_string(), generation));
+            if !self.request_list(ListWork::Branches {
+                cwd: cwd.to_string(),
+                generation,
+            }) {
+                self.branch_pending = None;
+                let rows = branch_rows(cwd);
+                self.branches = Some((cwd.to_string(), rows.clone()));
+                return rows;
+            }
+        }
+        Vec::new()
     }
+
+    fn request_list(&mut self, work: ListWork) -> bool {
+        let reader = self.list_reader.get_or_insert_with(PickerListReader::spawn);
+        if reader.send(work) {
+            true
+        } else {
+            self.list_reader = None;
+            false
+        }
+    }
+
+    fn collect_list_reads(&mut self) {
+        let mut landed = Vec::new();
+        if let Some(reader) = &self.list_reader {
+            while let Ok(answer) = reader.results.try_recv() {
+                landed.push(answer);
+            }
+        }
+        for answer in landed {
+            self.apply_list_answer(answer);
+        }
+    }
+
+    fn apply_list_answer(&mut self, answer: ListAnswer) {
+        match answer {
+            ListAnswer::Directories {
+                cwd,
+                generation,
+                rows,
+            } => {
+                if self.directory_pending.as_ref()
+                    == Some(&(cwd.clone(), generation))
+                {
+                    self.directory_pending = None;
+                    self.directories = Some((cwd, rows));
+                }
+            }
+            ListAnswer::Branches {
+                cwd,
+                generation,
+                rows,
+            } => {
+                if self.branch_pending.as_ref() == Some(&(cwd.clone(), generation)) {
+                    self.branch_pending = None;
+                    self.branches = Some((cwd, rows));
+                }
+            }
+        }
+    }
+
+    /// Deterministic test hook: wait for the directory/branch worker's answers
+    /// instead of racing the thread.
+    #[cfg(test)]
+    pub(crate) fn wait_for_list_reads(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.directory_pending.is_some() || self.branch_pending.is_some() {
+            let Some(reader) = &self.list_reader else {
+                break;
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match reader.results.recv_timeout(remaining) {
+                Ok(answer) => self.apply_list_answer(answer),
+                Err(_) => break,
+            }
+        }    }
 
     /// The working tree's changed files for `cwd`. Unlike the pickers this is
     /// read while the control is visible, so the answer is reused for
@@ -1192,12 +1454,21 @@ mod tests {
         assert!(cache.directories(&cwd, false).is_empty(), "closed: no rows");
 
         let open = cache.directories(&cwd, true);
+        assert!(
+            open.is_empty(),
+            "the first frame returns at once while the listing worker runs"
+        );
+        cache.wait_for_list_reads();
+        let open = cache.directories(&cwd, true);
         assert!(open.iter().any(|row| row.label == "child"));
 
         // A directory created after the listing shows up the next time the menu
         // opens, because a closed menu drops the cache.
         std::fs::create_dir(dir.path().join("later")).unwrap();
         assert!(cache.directories(&cwd, false).is_empty());
+        let reopened = cache.directories(&cwd, true);
+        assert!(reopened.is_empty());
+        cache.wait_for_list_reads();
         let reopened = cache.directories(&cwd, true);
         assert!(
             reopened.iter().any(|row| row.label == "later"),
@@ -1209,6 +1480,54 @@ mod tests {
     fn a_directory_outside_a_repository_has_no_branches() {
         let dir = tempfile::tempdir().expect("temp dir");
         assert!(branch_rows(&dir.path().to_string_lossy()).is_empty());
+    }
+
+    #[test]
+    fn a_branch_menu_lists_branches_from_the_background_worker() {
+        if !git_available() {
+            return;
+        }
+        let repo = repository();
+        let cwd = repo.path().to_string_lossy().to_string();
+        let mut cache = PickerCache::default();
+        assert!(
+            cache.branches(&cwd, true).is_empty(),
+            "the first frame returns at once while the worker lists branches"
+        );
+        cache.wait_for_list_reads();
+        let rows = cache.branches(&cwd, true);
+        assert!(!rows.is_empty(), "the repository's branch is listed");
+        assert_eq!(
+            rows.iter().filter(|row| row.current).count(),
+            1,
+            "exactly the checked-out branch is marked current: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn repo_root_is_cached_per_directory_with_a_bounded_window() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cwd = dir.path().to_string_lossy().to_string();
+        let t0 = Instant::now();
+        assert!(repo_root_at(&cwd, t0).is_none(), "not a repository yet");
+        git(dir.path(), &["init", "-q"]);
+        assert!(
+            repo_root_at(&cwd, t0 + Duration::from_secs(1)).is_none(),
+            "the negative answer is reused inside the window"
+        );
+        let root = repo_root_at(&cwd, t0 + REPO_ROOT_CACHE_TTL + Duration::from_millis(1))
+            .expect("the repository is found after the window");
+        let expected = std::fs::canonicalize(dir.path())
+            .unwrap_or_else(|_| dir.path().to_path_buf());
+        let actual = std::fs::canonicalize(&root).unwrap_or(root);
+        assert_eq!(actual, expected);
+        assert!(
+            REPO_ROOT_CACHE.with(|cache| cache.borrow().probes) >= 2,
+            "the initial miss and the expiry each probed once"
+        );
     }
 
     #[test]

@@ -144,6 +144,16 @@ impl UiState {
             .is_some_and(|buffer| buffer.borrow().dirty())
     }
 
+    /// Let every in-flight asynchronous save finish and fold its result in.
+    /// Test-only: a production frame polls the saves through `rebuild`, while
+    /// tests that dispatch Cmd+S directly wait here instead of sleeping.
+    #[cfg(test)]
+    pub(crate) fn wait_for_pending_file_saves_for_test(&self) {
+        for buffer in self.file_buffers.values() {
+            buffer.borrow_mut().wait_for_save();
+        }
+    }
+
     /// Write one file's buffer. A failed write leaves the buffer's error band
     /// up and the chip in place.
     fn save_file(&mut self, pane_id: u64, path: &str) -> bool {

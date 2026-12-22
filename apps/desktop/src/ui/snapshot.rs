@@ -742,6 +742,7 @@ pub struct UiSnapshot {
     pub file_find_scroll_pending: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 849: the "Open File" spotlight's real recent files and its controls.
     pub recent_files: Vec<crate::state::RecentFile>,
+    pub recent_files_loading: bool,
     pub file_spotlight_open: bool,
     pub file_spotlight_query: String,
     pub file_spotlight_expanded: bool,

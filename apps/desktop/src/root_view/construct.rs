@@ -75,6 +75,7 @@ impl RootView {
             explorer: Rc::new(RefCell::new(ExplorerCache::default())),
             file_cache: Rc::new(RefCell::new(FileCache::default())),
             diff_files: Rc::new(RefCell::new(DiffFileCache::default())),
+            mention: crate::ui::palette::MentionCache::default(),
             actions: None,
             #[cfg(unix)]
             control: None,

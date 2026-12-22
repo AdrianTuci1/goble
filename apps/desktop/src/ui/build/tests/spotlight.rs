@@ -63,6 +63,7 @@ fn the_file_spotlight_folds_recent_files_and_opens_the_chosen_file() {
             })
             .expect("the Files topbar draws its Browse files control");
         click(&mut root, &app, open);
+        state.borrow_mut().settle_recent_files_for_test();
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(state.borrow().file_spotlight_open, "{theme:?}");
@@ -174,6 +175,7 @@ fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
             let mut s = state.borrow_mut();
             s.set_active_pane_path(empty.path().to_string_lossy().to_string());
             s.open_file_spotlight();
+            s.settle_recent_files_for_test();
         }
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
@@ -192,6 +194,7 @@ fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
             let mut s = state.borrow_mut();
             s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
             s.open_file_spotlight();
+            s.settle_recent_files_for_test();
         }
         let _ = render_element(&mut root, window(), &app);
         let mut ctx = EventContext;

@@ -605,12 +605,36 @@ impl UiState {
     /// query. Called once per frame, so a result appears as soon as the walk
     /// behind it lands — whichever pane's directory the user has moved to.
     pub fn take_global_search_result(&mut self) {
+        self.take_global_search_result_at(std::time::Instant::now());
+    }
+
+    /// Take the search answer for the newest query, after letting a query that
+    /// has rested past its debounce start its walk. The frame loop calls the
+    /// clock-driven form every frame; tests drive it with an explicit time.
+    pub fn take_global_search_result_at(&mut self, now: std::time::Instant) {
+        self.advance_global_search_at(now);
         let Some(outcome) = self.global_search_worker.take() else {
             return;
         };
         self.global_search_rows = outcome.rows;
         self.global_search_error = outcome.error;
         self.global_search_searched = true;
+    }
+
+    /// Start the pending query's walk once its quiet period has passed.
+    pub fn advance_global_search_at(&mut self, now: std::time::Instant) {
+        let Some((root, query)) = self.global_search_debounce.take_due(now) else {
+            return;
+        };
+        if self.global_search_query == query && !query.trim().is_empty() {
+            self.global_search_worker.search(&root, &query);
+        }
+    }
+
+    /// Whether the global search debounce or the worker still has work in
+    /// flight, so the frame clock keeps running until its answer lands.
+    pub fn global_search_pending(&self) -> bool {
+        self.global_search_debounce.is_pending()
     }
 
     /// Start from real backend data. Falls back to an empty state when the
@@ -785,6 +809,7 @@ impl UiState {
             global_search_focused: false,
             global_search_caret: Rc::new(RefCell::new(0)),
             global_search_worker: Rc::new(SearchWorker::new()),
+            global_search_debounce: SearchDebounce::default(),
             sidebar_scroll: Rc::new(RefCell::new(ScrollState::default())),
             explorer_hover: Rc::new(RefCell::new(None)),
             review_hover: Rc::new(RefCell::new(None)),
@@ -867,6 +892,7 @@ impl UiState {
             ssh_window: None,
             ssh_connect_progress: None,
             ssh_connect_status_file: None,
+            ssh_connect_status_checked: None,
             ssh_selector_menu_open: Rc::new(RefCell::new(false)),
             ssh_window_launch_requests: Vec::new(),
             ssh_window_launcher: None,
@@ -931,6 +957,8 @@ impl UiState {
             file_find_total: std::rc::Rc::new(std::cell::RefCell::new(0)),
             file_find_scroll_pending: std::rc::Rc::new(std::cell::RefCell::new(false)),
             recent_files: Vec::new(),
+            recent_files_loading: false,
+            recent_scan_worker: RecentScanWorker::new(),
             file_spotlight_open: false,
             file_spotlight_query: String::new(),
             file_spotlight_expanded: false,
@@ -1297,9 +1325,20 @@ impl UiState {
         conversation_id: &str,
         has_agent_reply: bool,
     ) -> ConversationStatus {
-        let runtime = self
-            .pane_id_for_conversation(conversation_id)
-            .and_then(|pane_id| self.pane_runtime.get(&pane_id));
+        let pane_id = self.pane_id_for_conversation(conversation_id);
+        self.conversation_status_for(conversation_id, has_agent_reply, pane_id)
+    }
+
+    /// [`Self::conversation_status`] with the pane lookup already resolved, so
+    /// the per-frame pass resolves every conversation's owning pane once
+    /// instead of scanning the sessions for each card.
+    fn conversation_status_for(
+        &self,
+        conversation_id: &str,
+        has_agent_reply: bool,
+        pane_id: Option<u64>,
+    ) -> ConversationStatus {
+        let runtime = pane_id.and_then(|pane_id| self.pane_runtime.get(&pane_id));
         if let Some(rt) = runtime {
             // DSH separates "running" (the spinner ring) from "stopped on the
             // user" (the amber dot): a pending approval/question is the latter,
@@ -1370,11 +1409,36 @@ impl UiState {
     /// writing anything to the store, so the statuses are re-read each frame
     /// rather than only when a conversation changes.
     pub fn refresh_conversation_statuses(&mut self) {
-        for index in 0..self.conversations.len() {
-            let entry = &self.conversations[index];
-            let status = self.conversation_status(&entry.id, entry.has_agent_reply);
-            self.conversations[index].status = status;
+        let _ = self.refresh_conversation_statuses_counted();
+    }
+
+    /// Re-derive the card statuses, writing only the entries that changed and
+    /// resolving the pane owners in one pass. Returns how many statuses were
+    /// written, which is zero on a frame where nothing moved.
+    pub fn refresh_conversation_statuses_counted(&mut self) -> usize {
+        let statuses: Vec<ConversationStatus> = {
+            let mut owners: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+            for (pane_id, session) in &self.pane_sessions {
+                if !session.conversation_id.is_empty() {
+                    owners.entry(session.conversation_id.as_str()).or_insert(*pane_id);
+                }
+            }
+            self.conversations
+                .iter()
+                .map(|entry| {
+                    let pane_id = owners.get(entry.id.as_str()).copied();
+                    self.conversation_status_for(&entry.id, entry.has_agent_reply, pane_id)
+                })
+                .collect()
+        };
+        let mut changed = 0;
+        for (entry, status) in self.conversations.iter_mut().zip(statuses) {
+            if entry.status != status {
+                entry.status = status;
+                changed += 1;
+            }
         }
+        changed
     }
 
     /// The directory a harness conversation ran in.
@@ -2615,6 +2679,50 @@ mod tests {
         state.finish_turn(1, TurnOutcome::Success);
         state.refresh_conversation_statuses();
         assert_eq!(card(&state, "c1"), Some(ConversationStatus::Default));
+    }
+
+    /// The per-frame status pass writes only changed cards, and resolves each
+    /// conversation's pane once; a settled frame writes nothing.
+    #[test]
+    fn refreshing_statuses_writes_only_the_cards_that_changed() {
+        let mut state = UiState::mock();
+        let _ = state.refresh_conversation_statuses_counted();
+        assert_eq!(
+            state.refresh_conversation_statuses_counted(),
+            0,
+            "a frame where nothing moved writes no status"
+        );
+        state.begin_turn(1);
+        assert!(
+            state.refresh_conversation_statuses_counted() >= 1,
+            "starting a turn changes its card and writes it once"
+        );
+        assert_eq!(
+            state.refresh_conversation_statuses_counted(),
+            0,
+            "a busy card already showing Running is not rewritten"
+        );
+        state.finish_turn(1, TurnOutcome::Success);
+        assert!(state.refresh_conversation_statuses_counted() >= 1);
+        assert_eq!(state.refresh_conversation_statuses_counted(), 0);
+    }
+
+    /// The per-frame tab-label pass skips tabs whose derived label did not
+    /// change and rewrites one when its pane moves.
+    #[test]
+    fn refreshing_space_labels_writes_only_the_tabs_that_changed() {
+        let mut state = UiState::mock();
+        let _ = state.refresh_space_labels_counted();
+        assert_eq!(state.refresh_space_labels_counted(), 0);
+        let old_label = state.spaces[state.active_space].name.clone();
+        state.conversations[0].name = "Q4 renamed subject".to_string();
+        assert!(state.refresh_space_labels_counted() >= 1);
+        assert_eq!(
+            state.spaces[state.active_space].name, "Q4 renamed subject",
+            "the renamed conversation's tab label follows it"
+        );
+        assert_ne!(old_label, state.spaces[state.active_space].name);
+        assert_eq!(state.refresh_space_labels_counted(), 0);
     }
 
     /// A live turn's card keeps the preview it already shows. The harness

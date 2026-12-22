@@ -21,6 +21,10 @@ use crate::ssh_remote::{
     SshConnectionState, SshRemoteReady, SshRemoteSession, HARNESS_BINARY, REMOTE_DIR,
 };
 
+/// How often the main-window SSH overlay polls the remote window's status
+/// file while a connection is in progress.
+const SSH_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
 fn synthetic_stop_ready() -> SshRemoteReady {
     SshRemoteReady {
         install_dir: REMOTE_DIR.to_string(),
@@ -671,6 +675,7 @@ impl UiState {
             &SshConnectionState::Connecting,
         );
         self.ssh_connect_status_file = Some(status_file);
+        self.ssh_connect_status_checked = None;
         let result = (launcher.borrow_mut())(&host, &label);
         result
     }
@@ -684,13 +689,41 @@ impl UiState {
     }
 
     /// Poll the status file published by the remote window process, if a real
-    /// launcher set one up for this connection.
+    /// launcher set one up for this connection. A terminal phase stops the
+    /// poll, and while a connection is in progress the file is read at most
+    /// once per `SSH_STATUS_POLL_INTERVAL`.
     pub fn refresh_ssh_connect_progress(&mut self) {
+        self.refresh_ssh_connect_progress_at(std::time::Instant::now());
+    }
+
+    /// The clock-driven form of [`Self::refresh_ssh_connect_progress`], so the
+    /// throttle and the terminal stop are testable without sleeping.
+    pub fn refresh_ssh_connect_progress_at(&mut self, now: std::time::Instant) {
         let Some(path) = self.ssh_connect_status_file.clone() else {
             return;
         };
+        if self
+            .ssh_connect_progress
+            .as_ref()
+            .is_some_and(SshConnectionState::is_terminal)
+        {
+            self.ssh_connect_status_file = None;
+            self.ssh_connect_status_checked = None;
+            return;
+        }
+        if let Some(checked) = self.ssh_connect_status_checked {
+            if now.saturating_duration_since(checked) < SSH_STATUS_POLL_INTERVAL {
+                return;
+            }
+        }
+        self.ssh_connect_status_checked = Some(now);
         if let Some(next) = crate::ssh_remote::read_ssh_connection_status(&path) {
+            let terminal = next.is_terminal();
             self.ssh_connect_progress = Some(next);
+            if terminal {
+                self.ssh_connect_status_file = None;
+                self.ssh_connect_status_checked = None;
+            }
         }
     }
 
@@ -770,5 +803,80 @@ impl UiState {
             .as_ref()
             .map(SshWindowSession::should_close_window)
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_status_poll_is_throttled_and_stops_at_a_terminal_phase() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("worker2.status");
+        crate::ssh_remote::write_ssh_connection_status(
+            &path,
+            &SshConnectionState::Connecting,
+        );
+        let mut state = UiState::mock();
+        state.ssh_connect_progress = Some(SshConnectionState::Connecting);
+        state.ssh_connect_status_file = Some(path.clone());
+        let start = std::time::Instant::now();
+        state.refresh_ssh_connect_progress_at(start);
+        assert_eq!(
+            state.ssh_connect_progress,
+            Some(SshConnectionState::Connecting)
+        );
+
+        // A newer phase written right after the last read is not picked up
+        // before the throttle interval elapses.
+        crate::ssh_remote::write_ssh_connection_status(
+            &path,
+            &SshConnectionState::InstallingGoble,
+        );
+        state.refresh_ssh_connect_progress_at(
+            start + SSH_STATUS_POLL_INTERVAL / 2,
+        );
+        assert_eq!(
+            state.ssh_connect_progress,
+            Some(SshConnectionState::Connecting),
+            "the poll is throttled within the interval"
+        );
+        state.refresh_ssh_connect_progress_at(
+            start + SSH_STATUS_POLL_INTERVAL + std::time::Duration::from_millis(1),
+        );
+        assert_eq!(
+            state.ssh_connect_progress,
+            Some(SshConnectionState::InstallingGoble),
+            "the next interval reads the new phase"
+        );
+
+        // A terminal phase stops polling entirely, even if the file changes
+        // later while the overlay is still open.
+        crate::ssh_remote::write_ssh_connection_status(
+            &path,
+            &SshConnectionState::Failed("refused".to_string()),
+        );
+        let at = start
+            + SSH_STATUS_POLL_INTERVAL * 2
+            + std::time::Duration::from_millis(2);
+        state.refresh_ssh_connect_progress_at(at);
+        assert_eq!(
+            state.ssh_connect_progress,
+            Some(SshConnectionState::Failed("refused".to_string()))
+        );
+        assert!(state.ssh_connect_status_file.is_none(), "polling stopped");
+        crate::ssh_remote::write_ssh_connection_status(
+            &path,
+            &SshConnectionState::Connected,
+        );
+        state.refresh_ssh_connect_progress_at(
+            at + SSH_STATUS_POLL_INTERVAL * 4,
+        );
+        assert_eq!(
+            state.ssh_connect_progress,
+            Some(SshConnectionState::Failed("refused".to_string())),
+            "a terminal state is not overwritten by later file edits"
+        );
     }
 }

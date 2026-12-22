@@ -65,9 +65,16 @@ fn children(dir: &str) -> Vec<Entry> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let path = entry.path();
+        // Use the directory entry's own kind; only a symlink pays a metadata
+        // follow so a linked folder still opens like a folder.
+        let is_dir = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => path.is_dir(),
+            Ok(kind) => kind.is_dir(),
+            Err(_) => path.is_dir(),
+        };
         out.push(Entry {
             name,
-            is_dir: path.is_dir(),
+            is_dir,
             path: path.to_string_lossy().to_string(),
         });
     }
@@ -133,6 +140,20 @@ pub struct ExplorerCache {
     /// The root the listings describe. A different root drops them all.
     root: String,
     listings: HashMap<String, Vec<Entry>>,
+    /// The last flattened rows and the expansion that produced them: a frame
+    /// with the same root and expansion clones the rows instead of walking the
+    /// listing map again.
+    row_cache: Option<RowCache>,
+    /// How many directory listings were actually read, so tests can tell a
+    /// cached frame from a disk read.
+    directory_reads: usize,
+}
+
+struct RowCache {
+    root: String,
+    /// The sorted expanded paths this row list was flattened for.
+    expanded: Vec<String>,
+    rows: Vec<ExplorerRow>,
 }
 
 impl ExplorerCache {
@@ -145,16 +166,30 @@ impl ExplorerCache {
         if !open {
             self.root.clear();
             self.listings.clear();
+            self.row_cache = None;
             return Vec::new();
         }
         if self.root != root {
             self.root = root.to_string();
             self.listings.clear();
+            self.row_cache = None;
+        }
+        let mut expanded_key: Vec<String> = expanded.iter().cloned().collect();
+        expanded_key.sort();
+        if let Some(cached) = &self.row_cache {
+            if cached.root == root && cached.expanded == expanded_key {
+                return cached.rows.clone();
+            }
         }
         let mut rows = Vec::new();
         self.flatten(root, 0, expanded, &mut rows);
         self.listings
             .retain(|path, _| path == root || expanded.contains(path));
+        self.row_cache = Some(RowCache {
+            root: root.to_string(),
+            expanded: expanded_key,
+            rows: rows.clone(),
+        });
         rows
     }
 
@@ -166,6 +201,7 @@ impl ExplorerCache {
         rows: &mut Vec<ExplorerRow>,
     ) {
         if !self.listings.contains_key(dir) {
+            self.directory_reads += 1;
             self.listings.insert(dir.to_string(), children(dir));
         }
         let entries = match self.listings.get(dir) {
@@ -586,6 +622,42 @@ mod tests {
         assert_eq!(rows.len(), 1, "only the new root's entries: {rows:?}");
         assert_eq!(rows[0].name, "notes.md");
         assert!(!rows[0].is_dir);
+    }
+
+    #[test]
+    fn repeated_explorer_frames_clone_cached_rows_without_reading_the_disk() {
+        let home = tempfile::tempdir().expect("temp home");
+        std::fs::create_dir(home.path().join("src")).unwrap();
+        std::fs::write(home.path().join("Cargo.toml"), "[package]").unwrap();
+        let root = home.path().to_string_lossy().to_string();
+
+        let mut cache = ExplorerCache::default();
+        let mut expanded = HashSet::new();
+        let first = cache.rows(&root, &expanded, true);
+        let reads_after_first = cache.directory_reads;
+        assert_eq!(reads_after_first, 1, "the root is listed once");
+        for _ in 0..5 {
+            let again = cache.rows(&root, &expanded, true);
+            assert_eq!(again.len(), first.len());
+        }
+        assert_eq!(
+            cache.directory_reads, reads_after_first,
+            "an unchanged frame reads no directory and only clones the rows"
+        );
+
+        expanded.insert(home.path().join("src").to_string_lossy().to_string());
+        let opened = cache.rows(&root, &expanded, true);
+        assert_eq!(cache.directory_reads, reads_after_first + 1);
+        assert!(opened.iter().any(|row| row.name == "src" && row.expanded));
+
+        // Closing the explorer drops the cache, so reopening reads fresh.
+        assert!(cache.rows(&root, &expanded, false).is_empty());
+        let reopened = cache.rows(&root, &expanded, true);
+        assert!(!reopened.is_empty());
+        assert!(
+            cache.directory_reads > reads_after_first + 1,
+            "reopening re-reads the tree"
+        );
     }
 
     /// A directory that cannot be read is a tree with nothing in it, not a

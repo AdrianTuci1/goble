@@ -75,6 +75,9 @@ pub struct RootView {
     /// path beside the state for the same reason: the tree is built while the
     /// state is borrowed, and a frame that changes nothing reads nothing.
     diff_files: Rc<RefCell<DiffFileCache>>,
+    /// The composer's `@` mention listings, read off the frame thread and
+    /// cached so typing a mention does not `read_dir` on every frame.
+    mention: crate::ui::palette::MentionCache,
     /// The callbacks built on the last rebuild; kept here so the root can
     /// dispatch global keyboard shortcuts (split/space) before the tree does.
     actions: Option<UiActions>,

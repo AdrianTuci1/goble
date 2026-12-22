@@ -61,6 +61,7 @@ pub use preview::{
     PreviewTabSnapshot,
 };
 pub(crate) use recent::filter_recent_files;
+pub use recent::RecentScanWorker;
 pub use responsive::{
     pane_slot_min_width, Responsive, PANE_MIN_WIDTH, RESPONSIVE_HYSTERESIS,
     SECONDARY_PANEL_BREAKPOINT, SIDEBAR_AUTO_COLLAPSE,
@@ -905,6 +906,9 @@ pub struct UiState {
     /// under the root is far too slow to run between two keystrokes. The field
     /// hands it the query and the frame collects the answer.
     pub global_search_worker: Rc<SearchWorker>,
+    /// The quiet-period gate in front of the search worker: typing records the
+    /// newest query and the frame loop starts its walk once typing rests.
+    pub global_search_debounce: SearchDebounce,
     /// Scroll offset of the sidebar's conversation list (owned here so it
     /// survives the per-frame element rebuild).
     pub sidebar_scroll: Rc<RefCell<ScrollState>>,
@@ -1098,6 +1102,9 @@ pub struct UiState {
     /// The status-file channel shared with the launched remote window process
     /// (only set by the real launcher; tests/previews drive the state above).
     pub ssh_connect_status_file: Option<std::path::PathBuf>,
+    /// When the status file was last read, so the per-frame poll is throttled
+    /// instead of stat/open on every frame while a connection prepares.
+    pub ssh_connect_status_checked: Option<std::time::Instant>,
     /// The open state of the remote window's workspace selector popover.
     pub ssh_selector_menu_open: Rc<RefCell<bool>>,
     /// Every SSH-window launch the local window requested (recorded even when
@@ -1254,6 +1261,11 @@ pub struct UiState {
     /// 849: the workspace files the "Open File" spotlight lists, newest first.
     /// Read from the workspace when the spotlight opens, never per frame.
     pub recent_files: Vec<RecentFile>,
+    /// The recent-file walk runs on its own worker; this is true while the
+    /// spotlight's listing is still being read.
+    pub recent_files_loading: bool,
+    /// The worker behind that walk, keyed by the spotlight's open generation.
+    pub recent_scan_worker: RecentScanWorker,
     /// 849: the "Open File" spotlight's open flag and query. It overlays the
     /// shell and is dismissed by Escape or an outside press.
     pub file_spotlight_open: bool,

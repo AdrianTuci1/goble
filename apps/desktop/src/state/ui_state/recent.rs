@@ -6,8 +6,12 @@
 //! entry caps the artifact scan uses, and it skips the generated/dependency
 //! trees that are not the user's workspace files.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 
@@ -31,6 +35,15 @@ const SKIPPED_DIRS: &[&str] = &["target", "node_modules", "dist", "build", ".nex
 /// Read `root`'s files, newest modification first. `root` may be empty or a
 /// directory that does not exist; both are an empty list, not an error.
 pub(crate) fn scan_recent_files(root: &str) -> Vec<RecentFile> {
+    scan_recent_files_cancellable(root, &|| false)
+}
+
+/// The same walk, giving up (empty list) when `cancelled` says a newer scan or
+/// a closed spotlight superseded it.
+pub(crate) fn scan_recent_files_cancellable(
+    root: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Vec<RecentFile> {
     let root = root.trim();
     if root.is_empty() {
         return Vec::new();
@@ -50,6 +63,9 @@ pub(crate) fn scan_recent_files(root: &str) -> Vec<RecentFile> {
     for entry in walk.filter_map(|entry| entry.ok()) {
         if visited >= MAX_SCAN_ENTRIES {
             break;
+        }
+        if visited % 64 == 0 && cancelled() {
+            return Vec::new();
         }
         visited += 1;
         if !entry.file_type().is_file() {
@@ -130,6 +146,163 @@ fn recent_file(root: &Path, modified: SystemTime, path: &Path) -> RecentFile {
     }
 }
 
+/// A finished recent-file scan waiting for the frame thread to collect it.
+pub(crate) struct RecentScanOutcome {
+    generation: u64,
+    pub root: String,
+    pub rows: Vec<RecentFile>,
+}
+
+struct RecentScanJob {
+    generation: u64,
+    root: String,
+}
+
+/// The background scanner behind the Open File spotlight. The click that opens
+/// the spotlight returns at once; the walk runs on this worker's thread and the
+/// newest query replaces any older queued one. The frame collects the answer in
+/// [`RecentScanWorker::take`], so the UI thread never pays for the walk.
+pub struct RecentScanWorker {
+    jobs: std::cell::RefCell<Option<Sender<RecentScanJob>>>,
+    latest: Arc<AtomicU64>,
+    done: Arc<(Mutex<Option<RecentScanOutcome>>, Condvar)>,
+    generation: Cell<u64>,
+}
+
+impl RecentScanWorker {
+    pub(crate) fn new() -> Self {
+        Self {
+            jobs: std::cell::RefCell::new(None),
+            latest: Arc::new(AtomicU64::new(0)),
+            done: Arc::new((Mutex::new(None), Condvar::new())),
+            generation: Cell::new(0),
+        }
+    }
+
+    /// Ask the worker to scan `root`, superseding any scan already running or
+    /// queued. A refused thread falls back to scanning right away.
+    pub(crate) fn scan(&self, root: &str) {
+        let generation = self.supersede();
+        let job = RecentScanJob {
+            generation,
+            root: root.to_string(),
+        };
+        let mut jobs = self.jobs.borrow_mut();
+        if jobs.is_none() {
+            *jobs = spawn_recent_worker(Arc::clone(&self.latest), Arc::clone(&self.done));
+        }
+        match jobs.as_ref() {
+            Some(sender) => {
+                let _ = sender.send(job);
+            }
+            None => {
+                let rows = scan_recent_files(root);
+                publish_recent_scan(
+                    &self.done,
+                    generation,
+                    root.to_string(),
+                    rows,
+                );
+            }
+        }
+    }
+
+    /// Abandon the scan in flight (the spotlight closed or another workspace
+    /// is being opened); its answer is never collected.
+    pub(crate) fn cancel(&self) {
+        self.supersede();
+        let (lock, _) = &*self.done;
+        if let Ok(mut slot) = lock.lock() {
+            *slot = None;
+        }
+    }
+
+    /// The finished scan for the newest root, if the worker answered it.
+    pub(crate) fn take(&self) -> Option<RecentScanOutcome> {
+        let (lock, _) = &*self.done;
+        let mut slot = lock.lock().ok()?;
+        let matches = slot
+            .as_ref()
+            .is_some_and(|outcome| outcome.generation == self.generation.get());
+        if matches {
+            slot.take()
+        } else {
+            None
+        }
+    }
+
+    /// Block until the newest scan answers. Used by the tests that drive state
+    /// directly instead of through the frame loop; production never waits.
+    #[cfg(test)]
+    pub(crate) fn wait_for_latest(&self) -> Option<RecentScanOutcome> {
+        let (lock, ready) = &*self.done;
+        let mut slot = lock.lock().ok()?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(outcome) = slot.as_ref() {
+                if outcome.generation == self.generation.get() {
+                    return slot.take();
+                }
+                *slot = None;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let (guard, timeout) = ready.wait_timeout(slot, remaining).ok()?;
+            slot = guard;
+            if timeout.timed_out() {
+                return None;
+            }
+        }
+    }
+
+    fn supersede(&self) -> u64 {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        self.latest.store(generation, Ordering::SeqCst);
+        generation
+    }
+}
+
+fn publish_recent_scan(
+    done: &Arc<(Mutex<Option<RecentScanOutcome>>, Condvar)>,
+    generation: u64,
+    root: String,
+    rows: Vec<RecentFile>,
+) {
+    let (lock, ready) = &**done;
+    if let Ok(mut slot) = lock.lock() {
+        *slot = Some(RecentScanOutcome {
+            generation,
+            root,
+            rows,
+        });
+        ready.notify_all();
+    }
+}
+
+fn spawn_recent_worker(
+    latest: Arc<AtomicU64>,
+    done: Arc<(Mutex<Option<RecentScanOutcome>>, Condvar)>,
+) -> Option<Sender<RecentScanJob>> {
+    let (jobs, inbox) = mpsc::channel::<RecentScanJob>();
+    std::thread::Builder::new()
+        .name("goble-recent-files".to_string())
+        .spawn(move || {
+            while let Ok(mut job) = inbox.recv() {
+                while let Ok(newer) = inbox.try_recv() {
+                    job = newer;
+                }
+                latest.fetch_max(job.generation, Ordering::SeqCst);
+                let cancelled = || latest.load(Ordering::SeqCst) != job.generation;
+                let rows = scan_recent_files_cancellable(&job.root, &cancelled);
+                if !cancelled() {
+                    publish_recent_scan(&done, job.generation, job.root, rows);
+                }
+            }
+        })
+        .ok()
+        .map(|_| jobs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +358,30 @@ mod tests {
             .to_string();
         assert!(scan_recent_files("").is_empty());
         assert!(scan_recent_files(&missing).is_empty());
+    }
+
+    #[test]
+    fn the_recent_scan_worker_answers_the_newest_root() {
+        let first = tempfile::tempdir().expect("first workspace");
+        let second = tempfile::tempdir().expect("second workspace");
+        std::fs::write(first.path().join("first.txt"), "a").unwrap();
+        std::fs::write(second.path().join("second.txt"), "b").unwrap();
+        let first_root = first.path().to_string_lossy().to_string();
+        let second_root = second.path().to_string_lossy().to_string();
+
+        let worker = RecentScanWorker::new();
+        worker.scan(&first_root);
+        worker.scan(&second_root);
+        let outcome = worker.wait_for_latest().expect("the newest scan answers");
+        assert_eq!(outcome.root, second_root);
+        let names: Vec<&str> = outcome.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, vec!["second.txt"], "only the newest root's rows");
+
+        worker.cancel();
+        assert!(
+            worker.take().is_none(),
+            "a cancelled scan has no result to collect"
+        );
     }
 
     #[test]

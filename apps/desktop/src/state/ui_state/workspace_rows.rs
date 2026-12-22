@@ -479,6 +479,7 @@ impl UiState {
         self.ssh_target_error = None;
         self.ssh_connect_progress = None;
         self.ssh_connect_status_file = None;
+        self.ssh_connect_status_checked = None;
     }
 
     pub fn set_ssh_target_draft(&mut self, draft: String) {

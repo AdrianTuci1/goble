@@ -93,6 +93,12 @@ impl SshConnectionState {
         matches!(self, Self::Stopped)
     }
 
+    /// Whether the connection reached a state it will not move out of on its
+    /// own. Polling the status file stops once one of these is observed.
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Connected | Self::Stopped | Self::Failed(_))
+    }
+
     /// Whether the connection is still moving toward connected and should show
     /// the connect surface instead of the workspace.
     pub fn is_in_progress(&self) -> bool {

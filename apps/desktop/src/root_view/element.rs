@@ -166,6 +166,27 @@ impl Element for RootView {
         if state.previews_pending() {
             return true;
         }
+        // The composer's `@` listing is being read on its worker: keep the
+        // clock live so the rows reach the band as soon as it answers.
+        if self.mention.is_pending() {
+            return true;
+        }
+        // A debounced global search is waiting out its quiet period, or its
+        // answer is still on the worker: keep the clock live until it lands.
+        if state.global_search_pending() {
+            return true;
+        }
+        // The Open File spotlight is waiting for its background walk.
+        if state.recent_files_loading {
+            return true;
+        }
+        // A file save is running on its worker; keep the clock live so its
+        // result (and the pane's saved marker) lands as soon as it finishes.
+        if self.file_cache.borrow().saves_pending()
+            || self.diff_files.borrow().saves_pending()
+        {
+            return true;
+        }
         // The side panel's opening/closing transition is a short width
         // animation; it needs the active frame rate until it lands.
         if state.side_panel_animating() || state.sidebar_animating() {

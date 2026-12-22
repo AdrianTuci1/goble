@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goble_ui::elements::{
     file_icon_name, AppContext, Axis, Container, CrossAxisAlignment, EdgeInsets, Element, Empty,
@@ -103,6 +103,66 @@ fn ripgrep_binary() -> Option<PathBuf> {
         .map(PathBuf::from)
         .find(|candidate| candidate.is_file())
     })
+}
+
+/// How long typing has to rest before the global search starts a walk. The
+/// field's caret keeps arriving while the user types; waiting out a short quiet
+/// period means one walk for the query they stopped on rather than one per
+/// character.
+pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(140);
+
+/// The quiet-period gate in front of [`SearchWorker`]. Scheduling a query only
+/// records it with the time it becomes due; the frame loop advances the gate
+/// with its own clock and hands the due query to the worker once. This keeps the
+/// debounce out of the worker thread and makes it testable without sleeping.
+#[derive(Default)]
+pub(crate) struct SearchDebounce {
+    pending: Option<PendingSearch>,
+}
+
+struct PendingSearch {
+    root: String,
+    query: String,
+    due: Instant,
+}
+
+impl SearchDebounce {
+    /// Record `query` under `root` as the newest thing typed, due after
+    /// [`SEARCH_DEBOUNCE`]. A newer query replaces an older one still waiting.
+    pub(crate) fn schedule(&mut self, root: String, query: String, now: Instant) {
+        if query.trim().is_empty() {
+            self.pending = None;
+            return;
+        }
+        self.pending = Some(PendingSearch {
+            root,
+            query,
+            due: now + SEARCH_DEBOUNCE,
+        });
+    }
+
+    /// Take the pending query when its quiet period has elapsed, so the caller
+    /// can hand it to the worker. Taking it leaves the gate empty.
+    pub(crate) fn take_due(&mut self, now: Instant) -> Option<(String, String)> {
+        let pending = self.pending.as_ref()?;
+        if now < pending.due {
+            return None;
+        }
+        let pending = self.pending.take()?;
+        Some((pending.root, pending.query))
+    }
+
+    /// Forget a query that was cleared or superseded from outside the gate.
+    pub(crate) fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    /// Whether a query is waiting for its quiet period to pass. The frame clock
+    /// reads this so the debounce expires on its own instead of on the next
+    /// idle heartbeat.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 /// One query for the worker to walk for.
@@ -749,6 +809,40 @@ pub(crate) fn build_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_debounce_gate_waits_for_quiet_and_takes_only_the_newest_query() {
+        let mut gate = SearchDebounce::default();
+        let t0 = Instant::now();
+        gate.schedule("/project".to_string(), "a".to_string(), t0);
+        assert!(gate.is_pending());
+        assert!(
+            gate.take_due(t0 + SEARCH_DEBOUNCE / 2).is_none(),
+            "the first keystroke has not rested long enough"
+        );
+        gate.schedule(
+            "/project".to_string(),
+            "ab".to_string(),
+            t0 + SEARCH_DEBOUNCE / 2,
+        );
+        assert!(
+            gate.take_due(t0 + SEARCH_DEBOUNCE).is_none(),
+            "a newer query resets the quiet deadline"
+        );
+        let due = t0 + SEARCH_DEBOUNCE / 2 + SEARCH_DEBOUNCE + Duration::from_millis(1);
+        assert_eq!(
+            gate.take_due(due),
+            Some(("/project".to_string(), "ab".to_string()))
+        );
+        assert!(!gate.is_pending());
+        assert!(gate.take_due(due + SEARCH_DEBOUNCE).is_none());
+
+        gate.schedule("/project".to_string(), "x".to_string(), due);
+        gate.cancel();
+        assert!(!gate.is_pending(), "cancel drops the waiting query");
+        gate.schedule("/project".to_string(), "   ".to_string(), due);
+        assert!(!gate.is_pending(), "an empty query is never scheduled");
+    }
 
     #[test]
     fn a_query_is_a_literal_string() {

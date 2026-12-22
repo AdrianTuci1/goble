@@ -315,13 +315,25 @@ impl UiState {
     /// itself and an agent tab takes its conversation's subject the moment it
     /// has one. A tab the user renamed is left exactly as they typed it.
     pub fn refresh_space_labels(&mut self) {
+        let _ = self.refresh_space_labels_counted();
+    }
+
+    /// Derive every unnamed tab's label, writing only the tabs whose label
+    /// actually changed. Returns how many labels were written, so the work the
+    /// per-frame pass skips is observable in tests.
+    pub fn refresh_space_labels_counted(&mut self) -> usize {
+        let mut changed = 0;
         for index in 0..self.spaces.len() {
             if self.spaces[index].named {
                 continue;
             }
             let label = self.space_label(index);
-            self.spaces[index].name = label;
+            if self.spaces[index].name != label {
+                self.spaces[index].name = label;
+                changed += 1;
+            }
         }
+        changed
     }
 
     /// The settings tab: the space index and the leaf id of the **first**

@@ -107,6 +107,9 @@ impl RootView {
         // query the field holds now. The walk runs off this thread, so this is
         // where its answer reaches the rows the sidebar draws.
         self.state.borrow_mut().take_global_search_result();
+        // The Open File spotlight's walk runs on a worker; fold its answer in
+        // before the snapshot reads the recent list.
+        self.state.borrow_mut().poll_recent_files();
         // A finished turn's announcement is timed: the frame clock runs it out
         // (see `Element::wants_animation`) and this is where the deadline is
         // honoured, before the snapshot the banner is drawn from is taken.
@@ -247,6 +250,41 @@ impl RootView {
                 .borrow_mut()
                 .maybe_load_older_for_visible_panes(&desktop);
         }
+        // The composer's `@`: the paths under the active pane's working
+        // directory. The right-click menu's listing is read on its own thread
+        // and cached, so only a draft that asks for a mention pays for it and
+        // even then the frame never waits on `read_dir`.
+        let (mention_asked, mention_cwd) = {
+            let s = self.state.borrow();
+            let pane_id = s.active_pane_id;
+            let draft = s
+                .pane_sessions
+                .get(&pane_id)
+                .map(|session| session.draft.clone())
+                .unwrap_or_default();
+            let asked = !*s.pane_controls(pane_id).slash_dismissed.borrow()
+                && goble_ui::elements::DraftTrigger::from_draft(&draft)
+                    == Some(goble_ui::elements::DraftTrigger::Mention);
+            let cwd = if asked {
+                s.pane_sessions
+                    .get(&pane_id)
+                    .map(|session| session.path.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            (asked, cwd)
+        };
+        let mention_paths = self.mention.paths_for(
+            &mention_cwd,
+            mention_asked,
+            MENTION_PATH_LIMIT,
+            std::time::Instant::now(),
+        );
+        // Fold every finished background file save into its buffer before the
+        // frame reads the file caches and draws the buffers.
+        self.file_cache.borrow_mut().poll_saves();
+        self.diff_files.borrow_mut().poll_saves();
         let snapshot = {
             let s = self.state.borrow();
             let pane_chat = s.pane_chat_snapshot();
@@ -266,31 +304,6 @@ impl RootView {
             // The topbar's live cue reads C1's one accessor once; the count and
             // phase are carried on the snapshot so `build_topbar` stays pure.
             let live_work = s.live_work();
-            // The composer's `@`: the paths under the active pane's working
-            // directory. They are read for exactly as long as that pane's draft
-            // is a mention, so a pane typing a prompt pays nothing for a list
-            // nobody is looking at.
-            let mention_paths = {
-                let pane_id = s.active_pane_id;
-                let draft = s
-                    .pane_sessions
-                    .get(&pane_id)
-                    .map(|session| session.draft.clone())
-                    .unwrap_or_default();
-                let asked = !*s.pane_controls(pane_id).slash_dismissed.borrow()
-                    && goble_ui::elements::DraftTrigger::from_draft(&draft)
-                        == Some(goble_ui::elements::DraftTrigger::Mention);
-                if asked {
-                    let cwd = s
-                        .pane_sessions
-                        .get(&pane_id)
-                        .map(|session| session.path.clone())
-                        .unwrap_or_default();
-                    crate::ui::palette::mention_paths(&cwd, MENTION_PATH_LIMIT)
-                } else {
-                    Vec::new()
-                }
-            };
             // Fan the composer pills out per pane: the harness (medium) choice
             // is window-level, but each pane keeps its own working directory,
             // branch and dropdown open flags. The directory and branch menus are
@@ -1114,6 +1127,7 @@ impl RootView {
                 file_find_total: s.file_find_total.clone(),
                 file_find_scroll_pending: s.file_find_scroll_pending.clone(),
                 recent_files: s.recent_files.clone(),
+                recent_files_loading: s.recent_files_loading,
                 file_spotlight_open: s.file_spotlight_open,
                 file_spotlight_query: s.file_spotlight_query.clone(),
                 file_spotlight_expanded: s.file_spotlight_expanded,

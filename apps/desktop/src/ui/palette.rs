@@ -9,6 +9,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use goble_ui::elements::SlashMenuItem;
 use goble_ui::elements::{
@@ -479,6 +483,242 @@ pub fn mention_paths(dir: &str, limit: usize) -> Vec<String> {
     directories.into_iter().chain(files).take(limit).collect()
 }
 
+/// How long a directory's `@` listing is reused before a background refresh is
+/// asked for. While the draft asks for mentions the list is served from the
+/// cache; the directory is read off the frame thread, once per change/window.
+pub(crate) const MENTION_CACHE_TTL: Duration = Duration::from_millis(1000);
+
+struct MentionJob {
+    generation: u64,
+    cwd: String,
+    limit: usize,
+}
+
+struct MentionAnswer {
+    generation: u64,
+    cwd: String,
+    paths: Vec<String>,
+}
+
+/// The one background thread that reads `@` directories for a window. The
+/// directory listing is a real `read_dir` of the machine; running it off the
+/// frame keeps typing smooth in a large directory, and the worker keeps only
+/// the newest queued directory while it walks.
+struct MentionWorker {
+    jobs: Sender<MentionJob>,
+    results: Receiver<MentionAnswer>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    done: Receiver<()>,
+}
+
+fn spawn_mention_worker() -> Option<MentionWorker> {
+    let (jobs, incoming) = mpsc::channel::<MentionJob>();
+    let (answers, results) = mpsc::channel::<MentionAnswer>();
+    let (done_tx, done) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_cancel = Arc::clone(&cancel);
+    let thread = std::thread::Builder::new()
+        .name("goble-mention-reader".to_string())
+        .spawn(move || {
+            while !thread_cancel.load(Ordering::Relaxed) {
+                let Ok(mut job) = incoming.recv() else {
+                    break;
+                };
+                while let Ok(newer) = incoming.try_recv() {
+                    job = newer;
+                }
+                if thread_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let paths = mention_paths(&job.cwd, job.limit);
+                if thread_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if answers
+                    .send(MentionAnswer {
+                        generation: job.generation,
+                        cwd: job.cwd,
+                        paths,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = done_tx.send(());
+        })
+        .ok()?;
+    Some(MentionWorker {
+        jobs,
+        results,
+        cancel,
+        thread: Some(thread),
+        done,
+    })
+}
+
+impl Drop for MentionWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        crate::preview::join_worker(
+            self.thread.take(),
+            &self.done,
+            crate::preview::WORKER_JOIN_GRACE,
+        );
+    }
+}
+
+#[derive(Clone)]
+struct CachedMention {
+    cwd: String,
+    paths: Vec<String>,
+    at: Instant,
+}
+
+struct PendingMention {
+    cwd: String,
+    generation: u64,
+}
+
+/// The `@` mention directory cache. A request is only a short record of what
+/// directory is wanted with when it was asked for; the actual `read_dir` runs
+/// on [`MentionWorker`], and the frame gets the last answer while a refresh is
+/// in flight. Closing the mention list drops the cached listing so the next `@`
+/// starts fresh, as the old per-frame read did.
+#[derive(Default)]
+pub struct MentionCache {
+    cached: Option<CachedMention>,
+    pending: Option<PendingMention>,
+    generation: u64,
+    worker: Option<MentionWorker>,
+}
+
+impl MentionCache {
+    /// The paths for `cwd` when the draft asks for a mention, scheduling one
+    /// background read per directory/window and returning the cached list in
+    /// the meantime. When the draft does not ask, the cache is cleared and the
+    /// answer is empty.
+    pub fn paths_for(
+        &mut self,
+        cwd: &str,
+        asked: bool,
+        limit: usize,
+        now: Instant,
+    ) -> Vec<String> {
+        self.collect(now);
+        let (paths, job) = self.plan(cwd, asked, limit, now);
+        if let Some(job) = job {
+            self.send(job, now);
+        }
+        paths
+    }
+
+    /// Whether a background read is still in flight, so the frame clock stays
+    /// live until its answer is folded in.
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn collect(&mut self, now: Instant) -> bool {
+        let mut landed = Vec::new();
+        if let Some(worker) = &self.worker {
+            while let Ok(answer) = worker.results.try_recv() {
+                landed.push(answer);
+            }
+        }
+        let mut changed = false;
+        for answer in landed {
+            changed |= self.apply_answer(answer, now);
+        }
+        changed
+    }
+
+    fn apply_answer(&mut self, answer: MentionAnswer, now: Instant) -> bool {
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        if pending.generation != answer.generation || pending.cwd != answer.cwd {
+            return false;
+        }
+        self.pending = None;
+        self.cached = Some(CachedMention {
+            cwd: answer.cwd,
+            paths: answer.paths,
+            at: now,
+        });
+        true
+    }
+
+    fn plan(
+        &mut self,
+        cwd: &str,
+        asked: bool,
+        limit: usize,
+        now: Instant,
+    ) -> (Vec<String>, Option<MentionJob>) {
+        if !asked {
+            self.cached = None;
+            self.pending = None;
+            return (Vec::new(), None);
+        }
+        if let Some(cached) = &self.cached {
+            if cached.cwd == cwd && now.saturating_duration_since(cached.at) < MENTION_CACHE_TTL {
+                return (cached.paths.clone(), None);
+            }
+        }
+        let already_pending = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.cwd == cwd);
+        let job = if already_pending {
+            None
+        } else {
+            self.generation += 1;
+            let generation = self.generation;
+            self.pending = Some(PendingMention {
+                cwd: cwd.to_string(),
+                generation,
+            });
+            Some(MentionJob {
+                generation,
+                cwd: cwd.to_string(),
+                limit,
+            })
+        };
+        let paths = self
+            .cached
+            .as_ref()
+            .filter(|cached| cached.cwd == cwd)
+            .map(|cached| cached.paths.clone())
+            .unwrap_or_default();
+        (paths, job)
+    }
+
+    fn send(&mut self, job: MentionJob, now: Instant) {
+        let generation = job.generation;
+        let cwd = job.cwd.clone();
+        let limit = job.limit;
+        if self.worker.is_none() {
+            self.worker = spawn_mention_worker();
+        }
+        if let Some(worker) = &self.worker {
+            if worker.jobs.send(job).is_ok() {
+                return;
+            }
+            self.worker = None;
+        }
+        // A machine that refuses the reader thread still lists the current
+        // directory, exactly as the synchronous path did before.
+        let answer = MentionAnswer {
+            generation,
+            cwd: cwd.clone(),
+            paths: mention_paths(&cwd, limit),
+        };
+        self.apply_answer(answer, now);
+    }
+}
+
 /// Build the Cmd+K command palette overlay. When `open` is false the overlay
 /// occupies no space and ignores events.
 #[allow(clippy::too_many_arguments)]
@@ -794,6 +1034,60 @@ mod tests {
     fn no_match_returns_empty() {
         let commands = vec![cmd("Split right")];
         assert!(filter_commands(&commands, "zzz").is_empty());
+    }
+
+    #[test]
+    fn mention_paths_lists_directories_first_and_skips_dot_entries() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::create_dir(dir.path().join(".hidden")).unwrap();
+        std::fs::write(dir.path().join("zeta.txt"), "z").unwrap();
+        std::fs::write(dir.path().join("alpha.rs"), "a").unwrap();
+        let rows = mention_paths(&dir.path().to_string_lossy(), 200);
+        assert_eq!(rows, vec!["src/", "alpha.rs", "zeta.txt"]);
+    }
+
+    #[test]
+    fn mention_cache_reads_once_per_window_and_keeps_the_last_answer_while_refreshing() {
+        let mut cache = MentionCache::default();
+        let t0 = Instant::now();
+        let (paths, job) = cache.plan("/project", true, 200, t0);
+        assert!(paths.is_empty(), "the first frame has no listing yet");
+        let job = job.expect("the first ask schedules a background read");
+
+        let (_, duplicate) = cache.plan("/project", true, 200, t0 + Duration::from_millis(10));
+        assert!(duplicate.is_none(), "a pending read is not requested twice");
+
+        assert!(cache.apply_answer(
+            MentionAnswer {
+                generation: job.generation,
+                cwd: "/project".to_string(),
+                paths: vec!["src/".to_string(), "Cargo.toml".to_string()],
+            },
+            t0 + Duration::from_millis(10),
+        ));
+        let (paths, job) = cache.plan("/project", true, 200, t0 + Duration::from_millis(20));
+        assert_eq!(paths, vec!["src/", "Cargo.toml"]);
+        assert!(job.is_none(), "a fresh cached listing reads nothing");
+
+        let stale_at = t0 + Duration::from_millis(10) + MENTION_CACHE_TTL
+            + Duration::from_millis(1);
+        let (paths, job) = cache.plan("/project", true, 200, stale_at);
+        assert_eq!(paths, vec!["src/", "Cargo.toml"], "stale list is served while refreshing");
+        assert!(job.is_some(), "a stale listing refreshes in the background");
+
+        // A different directory does not show the previous directory's rows.
+        let (paths, job) = cache.plan("/other", true, 200, stale_at);
+        assert!(paths.is_empty());
+        assert!(job.is_some(), "a changed directory requests its own listing");
+
+        // Closing the mention list clears the cache; the next @ starts fresh.
+        let (paths, job) = cache.plan("/project", false, 200, stale_at);
+        assert!(paths.is_empty());
+        assert!(job.is_none());
+        let (paths, job) = cache.plan("/project", true, 200, stale_at);
+        assert!(paths.is_empty());
+        assert!(job.is_some(), "reopening asks for a fresh background read");
     }
 
     #[test]

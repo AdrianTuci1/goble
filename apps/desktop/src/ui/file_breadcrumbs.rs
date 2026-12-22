@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use goble_ui::elements::{
     popover, AppContext, CrossAxisAlignment, EdgeInsets, Element, Flex, HoverRow, Icon,
@@ -42,11 +43,88 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+/// How long a breadcrumb's directory listing and path-type answers are reused.
+/// The topbar rebuilds every frame; without this window every segment would
+/// `read_dir`/`stat` on every frame while the bar is on screen.
+const CRUMB_CACHE_TTL: Duration = Duration::from_millis(500);
+/// Cap on cached listings/types so a long session cannot grow without bound.
+const MAX_CRUMB_CACHE_ENTRIES: usize = 64;
+
+/// The small throttle cache behind the breadcrumb bar: one directory listing
+/// per segment with a short window, and the `is_dir` answer for each path
+/// component. Windows are explicit `Instant`s so tests can age entries without
+/// sleeping.
+#[derive(Default)]
+struct BreadcrumbCache {
+    listings: HashMap<String, (Instant, Vec<Entry>)>,
+    stats: HashMap<String, (Instant, bool)>,
+    /// How many real directory reads and metadata calls ran, for the tests
+    /// that assert the per-frame path performs neither.
+    listing_reads: usize,
+    stat_reads: usize,
+}
+
+impl BreadcrumbCache {
+    fn entries(&mut self, dir: &str, now: Instant) -> Vec<Entry> {
+        if let Some((at, entries)) = self.listings.get(dir) {
+            if now.saturating_duration_since(*at) < CRUMB_CACHE_TTL {
+                return entries.clone();
+            }
+        }
+        self.listing_reads += 1;
+        let entries = entries_of(dir);
+        if !self.listings.contains_key(dir) && self.listings.len() >= MAX_CRUMB_CACHE_ENTRIES {
+            if let Some(oldest) = self
+                .listings
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(path, _)| path.clone())
+            {
+                self.listings.remove(&oldest);
+            }
+        }
+        self.listings
+            .insert(dir.to_string(), (now, entries.clone()));
+        entries
+    }
+
+    fn is_dir(&mut self, path: &str, now: Instant) -> bool {
+        if let Some((at, is_dir)) = self.stats.get(path) {
+            if now.saturating_duration_since(*at) < CRUMB_CACHE_TTL {
+                return *is_dir;
+            }
+        }
+        self.stat_reads += 1;
+        let is_dir = std::fs::metadata(path)
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false);
+        if !self.stats.contains_key(path) && self.stats.len() >= MAX_CRUMB_CACHE_ENTRIES {
+            if let Some(oldest) = self
+                .stats
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(path, _)| path.clone())
+            {
+                self.stats.remove(&oldest);
+            }
+        }
+        self.stats.insert(path.to_string(), (now, is_dir));
+        is_dir
+    }
+}
+
+thread_local! {
+    /// The frame thread's breadcrumb listing/stat cache.
+    static CRUMB_CACHE: RefCell<BreadcrumbCache> =
+        RefCell::new(BreadcrumbCache::default());
+}
+
 /// Close every breadcrumb popover. The preview harness calls this between
 /// scenes so one shot's open menu cannot leak into the next.
 #[doc(hidden)]
 pub fn close_menus() {
     CRUMB_MENUS.with(|menus| menus.borrow_mut().clear());
+    CRUMB_CACHE.with(|cache| *cache.borrow_mut() = BreadcrumbCache::default());
 }
 
 /// The persistent open flag for `file_path`'s segment `index`.
@@ -122,10 +200,18 @@ fn entries_of(dir: &str) -> Vec<Entry> {
         .flatten()
         .map(|entry| {
             let path = entry.path();
+            // `DirEntry::file_type` uses the directory entry's own type on
+            // most filesystems; only a symlink needs a metadata follow so a
+            // linked folder still behaves like one.
+            let is_dir = match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => path.is_dir(),
+                Ok(kind) => kind.is_dir(),
+                Err(_) => path.is_dir(),
+            };
             Entry {
                 name: entry.file_name().to_string_lossy().to_string(),
                 path: path.to_string_lossy().to_string(),
-                is_dir: path.is_dir(),
+                is_dir,
             }
         })
         .collect();
@@ -143,6 +229,12 @@ fn entries_of(dir: &str) -> Vec<Entry> {
 /// and every following label is the relative component; outside it the row is
 /// the absolute path.
 fn crumbs_for(path: &str, workspace_root: &str) -> Vec<Crumb> {
+    crumbs_for_at(path, workspace_root, Instant::now())
+}
+
+/// The clock-driven form of [`crumbs_for`], with the component `is_dir` answers
+/// throttled through the frame's breadcrumb cache.
+fn crumbs_for_at(path: &str, workspace_root: &str, now: Instant) -> Vec<Crumb> {
     let path = path.trim_end_matches('/');
     let root = workspace_root.trim_end_matches('/');
     let inside_workspace =
@@ -201,9 +293,7 @@ fn crumbs_for(path: &str, workspace_root: &str) -> Vec<Crumb> {
         }
         let last = index + 1 == parts.len();
         let is_dir = !last
-            || std::fs::metadata(&prefix)
-                .map(|metadata| metadata.is_dir())
-                .unwrap_or(false);
+            || CRUMB_CACHE.with(|cache| cache.borrow_mut().is_dir(&prefix, now));
         crumbs.push(Crumb {
             label: label_of(part),
             path: prefix.clone(),
@@ -273,7 +363,15 @@ fn crumb_menu(
     open: Rc<RefCell<bool>>,
 ) -> Box<dyn Element> {
     let directory = listing_directory(crumb);
-    let entries = entries_of(&directory);
+    // A closed popover draws no rows, so its directory is not listed until the
+    // trigger actually opens it. While open, the listing is reused for the
+    // short cache window instead of re-reading on every frame.
+    let is_open = *open.borrow();
+    let entries = if is_open {
+        CRUMB_CACHE.with(|cache| cache.borrow_mut().entries(&directory, Instant::now()))
+    } else {
+        Vec::new()
+    };
     let open_file = actions.on_open_file_side.clone();
     let reveal_folder = actions.on_reveal_side_folder.clone();
     let current_path = crumb.path.clone();
@@ -594,6 +692,53 @@ mod tests {
                 "the short path keeps its {expected:?} segment: {commands:?}"
             );
         }
+    }
+
+    #[test]
+    fn breadcrumb_stats_and_listings_are_throttled_by_the_cache_window() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("notes.md"), "x").unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let t0 = Instant::now();
+
+        let mut cache = BreadcrumbCache::default();
+        let first = cache.entries(&root, t0);
+        assert_eq!(cache.listing_reads, 1);
+        let again = cache.entries(&root, t0 + Duration::from_millis(10));
+        assert_eq!(cache.listing_reads, 1, "fresh listing is reused");
+        assert_eq!(again.len(), first.len());
+
+        // A file created inside the window is not listed until it expires.
+        std::fs::write(dir.path().join("later.md"), "y").unwrap();
+        let cached = cache.entries(&root, t0 + Duration::from_millis(20));
+        assert!(cached.iter().all(|entry| entry.name != "later.md"));
+        assert_eq!(cache.listing_reads, 1);
+        let refreshed = cache.entries(
+            &root,
+            t0 + CRUMB_CACHE_TTL + Duration::from_millis(1),
+        );
+        assert!(refreshed.iter().any(|entry| entry.name == "later.md"));
+        assert_eq!(cache.listing_reads, 2, "listing refreshes after the window");
+
+        let src = dir.path().join("src");
+        let src_s = src.to_string_lossy().to_string();
+        assert!(cache.is_dir(&src_s, t0));
+        assert!(cache.is_dir(&src_s, t0 + Duration::from_millis(10)));
+        assert_eq!(cache.stat_reads, 1, "a fresh stat answer is reused");
+        std::fs::remove_dir(&src).unwrap();
+        assert!(cache.is_dir(&src_s, t0 + Duration::from_millis(20)));
+        assert_eq!(cache.stat_reads, 1);
+        assert!(!cache.is_dir(
+            &src_s,
+            t0 + CRUMB_CACHE_TTL + Duration::from_millis(1)
+        ));
+        assert_eq!(cache.stat_reads, 2);
+
+        // The derived crumbs use the same throttled path classification.
+        let file = dir.path().join("notes.md");
+        let crumbs = crumbs_for_at(&file.to_string_lossy(), &root, t0);
+        assert!(!crumbs.last().expect("file crumb").is_dir);
     }
 
     #[test]

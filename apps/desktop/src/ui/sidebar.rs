@@ -2908,6 +2908,7 @@ mod sidebar_action_tests {
         std::fs::write(dir.path().join("notes.md"), "hi").unwrap();
 
         (actions.on_open_files_tab.borrow_mut())();
+        state.borrow_mut().settle_recent_files_for_test();
         let s = state.borrow();
         assert!(
             s.file_spotlight_open,

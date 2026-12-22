@@ -111,18 +111,82 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
         on_close_pane: Rc::new(RefCell::new(move || {
             let mut state = on_close_pane.borrow_mut();
             let pane_id = state.active_pane_id;
+            let conversation = state
+                .pane_sessions
+                .get(&pane_id)
+                .map(|session| session.conversation_id.clone())
+                .filter(|conversation| !conversation.trim().is_empty());
             state.request_close_pane(pane_id, desktop_close_pane.as_deref());
+            let closed = !state
+                .spaces
+                .iter()
+                .any(|space| space.leaf_kind(pane_id).is_some());
+            drop(state);
+            if closed {
+                if let Some(conversation) = conversation {
+                    release_conversations_on_close(
+                        desktop_close_pane.as_ref(),
+                        [conversation],
+                    );
+                }
+            }
         })),
         on_close_unsaved_save: Rc::new(RefCell::new(move || {
             let mut state = on_close_unsaved_save.borrow_mut();
+            let pending_pane = state.pending_close_pane;
+            let conversation = pending_pane.and_then(|pane_id| {
+                state
+                    .pane_sessions
+                    .get(&pane_id)
+                    .map(|session| session.conversation_id.clone())
+                    .filter(|conversation| !conversation.trim().is_empty())
+            });
             // Only one of the two can be pending: a file chip or a whole pane.
             state.close_pending_file_save(desktop_close_unsaved_save.as_deref());
             state.close_pending_pane_save(desktop_close_unsaved_save.as_deref());
+            let closed = pending_pane.is_some_and(|pane_id| {
+                !state
+                    .spaces
+                    .iter()
+                    .any(|space| space.leaf_kind(pane_id).is_some())
+            });
+            drop(state);
+            if closed {
+                if let Some(conversation) = conversation {
+                    release_conversations_on_close(
+                        desktop_close_unsaved_save.as_ref(),
+                        [conversation],
+                    );
+                }
+            }
         })),
         on_close_unsaved_discard: Rc::new(RefCell::new(move || {
             let mut state = on_close_unsaved_discard.borrow_mut();
+            let pending_pane = state.pending_close_pane;
+            let conversation = pending_pane.and_then(|pane_id| {
+                state
+                    .pane_sessions
+                    .get(&pane_id)
+                    .map(|session| session.conversation_id.clone())
+                    .filter(|conversation| !conversation.trim().is_empty())
+            });
             state.close_pending_file_discard(desktop_close_unsaved_discard.as_deref());
             state.close_pending_pane_discard(desktop_close_unsaved_discard.as_deref());
+            let closed = pending_pane.is_some_and(|pane_id| {
+                !state
+                    .spaces
+                    .iter()
+                    .any(|space| space.leaf_kind(pane_id).is_some())
+            });
+            drop(state);
+            if closed {
+                if let Some(conversation) = conversation {
+                    release_conversations_on_close(
+                        desktop_close_unsaved_discard.as_ref(),
+                        [conversation],
+                    );
+                }
+            }
         })),
         on_close_unsaved_cancel: Rc::new(RefCell::new(move || {
             let mut state = on_close_unsaved_cancel.borrow_mut();
@@ -183,13 +247,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
         })),
         on_close_space: Rc::new(RefCell::new(move |index: usize| {
             let mut state = on_close_space.borrow_mut();
-            close_space_at(&mut state, index, desktop_close_space.as_deref());
+            let closed = close_space_at(&mut state, index, desktop_close_space.as_deref());
             // The tab that took the closed one's place brings its own
             // environment with it.
             let active = state.active_space;
             adopt_space_medium(&mut state, &media_close_space, active);
             state.sync_side_panel_to_active_conversation(desktop_close_space.as_deref());
             adopt_space_routing(&mut state, active);
+            drop(state);
+            release_conversations_on_close(desktop_close_space.as_ref(), closed);
         })),
         on_add_space_with_medium: Rc::new(RefCell::new(move |medium_id: String| {
             let mut state = on_add_space_with_medium.borrow_mut();
@@ -452,6 +518,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> TerminalBindings {
             let mut state = on_agent_delete.borrow_mut();
             state.conversations.retain(|c| c.id != id);
             state.agent_cards.remove(&id);
+            release_conversations_on_close(desktop_agent_delete.as_ref(), [id.clone()]);
             if state.selected_id.as_deref() == Some(id.as_str()) {
                 let next = state.conversations.first().map(|c| c.id.clone());
                 // If the deleted conversation was the active pane's own

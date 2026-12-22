@@ -149,6 +149,28 @@ fn main() -> anyhow::Result<()> {
     // sshd/host) and join its worker before the process exits.
     ui_state.borrow().shutdown_ssh_window();
     ui_state.borrow().kill_terminal_sessions();
+    drop(_runtime_guard);
+    // Release every live remote sandbox on app close, bounded so a slow
+    // provider cannot hold the exit open. The snapshot/pause rules are the
+    // same ones a conversation close or the idle reaper uses.
+    match runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            desktop.release_all_remote_agents(),
+        )
+        .await
+    }) {
+        Ok(Ok(released)) if !released.is_empty() => {
+            log::info!(
+                "released {} remote sandbox(es) on exit: {}",
+                released.len(),
+                released.join(", ")
+            );
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => log::warn!("remote sandbox release on exit failed: {error:#}"),
+        Err(_) => log::warn!("remote sandbox release on exit timed out"),
+    }
     // Reap MCP stdio children before the process exits; per-turn harnesses
     // share this manager, so this reaches every server the app started.
     desktop.shutdown();

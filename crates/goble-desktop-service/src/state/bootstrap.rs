@@ -154,6 +154,11 @@ impl DesktopState {
             }
             Err(e) => log::warn!("replay checkpoint store unavailable: {e}"),
         }
+        // Start the production idle reaper on the state's own runtime. It
+        // checks once immediately (so a sandbox left idle by a previous run is
+        // released at startup) and then periodically; the task holds a weak
+        // reference and stops when the state is dropped.
+        super::start_remote_reaper(&state);
         Ok(state)
     }
 

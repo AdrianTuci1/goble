@@ -1,6 +1,7 @@
 //! Panels action bindings: one field of [`UiActions`] per
 //! callback this surface owns. Moved verbatim from the former `make_actions`.
 
+use super::asks::*;
 use super::git::*;
 use super::search::*;
 use super::spaces::*;
@@ -472,6 +473,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         return;
                     }
                     state.agent_dashboard.confirm_delete = None;
+                    let remote_project = desktop_agent_dashboard
+                        .as_ref()
+                        .and_then(|desktop| desktop.remote_project_for_chat(&id));
                     if let Some(desktop) = desktop_agent_dashboard.as_ref() {
                         if let Err(e) = desktop.store_clone().delete_chat(&id) {
                             log::warn!("delete_chat (dashboard) failed: {e}");
@@ -480,6 +484,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     }
                     state.conversations.retain(|entry| entry.id != id);
                     state.agent_cards.remove(&id);
+                    if let (Some(desktop), Some(project)) =
+                        (desktop_agent_dashboard.as_ref(), remote_project)
+                    {
+                        spawn_remote_release(Arc::clone(desktop), project);
+                    }
                     if state.agent_dashboard.selected.as_deref() == Some(id.as_str()) {
                         state.agent_dashboard.selected = None;
                         state.agent_dashboard.reply.clear();
@@ -1441,22 +1450,40 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     }
                 }
                 TabMenuAction::Close => {
-                    close_space_at(&mut state, index, desktop_space_menu_action.as_deref());
+                    let closed =
+                        close_space_at(&mut state, index, desktop_space_menu_action.as_deref());
+                    release_conversations_on_close(
+                        desktop_space_menu_action.as_ref(),
+                        closed,
+                    );
                 }
                 // Every other tab goes, from the far end inwards, so the index
                 // of the tab being kept never shifts under the removals.
                 TabMenuAction::CloseOthers => {
+                    let mut closed = Vec::new();
                     for other in (index + 1..state.spaces.len()).rev() {
-                        close_space_at(&mut state, other, desktop_space_menu_action.as_deref());
+                        closed.extend(close_space_at(
+                            &mut state,
+                            other,
+                            desktop_space_menu_action.as_deref(),
+                        ));
                     }
                     for other in (0..index).rev() {
-                        close_space_at(&mut state, other, desktop_space_menu_action.as_deref());
+                        closed.extend(close_space_at(
+                            &mut state,
+                            other,
+                            desktop_space_menu_action.as_deref(),
+                        ));
                     }
                     // What is left is the tab the menu was opened on, and it is
                     // the one on screen.
                     if let Some(desktop) = &desktop_space_menu_action {
                         state.save_panes(desktop);
                     }
+                    release_conversations_on_close(
+                        desktop_space_menu_action.as_ref(),
+                        closed,
+                    );
                 }
                 TabMenuAction::SetColor(color) => {
                     state.spaces[index].color = color;

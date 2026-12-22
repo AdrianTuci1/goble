@@ -61,10 +61,11 @@ mod tests;
 pub use attach::{AttachedSession, SessionAttach};
 pub use catalog::ModelGroup;
 pub use remote::{
-    acquire, deploy, sandbox_binding, sandbox_request, AcquiredSandbox, RemoteDeploy, RemoteRelease,
-    RemoteSandbox, SandboxResume, GATEWAY_URL_ENV, NATIVE_SESSION_ENV, PROJECT_ID_ENV,
-    REMOTE_DEPLOY_EVENT, REMOTE_RELEASE_EVENT, REPO_BRANCH_ENV, REPO_URL_ENV, WORKER_ID_ENV,
-    WORKER_TOKEN_ENV, WORKSPACE_PATH_ENV,
+    acquire, deploy, sandbox_binding, sandbox_request, start_remote_reaper, AcquiredSandbox,
+    RemoteDeploy, RemoteRelease, RemoteSandbox, SandboxResume, DEFAULT_REAPER_INTERVAL_SECS,
+    GATEWAY_URL_ENV, NATIVE_SESSION_ENV, PROJECT_ID_ENV, REAPER_INTERVAL_ENV, REMOTE_DEPLOY_EVENT,
+    REMOTE_RELEASE_EVENT, REPO_BRANCH_ENV, REPO_URL_ENV, WORKER_ID_ENV, WORKER_TOKEN_ENV,
+    WORKSPACE_PATH_ENV,
 };
 pub use sandboxes::{binding_for_local_project, binding_for_project};
 pub use settings_file::{

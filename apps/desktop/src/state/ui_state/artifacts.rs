@@ -61,6 +61,7 @@ impl UiState {
         if conversation_id.trim().is_empty() {
             return;
         }
+        self.refresh_work.artifact_refreshes += 1;
         // An artifact belongs to a real project workspace. The no-project
         // fallback (the OS home) is deliberately not treated as a workspace:
         // scanning `~/.goble` would leak every other conversation's documents

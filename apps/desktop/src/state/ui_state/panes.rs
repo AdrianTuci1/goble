@@ -465,13 +465,29 @@ impl UiState {
     }
 
     /// Refresh one pane's runtime state (transcript + suspended ask) from the
-    /// store conversation `conv`.
+    /// store conversation `conv`, including its artifact list. This is the
+    /// load / explicit-refresh path.
     ///
     /// A viewer pane that re-attached to its conversation's session reads its
     /// transcript from that session instead (the rows the re-attach replayed):
     /// the run is not on this machine, so the store's rows about the
     /// conversation are not what the session ran.
     pub(crate) fn refresh_pane(&mut self, pane_id: u64, conv: &str, desktop: &DesktopState) {
+        self.refresh_pane_scoped(pane_id, conv, desktop, true);
+    }
+
+    /// Refresh one pane's transcript/runtime state, optionally re-reading its
+    /// artifacts. A streaming `chat:updated` delta passes `false`: the store
+    /// page reload and live overlays are the only work that changed, while
+    /// artifact scans are gated to loads, writes and turn finish.
+    pub(crate) fn refresh_pane_scoped(
+        &mut self,
+        pane_id: u64,
+        conv: &str,
+        desktop: &DesktopState,
+        refresh_artifacts: bool,
+    ) {
+        self.refresh_work.pane_refreshes += 1;
         let session_owns_transcript = self.pane_workers.get(&pane_id).is_some_and(|session| {
             matches!(session.session, Some(WorkerPaneSession::Attached { .. }))
         });
@@ -555,12 +571,15 @@ impl UiState {
         // conversation and chosen in its composer, so a viewer pane draws the
         // control beside the send affordance and the submit carries it (A3).
         self.adopt_environment(pane_id, conv, routing, desktop);
-        // The conversation's artifacts are files, so they are re-read with the
-        // transcript: a load, a tool write, or a re-read after a turn all land
-        // here. Nothing is drawn until a real `.md` file exists.
-        self.refresh_artifacts(conv, desktop);
-        // A turn's closing card is per turn: attach the artifacts each turn's
-        // own write calls named, after the records have been re-read.
-        self.attach_turn_artifacts(pane_id, conv);
+        if refresh_artifacts {
+            // The conversation's artifacts are files, so they are re-read on a
+            // load, after a turn, or by a scoped turn-finish refresh. Nothing
+            // is drawn until a real `.md` file exists.
+            self.refresh_artifacts(conv, desktop);
+            // A turn's closing card is per turn: attach the artifacts each
+            // turn's own write calls named, after the records have been
+            // re-read.
+            self.attach_turn_artifacts(pane_id, conv);
+        }
     }
 }

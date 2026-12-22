@@ -387,6 +387,24 @@ impl SidePanelAnimation {
     }
 }
 
+/// Deterministic counters for refresh work, so tests and benchmarks can show
+/// what a streaming delta reads and redraws without timing flakiness.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefreshWorkCounters {
+    /// Calls to the full sidebar rebuild ([`UiState::refresh_conversations`]).
+    pub full_conversation_refreshes: usize,
+    /// Scoped refreshes of the one conversation a live event named.
+    pub scoped_conversation_refreshes: usize,
+    /// Calls to [`UiState::refresh_pane`] and its scoped variant.
+    pub pane_refreshes: usize,
+    /// Store reads of a pane's transcript page.
+    pub pane_page_reads: usize,
+    /// Store reads of a conversation's messages for its sidebar preview.
+    pub conversation_preview_reads: usize,
+    /// Calls to [`UiState::refresh_artifacts`].
+    pub artifact_refreshes: usize,
+}
+
 pub struct UiState {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
@@ -1000,6 +1018,9 @@ pub struct UiState {
     pub pane_sessions: HashMap<u64, PaneSession>,
     /// Runtime per-pane transcript/ask/queued/busy state (not persisted).
     pub pane_runtime: HashMap<u64, PaneRuntime>,
+    /// Deterministic counters for refresh work (tests/benchmarks). Zeroed by
+    /// [`Self::reset_refresh_work`] before a measured sequence.
+    pub refresh_work: RefreshWorkCounters,
     /// Per-pane viewer sessions, keyed by pane id: which worker the pane's
     /// conversation runs on and how that connection stands. An entry exists for
     /// a viewer pane (a [`crate::ui::PaneKind::Worker`] leaf) and for no other
@@ -1393,6 +1414,16 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// A snapshot of the refresh work counters for deterministic assertions.
+    pub fn refresh_work(&self) -> RefreshWorkCounters {
+        self.refresh_work
+    }
+
+    /// Zero the refresh work counters before a measured refresh sequence.
+    pub fn reset_refresh_work(&mut self) {
+        self.refresh_work = RefreshWorkCounters::default();
+    }
+
     /// 902: any navigation leaves the full Automations surface first and
     /// restores the side-panel state the page hid. Call this at the start of
     /// every navigation handler so no two full surfaces can overlap.

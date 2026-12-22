@@ -299,3 +299,250 @@ fn a_finished_turn_starts_the_queues_head_and_keeps_the_rest_in_order() {
         "the head was sent and the remaining rows kept their order"
     );
 }
+
+/// Q1 streaming refresh scope: a streamed delta must not look like a full
+/// refresh. The deterministic counters compare one full refresh against five
+/// streamed deltas over three panes/conversations: only the event's own
+/// chat/pane is read, its sidebar preview stays settled while live, its status
+/// and recency ordering update live, the other panes are untouched, and
+/// artifact scans are deferred until turn finish.
+#[test]
+fn a_streaming_delta_refreshes_only_its_chat_and_pane_and_gates_artifacts() {
+    let (mut root, bus, dir) = root_with_bus();
+    let desktop = root.desktop.clone().expect("the root has a desktop");
+    let mut chats = Vec::new();
+    let mut workspaces = Vec::new();
+    for (index, title) in ["Alpha", "Beta", "Gamma"].iter().enumerate() {
+        let workspace = dir.path().join(format!("workspace-{index}"));
+        std::fs::create_dir_all(workspace.join(".goble")).expect("workspace .goble");
+        let chat = desktop.create_chat(title, None, None).expect("create chat");
+        desktop
+            .set_chat_working_dir(&chat, workspace.to_str().expect("workspace path"))
+            .expect("working dir");
+        desktop
+            .add_chat_message(&chat, "user", &format!("{title} prompt"))
+            .expect("user prompt");
+        desktop
+            .add_chat_message(&chat, "assistant", &format!("{title} settled reply"))
+            .expect("assistant reply");
+        std::fs::write(
+            workspace.join(".goble").join(format!("{title}.md")),
+            format!("# {title} note\n\n{title} document body.\n"),
+        )
+        .expect("artifact document");
+        chats.push(chat);
+        workspaces.push(workspace);
+    }
+    {
+        let state = root.state_rc();
+        let mut s = state.borrow_mut();
+        for (index, (chat, workspace)) in chats.iter().zip(&workspaces).enumerate() {
+            let pane_id = (index as u64) + 1;
+            s.pane_sessions.insert(
+                pane_id,
+                PaneSession {
+                    conversation_id: chat.clone(),
+                    path: workspace.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    // One full refresh is the baseline: every pane, every preview, every
+    // artifact scan.
+    let baseline = {
+        let state = root.state_rc();
+        let mut s = state.borrow_mut();
+        s.reset_refresh_work();
+        s.refresh_conversations(&desktop);
+        s.refresh_work()
+    };
+    assert_eq!(baseline.full_conversation_refreshes, 1);
+    assert_eq!(
+        baseline.pane_refreshes, 3,
+        "full refresh re-reads all panes"
+    );
+    assert_eq!(baseline.pane_page_reads, 3);
+    let total_chats = desktop.list_chats().len();
+    assert!(
+        total_chats >= 4,
+        "the startup conversation plus the three seeded ones"
+    );
+    assert_eq!(
+        baseline.conversation_preview_reads, total_chats,
+        "full refresh previews every settled conversation"
+    );
+    assert_eq!(
+        baseline.artifact_refreshes, 3,
+        "full refresh scans every pane's workspace"
+    );
+
+    // A live turn on pane 1 (Alpha), with an untouched out-of-band write to
+    // Beta's store so a stray full refresh would be visible in pane 2.
+    desktop
+        .add_chat_message(&chats[1], "assistant", "Beta silent delta")
+        .expect("out-of-band Beta delta");
+    let beta_messages_before = {
+        let state = root.state_rc();
+        let s = state.borrow();
+        let rt = s.pane_runtime.get(&2).expect("Beta runtime");
+        rt.messages.len()
+    };
+    let alpha_preview_before = {
+        let state = root.state_rc();
+        let mut s = state.borrow_mut();
+        s.begin_turn(1);
+        s.reset_refresh_work();
+        s.conversations
+            .iter()
+            .find(|entry| entry.id == chats[0])
+            .expect("Alpha card")
+            .last_response
+            .clone()
+    };
+    assert_eq!(alpha_preview_before, "Alpha settled reply");
+
+    for index in 0..5 {
+        desktop
+            .add_chat_message(
+                &chats[0],
+                "assistant",
+                &format!("Alpha streamed delta {index}"),
+            )
+            .expect("streamed delta");
+        bus.emit("chat:updated", serde_json::json!({ "chat_id": chats[0] }));
+        root.drain_events();
+
+        let state = root.state_rc();
+        let s = state.borrow();
+        let expected = format!("Alpha streamed delta {index}");
+        let active_view = format!(
+            "{:?}",
+            s.chat_messages
+                .last()
+                .expect("active transcript tail")
+                .fragments
+        );
+        assert!(
+            active_view.contains(&expected),
+            "the active pane updates live on delta {index}: {active_view}"
+        );
+        let alpha = s
+            .conversations
+            .iter()
+            .find(|entry| entry.id == chats[0])
+            .expect("Alpha card");
+        assert_eq!(
+            alpha.last_response, "Alpha settled reply",
+            "a live card keeps its settled preview"
+        );
+        assert_eq!(
+            alpha.status,
+            goble_ui::elements::ConversationStatus::Running,
+            "the live sidebar status is current"
+        );
+        let stored_updated_at = desktop
+            .list_chats()
+            .into_iter()
+            .find(|chat| chat.id == chats[0])
+            .expect("Alpha store row")
+            .updated_at;
+        assert_eq!(
+            alpha.updated_at.as_deref(),
+            Some(stored_updated_at.as_str()),
+            "the card's recency stamp tracks the live store row for ordering"
+        );
+    }
+
+    let delta = {
+        let state = root.state_rc();
+        let s = state.borrow();
+        let beta_now = s.pane_runtime.get(&2).expect("Beta runtime").messages.len();
+        assert_eq!(
+            beta_now, beta_messages_before,
+            "a streaming delta on Alpha does not re-read Beta's pane"
+        );
+        let beta_view = format!(
+            "{:?}",
+            s.pane_runtime
+                .get(&2)
+                .expect("Beta runtime")
+                .messages
+                .iter()
+                .map(|message| &message.fragments)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !beta_view.contains("Beta silent delta"),
+            "Beta's transcript was left untouched by Alpha's streaming"
+        );
+        s.refresh_work()
+    };
+    assert_eq!(delta.full_conversation_refreshes, 0);
+    assert_eq!(
+        delta.scoped_conversation_refreshes, 5,
+        "one scoped refresh per streamed delta"
+    );
+    assert_eq!(
+        delta.pane_refreshes, 5,
+        "one pane refresh per delta, not three"
+    );
+    assert_eq!(delta.pane_page_reads, 5);
+    assert_eq!(
+        delta.conversation_preview_reads, 0,
+        "a live card does not re-read its transcript"
+    );
+    assert_eq!(
+        delta.artifact_refreshes, 0,
+        "streaming deltas never run artifact scans"
+    );
+    assert!(
+        delta.pane_refreshes < baseline.pane_refreshes * 5,
+        "five deltas ({}) do less pane work than five full refreshes ({})",
+        delta.pane_refreshes,
+        baseline.pane_refreshes * 5
+    );
+    assert!(
+        delta.artifact_refreshes < baseline.artifact_refreshes * 5,
+        "five deltas ({}) do less artifact work than five full refreshes ({})",
+        delta.artifact_refreshes,
+        baseline.artifact_refreshes * 5
+    );
+
+    // Turn finish is the artifact gate: only Alpha's pane and artifacts are
+    // re-read, and its sidebar card settles onto the finished reply.
+    {
+        let state = root.state_rc();
+        state.borrow_mut().reset_refresh_work();
+    }
+    bus.emit(
+        "chat:turn_finished",
+        serde_json::json!({ "chat_id": chats[0], "status": "success" }),
+    );
+    root.drain_events();
+    let state = root.state_rc();
+    let s = state.borrow();
+    let finished = s.refresh_work();
+    assert_eq!(finished.full_conversation_refreshes, 0);
+    assert_eq!(finished.scoped_conversation_refreshes, 1);
+    assert_eq!(finished.pane_refreshes, 1, "only Alpha's pane refreshes");
+    assert_eq!(
+        finished.artifact_refreshes, 1,
+        "only Alpha's artifacts refresh"
+    );
+    let alpha = s
+        .conversations
+        .iter()
+        .find(|entry| entry.id == chats[0])
+        .expect("Alpha card");
+    assert_eq!(
+        alpha.last_response, "Alpha streamed delta 4",
+        "the finished reply settles into the sidebar card"
+    );
+    assert_eq!(
+        alpha.status,
+        goble_ui::elements::ConversationStatus::Default,
+        "the visible finished turn is read, not left unread-green"
+    );
+}

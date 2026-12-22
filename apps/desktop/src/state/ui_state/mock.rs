@@ -345,6 +345,7 @@ impl UiState {
                     turn_error: None,
                 },
             )]),
+            refresh_work: RefreshWorkCounters::default(),
             live_executions: HashMap::new(),
             pane_controls: HashMap::new(),
             diff_reviews: Rc::new(RefCell::new(HashMap::new())),

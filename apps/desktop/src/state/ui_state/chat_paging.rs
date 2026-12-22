@@ -106,6 +106,7 @@ impl UiState {
             self.restore_chat_scroll(conversation_id, pane_id);
         }
 
+        self.refresh_work.pane_page_reads += 1;
         let latest = match desktop.list_chat_messages_page(conversation_id, None, CHAT_PAGE_LIMIT) {
             Ok(page) => page,
             Err(error) => {

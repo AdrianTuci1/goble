@@ -309,6 +309,7 @@ pub(super) fn close_space_at(
     // the viewer sessions alone, so a session left behind is a dead pane id it
     // would keep reporting on.
     for id in leaves {
+        state.cancel_git_jobs_for_pane(id);
         state.forget_pane(id);
     }
     // If the space being closed was the last one, restore a fresh empty chat

@@ -1131,7 +1131,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 let root = goble_core::app_home::GobleHome::locate()
                     .map(|home| home.worktrees_dir())
                     .map_err(|error| error.to_string());
-                let created = root.and_then(|root| create_linked_worktree(&cwd, &root));
+                let handle = state.start_git_job(Some(pane_id));
+                let created = root.and_then(|root| {
+                    create_linked_worktree_cancellable(&cwd, &root, Some(handle.flag()))
+                });
+                handle.finish();
                 match created {
                     Ok(path) => {
                         state.set_pane_path(pane_id, path.clone());

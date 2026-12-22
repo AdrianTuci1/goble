@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const KILL_REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn configure_process_group(cmd: &mut Command) {
+pub(crate) fn configure_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -27,7 +27,7 @@ fn configure_process_group(cmd: &mut Command) {
     }
 }
 
-fn kill_process_group(pid: u32) {
+pub(crate) fn kill_process_group(pid: u32) {
     #[cfg(unix)]
     {
         use nix::sys::signal::{killpg, Signal};
@@ -133,12 +133,32 @@ impl Drop for ProcessGroupChild {
 /// `stdin` is closed (`Stdio::null()`) when `input` is `None`; when `input` is
 /// `Some`, the bytes are written and the pipe is closed before waiting.
 pub fn run_command_with_input_cancellable(
-    mut cmd: Command,
+    cmd: Command,
     input: Option<&[u8]>,
     timeout: Duration,
     label: &str,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<Output> {
+    run_command_with_cancel(cmd, input, timeout, label, || {
+        cancel
+            .map(|flag| flag.load(Ordering::SeqCst))
+            .unwrap_or(false)
+    })
+}
+
+/// Run `cmd` with explicit stdin, stdout/stderr capture, a wall-clock timeout,
+/// a caller-supplied cancellation predicate, and process-group kill on
+/// timeout/cancel/drop.
+pub fn run_command_with_cancel<F>(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    label: &str,
+    cancelled: F,
+) -> io::Result<Output>
+where
+    F: Fn() -> bool,
+{
     cmd.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -163,16 +183,13 @@ pub fn run_command_with_input_cancellable(
 
     let started = Instant::now();
     let mut timed_out = false;
-    let mut cancelled = false;
+    let mut was_cancelled = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
-                if cancel
-                    .map(|flag| flag.load(Ordering::SeqCst))
-                    .unwrap_or(false)
-                {
-                    cancelled = true;
+                if cancelled() {
+                    was_cancelled = true;
                     child.kill_and_reap();
                     break None;
                 }
@@ -209,7 +226,7 @@ pub fn run_command_with_input_cancellable(
             format!("{label} timed out after {timeout:?}"),
         ));
     }
-    if cancelled {
+    if was_cancelled {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
             format!("{label} cancelled"),

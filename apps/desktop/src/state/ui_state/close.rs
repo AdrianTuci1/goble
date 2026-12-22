@@ -48,6 +48,9 @@ impl UiState {
 
     /// Close `pane_id` now, with no question asked.
     pub fn close_pane(&mut self, pane_id: u64, desktop: Option<&DesktopState>) {
+        // A git job belongs to the pane that started it: closing the pane
+        // cancels its git/gh process group too.
+        self.cancel_git_jobs_for_pane(pane_id);
         let Some(space_idx) = self.space_index_of_pane(pane_id) else {
             return;
         };

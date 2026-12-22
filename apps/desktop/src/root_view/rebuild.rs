@@ -61,7 +61,13 @@ fn new_worktree_action(
             .get(&pane_id)
             .map(|session| session.path.clone())
             .unwrap_or_default();
-        match crate::ui::pickers::create_worktree(&cwd) {
+        let handle = state.start_git_job(Some(pane_id));
+        let created = crate::ui::pickers::create_worktree_cancellable(
+            &cwd,
+            Some(handle.flag()),
+        );
+        handle.finish();
+        match created {
             Ok((path, _branch)) => {
                 state.set_pane_path(pane_id, path.clone());
                 if let (Some(chat), Some(desktop)) =
@@ -150,6 +156,11 @@ impl RootView {
         // Its word — and the refresh a commit needs — lands here, before the
         // snapshot reads the pane.
         self.state.borrow_mut().collect_diff_git_results();
+        // SQLite-backed harness titles/sessions resolve on their own worker:
+        // fold a landed answer in before the snapshot names the cards.
+        if let Some(desktop) = self.desktop.as_ref() {
+            self.state.borrow_mut().poll_harness_title_results(desktop);
+        }
         // The sidebar's status squares are live pane state: a turn settling or
         // a pane stopping changes them without writing to the store, so they
         // are re-read here, before the snapshot takes them.

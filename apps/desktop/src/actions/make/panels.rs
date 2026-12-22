@@ -729,11 +729,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Committing…".to_string(), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(
-                            cwd,
-                            GitJob::Commit(message),
-                            Arc::clone(&controls.diff_git_result),
-                        );
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::Commit(message), result, Some(handle));
                     }
                     DiffPanelAction::Push => {
                         let cwd = state.pane_cwd(pane_id);
@@ -747,7 +745,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Pushing…".to_string(), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(cwd, GitJob::Push, Arc::clone(&controls.diff_git_result));
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::Push, result, Some(handle));
                     }
                     DiffPanelAction::CreatePr => {
                         let cwd = state.pane_cwd(pane_id);
@@ -761,7 +761,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Opening a pull request…".to_string(), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(cwd, GitJob::CreatePr, Arc::clone(&controls.diff_git_result));
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::CreatePr, result, Some(handle));
                     }
                     DiffPanelAction::CopyLink(path) => {
                         crate::clipboard::copy_text(&format!("file://{path}"));
@@ -786,11 +788,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some((format!("Reverting {path}…"), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(
-                            cwd,
-                            GitJob::Revert(path),
-                            Arc::clone(&controls.diff_git_result),
-                        );
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::Revert(path), result, Some(handle));
                     }
                     DiffPanelAction::OpenExternal(path) => {
                         let controls = state.pane_controls_mut(pane_id);
@@ -852,19 +852,27 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     // The review pane that owns the repository is the one that
                     // shows the job's outcome; a menu opened over the explorer
                     // still reverts, it just has no card to update.
-                    let result = state
+                    let pane_id = state
                         .spaces
                         .iter()
-                        .find_map(|space| space.diff_leaf_for(&revert.repo))
-                        .map(|pane_id| {
+                        .find_map(|space| space.diff_leaf_for(&revert.repo));
+                    let result = match pane_id {
+                        Some(pane_id) => {
                             let controls = state.pane_controls(pane_id);
                             *controls.diff_git_status.borrow_mut() =
                                 Some((format!("Reverting {}…", revert.git_path), true));
                             *controls.diff_git_busy.borrow_mut() = true;
                             controls.diff_git_result.clone()
-                        })
-                        .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
-                    spawn_git_job(revert.repo, GitJob::Revert(revert.git_path), result);
+                        }
+                        None => Arc::new(std::sync::Mutex::new(None)),
+                    };
+                    let handle = state.start_git_job(pane_id);
+                    spawn_git_job(
+                        revert.repo,
+                        GitJob::Revert(revert.git_path),
+                        result,
+                        Some(handle),
+                    );
                 }
                 FileMenuAction::OpenEditor => {
                     if let Err(error) = crate::state::open_local_path(&target.path) {

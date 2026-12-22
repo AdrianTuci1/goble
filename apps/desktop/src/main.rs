@@ -145,6 +145,8 @@ fn main() -> anyhow::Result<()> {
     // sshd/host) and join its worker before the process exits.
     ui_state.borrow().shutdown_ssh_window();
     ui_state.borrow().kill_terminal_sessions();
+    // Cancel every in-flight git/push/PR/diff child tied to this window.
+    ui_state.borrow().shutdown_git_jobs();
     // Stop and join the update checker, health watch and installer threads so
     // no worker outlives the cleanup path (including an update restart).
     if let Some(service) = &updates {

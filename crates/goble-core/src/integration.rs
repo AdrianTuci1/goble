@@ -6,10 +6,12 @@
 //! real `agy` CLI (`--version`, `models`, config/auth), while the generic CLI
 //! adapters only report PATH/version state. Nothing here invents model rows.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -133,6 +135,63 @@ pub trait Probe {
     }
 }
 
+/// Wall-clock bound for one one-shot detection probe (`--version`, `models`,
+/// `whoami`, ...). A hung CLI must not hold the detection thread forever.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// The cancellation flag of the detection pass running on this thread, if
+    /// any. `SystemProbe` consults it so shutdown kills an in-flight probe
+    /// promptly instead of waiting for the timeout.
+    static ACTIVE_PROBE_CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+fn current_probe_cancel() -> Option<Arc<AtomicBool>> {
+    ACTIVE_PROBE_CANCEL.with(|slot| slot.borrow().clone())
+}
+
+struct ProbeCancelGuard {
+    previous: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for ProbeCancelGuard {
+    fn drop(&mut self) {
+        ACTIVE_PROBE_CANCEL.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+fn with_probe_cancel<R>(cancel: Arc<AtomicBool>, work: impl FnOnce() -> R) -> R {
+    let previous = ACTIVE_PROBE_CANCEL.with(|slot| slot.borrow_mut().replace(cancel));
+    let _guard = ProbeCancelGuard { previous };
+    work()
+}
+
+fn run_probe_command(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let cancel = current_probe_cancel();
+    if cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    {
+        return None;
+    }
+    let mut command = Command::new(program);
+    command.args(args);
+    crate::process_guard::run_command_with_input_cancellable(
+        command,
+        None,
+        timeout,
+        "integration probe",
+        cancel.as_deref(),
+    )
+    .ok()
+}
+
 /// The real machine probe: PATH, `Command` and the filesystem.
 pub struct SystemProbe;
 
@@ -142,7 +201,7 @@ impl Probe for SystemProbe {
     }
 
     fn run(&self, program: &Path, args: &[&str]) -> Option<String> {
-        let output = Command::new(program).args(args).output().ok()?;
+        let output = run_probe_command(program, args, PROBE_TIMEOUT)?;
         if !output.status.success() {
             return None;
         }
@@ -150,7 +209,7 @@ impl Probe for SystemProbe {
     }
 
     fn run_output(&self, program: &Path, args: &[&str]) -> Option<ProbeOutput> {
-        let output = Command::new(program).args(args).output().ok()?;
+        let output = run_probe_command(program, args, PROBE_TIMEOUT)?;
         Some(ProbeOutput {
             success: output.status.success(),
             code: output.status.code(),
@@ -606,11 +665,16 @@ fn parse_model_json(value: &serde_json::Value, models: &mut Vec<IntegrationModel
 // Live stdio probes (ACP session/new, Codex app-server model/list, Pi RPC)
 // ---------------------------------------------------------------------------
 
+const LIVE_PROBE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 struct LiveProcess {
-    child: std::process::Child,
+    child: Child,
+    pid: u32,
     stdin: std::process::ChildStdin,
     lines: mpsc::Receiver<String>,
     stderr: Arc<Mutex<String>>,
+    cancel: Option<Arc<AtomicBool>>,
+    deadline: Instant,
     next_id: u64,
     next_record_id: u64,
 }
@@ -620,6 +684,13 @@ impl LiveProcess {
         request: &SessionProbeRequest,
         extra_env: &[(&str, &str)],
     ) -> Option<Self> {
+        let cancel = current_probe_cancel();
+        if cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            return None;
+        }
         let mut command = Command::new(&request.command);
         command
             .args(&request.args)
@@ -635,7 +706,9 @@ impl LiveProcess {
         for (key, value) in extra_env {
             command.env(key, value);
         }
+        crate::process_guard::configure_process_group(&mut command);
         let mut child = command.spawn().ok()?;
+        let pid = child.id();
         let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let stderr = child.stderr.take()?;
@@ -675,15 +748,48 @@ impl LiveProcess {
         }
         Some(Self {
             child,
+            pid,
             stdin,
             lines,
             stderr: tail,
+            cancel,
+            deadline: Instant::now() + Duration::from_secs(10),
             next_id: 0,
             next_record_id: 0,
         })
     }
 
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    /// Wait for one line from stdout, waking often enough to honor
+    /// cancellation and never blocking past `deadline`.
+    fn next_line(&self, deadline: Instant) -> Option<String> {
+        let deadline = deadline.min(self.deadline);
+        loop {
+            if self.is_cancelled() {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let slice = (deadline - now).min(Duration::from_millis(25));
+            match self.lines.recv_timeout(slice) {
+                Ok(line) => return Some(line),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
     fn write_value(&mut self, value: &Value) -> Option<()> {
+        if self.is_cancelled() {
+            return None;
+        }
         let mut line = serde_json::to_string(value).ok()?;
         line.push('\n');
         self.stdin.write_all(line.as_bytes()).ok()?;
@@ -718,17 +824,13 @@ impl LiveProcess {
 
     fn request_rpc(&mut self, method: &str, params: Value) -> Option<Value> {
         let id = self.send_rpc_request(method, params)?;
-        self.wait_rpc_response(id, Duration::from_secs(10))
+        self.wait_rpc_response(id, LIVE_PROBE_RESPONSE_TIMEOUT)
     }
 
     fn wait_rpc_response(&mut self, id: u64, timeout: Duration) -> Option<Value> {
-        let deadline = Instant::now() + timeout;
+        let deadline = (Instant::now() + timeout).min(self.deadline);
         loop {
-            let now = Instant::now();
-            if now >= deadline {
-                return None;
-            }
-            let line = self.lines.recv_timeout(deadline - now).ok()?;
+            let line = self.next_line(deadline)?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -772,13 +874,9 @@ impl LiveProcess {
             .as_object_mut()?
             .insert("id".to_string(), json!(id));
         self.write_value(&record)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = (Instant::now() + LIVE_PROBE_RESPONSE_TIMEOUT).min(self.deadline);
         loop {
-            let now = Instant::now();
-            if now >= deadline {
-                return None;
-            }
-            let line = self.lines.recv_timeout(deadline - now).ok()?;
+            let line = self.next_line(deadline)?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -808,6 +906,9 @@ impl LiveProcess {
 
 impl Drop for LiveProcess {
     fn drop(&mut self) {
+        // The child leads its own process group, so the whole group goes —
+        // including helper processes the probe CLI spawned.
+        crate::process_guard::kill_process_group(self.pid);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -2224,6 +2325,9 @@ impl IntegrationRegistry {
 struct IntegrationCache {
     snapshot: Option<Arc<Vec<IntegrationSnapshot>>>,
     detecting: bool,
+    generation: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 static INTEGRATION_CACHE: OnceLock<Mutex<IntegrationCache>> = OnceLock::new();
@@ -2232,61 +2336,167 @@ fn integration_cache() -> &'static Mutex<IntegrationCache> {
     INTEGRATION_CACHE.get_or_init(|| Mutex::new(IntegrationCache::default()))
 }
 
-/// Start one background detection pass. The caller has already marked the cache
-/// `detecting`, so a frame that races the thread never starts a second pass.
-fn spawn_detection() {
-    std::thread::spawn(|| {
-        let snapshots = IntegrationRegistry::with_defaults().snapshot_all();
-        if let Ok(mut cache) = integration_cache().lock() {
-            cache.snapshot = Some(Arc::new(snapshots));
+fn lock_cache() -> std::sync::MutexGuard<'static, IntegrationCache> {
+    integration_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Drops when the detection thread exits, by return or panic, clearing the
+/// `detecting` flag and cancellation slot for its generation so a panic or
+/// timeout cannot leave future refreshes stuck.
+struct DetectionThreadGuard {
+    generation: u64,
+}
+
+impl Drop for DetectionThreadGuard {
+    fn drop(&mut self) {
+        let mut cache = lock_cache();
+        if cache.generation == self.generation {
             cache.detecting = false;
+            cache.cancel = None;
         }
-    });
+    }
+}
+
+/// Start one background detection pass, if none is running. Joining a previous
+/// worker happens outside the cache lock so the worker can clear its own state.
+fn start_detection() {
+    let (generation, cancel, old_worker) = {
+        let mut cache = lock_cache();
+        if cache.detecting {
+            return;
+        }
+        let mut old_worker = None;
+        let old_cancel = cache.cancel.take();
+        if let Some(handle) = cache.worker.take() {
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                if let Some(flag) = old_cancel.as_ref() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                old_worker = Some(handle);
+            }
+        }
+        cache.generation = cache.generation.wrapping_add(1);
+        if cache.generation == 0 {
+            cache.generation = 1;
+        }
+        let generation = cache.generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        cache.detecting = true;
+        cache.cancel = Some(Arc::clone(&cancel));
+        (generation, cancel, old_worker)
+    };
+    if let Some(handle) = old_worker {
+        let _ = handle.join();
+    }
+    let cancel_thread = Arc::clone(&cancel);
+    let spawned = std::thread::Builder::new()
+        .name("goble-integrations".to_string())
+        .spawn(move || {
+            let _guard = DetectionThreadGuard { generation };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_probe_cancel(Arc::clone(&cancel_thread), || {
+                    IntegrationRegistry::with_defaults().snapshot_all()
+                })
+            }));
+            if let Ok(snapshots) = result {
+                if !cancel_thread.load(Ordering::SeqCst) {
+                    let mut cache = lock_cache();
+                    if cache.generation == generation {
+                        cache.snapshot = Some(Arc::new(snapshots));
+                    }
+                }
+            }
+        });
+    match spawned {
+        Ok(handle) => {
+            let mut cache = lock_cache();
+            if cache.generation == generation {
+                cache.worker = Some(handle);
+            } else {
+                drop(cache);
+                let _ = handle.join();
+            }
+        }
+        Err(_) => {
+            let mut cache = lock_cache();
+            if cache.generation == generation {
+                cache.detecting = false;
+                cache.cancel = None;
+            }
+        }
+    }
 }
 
 /// The last complete integration snapshot, starting detection on the first
 /// call. This never blocks on `--version`/`models`: the first frame gets `None`
 /// and the completed pass lands in the cache for the app's per-frame sync.
 pub fn snapshot_all_cached() -> Option<Arc<Vec<IntegrationSnapshot>>> {
-    let cache = integration_cache();
-    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-    if !guard.detecting && guard.snapshot.is_none() {
-        guard.detecting = true;
-        spawn_detection();
+    let should_start = {
+        let cache = lock_cache();
+        !cache.detecting && cache.snapshot.is_none()
+    };
+    if should_start {
+        start_detection();
     }
-    guard.snapshot.clone()
+    lock_cache().snapshot.clone()
 }
 
 /// Install a complete integration snapshot as the cache value. Used by the
 /// headless previews and deterministic UI tests so they can render installed,
 /// missing and signed-out provider rows without probing the host machine.
 pub fn install_snapshot_cache(snapshots: Vec<IntegrationSnapshot>) {
-    let cache = integration_cache();
-    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-    guard.snapshot = Some(Arc::new(snapshots));
-    guard.detecting = false;
+    let old_worker = {
+        let mut cache = lock_cache();
+        if let Some(flag) = cache.cancel.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        cache.generation = cache.generation.wrapping_add(1);
+        if cache.generation == 0 {
+            cache.generation = 1;
+        }
+        cache.snapshot = Some(Arc::new(snapshots));
+        cache.detecting = false;
+        cache.cancel = None;
+        cache.worker.take()
+    };
+    if let Some(handle) = old_worker {
+        let _ = handle.join();
+    }
 }
 
 /// Whether a detection pass is running, so the frame clock can keep drawing
 /// until its rows are ready.
 pub fn snapshot_all_pending() -> bool {
-    integration_cache()
-        .lock()
-        .map(|cache| cache.detecting)
-        .unwrap_or(false)
+    lock_cache().detecting
 }
 
 /// Begin a fresh detection pass for the explicit Refresh action. The previous
 /// snapshot stays readable until the new one lands, so the page never blanks
 /// while it waits.
 pub fn refresh_snapshot_all_cached() {
-    let cache = integration_cache();
-    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-    if guard.detecting {
-        return;
+    start_detection();
+}
+
+/// Cancel and join an in-flight detection pass. Called at app shutdown so the
+/// probe thread and any CLI child it spawned do not outlive the process.
+pub fn shutdown_detection() {
+    let worker = {
+        let mut cache = lock_cache();
+        if let Some(flag) = cache.cancel.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        cache.worker.take()
+    };
+    if let Some(handle) = worker {
+        let _ = handle.join();
     }
-    guard.detecting = true;
-    spawn_detection();
+    let mut cache = lock_cache();
+    cache.detecting = false;
+    cache.cancel = None;
 }
 
 /// A generic CLI integration with no runtime model catalog. It still reports
@@ -2787,6 +2997,72 @@ mod tests {
             assert!(ids.contains(&expected), "missing {expected}: {ids:?}");
         }
         assert!(ids.len() >= 20, "the registry carries the full T3 CLI set");
+    }
+
+    fn wait_for_pid(path: &Path) -> u32 {
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("probe child did not write its pid");
+    }
+
+    fn wait_gone(pid: u32) -> bool {
+        for _ in 0..300 {
+            if !Path::new(&format!("/proc/{pid}")).exists() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_probe_kills_its_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("probe.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let started = Instant::now();
+        let result = run_probe_command(
+            Path::new("sh"),
+            &["-c", &script],
+            Duration::from_millis(250),
+        );
+        assert!(result.is_none(), "the hung probe times out");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let child = wait_for_pid(&pid_file);
+        assert!(wait_gone(child), "probe descendant {child} survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_probe_kills_its_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("probe.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let handle = std::thread::spawn(move || {
+            with_probe_cancel(thread_cancel, || {
+                run_probe_command(
+                    Path::new("sh"),
+                    &["-c", &script],
+                    Duration::from_secs(30),
+                )
+            })
+        });
+        let child = wait_for_pid(&pid_file);
+        cancel.store(true, Ordering::SeqCst);
+        assert!(
+            handle.join().expect("probe thread").is_none(),
+            "the cancelled probe answers nothing"
+        );
+        assert!(wait_gone(child), "cancelled probe descendant {child} survived");
     }
 }
 

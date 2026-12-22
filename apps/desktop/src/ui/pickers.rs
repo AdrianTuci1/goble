@@ -16,6 +16,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::git_process::{git_output_read, run_git};
+
 use goble_ui::elements::diff::{parse_unified_diff, DiffLine, DiffLineKind, Hunk, PreparedDiff};
 use goble_ui::elements::{DiffFileStat, DiffSummary};
 
@@ -101,20 +103,17 @@ pub fn directory_rows(cwd: &str) -> Vec<DirectoryRow> {
 /// branch hoisted to the top so the menu opens on the state the pane is in.
 /// Empty when `cwd` is not in a repository or git is unavailable.
 pub fn branch_rows(cwd: &str) -> Vec<BranchRow> {
-    let output = Command::new("git")
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(cwd)
-        .arg("branch")
-        .arg("--no-color")
-        .arg("--sort=-committerdate")
-        .output();
-    let Ok(output) = output else {
+    branch_rows_cancellable(cwd, None)
+}
+
+fn branch_rows_cancellable(cwd: &str, cancel: Option<&AtomicBool>) -> Vec<BranchRow> {
+    let Some(output) = git_output_read(
+        cwd,
+        &["branch", "--no-color", "--sort=-committerdate"],
+        cancel,
+    ) else {
         return Vec::new();
     };
-    if !output.status.success() {
-        return Vec::new();
-    }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut rows = Vec::new();
     for line in text.lines() {
@@ -149,16 +148,20 @@ pub fn branch_rows(cwd: &str) -> Vec<BranchRow> {
 /// files are not in any diff, so they are listed with `git ls-files` and their
 /// lines counted directly.
 pub fn diff_summary(cwd: &str) -> Option<DiffSummary> {
-    let root = repo_root(cwd)?;
+    diff_summary_cancellable(cwd, None)
+}
+
+fn diff_summary_cancellable(cwd: &str, cancel: Option<&AtomicBool>) -> Option<DiffSummary> {
+    let root = repo_root_cancellable(cwd, cancel)?;
     let mut counts = BTreeMap::new();
-    if let Some(output) = numstat(cwd, &["diff", "--numstat", "HEAD", "--"]) {
+    if let Some(output) = numstat(cwd, &["diff", "--numstat", "HEAD", "--"], cancel) {
         collect_numstat(&mut counts, &output);
     } else {
         for args in [
             &["diff", "--numstat", "--"][..],
             &["diff", "--numstat", "--cached", "--"][..],
         ] {
-            if let Some(output) = numstat(cwd, args) {
+            if let Some(output) = numstat(cwd, args, cancel) {
                 collect_numstat(&mut counts, &output);
             }
         }
@@ -167,7 +170,7 @@ pub fn diff_summary(cwd: &str) -> Option<DiffSummary> {
         .into_iter()
         .map(|(path, (added, removed))| DiffFileStat::new(path, added, removed))
         .collect();
-    files.extend(untracked_files(&root));
+    files.extend(untracked_files(&root, cancel));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Some(DiffSummary::new(files))
 }
@@ -256,24 +259,28 @@ struct GitDiffFile {
 /// Untracked files are not in any diff, so each one is rendered as a new-file
 /// hunk from its own text, under the same size caps the summary uses.
 pub fn diff_detail(cwd: &str) -> Option<DiffDetail> {
-    diff_detail_with(cwd, None)
+    diff_detail_with(cwd, None, None)
 }
 
 /// The same read, carrying a file's prepared rows into the fresh read when its
 /// hunks did not move — a periodic refresh then costs the cards on screen no
 /// re-preparation.
-fn diff_detail_with(cwd: &str, previous: Option<&DiffDetail>) -> Option<DiffDetail> {
-    Some(assemble_detail(git_diff(cwd)?, previous))
+fn diff_detail_with(
+    cwd: &str,
+    previous: Option<&DiffDetail>,
+    cancel: Option<&AtomicBool>,
+) -> Option<DiffDetail> {
+    Some(assemble_detail(git_diff(cwd, cancel)?, previous))
 }
 
-fn git_diff(cwd: &str) -> Option<GitDiff> {
-    let root = repo_root(cwd)?;
+fn git_diff(cwd: &str, cancel: Option<&AtomicBool>) -> Option<GitDiff> {
+    let root = repo_root_cancellable(cwd, cancel)?;
     // Which side of the index a change lives on. `git diff HEAD` can fold the
     // two areas into one comparison, so the rail asks the index and the
     // working tree directly; a partially staged file is honestly both.
-    let (staged_paths, unstaged_paths) = change_paths(&root);
+    let (staged_paths, unstaged_paths) = change_paths(&root, cancel);
     let mut sections: BTreeMap<String, RawDiffSection> = BTreeMap::new();
-    collect_tracked_sections(&root, &mut sections);
+    collect_tracked_sections(&root, &mut sections, cancel);
 
     let mut files: Vec<GitDiffFile> = sections
         .into_iter()
@@ -297,7 +304,7 @@ fn git_diff(cwd: &str) -> Option<GitDiff> {
 
     let tracked: std::collections::BTreeSet<String> =
         files.iter().map(|file| file.path.clone()).collect();
-    for path in untracked_paths(&root) {
+    for path in untracked_paths(&root, cancel) {
         if !tracked.contains(&path) {
             files.push(untracked_detail(&root, &path));
         }
@@ -305,7 +312,7 @@ fn git_diff(cwd: &str) -> Option<GitDiff> {
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
     Some(GitDiff {
-        branch: branch_name(&root),
+        branch: branch_name(&root, cancel),
         root: root.to_string_lossy().to_string(),
         files,
     })
@@ -360,7 +367,11 @@ struct RawDiffSection {
 /// Read the tracked diff and split it into one section per file. The `HEAD`
 /// comparison folds staged and unstaged changes together; without a commit
 /// the two staging areas are read one after the other.
-fn collect_tracked_sections(root: &Path, sections: &mut BTreeMap<String, RawDiffSection>) {
+fn collect_tracked_sections(
+    root: &Path,
+    sections: &mut BTreeMap<String, RawDiffSection>,
+    cancel: Option<&AtomicBool>,
+) {
     let args = [
         "diff",
         "--no-color",
@@ -369,7 +380,7 @@ fn collect_tracked_sections(root: &Path, sections: &mut BTreeMap<String, RawDiff
         "HEAD",
         "--",
     ];
-    if let Some(output) = git_output(&root.to_string_lossy(), &args) {
+    if let Some(output) = git_output(&root.to_string_lossy(), &args, cancel) {
         absorb_diff(&output.stdout, sections);
         return;
     }
@@ -384,7 +395,7 @@ fn collect_tracked_sections(root: &Path, sections: &mut BTreeMap<String, RawDiff
             "--",
         ][..],
     ] {
-        if let Some(output) = git_output(&root.to_string_lossy(), args) {
+        if let Some(output) = git_output(&root.to_string_lossy(), args, cancel) {
             absorb_diff(&output.stdout, sections);
         }
     }
@@ -445,10 +456,11 @@ fn diff_header_path(line: &str, prefix: &str) -> Option<String> {
 }
 
 /// The checked-out branch, or empty for a repository with no commit.
-fn branch_name(root: &Path) -> String {
+fn branch_name(root: &Path, cancel: Option<&AtomicBool>) -> String {
     git_output(
         &root.to_string_lossy(),
         &["rev-parse", "--abbrev-ref", "HEAD"],
+        cancel,
     )
     .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
     .filter(|branch| !branch.is_empty() && branch != "HEAD")
@@ -519,10 +531,18 @@ pub(crate) const NO_PROJECT_ROW: &str = "\u{0}goble-no-project";
 
 /// The repository root `cwd` sits in, or `None` outside a work tree.
 pub(crate) fn repo_root(cwd: &str) -> Option<PathBuf> {
+    repo_root_cancellable(cwd, None)
+}
+
+/// [`repo_root`] with a cancellation flag and the bounded read timeout.
+pub(crate) fn repo_root_cancellable(
+    cwd: &str,
+    cancel: Option<&AtomicBool>,
+) -> Option<PathBuf> {
     if cwd.trim().is_empty() {
         return None;
     }
-    let output = git_output(cwd, &["rev-parse", "--show-toplevel"])?;
+    let output = git_output(cwd, &["rev-parse", "--show-toplevel"], cancel)?;
     let text = String::from_utf8_lossy(&output.stdout);
     let root = text.trim();
     (!root.is_empty()).then(|| PathBuf::from(root))
@@ -530,21 +550,14 @@ pub(crate) fn repo_root(cwd: &str) -> Option<PathBuf> {
 
 /// `git diff --numstat` output, or `None` when git refused (no repository, no
 /// `HEAD`, or no git at all).
-fn numstat(cwd: &str, args: &[&str]) -> Option<String> {
-    let output = git_output(cwd, args)?;
+fn numstat(cwd: &str, args: &[&str], cancel: Option<&AtomicBool>) -> Option<String> {
+    let output = git_output(cwd, args, cancel)?;
     Some(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 /// Run git in `cwd` and return its output only when it succeeded.
-fn git_output(cwd: &str, args: &[&str]) -> Option<std::process::Output> {
-    let output = Command::new("git")
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .output()
-        .ok()?;
-    output.status.success().then_some(output)
+fn git_output(cwd: &str, args: &[&str], cancel: Option<&AtomicBool>) -> Option<std::process::Output> {
+    git_output_read(cwd, args, cancel)
 }
 
 /// The paths whose changes sit in the index, and the paths whose changes sit
@@ -553,14 +566,22 @@ fn git_output(cwd: &str, args: &[&str]) -> Option<std::process::Output> {
 /// branch's staged files still appear because `--cached` compares against the
 /// empty tree. Untracked files are not in either diff and are added by the
 /// caller as unstaged.
-fn change_paths(root: &Path) -> (HashSet<String>, HashSet<String>) {
-    let staged = diff_name_paths(root, &["diff", "--cached", "--name-only", "-z", "--"]);
-    let unstaged = diff_name_paths(root, &["diff", "--name-only", "-z", "--"]);
+fn change_paths(root: &Path, cancel: Option<&AtomicBool>) -> (HashSet<String>, HashSet<String>) {
+    let staged = diff_name_paths(
+        root,
+        &["diff", "--cached", "--name-only", "-z", "--"],
+        cancel,
+    );
+    let unstaged = diff_name_paths(root, &["diff", "--name-only", "-z", "--"], cancel);
     (staged, unstaged)
 }
 
-fn diff_name_paths(root: &Path, args: &[&str]) -> HashSet<String> {
-    let Some(output) = git_output(&root.to_string_lossy(), args) else {
+fn diff_name_paths(
+    root: &Path,
+    args: &[&str],
+    cancel: Option<&AtomicBool>,
+) -> HashSet<String> {
+    let Some(output) = git_output(&root.to_string_lossy(), args, cancel) else {
         return HashSet::new();
     };
     output
@@ -601,9 +622,9 @@ fn collect_numstat(counts: &mut BTreeMap<String, (u32, u32)>, output: &str) {
 /// The repository's untracked files, each counted as additions. The listing
 /// runs at the root so it covers the whole tree, the way the tracked diff from
 /// a subdirectory does; paths are root-relative, so reading one joins the root.
-fn untracked_files(root: &Path) -> Vec<DiffFileStat> {
+fn untracked_files(root: &Path, cancel: Option<&AtomicBool>) -> Vec<DiffFileStat> {
     let mut budget = MAX_UNTRACKED_TOTAL_BYTES;
-    untracked_paths(root)
+    untracked_paths(root, cancel)
         .into_iter()
         .map(|path| {
             let added = count_lines(&root.join(&path), &mut budget);
@@ -613,7 +634,7 @@ fn untracked_files(root: &Path) -> Vec<DiffFileStat> {
 }
 
 /// The root-relative paths git reports as untracked, in git's order.
-fn untracked_paths(root: &Path) -> Vec<String> {
+fn untracked_paths(root: &Path, cancel: Option<&AtomicBool>) -> Vec<String> {
     let root_arg = root.to_string_lossy();
     let Some(output) = git_output(
         &root_arg,
@@ -624,6 +645,7 @@ fn untracked_paths(root: &Path) -> Vec<String> {
             "--full-name",
             "-z",
         ],
+        cancel,
     ) else {
         return Vec::new();
     };
@@ -686,21 +708,30 @@ pub fn checkout_branch_command(branch: &str) -> String {
 /// creates a sibling directory and checks out a new branch there, leaving the
 /// repository's own HEAD and files exactly where they were.
 pub fn create_worktree(cwd: &str) -> Result<(String, String), String> {
+    create_worktree_cancellable(cwd, None)
+}
+
+/// [`create_worktree`] with an optional cancellation flag; every git child is
+/// bounded, prompt-free and process-group killed on timeout/cancel.
+pub(crate) fn create_worktree_cancellable(
+    cwd: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<(String, String), String> {
     let repo = std::path::Path::new(cwd);
     if !repo.join(".git").exists() {
         return Err("This project is not a git repository.".to_string());
     }
-    let current = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty() && name != "HEAD")
-        .ok_or_else(|| "Could not read the repository's branch.".to_string())?;
+    let current = run_git(
+        cwd,
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        cancel,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .and_then(|out| String::from_utf8(out.stdout).ok())
+    .map(|name| name.trim().to_string())
+    .filter(|name| !name.is_empty() && name != "HEAD")
+    .ok_or_else(|| "Could not read the repository's branch.".to_string())?;
     let parent = repo
         .parent()
         .ok_or_else(|| "The repository has no parent directory.".to_string())?;
@@ -721,19 +752,19 @@ pub fn create_worktree(cwd: &str) -> Result<(String, String), String> {
         let path = parent.join(format!("{name}-worktree{suffix}"));
         let branch = format!("{current}-worktree{suffix}");
         if !path.exists() {
-            let output = std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args([
+            let output = run_git(
+                cwd,
+                &[
                     "worktree",
                     "add",
                     "-b",
                     &branch,
                     &path.to_string_lossy(),
                     "HEAD",
-                ])
-                .output()
-                .map_err(|error| format!("Could not run git worktree add: {error}"))?;
+                ],
+                cancel,
+            )
+            .map_err(|error| format!("Could not run git worktree add: {error}"))?;
             if output.status.success() {
                 return Ok((path.to_string_lossy().to_string(), branch));
             }
@@ -772,6 +803,15 @@ pub struct PickerCache {
     summary_pending: HashSet<String>,
     /// The generation of the review read in flight, per directory.
     detail_pending: HashMap<String, u64>,
+    /// Window-scoped cancellation flag shared with the diff reader and first
+    /// reads; dropping the cache cancels any in-flight git process group.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for PickerCache {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The most directories the two diff caches keep. A workspace has a handful of
@@ -808,7 +848,7 @@ struct DiffReader {
 }
 
 impl DiffReader {
-    fn spawn() -> Self {
+    fn spawn(cancel: Arc<AtomicBool>) -> Self {
         let (jobs, incoming) = mpsc::channel::<ReadWork>();
         let (answers, results) = mpsc::channel::<ReadAnswer>();
         let (done_tx, done) = mpsc::channel();
@@ -826,11 +866,11 @@ impl DiffReader {
                     }
                     let answer = match work {
                         ReadWork::Summary(cwd) => ReadAnswer::Summary {
-                            summary: diff_summary(&cwd),
+                            summary: diff_summary_cancellable(&cwd, Some(cancel.as_ref())),
                             cwd,
                         },
                         ReadWork::Detail { cwd, generation } => ReadAnswer::Detail {
-                            read: git_diff(&cwd),
+                            read: git_diff(&cwd, Some(cancel.as_ref())),
                             cwd,
                             generation,
                         },
@@ -900,7 +940,7 @@ impl PickerCache {
                 return rows.clone();
             }
         }
-        let rows = branch_rows(cwd);
+        let rows = branch_rows_cancellable(cwd, Some(self.cancel.as_ref()));
         self.branches = Some((cwd.to_string(), rows.clone()));
         rows
     }
@@ -922,7 +962,7 @@ impl PickerCache {
             }
             return cached;
         }
-        let summary = diff_summary(cwd);
+        let summary = diff_summary_cancellable(cwd, Some(self.cancel.as_ref()));
         self.diff
             .insert(cwd.to_string(), (Instant::now(), summary.clone()));
         self.trim_summaries();
@@ -955,13 +995,14 @@ impl PickerCache {
             // An explicit refresh, or a new generation: read it now, and drop
             // any periodic answer still in flight.
             self.detail_pending.remove(cwd);
-            let fresh = diff_detail_with(cwd, detail.as_deref()).map(Rc::new);
+            let fresh = diff_detail_with(cwd, detail.as_deref(), Some(self.cancel.as_ref()))
+                .map(Rc::new);
             self.detail
                 .insert(cwd.to_string(), (generation, Instant::now(), fresh.clone()));
             self.trim_details();
             return fresh;
         }
-        let detail = diff_detail_with(cwd, None).map(Rc::new);
+        let detail = diff_detail_with(cwd, None, Some(self.cancel.as_ref())).map(Rc::new);
         self.detail.insert(
             cwd.to_string(),
             (generation, Instant::now(), detail.clone()),
@@ -1011,8 +1052,14 @@ impl PickerCache {
 
     fn request_summary(&mut self, cwd: &str) {
         self.summary_pending.insert(cwd.to_string());
-        let reader = self.reader.get_or_insert_with(DiffReader::spawn);
-        if !reader.send(ReadWork::Summary(cwd.to_string())) {
+        let reader = self
+            .reader
+            .get_or_insert_with(|| DiffReader::spawn(Arc::clone(&self.cancel)));
+        if reader
+            .jobs
+            .send(ReadWork::Summary(cwd.to_string()))
+            .is_err()
+        {
             self.reader = None;
             self.summary_pending.remove(cwd);
         }
@@ -1020,7 +1067,9 @@ impl PickerCache {
 
     fn request_detail(&mut self, cwd: &str, generation: u64) {
         self.detail_pending.insert(cwd.to_string(), generation);
-        let reader = self.reader.get_or_insert_with(DiffReader::spawn);
+        let reader = self
+            .reader
+            .get_or_insert_with(|| DiffReader::spawn(Arc::clone(&self.cancel)));
         let work = ReadWork::Detail {
             cwd: cwd.to_string(),
             generation,

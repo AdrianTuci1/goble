@@ -16,6 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use goble_ui::elements::{
     file_icon_name, AppContext, Axis, Container, CrossAxisAlignment, EdgeInsets, Element, Empty,
@@ -40,6 +41,10 @@ const MAX_FILE_BYTES: u64 = 1 << 20;
 /// walking for has been superseded. Small enough that typing abandons the
 /// previous query at once, large enough that the check costs nothing.
 const CANCEL_CHECK_FILES: usize = 32;
+/// How long one ripgrep run may take before its process group is killed. A
+/// search that cannot finish inside this bound reports a timeout rather than
+/// keeping a worker thread (and its `rg` child) busy forever.
+const RIPGREP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The height a matched line's row lays out to: an 11pt line in a row padded
 /// 2pt above and below.
@@ -170,9 +175,19 @@ impl SearchWorker {
             Some(sender) => {
                 let _ = sender.send(job);
             }
-            // A machine that refuses a thread still searches: the walk then
-            // happens here, exactly as it did before the worker existed.
-            None => publish(&self.done, generation, run_walk(root, query, &|| false)),
+            // A machine that refuses a thread cannot search off the UI thread;
+            // never run the walk inline here, because that is exactly the
+            // freeze the worker exists to prevent. Report the failure instead.
+            None => publish(
+                &self.done,
+                generation,
+                Some(Found {
+                    rows: Vec::new(),
+                    error: Some(
+                        "Global search could not start its worker thread.".to_string(),
+                    ),
+                }),
+            ),
         }
     }
 
@@ -286,14 +301,36 @@ fn run_search(
         ));
     }
     match ripgrep_binary() {
-        Some(rg) => search_with_ripgrep(&rg, root, query).map(Some),
+        Some(rg) => search_with_ripgrep(&rg, root, query, cancelled),
         None => search_in_process(root, query, cancelled),
     }
 }
 
-fn search_with_ripgrep(rg: &Path, root: &str, query: &str) -> Result<Vec<SearchRow>, String> {
+/// Run ripgrep for one query. `Ok(None)` means the query was superseded (or
+/// cancelled) while the child was running; the child's whole process group is
+/// killed in that case and on the wall-clock timeout.
+fn search_with_ripgrep(
+    rg: &Path,
+    root: &str,
+    query: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Vec<SearchRow>>, String> {
+    search_with_ripgrep_timeout(rg, root, query, cancelled, RIPGREP_TIMEOUT)
+}
+
+fn search_with_ripgrep_timeout(
+    rg: &Path,
+    root: &str,
+    query: &str,
+    cancelled: &dyn Fn() -> bool,
+    timeout: Duration,
+) -> Result<Option<Vec<SearchRow>>, String> {
+    if cancelled() {
+        return Ok(None);
+    }
     let pattern = regex_escape(query);
-    let output = Command::new(rg)
+    let mut command = Command::new(rg);
+    command
         .args([
             "--null",
             "--line-number",
@@ -309,12 +346,24 @@ fn search_with_ripgrep(rg: &Path, root: &str, query: &str) -> Result<Vec<SearchR
         .arg("-e")
         .arg(pattern)
         .arg("--")
-        .arg(root)
-        .output();
-    let output = match output {
+        .arg(root);
+    let output = match goble_core::process_guard::run_command_with_cancel(
+        command,
+        None,
+        timeout,
+        "ripgrep",
+        cancelled,
+    ) {
         Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            return Err(format!("Global search timed out after {timeout:?}."));
+        }
         Err(error) => return Err(format!("Global search could not run ripgrep: {error}")),
     };
+    if cancelled() {
+        return Ok(None);
+    }
     // ripgrep answers 1 for "searched, nothing matched", which is an answer and
     // not a failure.
     if !output.status.success() && output.status.code() != Some(1) {
@@ -327,7 +376,7 @@ fn search_with_ripgrep(rg: &Path, root: &str, query: &str) -> Result<Vec<SearchR
     }
 
     let text = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_ripgrep_matches(&text))
+    Ok(Some(parse_ripgrep_matches(&text)))
 }
 
 /// Read ripgrep's `path\0line:body\n` records into rows. The path repeats on
@@ -797,6 +846,104 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[cfg(unix)]
+    fn hanging_rg(dir: &Path, pid_file: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("rg");
+        let script = format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pid_file.display()
+        );
+        std::fs::write(&path, script).expect("write fake rg");
+        let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).expect("chmod fake rg");
+        path
+    }
+
+    #[cfg(unix)]
+    fn wait_for_pid(path: &Path) -> u32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "child wrote its pid");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    fn process_gone(pid: u32) -> bool {
+        for _ in 0..300 {
+            if !Path::new(&format!("/proc/{pid}")).exists() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// A superseded query aborts the running `rg` child and every descendant
+    /// it started, instead of leaving the old search running beside the new
+    /// one.
+    #[cfg(unix)]
+    #[test]
+    fn a_superseded_ripgrep_child_is_killed_with_its_process_group() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let pid_file = dir.path().join("rg.pid");
+        let rg = hanging_rg(dir.path(), &pid_file);
+        let latest = Arc::new(AtomicU64::new(1));
+        let generation = Arc::clone(&latest);
+        let handle = std::thread::spawn(move || {
+            let cancelled = || generation.load(Ordering::SeqCst) != 1;
+            search_with_ripgrep_timeout(
+                &rg,
+                &root.to_string_lossy(),
+                "needle",
+                &cancelled,
+                Duration::from_secs(30),
+            )
+        });
+        let child = wait_for_pid(&pid_file);
+        latest.store(2, Ordering::SeqCst);
+        let result = handle.join().expect("search thread");
+        assert!(
+            matches!(result, Ok(None)),
+            "the superseded query yields no answer: {result:?}"
+        );
+        assert!(process_gone(child), "superseded rg child {child} survived");
+    }
+
+    /// A ripgrep that never answers times out, reports the timeout and kills
+    /// its process group.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_ripgrep_times_out_and_is_killed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let pid_file = dir.path().join("rg.pid");
+        let rg = hanging_rg(dir.path(), &pid_file);
+        let started = std::time::Instant::now();
+        let result = search_with_ripgrep_timeout(
+            &rg,
+            &root.to_string_lossy(),
+            "needle",
+            &|| false,
+            Duration::from_millis(250),
+        );
+        let error = result.expect_err("the hung search times out");
+        assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let child = wait_for_pid(&pid_file);
+        assert!(process_gone(child), "timed-out rg child {child} survived");
     }
 
     #[test]

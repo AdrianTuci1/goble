@@ -45,7 +45,8 @@ impl UiState {
     /// frame.
     pub fn open_file_menu(&mut self, path: String, copy_path: String, at: goble_ui::Vector2F) {
         let is_dir = Path::new(&path).is_dir();
-        let revert = file_revert_target(&path);
+        let cancel = self.git_window_cancel();
+        let revert = file_revert_target(&path, Some(cancel.as_ref()));
         *self.file_menu.borrow_mut() = Some(FileMenu {
             path,
             is_dir,
@@ -64,10 +65,13 @@ impl UiState {
 
 /// The repository root and relative path for `path`, if the real git backend
 /// can resolve it. Outside a work tree the menu carries no Revert row.
-fn file_revert_target(path: &str) -> Option<FileRevertTarget> {
+fn file_revert_target(
+    path: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<FileRevertTarget> {
     let path = Path::new(path);
     let directory = if path.is_dir() { path } else { path.parent()? };
-    let root = crate::ui::pickers::repo_root(directory.to_str()?)?;
+    let root = crate::ui::pickers::repo_root_cancellable(directory.to_str()?, cancel)?;
     // `git rev-parse --show-toplevel` canonicalises the path, while a temp dir
     // on macOS is reached through the `/var` -> `/private/var` symlink. Compare
     // canonical forms so a real repository still resolves instead of silently
@@ -95,7 +99,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("plain.txt");
         std::fs::write(&file, "text").expect("file");
-        let target = file_revert_target(&file.to_string_lossy());
+        let target = file_revert_target(&file.to_string_lossy(), None);
         assert!(
             target.is_none(),
             "no repository means no Revert row, rather than a fake one"
@@ -116,7 +120,7 @@ mod tests {
         let file = root.join("src").join("main.rs");
         std::fs::write(&file, "fn main() {}").expect("file");
 
-        let target = file_revert_target(&file.to_string_lossy()).expect("a real backend");
+        let target = file_revert_target(&file.to_string_lossy(), None).expect("a real backend");
         let expected_root = std::fs::canonicalize(&root).expect("canonical repo root");
         assert_eq!(target.repo, expected_root.to_string_lossy());
         assert_eq!(target.git_path, "src/main.rs");

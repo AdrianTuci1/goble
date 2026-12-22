@@ -150,6 +150,11 @@ impl Element for RootView {
             return true;
         }
         let state = self.state.borrow();
+        // A harness title/session lookup runs on its own thread; keep the
+        // clock alive until its answer reaches the sidebar card.
+        if state.harness_title_lookups_pending() {
+            return true;
+        }
         // A preview's background decode landing, or a playing video's next
         // frame, is only seen on a frame: keep the clock live until it settles.
         if state.previews_pending() {

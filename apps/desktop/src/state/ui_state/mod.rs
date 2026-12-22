@@ -26,6 +26,8 @@ mod close;
 mod file_find;
 mod file_menu;
 mod file_spotlight;
+mod git_jobs;
+mod harness_titles;
 mod inbox;
 mod mock;
 mod onboarding;
@@ -979,6 +981,8 @@ pub struct UiState {
     /// on and the point it hangs from. App-owned because the tree is rebuilt
     /// every frame.
     pub file_menu: Rc<RefCell<Option<FileMenu>>>,
+    /// In-flight desktop git jobs, with their pane/window cancellation flags.
+    pub(crate) git_jobs: Rc<RefCell<crate::git_process::GitJobRegistry>>,
     /// Per-card interaction state (hover / delete menu), owned here so it
     /// survives the per-frame element rebuild. Keyed by conversation id.
     pub agent_cards: HashMap<String, Rc<RefCell<AgentCardUi>>>,
@@ -1058,6 +1062,9 @@ pub struct UiState {
     /// named from that session once per run; the set keeps the store from being
     /// read again on every sidebar rebuild.
     pub harness_session_titles: std::collections::HashSet<String>,
+    /// SQLite-backed harness title/session lookups run on this worker so the
+    /// `sqlite3` helper never blocks the UI refresh path.
+    pub(crate) harness_title_worker: harness_titles::HarnessTitleWorker,
     /// The saved hosts read from `~/.goble/hosts.toml`, in file order. Filled
     /// when the host picker opens, never while the window draws.
     pub ssh_host_entries: Vec<HostEntry>,

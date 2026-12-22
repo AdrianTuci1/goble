@@ -820,6 +820,7 @@ impl UiState {
             space_rename_focused: false,
             space_menu: Rc::new(RefCell::new(None)),
             file_menu: Rc::new(RefCell::new(None)),
+            git_jobs: Rc::new(RefCell::new(crate::git_process::GitJobRegistry::new())),
             agent_cards: HashMap::new(),
             new_agent_hover: Rc::new(RefCell::new(false)),
             spaces: default_spaces(),
@@ -851,6 +852,7 @@ impl UiState {
             harness_chats: HashMap::new(),
             harness_title_attempts: HashMap::new(),
             harness_session_titles: std::collections::HashSet::new(),
+            harness_title_worker: super::harness_titles::HarnessTitleWorker::new(),
             ssh_host_entries: Vec::new(),
             ssh_host_picker_open: false,
             ssh_host_picker_index: 0,
@@ -1447,6 +1449,12 @@ impl UiState {
             .unwrap_or_default()
     }
 
+    /// Whether `harness` keeps its sessions in SQLite, whose reads go through
+    /// the bounded `sqlite3` helper and therefore run on the title worker.
+    fn harness_title_uses_sqlite(harness_id: &str) -> bool {
+        matches!(harness_id, "antigravity" | "hermes")
+    }
+
     /// Name the harness conversations that are still named for their harness,
     /// from the title the harness recorded for the session each one owns.
     ///
@@ -1471,13 +1479,15 @@ impl UiState {
         desktop: &DesktopState,
         chats: &[goble_desktop_service::Chat],
     ) -> HashMap<String, String> {
-        // Which session each conversation owns is settled first: the titles
-        // below are read from those sessions, and a directory holding several
-        // conversations would otherwise name them all from the newest one.
+        // Fold any finished background SQLite lookup first: its answers name
+        // cards and settle session claims before this pass builds the rows.
+        let mut retitled = self.apply_harness_lookup_results(desktop);
+        // Which session each non-SQLite conversation owns is still settled
+        // synchronously (those stores are plain files). SQLite-backed stores
+        // are read on the worker thread instead.
         self.claim_harness_sessions(desktop, chats);
-        let chats = desktop.list_chats();
-        let mut retitled = HashMap::new();
-        for chat in &chats {
+        let all_chats = desktop.list_chats();
+        for chat in &all_chats {
             // Only a conversation the store records a CLI harness for: a model
             // provider's own chats are named from their transcript, and an
             // empty provider is the native harness.
@@ -1489,6 +1499,9 @@ impl UiState {
             else {
                 continue;
             };
+            if Self::harness_title_uses_sqlite(harness.id) {
+                continue;
+            }
             let session = chat
                 .agent_id
                 .as_deref()
@@ -1497,7 +1510,7 @@ impl UiState {
             // The title the card carries now, when the app wrote it: a name the
             // user typed is theirs and is left alone.
             let ours = self.harness_title_attempts.get(&chat.id) == Some(&chat.title);
-            let directory = self.harness_directory(chat, harness, &chats);
+            let directory = self.harness_directory(chat, harness, &all_chats);
             if session.is_some() && self.harness_session_titles.contains(&chat.id) {
                 continue;
             }
@@ -1540,24 +1553,227 @@ impl UiState {
                 }
                 None => None,
             };
-            if session.is_some() && title.is_some() {
-                self.harness_session_titles.insert(chat.id.clone());
-            }
-            self.harness_title_attempts
-                .insert(chat.id.clone(), title.clone().unwrap_or_default());
             let Some(title) = title else {
+                self.harness_title_attempts
+                    .insert(chat.id.clone(), String::new());
                 continue;
             };
-            if self.retitle_unnamed_harness_conversation(
+            let renamed = self.retitle_unnamed_harness_conversation(
                 &chat.id,
                 harness,
                 Some(title.clone()),
                 desktop,
-            ) {
+            );
+            if session.is_some() {
+                self.harness_session_titles.insert(chat.id.clone());
+            }
+            self.harness_title_attempts
+                .insert(chat.id.clone(), title.clone());
+            if renamed {
                 retitled.insert(chat.id.clone(), title);
             }
         }
+        // SQLite-backed harnesses go to the background worker: a locked store
+        // must never block this refresh.
+        self.schedule_harness_lookups(desktop, &all_chats);
         retitled
+    }
+
+    /// Apply any finished background SQLite harness lookups to the store and
+    /// return the conversation titles that were written.
+    fn apply_harness_lookup_results(&mut self, desktop: &DesktopState) -> HashMap<String, String> {
+        let results = self.harness_title_worker.drain();
+        let mut retitled = HashMap::new();
+        for result in results {
+            for (chat_id, signature) in result.completed {
+                self.harness_title_worker.clear_pending(&chat_id, &signature);
+            }
+            for (chat_id, session) in result.claims {
+                let chats = desktop.list_chats();
+                let Some(chat) = chats.iter().find(|chat| chat.id == chat_id) else {
+                    continue;
+                };
+                if chat
+                    .agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|id| !id.is_empty())
+                {
+                    continue;
+                }
+                if chats
+                    .iter()
+                    .any(|other| other.id != chat_id && other.agent_id.as_deref() == Some(session.as_str()))
+                {
+                    continue;
+                }
+                if let Err(error) = desktop.set_chat_agent_id(&chat_id, Some(&session)) {
+                    log::warn!("set_chat_agent_id for {chat_id} failed: {error}");
+                }
+            }
+            for outcome in result.titles {
+                let chats = desktop.list_chats();
+                let Some(chat) = chats.iter().find(|chat| chat.id == outcome.chat_id).cloned() else {
+                    continue;
+                };
+                let Some(harness) = chat
+                    .provider
+                    .as_deref()
+                    .and_then(goble_core::harness::harness_by_id)
+                    .filter(|spec| spec.tui)
+                else {
+                    continue;
+                };
+                let directory = self.harness_directory(&chat, harness, &chats);
+                let directory = crate::state::expand_path(&directory);
+                let ours = self.harness_title_attempts.get(&chat.id) == Some(&chat.title);
+                let unnamed = is_unnamed_harness_title(&chat.title, harness, &directory);
+                match outcome.title {
+                    Some(title) => {
+                        if !(ours || unnamed || chat.title == title) {
+                            // The user renamed the conversation while the
+                            // lookup was in flight: their name stands.
+                            continue;
+                        }
+                        let renamed = self.retitle_unnamed_harness_conversation(
+                            &chat.id,
+                            harness,
+                            Some(title.clone()),
+                            desktop,
+                        );
+                        if outcome.session.is_some() {
+                            self.harness_session_titles.insert(chat.id.clone());
+                        }
+                        self.harness_title_attempts
+                            .insert(chat.id.clone(), title.clone());
+                        self.harness_title_worker.clear_negative(&chat.id);
+                        if renamed {
+                            retitled.insert(chat.id.clone(), title);
+                        }
+                    }
+                    None => {
+                        if !(ours || unnamed) {
+                            continue;
+                        }
+                        let signature = super::harness_titles::lookup_signature(
+                            &chat,
+                            harness.id,
+                            &directory,
+                            outcome.session.as_deref(),
+                        );
+                        if signature == outcome.signature {
+                            self.harness_title_attempts
+                                .insert(chat.id.clone(), String::new());
+                            self.harness_title_worker
+                                .mark_negative(chat.id.clone(), outcome.signature);
+                        }
+                    }
+                }
+            }
+        }
+        retitled
+    }
+
+    /// Drain finished background harness lookups on the frame path. Called
+    /// beside the other background collectors so a landed title paints even if
+    /// no store event follows.
+    pub fn poll_harness_title_results(&mut self, desktop: &DesktopState) {
+        let _ = self.apply_harness_lookup_results(desktop);
+    }
+
+    /// Whether a background harness title/session lookup is still in flight.
+    pub fn harness_title_lookups_pending(&self) -> bool {
+        self.harness_title_worker.has_work()
+    }
+
+    /// Hand every unresolved SQLite-backed harness conversation to the title
+    /// worker. The helper processes run off this thread with their own timeout,
+    /// so a locked database never freezes the refresh pass.
+    fn schedule_harness_lookups(
+        &mut self,
+        desktop: &DesktopState,
+        chats: &[goble_desktop_service::Chat],
+    ) {
+        let mut job_chats = Vec::new();
+        let mut pending = Vec::new();
+        let mut recovered = Vec::new();
+        for chat in chats {
+            let Some(harness) = chat
+                .provider
+                .as_deref()
+                .and_then(goble_core::harness::harness_by_id)
+                .filter(|spec| spec.tui)
+            else {
+                continue;
+            };
+            if !Self::harness_title_uses_sqlite(harness.id) {
+                continue;
+            }
+            if self.harness_title_worker.is_pending(&chat.id) {
+                continue;
+            }
+            let session = chat
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
+            let directory = self.harness_directory(chat, harness, chats);
+            if directory.trim().is_empty() {
+                continue;
+            }
+            if chat
+                .working_dir
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                recovered.push((
+                    chat.id.clone(),
+                    crate::state::display_path(&directory),
+                ));
+            }
+            let expanded = crate::state::expand_path(&directory);
+            let ours = self.harness_title_attempts.get(&chat.id) == Some(&chat.title);
+            let mut lookup_title = !(session.is_some()
+                && self.harness_session_titles.contains(&chat.id))
+                && !(session.is_none() && ours)
+                && (ours || is_unnamed_harness_title(&chat.title, harness, &directory));
+            let signature =
+                super::harness_titles::lookup_signature(chat, harness.id, &expanded, session);
+            if lookup_title && self.harness_title_worker.is_negative(&chat.id, &signature) {
+                lookup_title = false;
+            }
+            let needs_claim = session.is_none();
+            if !needs_claim && !lookup_title {
+                continue;
+            }
+            self.harness_title_worker
+                .mark_pending(chat.id.clone(), signature.clone());
+            pending.push((chat.id.clone(), signature.clone()));
+            job_chats.push(super::harness_titles::HarnessTitleJobChat {
+                chat: chat.clone(),
+                harness_id: harness.id.to_string(),
+                directory: expanded,
+                signature,
+                needs_claim,
+                lookup_title,
+            });
+        }
+        for (chat_id, directory) in recovered {
+            if let Err(error) = desktop.set_chat_working_dir(&chat_id, &directory) {
+                log::warn!("set_chat_working_dir for {chat_id} failed: {error}");
+            }
+        }
+        if job_chats.is_empty() {
+            return;
+        }
+        let job = super::harness_titles::HarnessTitleJob { chats: job_chats };
+        if !self.harness_title_worker.enqueue(job) {
+            for (chat_id, signature) in pending {
+                self.harness_title_worker.clear_pending(&chat_id, &signature);
+            }
+        }
     }
 
     /// Give every harness conversation of a directory the session its own
@@ -1597,6 +1813,9 @@ impl UiState {
             else {
                 continue;
             };
+            if Self::harness_title_uses_sqlite(harness.id) {
+                continue;
+            }
             let directory = self.harness_directory(chat, harness, chats);
             if directory.trim().is_empty() {
                 continue;
@@ -1785,6 +2004,7 @@ impl UiState {
         self.agent_cards.retain(|id, _| ids.contains(id));
         self.harness_title_attempts.retain(|id, _| ids.contains(id));
         self.harness_session_titles.retain(|id| ids.contains(id));
+        self.harness_title_worker.retain(&ids);
         for c in &self.conversations {
             self.agent_cards
                 .entry(c.id.clone())
@@ -2127,7 +2347,7 @@ impl UiState {
 /// Pairs are taken nearest first, and neither side is paired twice, so the
 /// conversation whose timestamp sits on a session gets it, and a conversation
 /// that sits on nothing is left without one.
-fn sessions_for_chats(
+pub(super) fn sessions_for_chats(
     chats: &[&goble_desktop_service::Chat],
     sessions: &[(String, std::time::SystemTime)],
 ) -> Vec<(String, String)> {

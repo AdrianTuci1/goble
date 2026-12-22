@@ -14,6 +14,7 @@ pub mod control;
 pub mod daemon;
 pub mod emulator;
 pub mod features;
+pub mod git_process;
 pub mod logging;
 pub mod media;
 pub mod preview;

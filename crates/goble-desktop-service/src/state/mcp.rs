@@ -210,5 +210,6 @@ impl DesktopState {
     /// Called on app exit; removal/disable/refresh evict individual servers.
     pub fn shutdown(&self) {
         self.mcp_manager.shutdown();
+        goble_core::integration::shutdown_detection();
     }
 }

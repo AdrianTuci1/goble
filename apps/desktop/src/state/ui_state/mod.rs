@@ -435,7 +435,7 @@ pub struct UiState {
     pub sidebar_search_caret: Rc<RefCell<usize>>,
     pub new_conversation_draft: String,
     pub create_focused: bool,
-    pub chat_messages: Vec<ChatMessage>,
+    pub chat_messages: SharedTranscript,
     /// A suspended agent question, rendered inline at the end of the transcript.
     /// Set from the `chat:ask_user` event and re-read from the store so it
     /// survives a refresh or app restart.
@@ -639,7 +639,7 @@ pub struct UiState {
     /// The settings tab's own state: the file projection, the keyboard's
     /// position, the field drafts and the dialogs. One field, not a field per
     /// row; the pages live in `ui::settings`.
-    pub settings: SettingsUiState,
+    pub settings: crate::ui::settings::SharedSettings,
     /// The update checker, when this build knows a release host. `None` keeps
     /// the Updates section written but inert: a build with nowhere to check
     /// opens no sockets and offers no install.

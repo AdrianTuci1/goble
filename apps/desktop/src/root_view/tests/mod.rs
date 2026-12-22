@@ -54,6 +54,7 @@ mod drain;
 mod environment;
 mod filter_chord;
 mod hover_chip;
+mod models;
 mod nested_child;
 mod shimmer;
 mod sub_agent_events;

@@ -74,7 +74,9 @@ pub fn remote(state: &SettingsUiState) -> RemoteView {
 }
 
 pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
-    let app = app(state);
+    let Some(app) = state.config.as_ref().map(|view| &view.sections.app) else {
+        return default;
+    };
     match key {
         "telemetry" => app.telemetry.unwrap_or(default),
         "in_app_notifications" => app.in_app_notifications.unwrap_or(default),
@@ -92,23 +94,43 @@ pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
 }
 
 pub fn app_text(state: &SettingsUiState, key: &str) -> String {
-    let app = app(state);
+    let Some(app) = state.config.as_ref().map(|view| &view.sections.app) else {
+        return match key {
+            "approval_mode" => "manual".to_string(),
+            "web_search_mode" => "automatic".to_string(),
+            "interface_layout" => InterfaceLayout::default().value().to_string(),
+            "send_message_shortcut" => "enter".to_string(),
+            "font_family" => "Google Sans".to_string(),
+            "conversation_width" => "default".to_string(),
+            _ => String::new(),
+        };
+    };
     match key {
-        "friendly_name" => app.friendly_name.unwrap_or_default(),
-        "usage" => app.usage.unwrap_or_default(),
-        "approval_mode" => app.approval_mode.unwrap_or_else(|| "manual".to_string()),
+        "friendly_name" => app.friendly_name.clone().unwrap_or_default(),
+        "usage" => app.usage.clone().unwrap_or_default(),
+        "approval_mode" => app
+            .approval_mode
+            .clone()
+            .unwrap_or_else(|| "manual".to_string()),
         "web_search_mode" => app
             .web_search_mode
+            .clone()
             .unwrap_or_else(|| "automatic".to_string()),
         "interface_layout" => app
             .interface_layout
+            .clone()
             .unwrap_or_else(|| InterfaceLayout::default().value().to_string()),
         "send_message_shortcut" => app
             .send_message_shortcut
+            .clone()
             .unwrap_or_else(|| "enter".to_string()),
-        "font_family" => app.font_family.unwrap_or_else(|| "Google Sans".to_string()),
+        "font_family" => app
+            .font_family
+            .clone()
+            .unwrap_or_else(|| "Google Sans".to_string()),
         "conversation_width" => app
             .conversation_width
+            .clone()
             .unwrap_or_else(|| "default".to_string()),
         _ => String::new(),
     }
@@ -121,7 +143,9 @@ pub fn interface_layout(state: &SettingsUiState) -> InterfaceLayout {
 }
 
 pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
-    let app = app(state);
+    let Some(app) = state.config.as_ref().map(|view| &view.sections.app) else {
+        return default;
+    };
     match key {
         "scroll_speed" => app.scroll_speed.unwrap_or(default),
         "max_subagent_depth" => app.max_subagent_depth.unwrap_or(default),
@@ -134,41 +158,53 @@ pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
 }
 
 pub fn app_f64(state: &SettingsUiState, key: &str, default: f64) -> f64 {
-    let app = app(state);
-    match key {
-        "font_size" => app.font_size.unwrap_or(default),
-        _ => default,
-    }
+    state
+        .config
+        .as_ref()
+        .and_then(|view| view.sections.app.font_size)
+        .unwrap_or(default)
 }
 
 pub fn theme_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
-    let theme = theme(state);
     match key {
-        "dark" => theme.dark.unwrap_or(default),
+        "dark" => state
+            .config
+            .as_ref()
+            .and_then(|view| view.sections.theme.dark)
+            .unwrap_or(default),
         _ => default,
     }
 }
 
 pub fn theme_text(state: &SettingsUiState, key: &str) -> Option<String> {
-    let theme = theme(state);
+    let theme = state
+        .config
+        .as_ref()
+        .map(|view| &view.sections.theme)?;
     match key {
-        "preset" => theme.preset,
-        "mode" => theme.mode,
-        "contrast" => theme.contrast,
-        "accent" => theme.accent,
-        "primary" => theme.primary,
-        "secondary" => theme.secondary,
-        "bg" => theme.bg,
-        "surface" => theme.surface,
+        "preset" => theme.preset.clone(),
+        "mode" => theme.mode.clone(),
+        "contrast" => theme.contrast.clone(),
+        "accent" => theme.accent.clone(),
+        "primary" => theme.primary.clone(),
+        "secondary" => theme.secondary.clone(),
+        "bg" => theme.bg.clone(),
+        "surface" => theme.surface.clone(),
         _ => None,
     }
 }
 
 pub fn remote_text(state: &SettingsUiState, key: &str) -> String {
-    let remote = remote(state);
+    let Some(remote) = state
+        .config
+        .as_ref()
+        .map(|view| &view.sections.remote)
+    else {
+        return String::new();
+    };
     match key {
-        "mode" => remote.mode,
-        "gateway_url" => remote.gateway_url.unwrap_or_default(),
+        "mode" => remote.mode.clone(),
+        "gateway_url" => remote.gateway_url.clone().unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -176,13 +212,21 @@ pub fn remote_text(state: &SettingsUiState, key: &str) -> String {
 /// Whether an inline worker token is configured (the value itself is never
 /// projected).
 pub fn remote_worker_token_set(state: &SettingsUiState) -> bool {
-    remote(state).worker_token.set
+    state
+        .config
+        .as_ref()
+        .map(|view| view.sections.remote.worker_token.set)
+        .unwrap_or(false)
 }
 
 /// Whether Remote control is enabled; an absent key means the product
 /// default, on.
 pub fn remote_enabled(state: &SettingsUiState) -> bool {
-    remote(state).enabled
+    state
+        .config
+        .as_ref()
+        .map(|view| view.sections.remote.enabled)
+        .unwrap_or_else(|| RemoteView::default().enabled)
 }
 
 /// The Send message segment: 0 Enter (default), 1 Cmd+Enter.

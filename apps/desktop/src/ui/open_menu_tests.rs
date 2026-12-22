@@ -2004,7 +2004,8 @@ fn antigravity_error_state_is_clear_in_the_transcript() {
             runtime.messages = vec![ChatMessage::new(
                 ChatRole::User,
                 vec![ChatFragment::text("Run the release check with Antigravity.")],
-            )];
+            )]
+            .into();
             runtime.turn_error = Some(message.to_string());
         }
         let commands = frame(&mut root, &app, None);

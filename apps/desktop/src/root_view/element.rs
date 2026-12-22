@@ -690,23 +690,10 @@ impl Element for RootView {
                 // digit typed into a field still arrives as text.
                 if has_ctrl_cmd && !modifiers.shift && !modifiers.alt {
                     if let Some(slot) = conversation_digit(key) {
-                        let selected_medium =
-                            self.media_state.borrow().selected_medium_id().to_string();
-                        let target = {
-                            let state = self.state.borrow();
-                            let visible = crate::ui::sidebar::visible_conversation_ids(
-                                &state.conversations,
-                                |id| state.starred_conversations.contains(id),
-                                |section| state.collapsed_sections.contains(section),
-                                state.archived_filter(),
-                                *state.sidebar_recent_first.borrow(),
-                                *state.sidebar_flat_list.borrow(),
-                                state.conversations_expanded,
-                                &state.sidebar_session_order.borrow(),
-                                &selected_medium,
-                            );
-                            visible.get(slot).cloned()
-                        };
+                        // The cached model is the exact order the last frame's
+                        // sidebar drew, so the advertised digit selects that
+                        // card without re-filtering the list on the key event.
+                        let target = self.sidebar_cache.model.visible_ids.get(slot).cloned();
                         if let Some(id) = target {
                             (actions.on_select_conversation.borrow_mut())(id);
                         }

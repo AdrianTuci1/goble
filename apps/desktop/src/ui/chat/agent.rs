@@ -27,10 +27,10 @@ use super::{
 /// recomputed each frame from the session buffer, so a long-running command
 /// streams as it runs without ever growing the stored transcript.
 fn with_inline_terminal(
-    messages: Vec<ChatMessage>,
+    messages: Rc<Vec<ChatMessage>>,
     terminal: &std::rc::Rc<std::cell::RefCell<crate::terminal::TerminalRegistry>>,
     pane_id: u64,
-) -> Vec<ChatMessage> {
+) -> Rc<Vec<ChatMessage>> {
     // The pane's own executed-command block: the transcript draws it with the
     // same terminal block the pane does, so a command the user ran is one block
     // wherever it appears. A command the agent ran is not this: its call is part
@@ -50,7 +50,7 @@ fn with_inline_terminal(
     };
     // Where the command began, not where the transcript ends: a `!` line typed
     // between two replies stays between them.
-    merge_conversation_commands(
+    merge_shared_conversation_commands(
         messages,
         vec![(
             started,
@@ -96,11 +96,11 @@ fn conversation_command_rows(blocks: &[VisibleBlock]) -> Vec<(Option<SystemTime>
 /// in-flight call) keeps its place, and a command with no start time stays at
 /// the end — the order is only as good as the clocks the two sides carry.
 fn with_conversation_commands(
-    messages: Vec<ChatMessage>,
+    messages: Rc<Vec<ChatMessage>>,
     state: &UiSnapshot,
     pane_id: u64,
     conversation_id: &str,
-) -> Vec<ChatMessage> {
+) -> Rc<Vec<ChatMessage>> {
     if conversation_id.is_empty() {
         return messages;
     }
@@ -110,7 +110,23 @@ fn with_conversation_commands(
     // The conversation's commands live in its own shell; reading the pane's
     // terminal here is what made a `!` command appear on both surfaces.
     let blocks = state.terminal.borrow().agent_visible_blocks(pane_id, &view);
-    merge_conversation_commands(messages, conversation_command_rows(&blocks))
+    merge_shared_conversation_commands(messages, conversation_command_rows(&blocks))
+}
+
+/// [`merge_conversation_commands`] over a shared transcript: an unchanged
+/// transcript keeps its `Rc` allocation, and only a pane that has a terminal
+/// command to fold in pays for a new `Vec`.
+fn merge_shared_conversation_commands(
+    messages: Rc<Vec<ChatMessage>>,
+    commands: Vec<(Option<SystemTime>, ChatMessage)>,
+) -> Rc<Vec<ChatMessage>> {
+    if commands.is_empty() {
+        return messages;
+    }
+    Rc::new(merge_conversation_commands(
+        (*messages).clone(),
+        commands,
+    ))
 }
 
 /// Fold the conversation's commands into its transcript in the order they
@@ -538,7 +554,7 @@ pub fn build_agent_chat(
         // A failed turn is reported in the conversation it failed in, under
         // the last message, as well as in the inbox.
         .with_turn_error(session.turn_error.clone())
-        .with_messages(messages)
+        .with_shared_messages(messages)
         // Paged history: the top-edge sentinel and its load/retry, plus the
         // app-owned completed-turn fold map and per-message render cache.
         .with_history(session.history_has_more, session.history_status, {
@@ -1027,8 +1043,10 @@ pub fn build_agent_chat(
             .with_composer_dir_label(context.dir_label.clone());
         // Every pane chooses the environment it runs on: a local pane can move
         // to a configured worker, and a worker pane can come back. The rows are
-        // the environments the app has, so the menu is never a dead end.
-        if !context.harness_items.is_empty() {
+        // the environments the app has, so the menu is never a dead end. The
+        // menu trigger is wired even while its rows are lazily empty (a closed
+        // menu), so the pill keeps its chevron and opens on the next frame.
+        {
             let harness_ids = context.harness_ids.clone();
             chat = chat
                 .with_composer_harness_menu(
@@ -1099,16 +1117,21 @@ pub fn build_agent_chat(
     // The draft's own band: `/` lists the harness's commands, `$` the skills it
     // advertises and `@` the paths under the pane's working directory. All three
     // are the same band above the editor, narrowed by what was typed after the
-    // prefix, and the list is the harness's own — never one written here.
-    let draft_commands =
-        crate::ui::palette::draft_commands(state, actions, &session.composer_draft);
-    let draft_query = crate::ui::palette::draft_query(&session.composer_draft).unwrap_or_default();
-    let slash_filtered = crate::ui::palette::matching_slash_commands(&draft_commands, &draft_query);
-    let slash_items = crate::ui::palette::slash_items(&slash_filtered);
+    // prefix, and the list is the harness's own — never one written here. The
+    // list and its filtered rows come from the shared cache, so a frame that
+    // does not change the draft reuses them without rebuilding action closures.
+    let slash_menu = crate::ui::palette::cached_draft_menu(
+        state,
+        actions,
+        &state.slash_cache,
+        &session.composer_draft,
+    );
     let on_composer_insert = actions.on_composer_insert.clone();
+    let slash_commands = slash_menu.commands.clone();
+    let slash_indices = slash_menu.indices.clone();
     let mut chat = chat
         .with_composer_slash_menu(
-            slash_items,
+            slash_menu.items.clone(),
             controls.slash_index.clone(),
             controls.slash_dismissed.clone(),
         )
@@ -1117,7 +1140,12 @@ pub fn build_agent_chat(
         .with_composer_on_slash_accept(in_pane_with(
             &on_pane_activate,
             pane_id,
-            crate::ui::palette::slash_accept(slash_filtered, on_slash_close, on_composer_insert),
+            crate::ui::palette::slash_accept_cached(
+                slash_commands,
+                slash_indices,
+                on_slash_close,
+                on_composer_insert,
+            ),
         ))
         .with_composer_on_slash_dismiss(move || (on_slash_dismiss.borrow_mut())());
     // The way out of this view, for a pane that has one: the terminal pane's
@@ -1763,7 +1791,8 @@ mod agent_pill_tests {
                         search.clone(),
                         spawn.clone(),
                     ]),
-                ],
+                ]
+                .into(),
                 ..PaneRuntime::default()
             };
             runtime

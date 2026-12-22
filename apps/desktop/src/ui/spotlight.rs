@@ -4,6 +4,8 @@
 //! press.
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use goble_ui::elements::conversation_list_item::sidebar_relative_time;
@@ -65,6 +67,31 @@ pub enum SpotlightFilter {
     Automations,
 }
 
+/// The spotlight's derived results for the current query/filters: row indices
+/// into the snapshot conversation list and global search rows, the unique
+/// project folders, and the command indices. Rebuilt only when the query,
+/// filters, sort or underlying data change, never on every frame.
+#[derive(Default)]
+struct SpotlightCache {
+    conversations_key: Option<u64>,
+    conversations: Rc<Vec<usize>>,
+    projects_key: Option<u64>,
+    projects: Rc<Vec<String>>,
+    files_key: Option<u64>,
+    files: Rc<Vec<usize>>,
+    commands_key: Option<u64>,
+    commands: Rc<Vec<usize>>,
+    builds: u64,
+}
+
+impl std::fmt::Debug for SpotlightCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpotlightCache")
+            .field("builds", &self.builds)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The spotlight's whole app-owned state.
 #[derive(Clone, Debug)]
 pub struct SpotlightState {
@@ -83,6 +110,8 @@ pub struct SpotlightState {
     /// rebuild does not reset it: without a state the viewport neither clips its
     /// rows nor scrolls them.
     pub results_scroll: Rc<RefCell<ScrollState>>,
+    /// Derived result indices shared across the state and every frame copy.
+    results: Rc<RefCell<SpotlightCache>>,
 }
 
 impl Default for SpotlightState {
@@ -100,7 +129,187 @@ impl Default for SpotlightState {
             scope_menu_open: Rc::new(RefCell::new(false)),
             options_menu_open: Rc::new(RefCell::new(false)),
             results_scroll: Rc::new(RefCell::new(ScrollState::default())),
+            results: Rc::new(RefCell::new(SpotlightCache::default())),
         }
+    }
+}
+
+impl SpotlightState {
+    fn conversation_key(&self, conversations: &[ConversationEntry]) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.query.hash(&mut h);
+        self.sort.label().hash(&mut h);
+        self.only_unread.hash(&mut h);
+        self.only_archived.hash(&mut h);
+        self.only_automations.hash(&mut h);
+        for entry in conversations {
+            entry.id.hash(&mut h);
+            entry.name.hash(&mut h);
+            entry.last_response.hash(&mut h);
+            entry.updated_at.hash(&mut h);
+            entry.timestamp.hash(&mut h);
+            entry.folder.hash(&mut h);
+            entry.has_agent_reply.hash(&mut h);
+            entry.archived.hash(&mut h);
+            let status = match entry.status {
+                goble_ui::ConversationStatus::Default => 0u8,
+                goble_ui::ConversationStatus::Running => 1,
+                goble_ui::ConversationStatus::Waiting => 2,
+                goble_ui::ConversationStatus::Success => 3,
+                goble_ui::ConversationStatus::Error => 4,
+                goble_ui::ConversationStatus::Stopped => 5,
+            };
+            status.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// The conversation rows matching the current query/filters/sort, as
+    /// indices into `conversations` in display order.
+    pub fn conversation_rows(&self, conversations: &[ConversationEntry]) -> Rc<Vec<usize>> {
+        let key = self.conversation_key(conversations);
+        let mut cache = self.results.borrow_mut();
+        if cache.conversations_key != Some(key) {
+            let query = self.query.trim().to_lowercase();
+            let mut rows: Vec<usize> = conversations
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.has_agent_reply)
+                .filter(|(_, entry)| {
+                    if self.only_archived {
+                        entry.archived
+                    } else {
+                        !entry.archived
+                    }
+                })
+                .filter(|(_, entry)| {
+                    !self.only_unread
+                        || matches!(
+                            entry.status,
+                            goble_ui::ConversationStatus::Waiting
+                                | goble_ui::ConversationStatus::Running
+                        )
+                })
+                .filter(|(_, entry)| {
+                    !self.only_automations
+                        || entry.folder.eq_ignore_ascii_case("automations")
+                        || entry.name.to_lowercase().contains("automation")
+                })
+                .filter(|(_, entry)| {
+                    query.is_empty()
+                        || entry.name.to_lowercase().contains(&query)
+                        || entry.last_response.to_lowercase().contains(&query)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            match self.sort {
+                SpotlightSort::LastUpdated => rows.sort_by(|&a, &b| {
+                    let a = &conversations[a];
+                    let b = &conversations[b];
+                    b.updated_at
+                        .as_deref()
+                        .unwrap_or(&b.timestamp)
+                        .cmp(a.updated_at.as_deref().unwrap_or(&a.timestamp))
+                }),
+                SpotlightSort::LastPrompt => rows.sort_by(|&a, &b| {
+                    conversations[a].name.cmp(&conversations[b].name)
+                }),
+            }
+            cache.conversations = Rc::new(rows);
+            cache.conversations_key = Some(key);
+            cache.builds += 1;
+        }
+        cache.conversations.clone()
+    }
+
+    /// The unique project folders matching the query, cached until the query
+    /// or the conversation folders change.
+    pub fn project_rows(&self, conversations: &[ConversationEntry]) -> Rc<Vec<String>> {
+        let mut h = DefaultHasher::new();
+        self.query.hash(&mut h);
+        for entry in conversations {
+            entry.folder.hash(&mut h);
+        }
+        let key = h.finish();
+        let mut cache = self.results.borrow_mut();
+        if cache.projects_key != Some(key) {
+            let query = self.query.trim().to_lowercase();
+            let mut folders: Vec<&str> = conversations
+                .iter()
+                .map(|entry| entry.folder.as_str())
+                .filter(|folder| !folder.trim().is_empty())
+                .filter(|folder| query.is_empty() || folder.to_lowercase().contains(&query))
+                .collect();
+            folders.sort_unstable();
+            folders.dedup();
+            cache.projects = Rc::new(folders.into_iter().map(str::to_string).collect());
+            cache.projects_key = Some(key);
+            cache.builds += 1;
+        }
+        cache.projects.clone()
+    }
+
+    /// The file search rows matching the query, as original row indices.
+    pub fn file_rows(&self, rows: &[crate::ui::SearchRow]) -> Rc<Vec<usize>> {
+        let mut h = DefaultHasher::new();
+        self.query.hash(&mut h);
+        for row in rows {
+            row.path.hash(&mut h);
+            row.name.hash(&mut h);
+            row.text.hash(&mut h);
+        }
+        let key = h.finish();
+        let mut cache = self.results.borrow_mut();
+        if cache.files_key != Some(key) {
+            let query = self.query.trim().to_lowercase();
+            let indices: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    if query.is_empty() {
+                        return true;
+                    }
+                    let haystack = format!("{} {} {}", row.path, row.name, row.text).to_lowercase();
+                    haystack.contains(&query)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            cache.files = Rc::new(indices);
+            cache.files_key = Some(key);
+            cache.builds += 1;
+        }
+        cache.files.clone()
+    }
+
+    /// The spotlight commands matching the query, as indices into
+    /// [`commands`].
+    pub fn command_rows(&self) -> Rc<Vec<usize>> {
+        let mut h = DefaultHasher::new();
+        self.query.hash(&mut h);
+        let key = h.finish();
+        let mut cache = self.results.borrow_mut();
+        if cache.commands_key != Some(key) {
+            let query = self.query.trim().to_lowercase();
+            let indices: Vec<usize> = commands()
+                .iter()
+                .enumerate()
+                .filter(|(_, (name, description))| {
+                    query.is_empty()
+                        || name.to_lowercase().contains(&query)
+                        || description.to_lowercase().contains(&query)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            cache.commands = Rc::new(indices);
+            cache.commands_key = Some(key);
+            cache.builds += 1;
+        }
+        cache.commands.clone()
+    }
+
+    /// How many derived result lists have been built (cache misses).
+    pub fn cache_builds(&self) -> u64 {
+        self.results.borrow().builds
     }
 }
 
@@ -125,45 +334,11 @@ pub fn filtered_conversations<'a>(
     conversations: &'a [ConversationEntry],
     spotlight: &SpotlightState,
 ) -> Vec<&'a ConversationEntry> {
-    let query = spotlight.query.trim().to_lowercase();
-    let mut rows: Vec<&ConversationEntry> = conversations
+    spotlight
+        .conversation_rows(conversations)
         .iter()
-        .filter(|entry| entry.has_agent_reply)
-        .filter(|entry| {
-            if spotlight.only_archived {
-                entry.archived
-            } else {
-                !entry.archived
-            }
-        })
-        .filter(|entry| {
-            !spotlight.only_unread
-                || matches!(
-                    entry.status,
-                    goble_ui::ConversationStatus::Waiting | goble_ui::ConversationStatus::Running
-                )
-        })
-        .filter(|entry| {
-            !spotlight.only_automations
-                || entry.folder.eq_ignore_ascii_case("automations")
-                || entry.name.to_lowercase().contains("automation")
-        })
-        .filter(|entry| {
-            query.is_empty()
-                || entry.name.to_lowercase().contains(&query)
-                || entry.last_response.to_lowercase().contains(&query)
-        })
-        .collect();
-    match spotlight.sort {
-        SpotlightSort::LastUpdated => rows.sort_by(|a, b| {
-            b.updated_at
-                .as_deref()
-                .unwrap_or(&b.timestamp)
-                .cmp(a.updated_at.as_deref().unwrap_or(&a.timestamp))
-        }),
-        SpotlightSort::LastPrompt => rows.sort_by(|a, b| a.name.cmp(&b.name)),
-    }
-    rows
+        .filter_map(|&index| conversations.get(index))
+        .collect()
 }
 
 /// The unique projects (conversation folders) the query allows.
@@ -546,10 +721,15 @@ fn build_results(
     let mut count = 0usize;
     match spotlight.scope {
         SpotlightScope::Conversations => {
-            for (index, entry) in filtered_conversations(&state.conversations, spotlight)
-                .into_iter()
+            for (position, index) in spotlight
+                .conversation_rows(&state.conversations)
+                .iter()
+                .copied()
                 .enumerate()
             {
+                let Some(entry) = state.conversations.get(index) else {
+                    continue;
+                };
                 count += 1;
                 let on_select = dispatch.clone();
                 let date = entry
@@ -563,14 +743,15 @@ fn build_results(
                     "conversation-local",
                     &entry.name,
                     &date,
-                    index == spotlight.selected,
-                    move || (on_select.borrow_mut())(SpotlightAction::Select(index)),
+                    position == spotlight.selected,
+                    move || (on_select.borrow_mut())(SpotlightAction::Select(position)),
                 ));
             }
         }
         SpotlightScope::Projects => {
-            for (index, folder) in filtered_projects(&state.conversations, &spotlight.query)
-                .into_iter()
+            for (position, folder) in spotlight
+                .project_rows(&state.conversations)
+                .iter()
                 .enumerate()
             {
                 count += 1;
@@ -580,18 +761,16 @@ fn build_results(
                     "folder",
                     folder,
                     "",
-                    index == spotlight.selected,
-                    move || (on_select.borrow_mut())(SpotlightAction::Select(index)),
+                    position == spotlight.selected,
+                    move || (on_select.borrow_mut())(SpotlightAction::Select(position)),
                 ));
             }
         }
         SpotlightScope::Files => {
-            let query = spotlight.query.trim().to_lowercase();
-            for (index, row) in state.global_search_rows.iter().enumerate() {
-                let haystack = format!("{} {} {}", row.path, row.name, row.text).to_lowercase();
-                if !query.is_empty() && !haystack.contains(&query) {
+            for index in spotlight.file_rows(&state.global_search_rows).iter().copied() {
+                let Some(row) = state.global_search_rows.get(index) else {
                     continue;
-                }
+                };
                 count += 1;
                 let on_select = dispatch.clone();
                 let label = if row.name.is_empty() {
@@ -610,14 +789,11 @@ fn build_results(
             }
         }
         SpotlightScope::Commands => {
-            let query = spotlight.query.trim().to_lowercase();
-            for (index, (name, description)) in commands().into_iter().enumerate() {
-                if !query.is_empty()
-                    && !name.to_lowercase().contains(&query)
-                    && !description.to_lowercase().contains(&query)
-                {
+            let command_list = commands();
+            for index in spotlight.command_rows().iter().copied() {
+                let Some((name, description)) = command_list.get(index).copied() else {
                     continue;
-                }
+                };
                 count += 1;
                 let on_select = dispatch.clone();
                 rows = rows.with_child(result_row(

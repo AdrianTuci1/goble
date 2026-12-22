@@ -122,6 +122,13 @@ impl ChatView {
     }
 
     pub fn with_messages(mut self, messages: Vec<ChatMessage>) -> Self {
+        self.messages = Rc::new(messages);
+        self
+    }
+
+    /// Draw a transcript the host already shares through `Rc`: the view keeps
+    /// the same allocation instead of copying the message list.
+    pub fn with_shared_messages(mut self, messages: Rc<Vec<ChatMessage>>) -> Self {
         self.messages = messages;
         self
     }
@@ -863,11 +870,11 @@ impl ChatView {
     /// the app-owned Escape flag, and the three gestures the menu answers.
     pub fn with_composer_slash_menu(
         mut self,
-        items: Vec<SlashMenuItem>,
+        items: impl Into<Rc<Vec<SlashMenuItem>>>,
         index: Rc<RefCell<usize>>,
         dismissed: Rc<RefCell<bool>>,
     ) -> Self {
-        self.composer_slash_items = items;
+        self.composer_slash_items = items.into();
         self.composer_slash_index = index;
         self.composer_slash_dismissed = dismissed;
         self

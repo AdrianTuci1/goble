@@ -2002,7 +2002,7 @@ impl ChatView {
     fn terminal_line_counts(&self, filter: &TerminalFilter) -> (usize, usize) {
         let mut matched = 0;
         let mut total = 0;
-        for message in &self.messages {
+        for message in self.messages.iter() {
             for fragment in &message.fragments {
                 let ChatFragmentKind::Terminal(data) = &fragment.kind else {
                     continue;
@@ -3090,7 +3090,7 @@ impl ChatView {
     /// header click is the per-call arm of the same toggle.
     pub(super) fn advance_tool_folds(&mut self) {
         let mut fold = self.tool_fold.borrow_mut();
-        for message in &self.messages {
+        for message in self.messages.iter() {
             for (index, call) in message.tool_calls.iter().enumerate() {
                 let key = tool_fold_key(call, index);
                 let current = fold

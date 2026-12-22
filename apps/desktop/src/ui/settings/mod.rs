@@ -47,7 +47,7 @@ pub use state::{
     CatalogDraft, CatalogProvider, ConnectorForm, CustomDraft, HostForm, ModelAddMode,
     ModelCandidate, ModelFetchState, ModelForm, ModelFormField, ModelProtocol, ModelRowDraft,
     ModelRowField, SettingsAction, SettingsActions, SettingsForm, SettingsNotice, SettingsRegion,
-    SettingsUiState, StatusKind, INSTALLED_PROVIDERS,
+    SettingsUiState, SharedSettings, StatusKind, INSTALLED_PROVIDERS,
 };
 
 use std::cell::RefCell;

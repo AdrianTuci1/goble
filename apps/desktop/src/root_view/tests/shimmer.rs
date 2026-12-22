@@ -57,9 +57,9 @@ fn seed_running_command(root: &RootView) {
     )
     .with_tool_calls(vec![running_command()])
     .with_work_run("Ran the checkout suite.", Some(started), None);
-    s.chat_messages = vec![message.clone()];
+    s.chat_messages = vec![message.clone()].into();
     let runtime = s.pane_runtime.entry(pane).or_default();
-    runtime.messages = vec![message];
+    runtime.messages = vec![message].into();
     runtime.busy = true;
     runtime
         .in_flight_tools

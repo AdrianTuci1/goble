@@ -38,6 +38,24 @@ mod theme;
 #[cfg(test)]
 mod tests;
 
+/// How many times the lazy composer menus were built (only while open).
+/// Tests read this to lock the closed-menu zero-allocation contract.
+#[derive(Default)]
+struct ComposerMenuBuilds {
+    ssh_hosts_menu: u64,
+    dir_menu: u64,
+    branch_menu: u64,
+}
+
+/// One cached sidebar model and the fingerprint of the inputs it was built
+/// from, plus a build counter the performance tests read.
+#[derive(Default)]
+struct SidebarCache {
+    fingerprint: Option<u64>,
+    model: crate::ui::sidebar::SidebarModel,
+    builds: u64,
+}
+
 /// Root element that renders the app UI and drives the event loop.
 pub struct RootView {
     element: Box<dyn Element>,
@@ -78,6 +96,15 @@ pub struct RootView {
     /// The composer's `@` mention listings, read off the frame thread and
     /// cached so typing a mention does not `read_dir` on every frame.
     mention: crate::ui::palette::MentionCache,
+    /// The sidebar's derived order/directory/starred model, shared with the
+    /// frame snapshot and the Cmd/Ctrl+1..9 shortcut; rebuilt only when its
+    /// inputs change.
+    sidebar_cache: SidebarCache,
+    /// Composer menu build counts for the last frame.
+    composer_menu_builds: ComposerMenuBuilds,
+    /// Per-query cache for the composer's `/`, `$` and `@` menus, shared with
+    /// the frame snapshot so repeated frames reuse the list and its rows.
+    slash_cache: Rc<RefCell<crate::ui::palette::SlashCommandCache>>,
     /// The callbacks built on the last rebuild; kept here so the root can
     /// dispatch global keyboard shortcuts (split/space) before the tree does.
     actions: Option<UiActions>,

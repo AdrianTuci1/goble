@@ -16,7 +16,7 @@ use crate::ui::explorer::ExplorerCache;
 use crate::ui::file_view::{DiffFileCache, FileCache};
 use crate::ui::pickers::PickerCache;
 
-use super::RootView;
+use super::{ComposerMenuBuilds, RootView, SidebarCache};
 
 impl RootView {
     pub fn new(
@@ -76,6 +76,9 @@ impl RootView {
             file_cache: Rc::new(RefCell::new(FileCache::default())),
             diff_files: Rc::new(RefCell::new(DiffFileCache::default())),
             mention: crate::ui::palette::MentionCache::default(),
+            sidebar_cache: SidebarCache::default(),
+            composer_menu_builds: ComposerMenuBuilds::default(),
+            slash_cache: Rc::new(RefCell::new(crate::ui::palette::SlashCommandCache::default())),
             actions: None,
             #[cfg(unix)]
             control: None,

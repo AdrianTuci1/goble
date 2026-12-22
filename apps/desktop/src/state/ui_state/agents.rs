@@ -768,7 +768,7 @@ impl UiState {
         let mut view = SubAgentChildView {
             child_id: child_id.to_string(),
             row,
-            messages: Vec::new(),
+            messages: Vec::new().into(),
             returned_to: self.pane_view(owner),
             parse_cache: MessageParseCache::default(),
             draft: Rc::new(RefCell::new(String::new())),
@@ -1549,7 +1549,7 @@ impl UiState {
         let mut view = SubAgentChildView {
             child_id: child_id.to_string(),
             row,
-            messages: Vec::new(),
+            messages: Vec::new().into(),
             returned_to,
             parse_cache: MessageParseCache::default(),
             draft: Rc::new(RefCell::new(String::new())),

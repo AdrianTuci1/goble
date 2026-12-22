@@ -9,9 +9,12 @@
 //! constants live in `conversation_list_item.rs` beside the row widgets.
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use crate::state::{SideTabAction, SideTabKind};
+use crate::state::{SideTabAction, SideTabKind, UiState};
 use goble_ui::color::ColorU;
 use goble_ui::elements::conversation_list_item::{
     sidebar_relative_time, SidebarActionRow, SidebarGroupRow, SidebarIconButton, SidebarList,
@@ -738,11 +741,159 @@ fn workspaces_header(
         .finish()
 }
 
+/// The sidebar's derived view model for one state revision: the visible
+/// conversation order (shared with the root's Cmd/Ctrl+1..9 shortcut), the
+/// Command-digit map, the per-conversation hover-card directory and shared
+/// copies of the starred/collapsed sets. Built once when its inputs change, so
+/// a frame that only paints does not re-filter, re-sort or re-scan them.
+#[derive(Clone, Debug, Default)]
+pub struct SidebarModel {
+    pub visible_ids: Rc<Vec<String>>,
+    pub shortcut_digits: Rc<HashMap<String, u8>>,
+    pub directories: Rc<HashMap<String, String>>,
+    pub starred: Rc<HashSet<String>>,
+    pub collapsed: Rc<HashSet<String>>,
+}
+
+fn hash_set(set: &HashSet<String>, hasher: &mut DefaultHasher) {
+    let mut acc = 0u64;
+    for value in set {
+        let mut item = DefaultHasher::new();
+        value.hash(&mut item);
+        acc = acc.wrapping_add(item.finish());
+    }
+    set.len().hash(hasher);
+    acc.hash(hasher);
+}
+
+/// Fingerprint of every input [`build_sidebar_model`] reads. Hashing borrows
+/// the existing strings (no allocations); the model is rebuilt only when one
+/// of those inputs actually changes.
+pub(crate) fn sidebar_model_fingerprint(state: &UiState, selected_medium: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    selected_medium.hash(&mut h);
+    (state.archived_filter() as u8).hash(&mut h);
+    (*state.sidebar_recent_first.borrow()).hash(&mut h);
+    (*state.sidebar_flat_list.borrow()).hash(&mut h);
+    state.conversations_expanded.hash(&mut h);
+    for entry in &state.conversations {
+        entry.id.hash(&mut h);
+        entry.name.hash(&mut h);
+        entry.folder.hash(&mut h);
+        entry.directory.hash(&mut h);
+        entry.updated_at.hash(&mut h);
+        entry.timestamp.hash(&mut h);
+        entry.has_agent_reply.hash(&mut h);
+        entry.workspace_routing.hash(&mut h);
+        entry.archived.hash(&mut h);
+    }
+    hash_set(&state.starred_conversations, &mut h);
+    hash_set(&state.collapsed_sections, &mut h);
+    {
+        let order = state.sidebar_session_order.borrow();
+        order.len().hash(&mut h);
+        let mut acc = 0u64;
+        for (section, ids) in order.iter() {
+            let mut item = DefaultHasher::new();
+            section.hash(&mut item);
+            ids.hash(&mut item);
+            acc = acc.wrapping_add(item.finish());
+        }
+        acc.hash(&mut h);
+    }
+    state.composer_path.hash(&mut h);
+    {
+        let mut acc = 0u64;
+        for pane in state.pane_sessions.values() {
+            let mut item = DefaultHasher::new();
+            pane.conversation_id.hash(&mut item);
+            pane.path.hash(&mut item);
+            acc = acc.wrapping_add(item.finish());
+        }
+        state.pane_sessions.len().hash(&mut h);
+        acc.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Build the sidebar's derived model for the current state. Called only when
+/// [`sidebar_model_fingerprint`] changes, never on an ordinary frame.
+pub(crate) fn build_sidebar_model(state: &UiState, selected_medium: &str) -> SidebarModel {
+    let starred: Rc<HashSet<String>> = Rc::new(state.starred_conversations.clone());
+    let collapsed: Rc<HashSet<String>> = Rc::new(state.collapsed_sections.clone());
+    let order = state.sidebar_session_order.borrow();
+    let visible_ids = visible_conversation_ids(
+        &state.conversations,
+        |id| starred.contains(id),
+        |section| collapsed.contains(section),
+        state.archived_filter(),
+        *state.sidebar_recent_first.borrow(),
+        *state.sidebar_flat_list.borrow(),
+        state.conversations_expanded,
+        &order,
+        selected_medium,
+    );
+    let shortcut_digits = Rc::new(
+        visible_ids
+            .iter()
+            .take(9)
+            .enumerate()
+            .map(|(index, id)| (id.clone(), (index + 1) as u8))
+            .collect(),
+    );
+    let directories = Rc::new(
+        state
+            .conversations
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.clone(),
+                    card_directory_value(entry, &state.pane_sessions, &state.composer_path),
+                )
+            })
+            .collect(),
+    );
+    SidebarModel {
+        visible_ids: Rc::new(visible_ids),
+        shortcut_digits,
+        directories,
+        starred,
+        collapsed,
+    }
+}
+
+fn card_directory_value(
+    entry: &ConversationEntry,
+    pane_sessions: &HashMap<u64, crate::state::PaneSession>,
+    composer_path: &str,
+) -> String {
+    let directory = entry.directory.trim();
+    if !directory.is_empty() {
+        return directory.to_string();
+    }
+    let pane_path = pane_sessions
+        .values()
+        .find(|pane| pane.conversation_id == entry.id)
+        .map(|pane| pane.path.trim())
+        .filter(|path| !path.is_empty());
+    match pane_path.unwrap_or_else(|| composer_path.trim()) {
+        // 1346: a card with no directory yet would run in the home workspace,
+        // so its hover card names that instead of the process cwd.
+        "" => crate::state::home_workspace_path(),
+        path => path.to_string(),
+    }
+}
+
 /// The directory a row's hover card labels itself with. A conversation that has
 /// run somewhere names its own directory; one that has not names where it would
 /// run — the pane already holding it, or the focused pane's, which is where a
 /// conversation opened from the list starts.
 fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
+    if let Some(directory) = state.card_directories.get(&entry.id) {
+        return directory.clone();
+    }
+    // Fallback for a row not in the model's conversation list: resolve the
+    // pane path the same way the model builder did.
     let directory = entry.directory.trim();
     if !directory.is_empty() {
         return directory.to_string();
@@ -754,8 +905,6 @@ fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
         .map(|pane| pane.composer_path.trim())
         .filter(|path| !path.is_empty());
     match pane_path.unwrap_or_else(|| state.composer_path.trim()) {
-        // 1346: a card with no directory yet would run in the home workspace,
-        // so its hover card names that instead of the process cwd.
         "" => crate::state::home_workspace_path(),
         path => path.to_string(),
     }
@@ -764,6 +913,7 @@ fn card_directory(state: &UiSnapshot, entry: &ConversationEntry) -> String {
 /// The shortcut digit a conversation card advertises, read from the visible
 /// list order: `1` for the top card through `9` for the ninth. Cards past the
 /// ninth have no digit key and advertise no chip.
+#[allow(dead_code)]
 fn shortcut_digit_for(visible_ids: &[String], id: &str) -> Option<u8> {
     visible_ids
         .iter()
@@ -985,7 +1135,7 @@ fn session_row(
         .with_updated_at(entry.updated_at.clone().unwrap_or_default())
         .with_harness(entry.harness.clone())
         .with_remote(entry.workspace_routing == "remote")
-        .with_starred(state.starred.iter().any(|id| id == &entry.id))
+        .with_starred(state.starred.contains(entry.id.as_str()))
         // While Automations owns the page, no conversation reads as selected.
         .with_selected(
             !state.automations_open && state.selected_id.as_deref() == Some(entry.id.as_str()),
@@ -1026,7 +1176,7 @@ fn session_menu_items(
     entry: &ConversationEntry,
 ) -> Vec<SidebarMenuItem> {
     let mut items = Vec::new();
-    let starred = state.starred.iter().any(|id| id == &entry.id);
+    let starred = state.starred.contains(entry.id.as_str());
     if !entry.archived {
         let id = entry.id.clone();
         let on_star = actions.on_toggle_star.clone();
@@ -1175,9 +1325,8 @@ fn group_block(
     fixed_glyph: Option<&'static str>,
     contains_selected: bool,
     workspace: Option<&WorkspaceSection>,
-    shortcut_ids: &[String],
 ) -> Box<dyn Element> {
-    let collapsed = state.collapsed_sections.iter().any(|key| key == section);
+    let collapsed = state.collapsed_sections.contains(section);
     let key = group_hover_key(section);
     let on_toggle = actions.on_toggle_section.clone();
     let toggle_key = section.to_string();
@@ -1223,7 +1372,7 @@ fn group_block(
             if !shown_ids.contains(entry.id.as_str()) {
                 continue;
             }
-            let shortcut_digit = shortcut_digit_for(shortcut_ids, &entry.id);
+            let shortcut_digit = state.sidebar_shortcut_digits.get(&entry.id).copied();
             block = block.with_child(session_row(
                 app,
                 state,
@@ -1383,7 +1532,7 @@ fn workspaces_list(
         ArchivedFilter::Only => entry.archived,
     };
     let is_starred = |entry: &ConversationEntry| {
-        !entry.archived && state.starred.iter().any(|id| id == &entry.id)
+        !entry.archived && state.starred.contains(entry.id.as_str())
     };
     let starred: Vec<&ConversationEntry> = state
         .conversations
@@ -1422,21 +1571,10 @@ fn workspaces_list(
     let flat_list = *state.sidebar_flat_list.borrow();
 
     let mut blocks: Vec<Box<dyn Element>> = Vec::new();
-    // The visible list order the Command-digit chips advertise: every card
-    // actually drawn, top to bottom across Starred, projects and loose
-    // conversations. Collapsed sections and filtered-out rows take no number.
-    // The root's Cmd/Ctrl+1..9 shortcut reads the same order.
-    let shortcut_ids = visible_conversation_ids(
-        &state.conversations,
-        |id| state.starred.iter().any(|starred| starred == id),
-        |section| state.collapsed_sections.iter().any(|key| key == section),
-        filter,
-        recent_first,
-        flat_list,
-        state.conversations_expanded,
-        &order_cell,
-        selected_medium,
-    );
+    // The visible list order the Command-digit chips advertise comes from
+    // the shared sidebar model (`state.sidebar_visible_ids` /
+    // `state.sidebar_shortcut_digits`), the same order the root's
+    // Cmd/Ctrl+1..9 shortcut reads.
 
     // Starred first: the pinned block.
     if !starred.is_empty() {
@@ -1462,7 +1600,6 @@ fn workspaces_list(
             Some(SIDEBAR_ICON_PIN_FILL),
             contains_selected,
             None,
-            &shortcut_ids,
         ));
     }
 
@@ -1548,7 +1685,7 @@ fn workspaces_list(
             if !flat_shown.contains(entry.id.as_str()) {
                 continue;
             }
-            let shortcut_digit = shortcut_digit_for(&shortcut_ids, &entry.id);
+            let shortcut_digit = state.sidebar_shortcut_digits.get(&entry.id).copied();
             flat_block = flat_block.with_child(session_row(
                 app,
                 state,
@@ -1579,7 +1716,7 @@ fn workspaces_list(
             .copied()
             .collect();
         let section = folder_section(&workspace.folder);
-        let collapsed = state.collapsed_sections.iter().any(|key| key == &section);
+        let collapsed = state.collapsed_sections.contains(&section);
         let draws_a_card = entries
             .iter()
             .any(|entry| shown_ids.contains(entry.id.as_str()));
@@ -1614,7 +1751,6 @@ fn workspaces_list(
             // workspace icon, no three-dot menu, the label starts where the
             // leading icon used to be.
             (workspace.folder != "Conversations").then_some(workspace),
-            &shortcut_ids,
         ));
     }
 
@@ -1644,7 +1780,7 @@ fn workspaces_list(
                 .with_child(conversations_header(app, state, actions));
             let group_ids: Vec<String> = shown.iter().map(|entry| entry.id.clone()).collect();
             for entry in shown {
-                let shortcut_digit = shortcut_digit_for(&shortcut_ids, &entry.id);
+                let shortcut_digit = state.sidebar_shortcut_digits.get(&entry.id).copied();
                 block = block.with_child(session_row(
                     app,
                     state,

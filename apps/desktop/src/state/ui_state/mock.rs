@@ -19,7 +19,7 @@ impl UiState {
                 .with_folder("Research"),
         ];
 
-        let chat_messages = vec![
+        let chat_messages = SharedTranscript::new(vec![
             ChatMessage::from_markdown(ChatRole::User, "Salut! Cum legăm goble-ui de app?"),
             ChatMessage::new(
                 ChatRole::Assistant,
@@ -43,10 +43,11 @@ impl UiState {
                 ChatRole::Assistant,
                 "UI-ul e construit în `app` — modificările apar la recompilare.",
             ),
-        ];
+        ]);
 
-        // Snapshot of the mock transcript for pane 1's runtime, kept separate
-        // from the global `chat_messages` field that the struct literal moves.
+        // Snapshot of the mock transcript for pane 1's runtime. Sharing the
+        // `SharedTranscript` keeps this cheap; copy-on-write still gives the
+        // two views independent transcripts once either mutates.
         let pane_mock_messages = chat_messages.clone();
 
         let crons = vec![
@@ -179,7 +180,7 @@ impl UiState {
             settings_llm_base_url: String::new(),
             settings_llm_temperature: "0.7".to_string(),
             settings_workers: Vec::new(),
-            settings: crate::ui::settings::SettingsUiState::default(),
+            settings: crate::ui::settings::SharedSettings::default(),
             update: None,
             update_view: crate::update::UpdateView::default(),
             vim_mode: false,

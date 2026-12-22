@@ -341,7 +341,7 @@ fn sync_active_view_reflects_active_pane() {
     state.pane_runtime.insert(
         1,
         PaneRuntime {
-            messages: vec![ChatMessage::from_markdown(ChatRole::User, "m1")],
+            messages: vec![ChatMessage::from_markdown(ChatRole::User, "m1")].into(),
             pending_ask: None,
             queued_prompts: Vec::new(),
             busy: false,
@@ -351,7 +351,7 @@ fn sync_active_view_reflects_active_pane() {
     state.pane_runtime.insert(
         2,
         PaneRuntime {
-            messages: vec![ChatMessage::from_markdown(ChatRole::User, "m2")],
+            messages: vec![ChatMessage::from_markdown(ChatRole::User, "m2")].into(),
             pending_ask: None,
             queued_prompts: Vec::new(),
             busy: true,

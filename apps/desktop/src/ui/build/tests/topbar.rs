@@ -761,7 +761,8 @@ fn the_inline_title_matches_the_pill_and_never_reaches_more() {
             s.pane_runtime.entry(pane).or_default().messages = vec![ChatMessage::new(
                 ChatRole::User,
                 vec![ChatFragment::text("Hello")],
-            )];
+            )]
+            .into();
         }
         let size = vec2f(760.0, 600.0);
         let commands = render_element(&mut root, size, &app);

@@ -494,7 +494,7 @@ fn reasoning_events_feed_the_turn_without_rendering_content() {
     let render = |state: &UiState| -> Vec<RenderCommand> {
         let messages = state.pane_runtime.get(&1).unwrap().messages.clone();
         let mut view: Box<dyn goble_ui::Element> = ChatView::new()
-            .with_messages(messages)
+            .with_shared_messages(messages.shared())
             .with_reasoning_expanded(state.reasoning_expanded.clone())
             .finish();
         render_element(&mut view, goble_ui::vec2f(600.0, 400.0), &app)

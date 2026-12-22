@@ -122,7 +122,7 @@ impl UiState {
         let rt = self.pane_runtime.entry(pane_id).or_default();
         rt.loaded_rows = Self::merge_latest_page(&rt.loaded_rows, &latest.messages);
         let fresh = latest.messages.is_empty() && rt.loaded_rows.is_empty();
-        rt.messages = rt.parse_cache.resolve(&rt.loaded_rows);
+        rt.messages = rt.parse_cache.resolve(&rt.loaded_rows).into();
         let page = self
             .chat_pages
             .entry(conversation_id.to_string())
@@ -167,7 +167,7 @@ impl UiState {
                 let mut rows = older.messages.clone();
                 rows.extend(rt.loaded_rows.drain(..));
                 rt.loaded_rows = rows;
-                rt.messages = rt.parse_cache.resolve(&rt.loaded_rows);
+                rt.messages = rt.parse_cache.resolve(&rt.loaded_rows).into();
                 // Completed turns beyond the newest loaded one start folded, so
                 // a page of older work reads as batch summaries instead of
                 // expanding every historical row at once. The map is app-owned,

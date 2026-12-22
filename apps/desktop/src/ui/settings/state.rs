@@ -1854,6 +1854,85 @@ impl std::fmt::Debug for SettingsUiState {
     }
 }
 
+/// Copy-on-write handle around a [`SettingsUiState`]: app state owns one, and
+/// every per-frame snapshot shares the same allocation through `Rc` instead of
+/// deep-cloning the whole settings projection each frame. A mutation only
+/// clones the state if an older frame still holds it.
+#[derive(Clone)]
+pub struct SharedSettings(Rc<SettingsUiState>);
+
+#[cfg(test)]
+thread_local! {
+    static SETTINGS_DEEP_CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl SharedSettings {
+    pub fn new(state: SettingsUiState) -> Self {
+        Self(Rc::new(state))
+    }
+
+    /// The shared handle a frame snapshot carries.
+    pub fn shared(&self) -> Rc<SettingsUiState> {
+        Rc::clone(&self.0)
+    }
+
+    /// The pointer behind the shared handle; tests compare it across frames to
+    /// prove no per-frame rebuild clones the settings state.
+    pub fn ptr_addr(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    /// How many copy-on-write deep clones a thread has paid for. Tests reset
+    /// this and check a frame leaves it untouched.
+    #[cfg(test)]
+    pub fn deep_clone_count() -> u64 {
+        SETTINGS_DEEP_CLONES.with(|count| count.get())
+    }
+
+    /// Reset the thread-local deep clone counter.
+    #[cfg(test)]
+    pub fn reset_deep_clone_count() {
+        SETTINGS_DEEP_CLONES.with(|count| count.set(0));
+    }
+}
+
+impl Default for SharedSettings {
+    fn default() -> Self {
+        Self::new(SettingsUiState::default())
+    }
+}
+
+impl From<SettingsUiState> for SharedSettings {
+    fn from(state: SettingsUiState) -> Self {
+        Self::new(state)
+    }
+}
+
+impl std::ops::Deref for SharedSettings {
+    type Target = SettingsUiState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedSettings {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        if Rc::strong_count(&self.0) > 1 {
+            #[cfg(test)]
+            SETTINGS_DEEP_CLONES.with(|count| count.set(count.get() + 1));
+            self.0 = Rc::new((*self.0).clone());
+        }
+        Rc::get_mut(&mut self.0).expect("the clone above is uniquely owned")
+    }
+}
+
+impl std::fmt::Debug for SharedSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// The settings files' paths, read from the service. The Advanced page and the
 /// header name them, so a user can find the file the page writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

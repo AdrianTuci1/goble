@@ -525,7 +525,7 @@ impl UiState {
                 session_rows,
                 ..
             } = rt;
-            *messages = parse_cache.resolve(session_rows);
+            *messages = parse_cache.resolve(session_rows).into();
         } else {
             // Read only the latest page (plus whatever older pages this pane
             // already loaded), not the whole conversation. The parse cache

@@ -916,7 +916,7 @@ impl Element for MenuBand {
 /// The slash-command list: the commands the draft can run, drawn over the input
 /// block the host owns, above the editor.
 pub struct SlashMenu {
-    items: Vec<SlashMenuItem>,
+    items: Rc<Vec<SlashMenuItem>>,
     index: Rc<RefCell<usize>>,
     on_move: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     on_accept: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
@@ -933,9 +933,12 @@ pub struct SlashMenu {
 }
 
 impl SlashMenu {
-    pub fn new(items: Vec<SlashMenuItem>, index: Rc<RefCell<usize>>) -> Self {
+    pub fn new(
+        items: impl Into<Rc<Vec<SlashMenuItem>>>,
+        index: Rc<RefCell<usize>>,
+    ) -> Self {
         Self {
-            items,
+            items: items.into(),
             index,
             on_move: None,
             on_accept: None,

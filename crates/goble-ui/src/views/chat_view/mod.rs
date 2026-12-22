@@ -86,7 +86,9 @@ pub struct ChatView {
     /// under the messages it belongs to, so a failed turn is readable in the
     /// conversation instead of only in the inbox.
     turn_error: Option<String>,
-    messages: Vec<ChatMessage>,
+    /// Shared with the app's per-frame snapshot: the app hands over its `Rc`
+    /// and the view keeps it for the frame instead of copying the transcript.
+    messages: Rc<Vec<ChatMessage>>,
     quick_actions: Vec<(String, Rc<RefCell<dyn FnMut() + 'static>>)>,
     on_send: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     on_cmd_enter: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
@@ -331,7 +333,7 @@ pub struct ChatView {
     composer_diff_menu_open: Rc<RefCell<bool>>,
     composer_diff_menu_scroll: PanelScroll,
     on_composer_diff_open: Option<Rc<RefCell<dyn FnMut(Option<String>) + 'static>>>,
-    composer_slash_items: Vec<SlashMenuItem>,
+    composer_slash_items: Rc<Vec<SlashMenuItem>>,
     composer_slash_index: Rc<RefCell<usize>>,
     composer_slash_dismissed: Rc<RefCell<bool>>,
     /// The command list's scroll position: the host owns it so a wheel notch
@@ -470,7 +472,7 @@ impl ChatView {
             work_dock: None,
             notice: None,
             turn_error: None,
-            messages: Vec::new(),
+            messages: Rc::new(Vec::new()),
             quick_actions: Vec::new(),
             on_send: None,
             on_cmd_enter: None,
@@ -578,7 +580,7 @@ impl ChatView {
             composer_diff_menu_open: Rc::new(RefCell::new(false)),
             composer_diff_menu_scroll: PanelScroll::default(),
             on_composer_diff_open: None,
-            composer_slash_items: Vec::new(),
+            composer_slash_items: Rc::new(Vec::new()),
             composer_slash_index: Rc::new(RefCell::new(0)),
             composer_slash_dismissed: Rc::new(RefCell::new(false)),
             composer_slash_scroll: SlashMenuScroll::new(),

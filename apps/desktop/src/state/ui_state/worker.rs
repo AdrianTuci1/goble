@@ -322,7 +322,7 @@ impl UiState {
                 } else {
                     rt.session_rows.extend(attached.messages);
                 }
-                rt.messages = rt.parse_cache.resolve(&rt.session_rows);
+                rt.messages = rt.parse_cache.resolve(&rt.session_rows).into();
                 if let Some(session) = self.pane_workers.get_mut(&pane_id) {
                     session.session = Some(WorkerPaneSession::Attached {
                         session_id: attached.session_id,

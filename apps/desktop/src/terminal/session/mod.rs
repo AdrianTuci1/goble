@@ -18,6 +18,7 @@
 //! the pump ([`pump`]), the paint state ([`view`]), the read accessors
 //! ([`access`]) and the session side of the claim protocol ([`claims`]).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,9 +44,12 @@ use goble_pty::{resolve_socket_path, Client};
 
 mod access;
 mod claims;
+mod memo;
 mod pump;
 mod view;
 
+pub(crate) use memo::section_status;
+pub use memo::{CachedBlockSection, TerminalSectionCacheStats};
 pub use view::TerminalViewState;
 
 /// The daemon connection and session this pane is attached to.
@@ -155,6 +159,10 @@ pub struct TerminalSession {
     /// that needs its prompt and its Enter as separate stdin reads gets the
     /// second half from the next frame, never from a blocked UI thread.
     pub(super) pending_writes: Vec<(std::time::Instant, Vec<u8>)>,
+    /// Drawable sections memoized per block revision. Owned by the session,
+    /// which outlives the per-frame element tree, so an idle terminal reuses
+    /// the same derived `TerminalData` instead of rebuilding it every frame.
+    pub(super) sections: memo::SessionSectionMemo,
 }
 
 /// How many shell-integration events a session holds before dropping the
@@ -205,6 +213,7 @@ impl TerminalSession {
             awaiting: HashMap::new(),
             tool_results: Vec::new(),
             pending_writes: Vec::new(),
+            sections: RefCell::new(Default::default()),
         }
     }
 
@@ -502,6 +511,7 @@ impl TerminalSession {
             awaiting: HashMap::new(),
             tool_results: Vec::new(),
             pending_writes: Vec::new(),
+            sections: RefCell::new(Default::default()),
         })
     }
 

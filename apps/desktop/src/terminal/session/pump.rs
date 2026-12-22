@@ -33,6 +33,16 @@ impl TerminalSession {
         self.pump();
     }
 
+    /// Feed pty bytes into a test session's screen and pump it, as the reader
+    /// thread does for a real pane.
+    #[cfg(test)]
+    pub(crate) fn feed_output_for_test(&mut self, bytes: &[u8]) {
+        if let Ok(mut state) = self.state.lock() {
+            state.feed(bytes);
+        }
+        self.pump();
+    }
+
     fn flush_due_writes(&mut self) {
         if self.pending_writes.is_empty() {
             return;

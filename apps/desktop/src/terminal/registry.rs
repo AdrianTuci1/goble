@@ -10,13 +10,13 @@ use goble_pty::Client;
 use goble_core::harness::{detect_harness, HarnessSpec, PaneSession};
 use goble_core::ssh_command::SshSession;
 use goble_terminal::blocks::BlockView;
-use goble_terminal::BlockId;
+use goble_terminal::{BlockId, Palette};
 
 use crate::emulator::VisibleBlock;
 
 use super::agents::{self, TerminalMode, TuiAgent};
 use super::claim::PaneCommandRunner;
-use super::session::TerminalSession;
+use super::session::{CachedBlockSection, TerminalSectionCacheStats, TerminalSession};
 
 /// How a prompt and the Enter after it reach a CLI agent's stdin. The split
 /// mirrors warp-new's rich input: agents whose paste-burst heuristics swallow a
@@ -569,6 +569,54 @@ impl TerminalRegistry {
             .get(&pane_id)
             .map(|session| session.has_running_command())
             .unwrap_or(false)
+    }
+
+    /// The memoized drawable sections of the blocks `view` draws in `pane_id`,
+    /// oldest first. One call replaces the three per-frame block/cell/cursor
+    /// snapshots, reading the block list once and rebuilding a section only
+    /// when its block revision or the palette changed.
+    pub fn pane_sections(
+        &self,
+        pane_id: u64,
+        view: &BlockView,
+        palette: Palette,
+    ) -> Vec<CachedBlockSection> {
+        self.sessions
+            .get(&pane_id)
+            .map(|session| session.cached_sections(view, palette))
+            .unwrap_or_default()
+    }
+
+    /// The memoized plain-text sections of the agent shell's blocks for a
+    /// conversation, used by its transcript command rows.
+    pub(crate) fn agent_plain_sections(
+        &self,
+        pane_id: u64,
+        view: &BlockView,
+    ) -> Vec<CachedBlockSection> {
+        self.agent_sessions
+            .get(&pane_id)
+            .map(|session| session.cached_plain_sections(view, session.palette()))
+            .unwrap_or_default()
+    }
+
+    /// A pane session's derived-section memo counters.
+    pub fn pane_section_cache_stats(&self, pane_id: u64) -> TerminalSectionCacheStats {
+        self.sessions
+            .get(&pane_id)
+            .map(|session| session.section_cache_stats())
+            .unwrap_or_default()
+    }
+
+    /// A pane session's emulator block materialization counters.
+    pub fn pane_block_materialization_stats(
+        &self,
+        pane_id: u64,
+    ) -> crate::emulator::BlockMaterializationStats {
+        self.sessions
+            .get(&pane_id)
+            .map(|session| session.block_materialization_stats())
+            .unwrap_or_default()
     }
 
     /// The blocks a view draws in `pane_id`, oldest first. A pane with no

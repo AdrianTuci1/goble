@@ -35,7 +35,10 @@ pub use keys::{
     TerminalKeyAction,
 };
 pub use registry::TerminalRegistry;
-pub use session::{TerminalSession, TerminalViewState};
+pub(crate) use session::section_status;
+pub use session::{
+    CachedBlockSection, TerminalSectionCacheStats, TerminalSession, TerminalViewState,
+};
 pub use shell::{default_shell, resolve_cwd};
 
 #[cfg(test)]

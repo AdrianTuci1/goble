@@ -19,6 +19,7 @@ use goble_terminal::{
     HookEvent, HookTap, OscEvent, OscTap, Palette, Screen, ScreenConfig, ScreenEvent, ScreenLine,
     ScreenQuery, ScreenSize, SearchError, SearchMatch, SearchOptions, TermMode,
 };
+use std::cell::Cell;
 use std::time::Duration;
 
 /// Lines of scrollback a pane keeps above the viewport.
@@ -68,6 +69,51 @@ pub struct VisibleBlock {
     pub card: Option<AgentViewCard>,
 }
 
+/// Counters for the block materialization paths a frame takes, for tests and
+/// benchmarks. A cached render should not increment `output_text_clones` or
+/// `output_lines_clones`; it still reads revisions to know a block is unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockMaterializationStats {
+    /// Full `VisibleBlock` scans, each cloning every block's output text.
+    pub visible_block_scans: u64,
+    /// Calls that flattened a block's output screen into text.
+    pub output_text_clones: u64,
+    /// Calls that cloned a block's output rows as `ScreenLine`s.
+    pub output_lines_clones: u64,
+    /// Per-block section source reads (cache misses).
+    pub section_source_reads: u64,
+    /// Lightweight revision scans that clone no output rows or text.
+    pub revision_reads: u64,
+}
+
+/// The cheap per-block header a view reads to decide whether its memoized
+/// drawable data is still current. It carries no command, output text or rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleBlockRevision {
+    pub id: BlockId,
+    pub revision: u64,
+    pub owner: BlockOwner,
+    pub state: BlockState,
+    pub exit_code: Option<i32>,
+    pub duration: Option<Duration>,
+    pub started_at: Option<std::time::SystemTime>,
+    pub card: Option<AgentViewCard>,
+}
+
+/// The raw block fields a derived section needs on a memo miss. Only one of
+/// `output_lines` (styled drawing) or `output_text` (plain text drawing) is
+/// materialized, so a frame never pays for both.
+#[derive(Debug, Clone)]
+pub struct BlockSectionSource {
+    pub command: String,
+    pub output_lines: Vec<ScreenLine>,
+    pub output_text: Option<String>,
+    pub pwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub prompt: Option<String>,
+    pub duration: Option<Duration>,
+}
+
 /// What finished a block, for an observer that only receives its id.
 ///
 /// The block event says what happened but not what the block was; this is the
@@ -101,6 +147,11 @@ pub struct Emulator {
     replies: Vec<u8>,
     columns: usize,
     screen_lines: usize,
+    visible_block_scans: Cell<u64>,
+    output_text_clones: Cell<u64>,
+    output_lines_clones: Cell<u64>,
+    section_source_reads: Cell<u64>,
+    revision_reads: Cell<u64>,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -129,6 +180,23 @@ impl Emulator {
             replies: Vec::new(),
             columns,
             screen_lines,
+            visible_block_scans: Cell::new(0),
+            output_text_clones: Cell::new(0),
+            output_lines_clones: Cell::new(0),
+            section_source_reads: Cell::new(0),
+            revision_reads: Cell::new(0),
+        }
+    }
+
+    /// How many block-output text/row clones the materialization paths have
+    /// made, and how many lightweight revision scans ran.
+    pub fn block_materialization_stats(&self) -> BlockMaterializationStats {
+        BlockMaterializationStats {
+            visible_block_scans: self.visible_block_scans.get(),
+            output_text_clones: self.output_text_clones.get(),
+            output_lines_clones: self.output_lines_clones.get(),
+            section_source_reads: self.section_source_reads.get(),
+            revision_reads: self.revision_reads.get(),
         }
     }
 
@@ -377,23 +445,56 @@ impl Emulator {
             .map(short_host)
             .filter(|host| !host.is_empty());
         let shell = session.shell.as_deref();
+        self.visible_block_scans
+            .set(self.visible_block_scans.get().saturating_add(1));
         self.blocks
             .visible_blocks(view)
             .into_iter()
-            .map(|block| VisibleBlock {
+            .map(|block| {
+                self.output_text_clones
+                    .set(self.output_text_clones.get().saturating_add(1));
+                VisibleBlock {
+                    id: block.id(),
+                    owner: block.owner().clone(),
+                    command: block.command_text().to_string(),
+                    output: block.output_text(),
+                    state: block.state(),
+                    exit_code: block.exit_code(),
+                    pwd: block.metadata().pwd.clone(),
+                    git_branch: block.metadata().git_branch.clone(),
+                    duration: block.duration().or_else(|| block.elapsed()),
+                    started_at: block.started_wall(),
+                    prompt: block_prompt(block, host, shell),
+                    card: block
+                        .conversation_id()
+                        .map(|conversation_id| AgentViewCard {
+                            conversation_id: conversation_id.to_string(),
+                            label: block.label().unwrap_or_default().to_string(),
+                        }),
+                }
+            })
+            .collect()
+    }
+
+    /// The lightweight per-block headers of the blocks `view` draws, oldest
+    /// first. This scans the block list and reads each block's revision without
+    /// cloning its command, output text or output rows, so a view can decide
+    /// whether its memoized derived data is still current before paying for any
+    /// of them.
+    pub fn visible_block_revisions(&self, view: &BlockView) -> Vec<VisibleBlockRevision> {
+        self.revision_reads
+            .set(self.revision_reads.get().saturating_add(1));
+        self.blocks
+            .visible_blocks(view)
+            .into_iter()
+            .map(|block| VisibleBlockRevision {
                 id: block.id(),
+                revision: block.revision(),
                 owner: block.owner().clone(),
-                command: block.command_text().to_string(),
-                output: block.output_text(),
                 state: block.state(),
                 exit_code: block.exit_code(),
-                pwd: block.metadata().pwd.clone(),
-                git_branch: block.metadata().git_branch.clone(),
                 duration: block.duration().or_else(|| block.elapsed()),
                 started_at: block.started_wall(),
-                prompt: block
-                    .prompt_text()
-                    .or_else(|| synthesized_prompt(block, host, shell)),
                 card: block
                     .conversation_id()
                     .map(|conversation_id| AgentViewCard {
@@ -402,6 +503,63 @@ impl Emulator {
                     }),
             })
             .collect()
+    }
+
+    /// The fields a derived section is built from, for one block. `plain`
+    /// selects flattened output text instead of the screen's cells so only the
+    /// representation the caller draws is materialized.
+    pub fn block_section_source(&self, id: BlockId, plain: bool) -> Option<BlockSectionSource> {
+        let block = self.blocks.get(id)?;
+        if !block.kind().is_shell() {
+            return None;
+        }
+        self.section_source_reads
+            .set(self.section_source_reads.get().saturating_add(1));
+        let command = block.command_text().trim_end().to_string();
+        let metadata = block.metadata();
+        let duration = block.duration().or_else(|| block.elapsed());
+        if command.is_empty() {
+            return Some(BlockSectionSource {
+                command,
+                output_lines: Vec::new(),
+                output_text: None,
+                pwd: metadata.pwd.clone(),
+                git_branch: metadata.git_branch.clone(),
+                prompt: None,
+                duration,
+            });
+        }
+        let session = self.blocks.session();
+        let host = session
+            .host
+            .as_deref()
+            .map(short_host)
+            .filter(|host| !host.is_empty());
+        let shell = session.shell.as_deref();
+        let prompt = block_prompt(block, host, shell);
+        let (output_lines, output_text) = if plain {
+            self.output_text_clones
+                .set(self.output_text_clones.get().saturating_add(1));
+            (Vec::new(), Some(block.output_text()))
+        } else {
+            self.output_lines_clones
+                .set(self.output_lines_clones.get().saturating_add(1));
+            (block.output_lines(), None)
+        };
+        Some(BlockSectionSource {
+            command,
+            output_lines,
+            output_text,
+            pwd: metadata.pwd.clone(),
+            git_branch: metadata.git_branch.clone(),
+            prompt,
+            duration,
+        })
+    }
+
+    /// The cursor of one block still running in the view, if it has one.
+    pub fn block_output_cursor_of(&self, id: BlockId) -> Option<CursorState> {
+        self.blocks.get(id).and_then(Block::output_cursor)
     }
 
     /// The output rows of every block `view` draws, keyed by block id, with the
@@ -414,17 +572,27 @@ impl Emulator {
         &self,
         view: &BlockView,
     ) -> std::collections::HashMap<BlockId, Vec<ScreenLine>> {
+        // Read the block list directly instead of going through
+        // `visible_blocks`: that would clone every block's output text only to
+        // throw it away, which made this a second full output copy per frame.
         self.blocks
             .visible_blocks(view)
             .into_iter()
-            .map(|block| (block.id(), block.output_lines()))
+            .map(|block| {
+                self.output_lines_clones
+                    .set(self.output_lines_clones.get().saturating_add(1));
+                (block.id(), block.output_lines())
+            })
             .collect()
     }
 
     /// The output rows of one block, cells and all. `None` for an id the list
     /// no longer holds.
     pub fn block_output_lines_of(&self, id: BlockId) -> Option<Vec<ScreenLine>> {
-        self.blocks.get(id).map(Block::output_lines)
+        let block = self.blocks.get(id)?;
+        self.output_lines_clones
+            .set(self.output_lines_clones.get().saturating_add(1));
+        Some(block.output_lines())
     }
 
     /// The cursor of every block still running in `view`, keyed by block id and
@@ -436,15 +604,13 @@ impl Emulator {
         &self,
         view: &BlockView,
     ) -> std::collections::HashMap<BlockId, CursorState> {
-        self.visible_blocks(view)
+        // Same one-pass rule as `block_output_lines`: no intermediate
+        // `visible_blocks` output clones.
+        self.blocks
+            .visible_blocks(view)
             .into_iter()
-            .filter(|block| block.state == BlockState::Executing)
-            .filter_map(|block| {
-                self.blocks
-                    .get(block.id)
-                    .and_then(|block| block.output_cursor())
-                    .map(|cursor| (block.id, cursor))
-            })
+            .filter(|block| block.state() == BlockState::Executing)
+            .filter_map(|block| block.output_cursor().map(|cursor| (block.id(), cursor)))
             .collect()
     }
 
@@ -573,6 +739,14 @@ fn short_host(host: &str) -> &str {
     host.split('.').next().unwrap_or(host)
 }
 
+/// The prompt a block's header carries: the shell's own prompt row when it drew
+/// one, otherwise the prompt its shell would draw at the command's directory.
+fn block_prompt(block: &Block, host: Option<&str>, shell: Option<&str>) -> Option<String> {
+    block
+        .prompt_text()
+        .or_else(|| synthesized_prompt(block, host, shell))
+}
+
 /// The prompt a block's header carries when the shell has hidden its own: the
 /// default prompt its shell would draw at the command's directory,
 /// `user@host cwd %`. The directory comes from the block's pre-exec metadata, so
@@ -690,6 +864,41 @@ mod tests {
         let reply = String::from_utf8(emulator.take_replies()).unwrap();
         // Index 1 is the xterm red, 205,0,0, reported as 16-bit channels.
         assert_eq!(reply, "\x1b]4;1;rgb:cdcd/0000/0000\x07");
+    }
+
+    /// The cell/cursor helpers read the block list directly instead of going
+    /// through `visible_blocks`, so they never clone full output text on the
+    /// way to cloning the screen rows they actually return.
+    #[test]
+    fn block_row_helpers_do_not_clone_output_text() {
+        let mut emulator = Emulator::new(40, 6);
+        emulator.feed(&goble_terminal::hooks::encode_hook(
+            &HookEvent::Bootstrapped(Default::default()),
+        ));
+        emulator.feed(&goble_terminal::hooks::encode_hook(&HookEvent::Preexec(
+            goble_terminal::hooks::PreexecValue {
+                command: Some("echo hi".to_string()),
+            },
+        )));
+        emulator.feed(b"echo hi\r\nhi\r\n");
+        emulator.feed(&goble_terminal::hooks::encode_hook(
+            &HookEvent::CommandFinished(Default::default()),
+        ));
+        let view = BlockView::Terminal;
+        let before = emulator.block_materialization_stats();
+        let rows = emulator.block_output_lines(&view);
+        let cursors = emulator.block_output_cursors(&view);
+        let after = emulator.block_materialization_stats();
+        assert!(!rows.is_empty(), "the visible block carries its rows");
+        assert!(cursors.is_empty(), "a finished block keeps no caret");
+        assert_eq!(
+            after.output_text_clones, before.output_text_clones,
+            "the row helpers never materialize plain output text"
+        );
+        assert!(
+            after.output_lines_clones > before.output_lines_clones,
+            "only the requested screen rows are cloned"
+        );
     }
 
     #[test]

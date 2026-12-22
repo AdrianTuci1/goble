@@ -695,3 +695,42 @@ fn ids_are_unique_and_ordered() {
     sorted.dedup();
     assert_eq!(sorted.len(), ids.len(), "ids repeat: {ids:?}");
 }
+
+
+/// A block's revision changes on every mutation a derived view reads, and not
+/// when a frozen block merely drops trailing bytes. The terminal view's memo
+/// keys on this counter.
+#[test]
+fn a_blocks_revision_tracks_every_derived_view_mutation() {
+    let mut list = booted();
+    let id = list.active_block().id();
+    let initial = list.active_block().revision();
+    list.feed(b"$ echo hi");
+    let after_prompt = list.active_block().revision();
+    assert!(after_prompt > initial, "drawing the command bumps it");
+    list.apply(preexec("echo hi"));
+    let after_preexec = list.get(id).unwrap().revision();
+    assert!(after_preexec > after_prompt, "starting the command bumps it");
+    list.feed(b"hi\r\n");
+    let after_output = list.get(id).unwrap().revision();
+    assert!(after_output > after_preexec, "output bumps it");
+    list.apply(finished(0));
+    let finished_revision = list.get(id).unwrap().revision();
+    assert!(finished_revision > after_output, "finishing bumps it");
+
+    // The next prompt block's metadata update is its own revision change.
+    let next_id = list.active_block().id();
+    let before_metadata = list.active_block().revision();
+    list.apply(precmd("/work"));
+    assert!(
+        list.get(next_id).unwrap().revision() > before_metadata,
+        "header metadata bumps the active block"
+    );
+    // Trailers for the frozen block are discarded and leave its revision alone.
+    list.feed(b"late bytes");
+    assert_eq!(
+        list.get(id).unwrap().revision(),
+        finished_revision,
+        "bytes a finished block drops do not change its derived view"
+    );
+}

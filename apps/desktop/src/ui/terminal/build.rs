@@ -20,7 +20,6 @@ use goble_ui::theme::{ColorToken, FontFamily, SpacingToken};
 use crate::terminal::{Cell, ContextMenu, FindBar, Selection, TerminalMode, TerminalRegistry};
 use crate::ui::chat;
 
-use super::blocks::{section_data, styled_section_data};
 use super::cards::{build_card, card_infos, CardInfo, CardProbe};
 use super::surface::{cell_width, row_pitch, CellSpan, GridSurface};
 use super::TerminalView;
@@ -30,13 +29,13 @@ use super::{FONT_SIZE, LINE_HEIGHT};
 /// pane's blocks carry — what its bar counts. A conversation card draws no
 /// lines, so it contributes nothing.
 fn filter_line_counts(
-    blocks: &[crate::emulator::VisibleBlock],
+    sections: &[crate::terminal::CachedBlockSection],
     filter: &TerminalFilter,
 ) -> (usize, usize) {
     let mut matched = 0;
     let mut total = 0;
-    for block in blocks {
-        let Some(data) = section_data(block) else {
+    for section in sections {
+        let Some(data) = section.data.as_deref() else {
             continue;
         };
         total += data.lines.len();
@@ -504,24 +503,16 @@ impl TerminalView {
 
         // The block list, filtered by this pane's view, is what the agent view
         // draws and what its conversation cards name. The cards are reset here
-        // and recorded again as they paint.
-        let blocks = self
-            .terminal
-            .borrow()
-            .visible_blocks(self.pane_id, &self.view);
-        // The cells behind those blocks. A block's `output` is plain text — a
-        // copy and a tool result read it — so a drawn section takes its colours
-        // and attributes from the block's own screen.
-        let block_cells = self
-            .terminal
-            .borrow()
-            .block_output_lines(self.pane_id, &self.view);
-        // The cursor of every block still running, so a command's own caret is
-        // drawn where the command put it instead of only in a full-screen grid.
-        let block_cursors = self
-            .terminal
-            .borrow()
-            .block_output_cursors(self.pane_id, &self.view);
+        // and recorded again as they paint. One memoized snapshot carries the
+        // section, its cells and the running cursor: an unchanged block reuses
+        // its derived `TerminalData` without cloning its output again.
+        let sections = if live_screen {
+            Vec::new()
+        } else {
+            self.terminal
+                .borrow()
+                .pane_sections(self.pane_id, &self.view, palette)
+        };
         self.cards.borrow_mut().clear();
         self.block_geometry.borrow_mut().clear();
 
@@ -556,7 +547,7 @@ impl TerminalView {
         // no blocks to filter.
         if !live_screen {
             if let Some(filter) = self.plumbing.global_filter().filter(|f| f.is_open()) {
-                let (matched, total) = filter_line_counts(&blocks, &filter);
+                let (matched, total) = filter_line_counts(&sections, &filter);
                 column = column.with_child(inset(terminal_filter_bar(
                     &filter,
                     TERMINAL_FILTER_PLACEHOLDER,
@@ -589,8 +580,8 @@ impl TerminalView {
             let block_geometry = Rc::clone(&self.block_geometry);
             let block_selection = pane_ui.block_selection;
             let mut line_base = 0usize;
-            for block in &blocks {
-                if let Some(card) = &block.card {
+            for section in &sections {
+                if let Some(card) = &section.card {
                     // A card stands for an exchange: a conversation the app's
                     // list has answered in, titled by its subject. One with no
                     // reply yet — or one the list does not know — draws
@@ -615,35 +606,29 @@ impl TerminalView {
                     listed += 1;
                     continue;
                 }
-                let cells = block_cells.get(&block.id);
-                if let Some(data) = cells
-                    .map(|cells| styled_section_data(block, cells, palette))
-                    .unwrap_or_else(|| section_data(block))
-                {
+                if let Some(data) = section.data.as_deref() {
                     let selection = block_selection.and_then(|selection| {
                         block_text_selection(selection, line_base, data.lines.len())
                     });
                     // The section draws its command line first, so the block's
                     // own output rows sit one line below the screen's row 0.
-                    let cursor = block_cursors
-                        .get(&block.id)
-                        .map(|cursor| TerminalBlockCursor {
-                            line: cursor.line + 1,
-                            column: cursor.column,
-                            shape: match cursor.shape {
-                                goble_terminal::CursorShape::Block => TerminalCursorShape::Block,
-                                goble_terminal::CursorShape::HollowBlock => {
-                                    TerminalCursorShape::HollowBlock
-                                }
-                                goble_terminal::CursorShape::Beam => TerminalCursorShape::Beam,
-                                goble_terminal::CursorShape::Underline => {
-                                    TerminalCursorShape::Underline
-                                }
-                                goble_terminal::CursorShape::Hidden => TerminalCursorShape::Beam,
-                            },
-                        });
+                    let cursor = section.cursor.map(|cursor| TerminalBlockCursor {
+                        line: cursor.line + 1,
+                        column: cursor.column,
+                        shape: match cursor.shape {
+                            goble_terminal::CursorShape::Block => TerminalCursorShape::Block,
+                            goble_terminal::CursorShape::HollowBlock => {
+                                TerminalCursorShape::HollowBlock
+                            }
+                            goble_terminal::CursorShape::Beam => TerminalCursorShape::Beam,
+                            goble_terminal::CursorShape::Underline => {
+                                TerminalCursorShape::Underline
+                            }
+                            goble_terminal::CursorShape::Hidden => TerminalCursorShape::Beam,
+                        },
+                    });
                     list = list.with_child(inset(self.plumbing.element_with_selection_and_cursor(
-                        &data,
+                        data,
                         selection,
                         cursor,
                         line_base,

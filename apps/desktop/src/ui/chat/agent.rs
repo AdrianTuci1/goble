@@ -86,6 +86,29 @@ fn conversation_command_rows(blocks: &[VisibleBlock]) -> Vec<(Option<SystemTime>
         .collect()
 }
 
+/// The cached form of [`conversation_command_rows`]: the session's
+/// revision-keyed sections already carry each block's drawable data, so an
+/// unchanged command reuses its `TerminalData` instead of reading and parsing
+/// every agent block again on each frame.
+fn cached_command_rows(
+    sections: &[crate::terminal::CachedBlockSection],
+) -> Vec<(Option<SystemTime>, ChatMessage)> {
+    sections
+        .iter()
+        .filter(|section| section.card.is_none() && section.owner == BlockOwner::User)
+        .filter_map(|section| {
+            let data = section.data.as_deref()?;
+            Some((
+                section.started_at,
+                ChatMessage::new(
+                    ChatRole::Tool,
+                    vec![ChatFragment::terminal(data.clone())],
+                ),
+            ))
+        })
+        .collect()
+}
+
 /// Append the commands typed inside `conversation_id` to the transcript. See
 /// [`conversation_command_rows`].
 ///
@@ -109,8 +132,8 @@ fn with_conversation_commands(
     };
     // The conversation's commands live in its own shell; reading the pane's
     // terminal here is what made a `!` command appear on both surfaces.
-    let blocks = state.terminal.borrow().agent_visible_blocks(pane_id, &view);
-    merge_shared_conversation_commands(messages, conversation_command_rows(&blocks))
+    let sections = state.terminal.borrow().agent_plain_sections(pane_id, &view);
+    merge_shared_conversation_commands(messages, cached_command_rows(&sections))
 }
 
 /// [`merge_conversation_commands`] over a shared transcript: an unchanged

@@ -46,6 +46,11 @@ pub struct Block {
     finished_at: Option<Instant>,
     /// Bytes that arrived after the block was finished and were discarded.
     dropped_bytes: usize,
+    /// Bumped whenever anything that a derived view reads changes: the command
+    /// or output grid, lifecycle/status, exit code, metadata, prompt, or the
+    /// owner. A view that derives drawable data from a block keys its memo on
+    /// `(id, revision)`, so a frame that changes nothing reuses it.
+    revision: u64,
 }
 
 impl Block {
@@ -67,6 +72,7 @@ impl Block {
             started_wall: None,
             finished_at: None,
             dropped_bytes: 0,
+            revision: 0,
         }
     }
 
@@ -96,6 +102,17 @@ impl Block {
         self.id
     }
 
+    /// A counter that changes whenever this block's derived view can change.
+    /// Anything that mutates a block's content, lifecycle or header bumps it.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Note a change a derived view has to see.
+    pub(super) fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn index(&self) -> usize {
         self.index
     }
@@ -115,6 +132,7 @@ impl Block {
 
     pub(super) fn set_owner(&mut self, owner: BlockOwner) {
         self.owner = owner;
+        self.touch();
     }
 
     /// The conversation this block stands for, if it is an agent-view block.
@@ -232,9 +250,13 @@ impl Block {
         match self.state {
             // Before a command runs the shell is drawing the prompt and echoing
             // what is typed, so those bytes are the command line.
-            BlockState::BeforeExecution => self.command.feed(bytes),
+            BlockState::BeforeExecution => {
+                self.command.feed(bytes);
+                self.touch();
+            }
             BlockState::Executing | BlockState::Background | BlockState::Static => {
-                self.output.feed(bytes)
+                self.output.feed(bytes);
+                self.touch();
             }
             BlockState::DoneWithExecution | BlockState::DoneWithNoExecution => {
                 self.dropped_bytes += bytes.len();
@@ -251,6 +273,7 @@ impl Block {
         self.state = BlockState::Executing;
         self.started_at = Some(Instant::now());
         self.started_wall = Some(SystemTime::now());
+        self.touch();
     }
 
     /// The shell moved on while this command was still running: it will never
@@ -258,6 +281,7 @@ impl Block {
     pub fn promote_to_background(&mut self) {
         if matches!(self.state, BlockState::Executing) {
             self.state = BlockState::Background;
+            self.touch();
         }
     }
 
@@ -272,6 +296,7 @@ impl Block {
             BlockState::DoneWithExecution
         };
         self.freeze();
+        self.touch();
     }
 
     pub fn freeze(&mut self) {
@@ -287,11 +312,13 @@ impl Block {
     /// what the `clear` builtin resolves to for the block it runs in.
     pub fn clear(&mut self) {
         self.output.reset();
+        self.touch();
     }
 
     pub fn resize(&mut self, size: ScreenSize) {
         self.command.resize(size);
         self.output.resize(size);
+        self.touch();
     }
 
     pub fn set_metadata(&mut self, value: &PrecmdValue) {
@@ -307,6 +334,7 @@ impl Block {
         if let Some(honor) = value.honor_ps1 {
             self.honor_ps1 = honor;
         }
+        self.touch();
     }
 
     /// The prompt and command rows, without blank padding.
@@ -332,14 +360,23 @@ impl Block {
         if !cursor.visible {
             return None;
         }
-        let content = self.output.content_lines();
-        let lead = content.iter().take_while(|line| line.is_blank()).count();
+        // Count the leading blank rows without cloning the whole output grid:
+        // this runs per frame for a block that is still running.
+        let mut lead = 0usize;
+        while self
+            .output
+            .line_at(lead)
+            .is_some_and(|line| line.is_blank())
+        {
+            lead += 1;
+        }
+        let content_len = self.output.total_lines();
         let top = self
             .output
             .history_size()
             .saturating_sub(self.output.display_offset());
         let line = top.saturating_add(cursor.line).checked_sub(lead)?;
-        if line >= content.len().saturating_sub(lead) {
+        if line >= content_len.saturating_sub(lead) {
             return None;
         }
         Some(CursorState {

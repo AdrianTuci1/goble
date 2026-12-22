@@ -669,12 +669,19 @@ pub(super) fn sqlite_query(database: &Path, query: &str) -> Option<String> {
     );
     match result {
         Ok(output) if output.status.success() => {
-            let answer = String::from_utf8_lossy(&output.stdout).into_owned();
+            // A single-column lookup can end with a newline (macOS sqlite3
+            // prints one, some builds do not) and a table with no matching row
+            // prints nothing at all. Normalize both so callers receive the bare
+            // value and a missing row answers `None`.
+            let answer = String::from_utf8_lossy(&output.stdout)
+                .trim_end_matches(['\n', '\r'])
+                .to_string();
             if answer.lines().all(|line| line.trim().is_empty()) {
                 if let Ok(mut negatives) = sqlite_negatives().lock() {
-                    negatives.insert(key, (Instant::now(), Some(answer.clone())));
+                    negatives.insert(key, (Instant::now(), None));
                     negatives.retain(|_, (at, _)| at.elapsed() < SQLITE_NEGATIVE_TTL);
                 }
+                return None;
             }
             Some(answer)
         }

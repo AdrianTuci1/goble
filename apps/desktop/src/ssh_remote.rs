@@ -2514,6 +2514,14 @@ mod tests {
         std::fs::copy("/bin/sleep", &goblin_bin).unwrap();
         std::fs::copy("/bin/sleep", &sshd_bin).unwrap();
         let mut sshd = Command::new(&sshd_bin).arg("30").spawn().unwrap();
+        // macOS refuses to execute a copied /bin/sleep (the copy loses its
+        // signature and the kernel kills it), so the fake process cannot be
+        // spawned there; Linux/remote hosts run the full process-name guard.
+        std::thread::sleep(Duration::from_millis(120));
+        if sshd.try_wait().unwrap().is_some() {
+            eprintln!("copied sleep cannot run on this platform; skipping the STOP_SCRIPT name guard");
+            return;
+        }
         std::fs::write(
             remote_dir.join("goble-server.pid"),
             format!("{}\n", sshd.id()),

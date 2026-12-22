@@ -678,21 +678,6 @@ impl RootView {
                             ctx.branch_ids = Vec::new();
                             ctx.branch_items = Vec::new();
                         }
-<<<<<<< HEAD
-=======
-                        if !cwd.trim().is_empty() {
-                            branch_items.push(
-                                PopupMenuItem::new("Work in a New Worktree")
-                                    .with_icon("branch-plus")
-                                    .with_description("Keeps your checkout untouched")
-                                    .with_separator_before()
-                                    .with_on_select(new_worktree_action(
-                                        Rc::clone(&self.state),
-                                    )),
-                            );
-                        }
-                        ctx.branch_items = branch_items;
->>>>>>> 7455a7d7 (perf(desktop): move git/settings work off UI thread (TODO 2440 Q5))
 
                         // The working tree's changes, for the diff control.
                         // Only a local pane's own directory is read: a worker

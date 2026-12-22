@@ -7,8 +7,8 @@ use futures::FutureExt;
 use tokio::sync::oneshot;
 
 use crate::harness::{
-    execute_tool_call, harness_system_prompt, harness_tool_definitions, ChatToolCall,
-    ToolCallStatus, ToolTurnContext, SPAWN_SUBAGENT_TOOL,
+    execute_tool_call, harness_system_prompt, harness_tool_definitions, run_until_cancelled,
+    ChatToolCall, ToolCallStatus, ToolTurnContext, SPAWN_SUBAGENT_TOOL,
 };
 use crate::llm::{CompletionRequest, CompletionResponse, Message, Role, ToolDefinition};
 use crate::mcp_manager::McpManager;
@@ -327,18 +327,28 @@ pub(crate) fn run_child_turn<'a>(
                 // command the child calls runs through the same shared sandboxed
                 // runner — a child has no user to approve it, and parking on an
                 // approval would be the hang the design forbids.
-                let result = execute_tool_call(
-                    &deps.host.store,
-                    deps.host.runner.as_ref(),
-                    deps.host.deploy_sender.as_deref(),
-                    &deps.host.mcp_manager,
-                    &spec.cwd,
-                    &deps.host.docs_dir,
-                    call,
-                    &deps.web_search,
-                    &turn,
+                let result = match run_until_cancelled(
+                    execute_tool_call(
+                        &deps.host.store,
+                        deps.host.runner.as_ref(),
+                        deps.host.deploy_sender.as_deref(),
+                        &deps.host.mcp_manager,
+                        &spec.cwd,
+                        &deps.host.docs_dir,
+                        call,
+                        &deps.web_search,
+                        &turn,
+                    ),
+                    || deps.cancel.signal().is_some(),
                 )
-                .await;
+                .await
+                {
+                    Some(result) => result,
+                    None => {
+                        stop_if_cancelled(record, deps);
+                        return;
+                    }
+                };
                 let (status, body, diff) = match &result {
                     Ok(outcome) => (
                         ToolCallStatus::Finished,

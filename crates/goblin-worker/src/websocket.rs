@@ -575,12 +575,18 @@ async fn handle_desktop_message(
                 });
             }
         }
-        // Stop a running harness. Only the remote runtimes the worker drives
-        // (DSH) can be cancelled: the native harness runs in-process and has no
-        // kill switch exposed over this protocol. A trace that already settled
-        // is a no-op, so a client racing the end of a turn is not punished.
+        // Stop a running harness: first a remote DSH run, then the in-process
+        // native harness session (whose daemon cancel flips the harness cancel
+        // bit, dropping any active shell command's process group). A trace that
+        // already settled is a no-op, so a client racing the end of a turn is
+        // not punished.
         DesktopMessage::CancelRun { trace_id } => {
-            if !state.dsh_runs.cancel(&trace_id) {
+            let cancelled = state.dsh_runs.cancel(&trace_id)
+                || state
+                    .daemon()
+                    .cancel(&SessionId::new(trace_id.clone()))
+                    .is_ok();
+            if !cancelled {
                 state.emit(WorkerMessage::AgentLog {
                     trace_id,
                     step_id: "worker".to_string(),

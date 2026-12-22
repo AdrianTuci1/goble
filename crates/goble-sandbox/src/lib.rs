@@ -37,6 +37,12 @@ use std::process::{Command, Output};
 
 mod backends;
 
+#[cfg(feature = "tokio")]
+mod process;
+
+#[cfg(feature = "tokio")]
+pub use process::{run_command_async, CleanupReport, CommandRunError, KILL_WAIT};
+
 /// How much isolation a profile demands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -212,6 +218,11 @@ impl PreparedCommand {
     /// Convert to a [`tokio::process::Command`] so the prepared command can be
     /// run asynchronously. Only available when the crate's `tokio` feature is
     /// enabled.
+    ///
+    /// The command is spawned with `kill_on_drop(true)` and in its own process
+    /// group (`process_group(0)` on Unix, a new process group on Windows), so
+    /// timeout/cancel cleanup can signal the whole tree instead of only the
+    /// direct child.
     #[cfg(feature = "tokio")]
     pub fn to_tokio_command(&self) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new(&self.program);
@@ -219,6 +230,16 @@ impl PreparedCommand {
         cmd.current_dir(&self.cwd);
         for (k, v) in &self.env {
             cmd.env(k, v);
+        }
+        cmd.kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            // CREATE_NEW_PROCESS_GROUP
+            cmd.creation_flags(0x0000_0200);
         }
         cmd
     }
@@ -401,13 +422,28 @@ impl<'a> SandboxGuard<'a> {
     ///
     /// A [`SandboxLevel::Hardened`] profile is run through the sandbox wrapper
     /// (e.g. `bwrap`) so the hardened flags actually confine the command; lower
-    /// levels run the command directly. Only available when the crate's `tokio`
-    /// feature is enabled.
+    /// levels run the command directly. Dropping the future kills the command's
+    /// whole process group. Only available when the crate's `tokio` feature is
+    /// enabled.
     #[cfg(feature = "tokio")]
     pub async fn run_async(&mut self) -> anyhow::Result<Output> {
         let wrapped = self.sandbox.wrap(&self.command);
-        let out = wrapped.to_tokio_command().output().await?;
-        Ok(out)
+        run_command_async(&wrapped, None)
+            .await
+            .map_err(anyhow::Error::from)
+    }
+
+    /// Run the prepared command asynchronously under `timeout`. On expiry the
+    /// whole process group is killed and reaped within a bounded wait, and the
+    /// returned [`CommandRunError::TimedOut`] says honestly what cleanup
+    /// confirmed. Only available when the crate's `tokio` feature is enabled.
+    #[cfg(feature = "tokio")]
+    pub async fn run_async_with_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<Output, CommandRunError> {
+        let wrapped = self.sandbox.wrap(&self.command);
+        run_command_async(&wrapped, Some(timeout)).await
     }
 }
 

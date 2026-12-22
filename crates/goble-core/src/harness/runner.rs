@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::process::Output;
 use std::sync::Arc;
@@ -6,7 +7,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use goble_sandbox::{
-    sandbox_for, PreparedCommand, Sandbox, SandboxError, SandboxGuard, SandboxProfile,
+    run_command_async, sandbox_for, CommandRunError, PreparedCommand, Sandbox, SandboxError,
+    SandboxGuard, SandboxProfile,
 };
 
 use super::{PermissionMode, ShellLimits, DEFAULT_SHELL_OUTPUT_CAP_BYTES};
@@ -118,18 +120,8 @@ impl SandboxedCommandRunner {
         let prepared = PreparedCommand::new(command)
             .args(args.iter().cloned())
             .cwd(self.working_dir.clone());
-        let output = tokio::time::timeout(
-            Duration::from_millis(self.timeout_ms.max(1)),
-            self.run_prepared(&prepared),
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "command timed out after {} ms and was terminated",
-                self.timeout_ms
-            )
-        })?
-        .map_err(|error| anyhow::anyhow!("failed to execute command: {error}"))?;
+        let timeout = Duration::from_millis(self.timeout_ms.max(1));
+        let output = self.run_prepared(&prepared, timeout).await?;
         // Each stream is capped separately: a command that floods stdout must
         // not consume the budget stderr needs to explain a failure. The cap is
         // the one Plugins → Shell stores, defaulting to 64 000 bytes.
@@ -164,10 +156,19 @@ impl SandboxedCommandRunner {
     /// platform — the command is executed directly, preserving the historical
     /// unconfined behavior. A command rejected by the sandbox's own allow-list is
     /// still refused rather than silently degraded.
-    async fn run_prepared(&self, command: &PreparedCommand) -> Result<Output> {
+    ///
+    /// The command is spawned in its own process group. On timeout the whole
+    /// group is killed and reaped within a bounded wait; the timeout error says
+    /// what cleanup actually confirmed instead of claiming termination blindly.
+    async fn run_prepared(&self, command: &PreparedCommand, timeout: Duration) -> Result<Output> {
         if let Some(sandbox) = &self.sandbox {
             match SandboxGuard::new(&**sandbox, command.clone()) {
-                Ok(mut guard) => return guard.run_async().await,
+                Ok(mut guard) => {
+                    return guard
+                        .run_async_with_timeout(timeout)
+                        .await
+                        .map_err(|error| prepared_error(command, error));
+                }
                 Err(SandboxError::NotInAllowList { command: denied }) => {
                     anyhow::bail!("command `{denied}` is not in the sandbox allow-list")
                 }
@@ -179,13 +180,45 @@ impl SandboxedCommandRunner {
                 Err(e) => return Err(e.into()),
             }
         }
-        command.to_tokio_command().output().await.map_err(|error| {
-            anyhow::anyhow!(
-                "failed to execute command `{}` in `{}`: {error}",
-                command.program,
-                command.cwd.display()
-            )
-        })
+        run_command_async(command, Some(timeout))
+            .await
+            .map_err(|error| prepared_error(command, error))
+    }
+}
+
+/// Turn a [`CommandRunError`] into the runner's error, keeping the timeout
+/// message (which already describes the bounded group cleanup) and adding the
+/// command/cwd context to spawn/I/O failures.
+fn prepared_error(command: &PreparedCommand, error: CommandRunError) -> anyhow::Error {
+    match error {
+        CommandRunError::TimedOut { .. } => anyhow::Error::new(error),
+        CommandRunError::Io(io) => anyhow::anyhow!(
+            "failed to execute command `{}` in `{}`: {io}",
+            command.program,
+            command.cwd.display()
+        ),
+    }
+}
+
+/// Poll a future against a cancellation flag. `None` means the flag flipped
+/// first: the future was dropped, so any command it was running has had its
+/// process group killed by its drop guard. Used to propagate a harness/sub-agent
+/// cancel into an in-flight `run_command` window instead of waiting for its
+/// timeout.
+pub(crate) async fn run_until_cancelled<F, C>(future: F, is_cancelled: C) -> Option<F::Output>
+where
+    F: Future,
+    C: Fn() -> bool,
+{
+    let mut future = std::pin::pin!(future);
+    loop {
+        if is_cancelled() {
+            return None;
+        }
+        match tokio::time::timeout(Duration::from_millis(20), future.as_mut()).await {
+            Ok(output) => return Some(output),
+            Err(_) => {}
+        }
     }
 }
 
@@ -378,7 +411,7 @@ impl RoutedCommandRunner {
             .await
             .with_context(|| {
                 format!(
-                    "command timed out after {} ms and was terminated",
+                    "command timed out after {} ms; the pane session did not report completion and may still be running it",
                     self.shell_limits.command_timeout_ms
                 )
             })??;

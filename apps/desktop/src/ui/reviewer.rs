@@ -1198,7 +1198,24 @@ mod ui_tests {
     }
 
     fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
-        frame_at(root, app, None)
+        let start = std::time::Instant::now();
+        loop {
+            let commands = frame_at(root, app, None);
+            let reading = commands.iter().any(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text == "Reading the changes…"
+                )
+            });
+            if !reading {
+                return commands;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the review read lands"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     fn frame_at(

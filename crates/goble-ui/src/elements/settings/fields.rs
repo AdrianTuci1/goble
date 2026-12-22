@@ -1308,6 +1308,12 @@ pub struct SettingsButton {
     /// An explicit primary fill, so a reference's blue action stays blue even
     /// when the active theme's accent is another hue.
     fill: Option<ColorU>,
+    /// Resolve the primary fill from the live Appearance accent on every paint
+    /// frame, so a custom accent updates the button immediately.
+    live_accent: bool,
+    /// Pick the black/white ink with AA contrast against the active primary
+    /// fill and tint hover/pressed shifts so they stay readable in dark/light.
+    contrast_ink: bool,
     height: f32,
     disabled: bool,
     focused: bool,
@@ -1329,6 +1335,8 @@ impl SettingsButton {
             pill: false,
             ink: None,
             fill: None,
+            live_accent: false,
+            contrast_ink: false,
             height: SETTINGS_BUTTON_HEIGHT,
             disabled: false,
             focused: false,
@@ -1397,6 +1405,23 @@ impl SettingsButton {
         self
     }
 
+    /// Take the primary fill from the live Appearance accent and choose the
+    /// readable black/white ink for it on every paint frame. Hover and pressed
+    /// tints shift the accent toward the surface that preserves that contrast
+    /// in both the dark and the light theme.
+    pub fn with_live_accent(mut self) -> Self {
+        self.live_accent = true;
+        self.contrast_ink = true;
+        self
+    }
+
+    /// Choose the black/white ink that clears AA contrast for an explicit
+    /// primary fill instead of using a fixed label colour.
+    pub fn with_contrast_ink(mut self) -> Self {
+        self.contrast_ink = true;
+        self
+    }
+
     /// 28px by default; the page may ask for T3's 32px `sm` register.
     pub fn with_height(mut self, height: f32) -> Self {
         self.height = height.clamp(SETTINGS_BUTTON_HEIGHT, SETTINGS_BUTTON_HEIGHT_LARGE);
@@ -1441,8 +1466,10 @@ impl SettingsButton {
         }
     }
 
-    fn icon_color(&self, app: &AppContext) -> ColorU {
-        if self.disabled {
+    fn icon_color(&self, app: &AppContext, adaptive_ink: Option<ColorU>) -> ColorU {
+        if let Some(ink) = adaptive_ink {
+            ink
+        } else if self.disabled {
             app.theme.color(ColorToken::Muted)
         } else if let Some(ink) = self.ink {
             ink
@@ -1493,17 +1520,44 @@ impl Element for SettingsButton {
         let hovered = !self.disabled && (self.state.hover || ctx.hovered(rect));
         let pressed = !self.disabled && self.state.is_active();
         let bg = app.theme.color(ColorToken::Bg);
+        let primary_base = if self.live_accent {
+            crate::elements::live_accent(app)
+        } else {
+            self.fill
+                .unwrap_or_else(|| app.theme.color(ColorToken::Accent))
+        };
+        let disabled_accent_fill = (self.disabled && self.primary && self.contrast_ink)
+            .then(|| primary_base.mix(&bg, 0.55));
+        let adaptive_ink = (self.primary && self.contrast_ink)
+            .then(|| crate::elements::contrast_ink(disabled_accent_fill.unwrap_or(primary_base)));
         let (fill, border) = if self.disabled {
-            (
-                Some(control_fill(app).mix(&bg, 0.5)),
-                Some(control_border(app).mix(&bg, 0.5)),
-            )
+            if let Some(fill) = disabled_accent_fill {
+                (Some(fill), None)
+            } else {
+                (
+                    Some(control_fill(app).mix(&bg, 0.5)),
+                    Some(control_border(app).mix(&bg, 0.5)),
+                )
+            }
         } else if self.primary {
-            let base = self
-                .fill
-                .unwrap_or_else(|| app.theme.color(ColorToken::Accent));
-            let fill = if pressed {
-                base.mix(&app.theme.color(ColorToken::Bg), 0.18)
+            let base = primary_base;
+            let fill = if let Some(ink) = adaptive_ink {
+                if pressed || hovered {
+                    // Shift toward the surface that increases contrast with the
+                    // chosen ink: darker for white ink, lighter for black, in
+                    // whichever direction the active theme provides.
+                    let text = app.theme.color(ColorToken::Text);
+                    let target = if text.contrast_ratio(&ink) >= bg.contrast_ratio(&ink) {
+                        text
+                    } else {
+                        bg
+                    };
+                    base.mix(&target, if pressed { 0.18 } else { 0.08 })
+                } else {
+                    base
+                }
+            } else if pressed {
+                base.mix(&bg, 0.18)
             } else if hovered {
                 base.mix(&app.theme.color(ColorToken::Text), 0.08)
             } else {
@@ -1549,7 +1603,9 @@ impl Element for SettingsButton {
                 renderer.stroke_rect(rect, border, 1.0, corner_radius);
             }
         }
-        let ink = if self.disabled {
+        let ink = if let Some(ink) = adaptive_ink {
+            ink
+        } else if self.disabled {
             app.theme.color(ColorToken::Muted)
         } else if let Some(ink) = self.ink {
             ink
@@ -1576,7 +1632,7 @@ impl Element for SettingsButton {
         if let Some(name) = self.icon {
             let mut icon = Icon::new(name)
                 .with_size(BUTTON_ICON)
-                .with_color(self.icon_color(app))
+                .with_color(self.icon_color(app, adaptive_ink))
                 .finish();
             let _ = icon.layout(
                 SizeConstraint::tight(vec2f(BUTTON_ICON, BUTTON_ICON)),

@@ -40,8 +40,8 @@ pub use diff::{
 pub mod markdown;
 pub mod media_preview;
 pub use accent::{
-    chip_fill, highlight_band, highlight_ink, readable_accent, CHIP_BG_MIX, HIGHLIGHT_BG_MIX,
-    MIN_ACCENT_CONTRAST,
+    chip_fill, contrast_ink, highlight_band, highlight_ink, readable_accent, CHIP_BG_MIX,
+    HIGHLIGHT_BG_MIX, MIN_ACCENT_CONTRAST,
 };
 pub use chat_message_bubble::{
     decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,

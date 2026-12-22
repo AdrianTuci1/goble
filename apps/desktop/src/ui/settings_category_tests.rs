@@ -5299,3 +5299,347 @@ fn model_discovery_paints_busy_and_completes_on_poll() {
         vec!["slow-model"]
     );
 }
+
+// ---------------------------------------------------------------------------
+// NA: Models/Environment accent action buttons — pills, live accent, contrast
+// ---------------------------------------------------------------------------
+
+/// Find the pill action button that owns `label`: the 30pt-tall, half-height
+/// radius fill containing the label's text origin.
+fn action_button_pill(
+    commands: &[goble_ui::render::RenderCommand],
+    label: &str,
+) -> (
+    goble_ui::geometry::RectF,
+    goble_ui::color::ColorU,
+    goble_ui::color::ColorU,
+    f32,
+) {
+    use goble_ui::render::RenderCommand;
+    let (origin, font_size, ink) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                font_size,
+                color,
+                ..
+            } if text == label => Some((*origin, *font_size, *color)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {label:?} action label is drawn: {commands:?}"));
+    let (rect, fill) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if (rect.height() - 30.0).abs() < 0.01
+                && (*corner_radius - 15.0).abs() < 0.01
+                && origin.x >= rect.min_x()
+                && origin.x <= rect.max_x()
+                && origin.y >= rect.min_y()
+                && origin.y <= rect.max_y() =>
+            {
+                Some((*rect, *color))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {label:?} button is a 30pt pill: {commands:?}"));
+    (rect, fill, ink, font_size)
+}
+
+/// Assert the four Settings action buttons are full pills in the live accent
+/// with AA-readable ink and intact label typography.
+#[test]
+fn models_and_environment_action_buttons_use_live_accent_pills_with_readable_ink() {
+    use goble_ui::color::ColorU;
+    use goble_ui::theme::Theme;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let settings = fixture.state.borrow().settings.clone();
+    let actions = fixture.actions();
+
+    let mut state_tints: Vec<(String, String, ColorU, ColorU)> = Vec::new();
+
+    for base in [Theme::dark(), Theme::light()] {
+        for (accent_name, custom) in [
+            ("default", None),
+            ("amber", Some(0xf5c542)),
+            ("purple", Some(0x8b5cf6)),
+        ] {
+            let theme = match custom {
+                Some(hex) => {
+                    base.clone()
+                        .with_overrides(None, None, Some(ColorU::hex(hex)), None, None)
+                }
+                None => base.clone(),
+            };
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let accent = app.theme.live_accent();
+            let expected_ink = goble_ui::elements::contrast_ink(accent);
+
+            // Models header: "+ Add model".
+            let mut models = pages::render_models_section(&app, &settings, &actions);
+            let commands = render_element(&mut models, vec2f(900.0, 800.0), &app);
+            {
+                let label = "+ Add model";
+                let (_, fill, ink, font_size) = action_button_pill(&commands, label);
+                assert_eq!(
+                    fill, accent,
+                    "{}: {label:?} fill is the live accent ({accent_name})",
+                    app.theme.name
+                );
+                assert!(
+                    (font_size - 13.0).abs() < 0.01,
+                    "the {label:?} label keeps its 13pt size"
+                );
+                assert_eq!(
+                    ink, expected_ink,
+                    "{}: {label:?} uses the contrasting ink for {accent:?}",
+                    app.theme.name
+                );
+                assert!(
+                    ink.contrast_ratio(&fill) >= 4.5,
+                    "{}: {label:?} ink is readable: {:?} on {fill:?}",
+                    app.theme.name,
+                    ink
+                );
+            }
+
+            // Hover and pressed preserve the pill geometry and contrast while
+            // tinting the accent in a theme-aware direction.
+            let (rect, normal_fill, normal_ink, _) = action_button_pill(&commands, "+ Add model");
+            let center = vec2f(
+                rect.min_x() + rect.width() / 2.0,
+                rect.min_y() + rect.height() / 2.0,
+            );
+            let mut ctx = goble_ui::elements::EventContext::default();
+            let _ = models.dispatch_event(
+                &goble_ui::event::DispatchedEvent::MouseMove { position: center },
+                &mut ctx,
+                &app,
+            );
+            let hover_commands = render_element(&mut models, vec2f(900.0, 800.0), &app);
+            let (_, hover_fill, hover_ink, _) = action_button_pill(&hover_commands, "+ Add model");
+            assert_ne!(hover_fill, normal_fill, "hover tints the accent fill");
+            assert_eq!(hover_ink, normal_ink, "hover keeps the contrasting ink");
+            assert!(hover_ink.contrast_ratio(&hover_fill) >= 4.5);
+            let _ = models.dispatch_event(
+                &goble_ui::event::DispatchedEvent::MouseDown {
+                    position: center,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+            let pressed_commands = render_element(&mut models, vec2f(900.0, 800.0), &app);
+            let (_, pressed_fill, pressed_ink, _) =
+                action_button_pill(&pressed_commands, "+ Add model");
+            assert_ne!(pressed_fill, hover_fill, "pressed deepens the tint");
+            assert_eq!(pressed_ink, normal_ink);
+            assert!(pressed_ink.contrast_ratio(&pressed_fill) >= 4.5);
+            state_tints.push((
+                accent_name.to_string(),
+                app.theme.name.to_string(),
+                hover_fill,
+                pressed_fill,
+            ));
+
+            // Models -> Agent CLIs header: "Scan PATH".
+            let mut clis =
+                pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+            let cli_commands = render_element(&mut clis, vec2f(900.0, 800.0), &app);
+            let (_, fill, ink, font_size) = action_button_pill(&cli_commands, "Scan PATH");
+            assert_eq!(
+                fill, accent,
+                "{}: Scan PATH uses the live accent",
+                app.theme.name
+            );
+            assert!(ink.contrast_ratio(&fill) >= 4.5);
+            assert!((font_size - 13.0).abs() < 0.01);
+
+            // Environment header: "+ Add secret" and "+ Add variable".
+            let mut env = pages::environment::render_body(&app, &settings, &actions);
+            let env_commands = render_element(&mut env, vec2f(900.0, 800.0), &app);
+            for label in ["+ Add secret", "+ Add variable"] {
+                let (_, fill, ink, font_size) = action_button_pill(&env_commands, label);
+                assert_eq!(
+                    fill, accent,
+                    "{}: {label:?} uses the live accent",
+                    app.theme.name
+                );
+                assert_eq!(ink, expected_ink);
+                assert!(ink.contrast_ratio(&fill) >= 4.5);
+                assert!((font_size - 13.0).abs() < 0.01);
+            }
+        }
+    }
+
+    // The hover/pressed tints differ between dark and light for the same
+    // configured accent.
+    for accent_name in ["default", "amber", "purple"] {
+        let dark = state_tints
+            .iter()
+            .find(|(name, theme, _, _)| name == accent_name && theme == "dark")
+            .expect("dark state tints");
+        let light = state_tints
+            .iter()
+            .find(|(name, theme, _, _)| name == accent_name && theme == "light")
+            .expect("light state tints");
+        assert_ne!(
+            dark.2, light.2,
+            "{accent_name}: the hover tint follows the dark/light theme"
+        );
+        assert_ne!(
+            dark.3, light.3,
+            "{accent_name}: the pressed tint follows the dark/light theme"
+        );
+    }
+}
+
+/// Render the real root once so `apply_theme` writes the live theme into the
+/// shared context, then rebuild and paint with that settled theme.
+fn live_root_frame(
+    root: &mut crate::root_view::RootView,
+    app_context: &std::rc::Rc<std::cell::RefCell<AppContext>>,
+) -> Vec<goble_ui::render::RenderCommand> {
+    use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+    use goble_ui::render::Renderer;
+    let size = vec2f(1440.0, 1100.0);
+    let before = app_context.borrow().clone();
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &before,
+    );
+    let app = app_context.borrow().clone();
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    root.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    ctx.renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+/// Changing the accent in Settings → Appearance updates the Models and
+/// Environment action buttons on the very next frame: fill, ink and contrast
+/// follow the new accent without a restart.
+#[test]
+fn appearance_accent_change_updates_models_and_environment_action_buttons_immediately() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use goble_ui::color::ColorU;
+    use goble_ui::theme::Theme;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, SEEDED_CONFIG).expect("seed config");
+    let desktop = Arc::new(DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(dir.path()).expect("thread store"),
+    ));
+    desktop.set_config_path(config);
+
+    let app_context = Rc::new(RefCell::new(AppContext {
+        theme: Theme::dark(),
+        ..AppContext::default()
+    }));
+    let mut root = crate::root_view::RootView::new(&app_context.borrow(), &desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state = root.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        s.open_settings_tab(Some(&desktop));
+        s.settings_set_page(SettingsCategory::Providers);
+        s.settings.region = SettingsRegion::Rail;
+        s.refresh_settings_all(&desktop);
+    }
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        Rc::clone(&state),
+        Some(Arc::clone(&desktop)),
+        Rc::new(RefCell::new(crate::media::MediaState::mock())),
+    );
+
+    // The unset Appearance accent is the page default blue, not the neutral
+    // built-in token.
+    let commands = live_root_frame(&mut root, &app_context);
+    let default_accent = ColorU::hex(0x2f71e3);
+    assert_eq!(app_context.borrow().theme.live_accent(), default_accent);
+    for label in ["+ Add model", "Scan PATH"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, default_accent, "{label:?} follows the default accent");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+
+    // Appearance writes a light custom accent; the same root frame repaints
+    // both Models actions with it and flips their ink to black.
+    (actions.dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::SetText {
+        path: "theme.accent".to_string(),
+        value: "#f5c542".to_string(),
+    });
+    let amber = ColorU::hex(0xf5c542);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add model", "Scan PATH"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, amber, "{label:?} updates to the Appearance accent");
+        assert_eq!(ink, ColorU::new(0, 0, 0, 255), "light accent gets dark ink");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+
+    // Environment's two actions follow the same live accent.
+    state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Secrets);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add secret", "+ Add variable"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, amber, "{label:?} uses the Appearance accent");
+        assert_eq!(ink, ColorU::new(0, 0, 0, 255), "light accent gets dark ink");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+
+    // A second accent change (dark violet, white ink) updates Environment and
+    // then Models again on the next frame.
+    (actions.dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::SetText {
+        path: "theme.accent".to_string(),
+        value: "#7d4bc6".to_string(),
+    });
+    let violet = ColorU::hex(0x7d4bc6);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add secret", "+ Add variable"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, violet, "{label:?} updates to the new accent");
+        assert_eq!(
+            ink,
+            ColorU::new(255, 255, 255, 255),
+            "dark accent keeps white ink"
+        );
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+    state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Providers);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add model", "Scan PATH"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, violet, "{label:?} updates to the new accent");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+}

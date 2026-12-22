@@ -2302,6 +2302,385 @@ fn the_agent_cli_list_rows_open_the_configuration_overlay() {
     assert_eq!(state.settings.page, SettingsCategory::Providers);
 }
 
+fn agent_cli_fixture_status(
+    id: &str,
+    name: &str,
+    installed: bool,
+    configured: bool,
+) -> goble_core::harness::HarnessStatus {
+    goble_core::harness::HarnessStatus {
+        id: id.to_string(),
+        name: name.to_string(),
+        installed,
+        path: installed.then(|| format!("/usr/local/bin/{id}")),
+        version: installed.then(|| format!("{id} 1.0.0")),
+        command: id.to_string(),
+        args: Vec::new(),
+        enabled: true,
+        configured,
+        error: None,
+    }
+}
+
+fn render_agent_cli_section_commands(
+    app: &AppContext,
+    fixture: &Fixture,
+    title: &str,
+) -> (
+    Box<dyn Element>,
+    Vec<goble_ui::render::RenderCommand>,
+    Vec<String>,
+) {
+    let actions = fixture.actions();
+    let settings = fixture.state.borrow().settings.clone();
+    let mut section = pages::render_agent_clis_section(app, &settings, &actions, title);
+    let commands = render_element(&mut section, vec2f(900.0, 1400.0), app);
+    let texts = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    (section, commands, texts)
+}
+
+fn click_agent_cli_text(
+    section: &mut Box<dyn Element>,
+    commands: &[goble_ui::render::RenderCommand],
+    app: &AppContext,
+    label: &str,
+) {
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, origin, .. } if text == label => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {label:?} row is drawn"));
+    let at = origin + vec2f(18.0, 6.0);
+    let mut ctx = goble_ui::elements::EventContext::default();
+    section.dispatch_event(
+        &goble_ui::event::DispatchedEvent::MouseDown {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    section.dispatch_event(
+        &goble_ui::event::DispatchedEvent::MouseUp {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+}
+
+/// TODO 2457-2458: the Agent CLIs list shows at most four rows initially in
+/// catalog order and a single `Load more` row that reveals every remaining
+/// row; 0/1/4 rows never show the control, and the header badge always counts
+/// the whole catalog rather than the visible slice.
+#[test]
+fn agent_cli_list_caps_the_first_view_at_four_rows_and_load_more_reveals_all() {
+    use goble_ui::render::RenderCommand;
+
+    let app = AppContext::default();
+    for total in [0usize, 1, 4, 5, 12] {
+        let fixture = Fixture::new(SEEDED_CONFIG);
+        {
+            let mut state = fixture.state.borrow_mut();
+            state.settings.page = SettingsCategory::Providers;
+            state.settings.integrations.clear();
+            if total == 0 {
+                // With no scan and no loaded config projection there are truly
+                // zero rows (the config fallback normally resolves the catalog).
+                state.settings.config = None;
+            }
+            state.settings.harnesses = (0..total)
+                .map(|index| {
+                    let id = format!("cli-{index:02}");
+                    let name = format!("CLI {:02}", index + 1);
+                    agent_cli_fixture_status(&id, &name, true, true)
+                })
+                .collect();
+        }
+
+        let (_section, commands, texts) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        assert!(
+            texts.iter().any(|text| text == &total.to_string()),
+            "the badge counts all {total} Agent CLIs: {texts:?}"
+        );
+        let expected_visible = total.min(pages::AGENT_CLI_INITIAL_ROWS);
+        for index in 0..total {
+            let name = format!("CLI {:02}", index + 1);
+            let drawn = texts.iter().any(|text| text == &name);
+            assert_eq!(
+                drawn,
+                index < expected_visible,
+                "with {total} rows, {name:?} visible={drawn}; expected only the first {expected_visible}: {texts:?}"
+            );
+        }
+        let expects_load_more = total > pages::AGENT_CLI_INITIAL_ROWS;
+        assert_eq!(
+            texts.iter().any(|text| text == "Load more"),
+            expects_load_more,
+            "with {total} rows Load more presence: {texts:?}"
+        );
+        // The page model mirrors the visible list rows (plus the empty
+        // placeholder at zero); the header badge is rendered from the full
+        // catalog above.
+        {
+            let state = fixture.state.borrow();
+            let model = pages::page_model(SettingsCategory::Providers, &state.settings);
+            let harnesses = model
+                .sections
+                .iter()
+                .find(|section| section.id == "harnesses")
+                .expect("Agent CLIs section");
+            let expected_model_rows = if total == 0 {
+                1
+            } else {
+                expected_visible
+            };
+            assert_eq!(
+                harnesses.rows.len(),
+                expected_model_rows,
+                "with {total} rows the model exposes the visible slice"
+            );
+        }
+        if !expects_load_more {
+            assert!(!fixture.state.borrow().settings.agent_clis_expanded);
+            continue;
+        }
+
+        // Clicking Load more switches the app-owned expanded flag and the next
+        // frame shows every remaining row with no Load more row left.
+        let (mut section, commands, _texts) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        let load_more_origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Load more" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("Load more is drawn when the catalog exceeds four rows");
+        let at = load_more_origin + vec2f(18.0, 6.0);
+        let mut ctx = goble_ui::elements::EventContext::default();
+        section.dispatch_event(
+            &goble_ui::event::DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        section.dispatch_event(
+            &goble_ui::event::DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            fixture.state.borrow().settings.agent_clis_expanded,
+            "Load more sets the expanded flag in app state"
+        );
+
+        let (_section, _commands, expanded_texts) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        for index in 0..total {
+            let name = format!("CLI {:02}", index + 1);
+            assert!(
+                expanded_texts.iter().any(|text| text == &name),
+                "after Load more every row is visible, missing {name:?}: {expanded_texts:?}"
+            );
+        }
+        assert!(
+            !expanded_texts.iter().any(|text| text == "Load more"),
+            "Load more disappears once every row is shown: {expanded_texts:?}"
+        );
+        assert!(
+            expanded_texts.iter().any(|text| text == &total.to_string()),
+            "the badge still counts all {total} rows after expanding"
+        );
+        {
+            let state = fixture.state.borrow();
+            let model = pages::page_model(SettingsCategory::Providers, &state.settings);
+            let harnesses = model
+                .sections
+                .iter()
+                .find(|section| section.id == "harnesses")
+                .expect("Agent CLIs section");
+            assert_eq!(harnesses.rows.len(), total);
+        }
+    }
+}
+
+/// The initial four-row slice keeps configured/detected CLIs first and the
+/// catalog order inside each group; expanding survives per-frame rebuilds and
+/// fold-state changes, and a revealed row still clicks through to the config
+/// overlay.
+#[test]
+fn agent_cli_load_more_keeps_order_and_survives_rebuilds_and_folds() {
+    let app = AppContext::default();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.integrations.clear();
+        // Catalog order: eight undetected entries first, then four detected
+        // ones. The detected group must be promoted ahead of them, preserving
+        // its own order.
+        state.settings.harnesses = (1..=12)
+            .map(|index| {
+                let detected = index > 8;
+                agent_cli_fixture_status(
+                    &format!("cli-{index:02}"),
+                    &format!("CLI {index:02}"),
+                    detected,
+                    detected,
+                )
+            })
+            .collect();
+    }
+
+    let (_section, _commands, texts) =
+        render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+    for index in 9..=12 {
+        let name = format!("CLI {index:02}");
+        assert!(
+            texts.iter().any(|text| text == &name),
+            "detected {name:?} is in the initial four: {texts:?}"
+        );
+    }
+    for index in 1..=8 {
+        let name = format!("CLI {index:02}");
+        assert!(
+            !texts.iter().any(|text| text == &name),
+            "undetected {name:?} waits behind Load more: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|text| text == "12"),
+        "the badge reports the full catalog count: {texts:?}"
+    );
+
+    // Expand through the rendered control.
+    let (mut section, commands, _) =
+        render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+    click_agent_cli_text(&mut section, &commands, &app, "Load more");
+    assert!(fixture.state.borrow().settings.agent_clis_expanded);
+
+    // Per-frame rebuilds keep every row visible without another Load more.
+    for _ in 0..2 {
+        let (_section, _commands, rebuilt) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        assert!(rebuilt.iter().any(|text| text == "CLI 01"), "{rebuilt:?}");
+        assert!(rebuilt.iter().any(|text| text == "CLI 12"), "{rebuilt:?}");
+        assert!(!rebuilt.iter().any(|text| text == "Load more"));
+    }
+
+    // Toggling the Appearance fold state (the settings fold store the rebuild
+    // reads) does not reset the expansion.
+    fixture.dispatch(SettingsAction::ToggleFold(
+        crate::ui::settings::pages::ADVANCED_FOLD_ID.to_string(),
+    ));
+    assert!(fixture.state.borrow().settings.agent_clis_expanded);
+    let page_texts = fixture.drawn_text(SettingsCategory::Providers);
+    assert!(page_texts.iter().any(|text| text == "CLI 01"), "{page_texts:?}");
+    assert!(page_texts.iter().any(|text| text == "CLI 12"), "{page_texts:?}");
+    assert!(!page_texts.iter().any(|text| text == "Load more"));
+    // Models and Agent CLIs stay two sections of the same page.
+    let model = fixture.model(SettingsCategory::Providers);
+    assert!(model.sections.iter().any(|section| section.id == "models"));
+    assert!(model.sections.iter().any(|section| section.id == "harnesses"));
+
+    // A row revealed by Load more opens the same configuration overlay.
+    let actions = fixture.actions();
+    let settings = fixture.state.borrow().settings.clone();
+    let mut tall = pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+    let tall_commands = render_element(&mut tall, vec2f(900.0, 3200.0), &app);
+    click_agent_cli_text(&mut tall, &tall_commands, &app, "CLI 01");
+    {
+        let state = fixture.state.borrow();
+        match state.settings.form.as_ref() {
+            Some(SettingsForm::Harness(form)) => {
+                assert_eq!(form.editing.as_deref(), Some("cli-01"));
+            }
+            other => panic!("clicking a revealed row opens the harness overlay, got {other:?}"),
+        }
+        assert_eq!(state.settings.region, SettingsRegion::Sheet);
+        assert!(pages::side_sheet_section(&state.settings).is_none());
+    }
+}
+
+/// Expanding the list keeps the page's scroll viewport usable: the scroll
+/// offset survives the rebuild while the maximum scroll grows to reach the
+/// extra rows.
+#[test]
+fn agent_cli_load_more_extends_the_scroll_range_without_resetting_the_offset() {
+    use goble_ui::elements::{Axis, Scrollable, ScrollState};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.integrations.clear();
+        state.settings.harnesses = (1..=12)
+            .map(|index| {
+                agent_cli_fixture_status(
+                    &format!("cli-{index:02}"),
+                    &format!("CLI {index:02}"),
+                    true,
+                    true,
+                )
+            })
+            .collect();
+    }
+    let scroll = Rc::new(RefCell::new(ScrollState::default()));
+    scroll.borrow_mut().restore_position(60.0, false);
+    let render_scrolled = |fixture: &Fixture| -> (Box<dyn Element>, f32, f32) {
+        let actions = fixture.actions();
+        let settings = fixture.state.borrow().settings.clone();
+        let body = pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+        let mut scrollable = Scrollable::new(body, Axis::Vertical)
+            .with_state(Rc::clone(&scroll))
+            .finish();
+        let _ = render_element(&mut scrollable, vec2f(900.0, 260.0), &app);
+        (
+            scrollable,
+            scroll.borrow().offset(),
+            scroll.borrow().max_offset(),
+        )
+    };
+    let (_initial, offset_before, max_before) = render_scrolled(&fixture);
+    assert!(
+        max_before > 0.0,
+        "the four-row list already scrolls in the short viewport"
+    );
+    fixture.dispatch(SettingsAction::LoadMoreAgentClis);
+    let (_expanded, offset_after, max_after) = render_scrolled(&fixture);
+    assert!(
+        max_after > max_before,
+        "expanding adds rows and grows the scroll range: {max_before} -> {max_after}"
+    );
+    assert!(
+        (offset_after - offset_before).abs() < 0.01,
+        "the expansion keeps the current scroll offset: {offset_before} -> {offset_after}"
+    );
+}
+
 /// Add/Edit host is a centred modal over the settings sheet (not the right
 /// side sheet): it validates inline, Cancel/Escape discards, a successful add
 /// updates the hosts list in place and closes, and the sidebar is untouched.

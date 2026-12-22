@@ -1763,6 +1763,10 @@ pub struct SettingsUiState {
     /// (`PATH` resolution, no `--version` probe). The Providers page's Accounts
     /// and Agent CLIs sections render this.
     pub harnesses: Vec<goble_core::harness::HarnessStatus>,
+    /// Whether the Agent CLIs list has been expanded past its initial four-row
+    /// view by `Load more`. App-owned so the expansion survives the per-frame
+    /// element rebuild and any fold/scroll rebuild.
+    pub agent_clis_expanded: bool,
     /// T3-style integration snapshots: installed/auth/models/config.
     pub integrations: Vec<goble_core::integration::IntegrationSnapshot>,
     /// Whether the Appearance page's theme-preset list is open.
@@ -1984,6 +1988,7 @@ impl Default for SettingsUiState {
             folds: BTreeSet::new(),
             form: None,
             harnesses: Vec::new(),
+            agent_clis_expanded: false,
             integrations: Vec::new(),
             theme_select_open: false,
             code_preview_open: false,
@@ -2356,6 +2361,9 @@ pub enum SettingsAction {
     ToggleFold(String),
     /// Refresh the local agent-CLI detection from the service catalog.
     RefreshHarnesses,
+    /// Reveal all remaining Agent CLIs after the initial four-row view (one
+    /// click loads every remaining row; the control then disappears).
+    LoadMoreAgentClis,
 
     // ---- shortcuts ------------------------------------------------------
     /// The Shortcuts page's search query (label, hint or key).

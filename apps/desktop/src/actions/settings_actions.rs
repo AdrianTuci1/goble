@@ -370,6 +370,9 @@ fn handle(
             }
         }
         SettingsAction::RefreshHarnesses => load_harnesses(state, desktop),
+        SettingsAction::LoadMoreAgentClis => {
+            state.settings.agent_clis_expanded = true;
+        }
         SettingsAction::ToggleThemeSelect(open) => {
             state.settings.theme_select_open = open;
         }

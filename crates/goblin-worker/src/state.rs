@@ -2,12 +2,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use goble_daemon::DaemonState;
+use goble_daemon::{DaemonPort, DaemonState};
 use goble_daemon_client::{BroadcastSink, DaemonClient, InProcessClient};
 use goble_daemon_protocol::DaemonEvent;
 use goble_harness_runtime::HarnessRegistry;
 use parking_lot::Mutex;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::dsh_runner::DshRuns;
 use crate::file_vault::FileVault;
@@ -75,6 +75,10 @@ pub struct AppState {
     /// Shared MCP manager for agent runs, so clients are reused across runs
     /// and can be stopped together on shutdown.
     mcp_manager: McpManager,
+    /// Latched shutdown broadcast: SIGTERM/SIGINT flips it so the accept loop,
+    /// scheduler, gateway and open connections stop starting new work and the
+    /// cleanup path cancels/kills everything still running.
+    shutdown_tx: watch::Sender<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +103,7 @@ impl Default for WorkerConfig {
 impl AppState {
     pub fn new(worker_id: WorkerId) -> Arc<Self> {
         let (event_tx, _rx) = broadcast::channel(1024);
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         let pty = PtyManager::new(event_tx.clone());
         Arc::new(Self {
             worker_id,
@@ -127,6 +132,7 @@ impl AppState {
             daemon_translator_spawned: Arc::new(AtomicBool::new(false)),
             dsh_runs: DshRuns::new(),
             mcp_manager: McpManager::new(),
+            shutdown_tx,
         })
     }
 
@@ -139,10 +145,150 @@ impl AppState {
         self.mcp_manager.clone()
     }
 
-    /// Stop and reap every live MCP stdio child. Call before the worker exits
-    /// (the signal-driven graceful shutdown in H5 should invoke this too).
+    /// Stop and reap every live MCP stdio child. Called by
+    /// [`Self::graceful_shutdown`] before the worker exits.
     pub fn shutdown(&self) {
         self.mcp_manager.shutdown();
+    }
+
+    /// Request shutdown of background loops and open connections. Idempotent;
+    /// wakes [`Self::wait_for_shutdown`] waiters and every loop that holds a
+    /// [`Self::shutdown_receiver`].
+    pub fn request_shutdown(&self) {
+        self.shutdown_tx.send_replace(true);
+    }
+
+    /// Whether shutdown has been requested.
+    pub fn shutdown_requested(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    /// A receiver for the shutdown latch. The current value is delivered first,
+    /// so a loop that starts after the request sees it immediately.
+    pub fn shutdown_receiver(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    /// Wait until shutdown has been requested.
+    pub async fn wait_for_shutdown(&self) {
+        let mut rx = self.shutdown_tx.subscribe();
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Ask every live run to stop: embedded native harness sessions through the
+    /// daemon's cancel bit, and remote DSH runs through their process-group
+    /// stop channels. Returns how many live runs were signalled.
+    pub fn cancel_active_runs(&self) -> usize {
+        let daemon = self.daemon_state.lock().clone();
+        let daemon_cancelled = if let Some(daemon) = daemon {
+            let sessions = daemon.snapshot();
+            let count = sessions.len();
+            for session in sessions {
+                let _ = daemon.cancel(&session.session_id);
+            }
+            count
+        } else {
+            0
+        };
+        daemon_cancelled + self.dsh_runs.cancel_all()
+    }
+
+    /// Wait (bounded) until cancelled daemon/DSH/scheduler runs have settled.
+    pub async fn wait_for_active_runs_idle(&self, timeout: std::time::Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let daemon_live = self
+                .daemon_state
+                .lock()
+                .as_ref()
+                .map(|daemon| daemon.snapshot().len())
+                .unwrap_or(0);
+            let dsh_live = self.dsh_runs.active_count();
+            let scheduler_live = self
+                .scheduler()
+                .map(|scheduler| scheduler.active_run_count())
+                .unwrap_or(0);
+            if daemon_live == 0 && dsh_live == 0 && scheduler_live == 0 {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let remaining = (deadline - now).min(std::time::Duration::from_millis(10));
+            tokio::time::sleep(remaining).await;
+        }
+    }
+
+    /// The worker's signal-driven graceful shutdown sequence:
+    ///
+    /// 1. latch shutdown so the accept loop, scheduler, gateway and connections
+    ///    stop producing work;
+    /// 2. close every PTY pane (killing the pty session/process tree) and wait
+    ///    bounded for the child processes to be reaped;
+    /// 3. cancel scheduler/native-harness runs and remote DSH process groups,
+    ///    then wait bounded for them to settle;
+    /// 4. stop and reap MCP/CUA child processes (`AppState::shutdown`).
+    ///
+    /// Every wait is bounded so a wedged child cannot keep the worker alive
+    /// forever; whatever remains is torn down when the process exits.
+    pub async fn graceful_shutdown(&self, grace: std::time::Duration) {
+        self.request_shutdown();
+        let deadline = tokio::time::Instant::now() + grace;
+
+        // Kill the PTY session trees first so interactive shells do not keep
+        // running while runs are being cancelled, and reap the direct children
+        // before spending the rest of the grace period on runs.
+        for event in self.pty.close_all_now() {
+            if let WorkerMessage::PtyError { message, .. } = event {
+                tracing::warn!("PTY shutdown error: {message}");
+            }
+        }
+        let pty_grace = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(std::time::Duration::from_secs(2));
+        if !self.pty.wait_reaped_async(pty_grace).await {
+            tracing::warn!("timed out waiting for PTY children to be reaped");
+        }
+
+        let mut cancelled_total = 0;
+        loop {
+            let cancelled = self.cancel_active_runs();
+            if cancelled > cancelled_total {
+                cancelled_total = cancelled;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if self
+                .wait_for_active_runs_idle(remaining.min(std::time::Duration::from_millis(50)))
+                .await
+            {
+                break;
+            }
+        }
+        if cancelled_total > 0 {
+            tracing::info!(runs = cancelled_total, "cancelling active worker runs");
+        }
+
+        if !self
+            .wait_for_active_runs_idle(std::time::Duration::from_millis(0))
+            .await
+        {
+            tracing::warn!("timed out waiting for active runs to settle");
+        }
+
+        // Stop MCP/CUA children last: runs may still have been using them while
+        // cancellation propagated.
+        self.shutdown();
     }
 
     pub fn cluster_mode(&self) -> bool {
@@ -584,5 +730,111 @@ mod tests {
         let _client = state.daemon();
         // Both accessors expose the same daemon instance.
         assert!(Arc::ptr_eq(&daemon_state, &state.daemon_state()));
+    }
+
+    #[tokio::test]
+    async fn shutdown_latch_wakes_waiters_and_is_idempotent() {
+        let state = AppState::new(WorkerId::generate());
+        assert!(!state.shutdown_requested());
+        let waiter_state = Arc::clone(&state);
+        let waiter = tokio::spawn(async move {
+            waiter_state.wait_for_shutdown().await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        state.request_shutdown();
+        state.request_shutdown();
+        assert!(state.shutdown_requested());
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("wait_for_shutdown wakes on the latch")
+            .expect("waiter task");
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_cancels_live_harness_sessions() {
+        use goble_harness_protocol::HarnessServerEvent;
+        use goble_harness_runtime::{HarnessRun, HarnessRuntime};
+        use goble_harness_types::{HarnessCapabilities, HarnessId, HarnessTurn, SessionId};
+        use tokio::sync::Notify;
+
+        struct BlockingHarness {
+            id: HarnessId,
+            cancel_notify: Arc<Notify>,
+            cancelled: Arc<AtomicBool>,
+        }
+
+        impl HarnessRuntime for BlockingHarness {
+            fn id(&self) -> HarnessId {
+                self.id.clone()
+            }
+
+            fn capabilities(&self) -> HarnessCapabilities {
+                HarnessCapabilities::internal()
+            }
+
+            fn run(&self, turn: HarnessTurn, _cancel: Arc<AtomicBool>) -> HarnessRun {
+                let session_id = turn.session_id;
+                let notify = Arc::clone(&self.cancel_notify);
+                let events = futures::stream::unfold(0u8, move |state| {
+                    let session_id = session_id.clone();
+                    let notify = Arc::clone(&notify);
+                    async move {
+                        match state {
+                            0 => {
+                                notify.notified().await;
+                                Some((
+                                    HarnessServerEvent::Error {
+                                        session_id,
+                                        message: "cancelled".to_string(),
+                                    },
+                                    1,
+                                ))
+                            }
+                            _ => None,
+                        }
+                    }
+                });
+                HarnessRun {
+                    events: Box::pin(events),
+                }
+            }
+
+            fn cancel(&self) {
+                self.cancelled.store(true, Ordering::SeqCst);
+                self.cancel_notify.notify_one();
+            }
+        }
+
+        let state = AppState::new(WorkerId::generate());
+        let tmp = tempfile::tempdir().unwrap();
+        state.config.lock().workspace_root = tmp.path().join("workspaces");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let harness = Arc::new(BlockingHarness {
+            id: HarnessId::new("blocking"),
+            cancel_notify: Arc::new(Notify::new()),
+            cancelled: Arc::clone(&cancelled),
+        });
+        let daemon = state.daemon_state();
+        daemon.register(harness);
+        daemon
+            .run(HarnessTurn::new(
+                HarnessId::new("blocking"),
+                SessionId::new("live-session"),
+                "wait",
+            ))
+            .unwrap();
+        assert_eq!(daemon.snapshot().len(), 1, "the session is live");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            state.graceful_shutdown(std::time::Duration::from_secs(2)),
+        )
+        .await
+        .expect("graceful shutdown is bounded");
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "harness.cancel was called"
+        );
+        assert_eq!(daemon.snapshot().len(), 0, "the live session settled");
     }
 }

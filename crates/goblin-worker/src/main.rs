@@ -2,6 +2,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How long the HTTP/WebSocket server may take to drain live connections after
+/// a shutdown signal before we abort it.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// Bound for the post-accept cleanup (PTY reap, run cancellation, MCP reap).
+const CLEANUP_GRACE: Duration = Duration::from_secs(5);
+
 use anyhow::Context;
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -78,6 +84,9 @@ struct Args {
     lease_name: String,
     #[arg(long, env = "GOBLIN_SNAPSHOT_INTERVAL_SECONDS", default_value = "300")]
     snapshot_interval_seconds: u64,
+    /// Internal: set by the `--daemon` launcher after detaching the child.
+    #[arg(long, hide = true)]
+    daemon_child: bool,
 }
 
 static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -109,13 +118,22 @@ async fn main() -> anyhow::Result<()> {
 
     let args = Args::parse();
 
-    if args.daemon {
-        daemonize::daemonize(&args.pid_file, &args.log_file)?;
+    if args.daemon && !args.daemon_child {
+        daemonize::spawn_detached(&args)?;
+        return Ok(());
     }
 
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
+
+    // A detached daemon writes its own pidfile once it owns the process, and
+    // removes it on a clean exit (including a shutdown signal).
+    let _pid_guard = if args.daemon_child {
+        Some(daemonize::PidFileGuard::write(args.pid_file.clone())?)
+    } else {
+        None
+    };
 
     let worker_id = match args.worker_id {
         Some(id) => WorkerId(id),
@@ -207,6 +225,20 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // Install signal handling early: SIGTERM/SIGINT latches the shutdown flag,
+    // stops accepting, closes open connections and lets the cleanup below cancel
+    // scheduler/harness runs and terminate their descendants.
+    {
+        let signal_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let signal = shutdown_signal().await;
+            if !signal_state.shutdown_requested() {
+                tracing::info!(signal, "shutdown signal received; stopping worker");
+            }
+            signal_state.request_shutdown();
+        });
+    }
+
     let task_store = task_store::TaskStore::open(task_store_path)?;
     let scheduler = Arc::new(scheduler::Scheduler::new_with_default_runner(
         state.clone(),
@@ -243,25 +275,149 @@ async fn main() -> anyhow::Result<()> {
         .route("/ws", get(websocket::ws_handler))
         .with_state(state.clone());
 
-    let serve_result: std::io::Result<()> = if let Some(bundle_path) = args.tls_bundle {
+    let serve_result: anyhow::Result<()> = if let Some(bundle_path) = args.tls_bundle {
         let bundle_json = tokio::fs::read_to_string(&bundle_path).await?;
         let bundle: WorkerBundle = serde_json::from_str(&bundle_json)?;
         let rustls_config = RustlsConfig::from_config(Arc::new(bundle.server_config()?));
         state.set_worker_bundle(bundle);
-        tracing::info!("goblin listening with mTLS on {}", args.bind);
-        axum_server::bind_rustls(args.bind.parse()?, rustls_config)
-            .serve(app.into_make_service())
-            .await
+        let addr: std::net::SocketAddr = args.bind.parse()?;
+
+        let handle = axum_server::Handle::new();
+        let listening_handle = handle.clone();
+        let shutdown_state = Arc::clone(&state);
+        let shutdown_handle = handle.clone();
+        tokio::spawn(async move {
+            shutdown_state.wait_for_shutdown().await;
+            shutdown_handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
+        });
+        let mut server = tokio::spawn(async move {
+            axum_server::bind_rustls(addr, rustls_config)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+        });
+
+        // The TLS server binds inside `serve`; only report startup ready once
+        // the listener is actually accepting (or the server exited early).
+        let early = tokio::select! {
+            biased;
+            result = &mut server => Some(flatten_server_result(result)),
+            addr = listening_handle.listening() => {
+                if addr.is_some() {
+                    tracing::info!("goblin listening with mTLS on {}", args.bind);
+                    if let Err(error) = daemonize::notify_ready() {
+                        server.abort();
+                        let _ = (&mut server).await;
+                        state.graceful_shutdown(CLEANUP_GRACE).await;
+                        return Err(error);
+                    }
+                }
+                None
+            }
+        };
+        match early {
+            Some(result) => result,
+            None => await_server(&state, &mut server, SHUTDOWN_GRACE).await,
+        }
     } else {
         let listener = tokio::net::TcpListener::bind(&args.bind).await?;
         tracing::info!("goblin listening on {}", args.bind);
-        axum::serve(listener, app).await
+        if let Err(error) = daemonize::notify_ready() {
+            state.graceful_shutdown(CLEANUP_GRACE).await;
+            return Err(error);
+        }
+        let shutdown_state = Arc::clone(&state);
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    shutdown_state.wait_for_shutdown().await;
+                })
+                .await
+        });
+        await_server(&state, &mut server, SHUTDOWN_GRACE).await
     };
-    // Stop MCP stdio children before the worker process returns.
-    state.shutdown();
+    // Stop accepting already happened; now cancel runs, kill process groups and
+    // PTY sessions, reap failed/closed PTY children and stop MCP/CUA children.
+    state.graceful_shutdown(CLEANUP_GRACE).await;
     serve_result?;
 
     Ok(())
+}
+
+/// Wait for SIGTERM or SIGINT (Ctrl-C on non-Unix).
+async fn shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = match signal(SignalKind::terminate()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                tracing::warn!("could not register SIGTERM handler: {error}");
+                let _ = tokio::signal::ctrl_c().await;
+                return "SIGINT";
+            }
+        };
+        let mut interrupt = match signal(SignalKind::interrupt()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                tracing::warn!("could not register SIGINT handler: {error}");
+                let _ = tokio::signal::ctrl_c().await;
+                return "SIGINT";
+            }
+        };
+        tokio::select! {
+            _ = terminate.recv() => "SIGTERM",
+            _ = interrupt.recv() => "SIGINT",
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "Ctrl-C"
+    }
+}
+
+/// Wait for the spawned server to finish, aborting it if it exceeds `grace`
+/// after shutdown has been requested.
+async fn await_server(
+    state: &Arc<state::AppState>,
+    server: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    grace: Duration,
+) -> anyhow::Result<()> {
+    if state.shutdown_requested() {
+        return finish_server(server, grace).await;
+    }
+    tokio::select! {
+        biased;
+        result = &mut *server => flatten_server_result(result),
+        _ = state.wait_for_shutdown() => finish_server(server, grace).await,
+    }
+}
+
+async fn finish_server(
+    server: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    grace: Duration,
+) -> anyhow::Result<()> {
+    match tokio::time::timeout(grace, &mut *server).await {
+        Ok(result) => flatten_server_result(result),
+        Err(_) => {
+            tracing::warn!("server did not drain within {grace:?}; aborting it");
+            server.abort();
+            let _ = (&mut *server).await;
+            Ok(())
+        }
+    }
+}
+
+fn flatten_server_result(
+    result: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> anyhow::Result<()> {
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error.into()),
+        Err(error) if error.is_cancelled() => Ok(()),
+        Err(error) => Err(anyhow::anyhow!("server task failed: {error}")),
+    }
 }
 
 async fn root_handler() -> &'static str {
@@ -297,40 +453,242 @@ async fn health_handler(State(state): State<Arc<state::AppState>>) -> axum::Json
 mod daemonize {
     use std::fs::OpenOptions;
     use std::io::Write;
-    use std::path::Path;
-    use std::process::Command;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant, SystemTime};
 
-    pub fn daemonize(pid_file: &Path, log_file: &Path) -> anyhow::Result<()> {
-        let pid = std::process::id();
-        std::fs::create_dir_all(pid_file.parent().unwrap_or(Path::new("/")))?;
-        std::fs::create_dir_all(log_file.parent().unwrap_or(Path::new("/")))?;
-        {
-            let mut f = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(pid_file)?;
-            writeln!(f, "{}", pid)?;
+    use anyhow::{bail, Context};
+
+    /// Environment variable carrying the readiness file path to the detached
+    /// child. The parent polls it; the child writes it only after its listener
+    /// is bound (or the TLS server is listening), so a failed bind is reported
+    /// as a failed startup instead of a silently dead daemon.
+    const READY_ENV: &str = "GOBLIN_DAEMON_READY_FILE";
+    const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+    const POLL: Duration = Duration::from_millis(25);
+
+    /// Spawn a detached child with `setsid`, stdio redirected to the log file,
+    /// and wait (bounded) for it to report readiness. The child itself writes
+    /// its pidfile and removes it on exit.
+    pub fn spawn_detached(args: &super::Args) -> anyhow::Result<()> {
+        let pid_file = &args.pid_file;
+        let log_file = &args.log_file;
+        if let Some(parent) = pid_file.parent() {
+            std::fs::create_dir_all(parent)?;
         }
+        if let Ok(text) = std::fs::read_to_string(pid_file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                if pid_alive(pid) {
+                    bail!(
+                        "goblin daemon already running (pid {pid}, pidfile {})",
+                        pid_file.display()
+                    );
+                }
+            }
+            // Stale pidfile from a crashed daemon: remove before the child
+            // writes its own pid.
+            let _ = std::fs::remove_file(pid_file);
+        }
+        if let Some(parent) = log_file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+            .with_context(|| format!("open log file {}", log_file.display()))?;
+        let log_err = log
+            .try_clone()
+            .with_context(|| format!("clone log file {}", log_file.display()))?;
+
+        let ready_path = unique_ready_path();
+        let _ = std::fs::remove_file(&ready_path);
 
         let current_exe = std::env::current_exe()?;
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        let mut cmd = Command::new(current_exe);
-        cmd.args(&args).stdout(std::process::Stdio::null()).stderr(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_file)?,
-        );
-        // Remove --daemon from args to avoid respawning loop
-        let filtered: Vec<String> = args
-            .into_iter()
-            .filter(|a| {
-                a != "--daemon" && !a.starts_with("--pid-file") && !a.starts_with("--log-file")
+        // Forward the original arguments minus `--daemon` / any stale
+        // `--daemon-child`; keep `--pid-file` and `--log-file` (and their
+        // values) so the child knows where to write its own state.
+        let forwarded: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|arg| {
+                arg != "--daemon"
+                    && !arg.starts_with("--daemon=")
+                    && arg != "--daemon-child"
+                    && !arg.starts_with("--daemon-child=")
             })
             .collect();
-        cmd.args(filtered);
-        let _ = cmd.spawn()?;
-        std::process::exit(0);
+
+        // Prefer the `setsid` helper to start a new session (detaching from the
+        // launching terminal) without `unsafe`; fall back to a plain new
+        // process group when util-linux's helper is unavailable.
+        let (program, mut cmd) = match find_in_path("setsid") {
+            Some(setsid) => {
+                let mut cmd = Command::new(setsid);
+                cmd.arg(&current_exe);
+                (format!("setsid {}", current_exe.display()), cmd)
+            }
+            None => {
+                let cmd = Command::new(&current_exe);
+                #[cfg(unix)]
+                let cmd = {
+                    use std::os::unix::process::CommandExt;
+                    let mut cmd = cmd;
+                    cmd.process_group(0);
+                    cmd
+                };
+                #[cfg(not(unix))]
+                let cmd = cmd;
+                (current_exe.display().to_string(), cmd)
+            }
+        };
+        cmd.args(forwarded)
+            .arg("--daemon-child")
+            .env(READY_ENV, &ready_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err));
+
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("spawn daemonized {program}"))?;
+        let child_pid = child.id();
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            if let Ok(contents) = std::fs::read_to_string(&ready_path) {
+                if contents.trim() == "ready" {
+                    let _ = std::fs::remove_file(&ready_path);
+                    let _ = std::env::remove_var(READY_ENV);
+                    return Ok(());
+                }
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let _ = std::fs::remove_file(&ready_path);
+                    let tail = log_tail(log_file);
+                    bail!(
+                        "goblin daemon exited before becoming ready (status {status}); see {}{tail}",
+                        log_file.display()
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = std::fs::remove_file(&ready_path);
+                    bail!("could not check daemon startup: {error}");
+                }
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&ready_path);
+                bail!(
+                    "goblin daemon (pid {child_pid}) did not become ready within {}s; see {}",
+                    STARTUP_TIMEOUT.as_secs(),
+                    log_file.display()
+                );
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pid_alive(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = stat
+                    .rfind(')')
+                    .and_then(|close| stat[close + 1..].split_whitespace().next());
+                state != Some("Z")
+            }
+            Err(_) => false,
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn pid_alive(pid: u32) -> bool {
+        pid > 0 && nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
+    }
+
+    #[cfg(not(unix))]
+    fn pid_alive(_pid: u32) -> bool {
+        false
+    }
+
+    fn find_in_path(name: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    }
+
+    fn unique_ready_path() -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("goblin-ready-{}-{nanos}.tmp", std::process::id()))
+    }
+
+    fn log_tail(log_file: &Path) -> String {
+        let Ok(text) = std::fs::read_to_string(log_file) else {
+            return String::new();
+        };
+        let lines: Vec<&str> = text.lines().rev().take(3).collect();
+        if lines.is_empty() {
+            return String::new();
+        }
+        let tail: Vec<&str> = lines.into_iter().rev().collect();
+        format!("\n{}", tail.join("\n"))
+    }
+
+    /// Report startup readiness to the launcher, if this is a detached child.
+    pub fn notify_ready() -> anyhow::Result<()> {
+        let Ok(path) = std::env::var(READY_ENV) else {
+            return Ok(());
+        };
+        let tmp = PathBuf::from(format!("{path}.tmp"));
+        std::fs::write(&tmp, b"ready\n")
+            .with_context(|| format!("write readiness file {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("publish readiness file {path}"))?;
+        let _ = std::env::remove_var(READY_ENV);
+        Ok(())
+    }
+
+    /// Owns the daemon child's pidfile: written at startup, removed on clean
+    /// exit when it still names this process.
+    pub struct PidFileGuard {
+        path: PathBuf,
+        pid: u32,
+    }
+
+    impl PidFileGuard {
+        pub fn write(path: PathBuf) -> anyhow::Result<Self> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let pid = std::process::id();
+            {
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .with_context(|| format!("write pidfile {}", path.display()))?;
+                writeln!(file, "{pid}")?;
+            }
+            Ok(Self { path, pid })
+        }
+    }
+
+    impl Drop for PidFileGuard {
+        fn drop(&mut self) {
+            if let Ok(text) = std::fs::read_to_string(&self.path) {
+                if text.trim() == self.pid.to_string() {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
     }
 }

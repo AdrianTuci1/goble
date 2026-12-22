@@ -190,7 +190,11 @@ fn worker_endpoint(base: &str, worker_id: &str) -> Result<String, String> {
 /// that lasted at least [`STABLE_CONNECTION`] resets the delay.
 pub async fn run(state: Arc<AppState>, settings: GatewaySettings) {
     let mut backoff = INITIAL_BACKOFF;
+    let mut shutdown = state.shutdown_receiver();
     loop {
+        if *shutdown.borrow() {
+            break;
+        }
         match connect_and_run(Arc::clone(&state), &settings).await {
             Ok(live) => {
                 tracing::info!(
@@ -211,12 +215,23 @@ pub async fn run(state: Arc<AppState>, settings: GatewaySettings) {
             ),
         }
 
+        if *shutdown.borrow() {
+            break;
+        }
         tracing::info!(
             url = %settings.url,
             seconds = backoff.as_secs(),
             "reconnecting to goble-gateway"
         );
-        tokio::time::sleep(backoff).await;
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(backoff) => {}
+        }
         backoff = next_backoff(backoff);
     }
 }

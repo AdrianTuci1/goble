@@ -29,9 +29,10 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use goble_core::protocol::{decode_pty_bytes, encode_pty_bytes, WorkerMessage};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -44,11 +45,17 @@ const MAX_OUTPUT_EVENT: usize = 32 * 1024;
 /// Chunks the reader may queue before it blocks the child on its pty.
 const OUTPUT_QUEUE: usize = 32;
 
+/// How long a shutdown waits for the waiter tasks to reap closed children.
+const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Owns the worker's PTY children, one per `pane_id`.
 pub struct PtyManager {
     event_tx: broadcast::Sender<WorkerMessage>,
     panes: Mutex<HashMap<String, Arc<Pane>>>,
     next_generation: AtomicU64,
+    /// Pane child processes whose waiter task has not reaped them yet.
+    live_children: Mutex<usize>,
+    reap_cv: Condvar,
     /// Test-only shell override; production resolves `$SHELL`.
     shell: Option<String>,
 }
@@ -59,6 +66,8 @@ struct Pane {
     generation: u64,
     owner: String,
     pane_id: String,
+    /// Direct child pid (also the PTY session/process-group leader on Unix).
+    pid: Option<u32>,
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -86,6 +95,8 @@ impl PtyManager {
             event_tx,
             panes: Mutex::new(HashMap::new()),
             next_generation: AtomicU64::new(1),
+            live_children: Mutex::new(0),
+            reap_cv: Condvar::new(),
             shell,
         })
     }
@@ -163,21 +174,20 @@ impl PtyManager {
                 )]
             }
         };
+        let child_pid = child.process_id();
         drop(pair.slave);
 
         let reader = match pair.master.try_clone_reader() {
             Ok(reader) => reader,
             Err(error) => {
-                let mut killer = child.clone_killer();
-                let _ = killer.kill();
+                reap_failed_spawn(child, child_pid);
                 return vec![pty_error(pane_id, format!("pty reader: {error}"))];
             }
         };
         let writer = match pair.master.take_writer() {
             Ok(writer) => writer,
             Err(error) => {
-                let mut killer = child.clone_killer();
-                let _ = killer.kill();
+                reap_failed_spawn(child, child_pid);
                 return vec![pty_error(pane_id, format!("pty writer: {error}"))];
             }
         };
@@ -188,6 +198,7 @@ impl PtyManager {
             generation,
             owner: owner.to_string(),
             pane_id: pane_id.to_string(),
+            pid: child_pid,
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             killer: Mutex::new(child.clone_killer()),
@@ -272,9 +283,7 @@ impl PtyManager {
         let Some(pane) = pane else {
             return Vec::new();
         };
-        let _ = pane.cancel.send(true);
-        let killed = pane.killer.lock().kill();
-        match killed {
+        match terminate_pane(&pane) {
             Ok(()) => Vec::new(),
             Err(error) => vec![pty_error(pane_id, format!("kill pty: {error}"))],
         }
@@ -286,14 +295,69 @@ impl PtyManager {
         self.close_where(|pane| pane.owner == owner)
     }
 
-    /// Close every pane.
+    /// Close every pane and wait (bounded) for the child processes to be
+    /// reaped.
     ///
-    /// Panes are children of the worker process and survive its exit (a pty
-    /// child is a session leader), so a shutdown path should call this. The
-    /// worker has no graceful-shutdown hook yet; connection teardown
-    /// ([`Self::close_owned`]) is what releases panes today.
+    /// Panes are children of the worker process and survive its exit unless
+    /// killed: each pty child is a session leader, and its descendants live in
+    /// that session/process group. Shutdown kills the whole tree and waits for
+    /// the waiter tasks to reap the direct children, so no zombie or orphan
+    /// outlives the worker.
     pub fn close_all(&self) -> Vec<WorkerMessage> {
+        let events = self.close_all_now();
+        if !self.wait_reaped_blocking(REAP_TIMEOUT) {
+            tracing::warn!("timed out waiting for PTY children to be reaped");
+        }
+        events
+    }
+
+    /// Close every pane without waiting for reaping (the waiter tasks still
+    /// reap on their blocking threads).
+    pub fn close_all_now(&self) -> Vec<WorkerMessage> {
         self.close_where(|_| true)
+    }
+
+    /// Close every pane, waiting asynchronously (bounded) for all children to
+    /// be reaped. Used by the worker's signal-driven shutdown.
+    pub async fn close_all_and_wait(&self, timeout: Duration) -> Vec<WorkerMessage> {
+        let events = self.close_all_now();
+        if !self.wait_reaped_async(timeout).await {
+            tracing::warn!("timed out waiting for PTY children to be reaped");
+        }
+        events
+    }
+
+    /// Wait (blocking, bounded) until every spawned pane child has been reaped.
+    pub fn wait_reaped_blocking(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut live = self.live_children.lock();
+        loop {
+            if *live == 0 {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return *live == 0;
+            }
+            if self.reap_cv.wait_for(&mut live, remaining).timed_out() {
+                return *live == 0;
+            }
+        }
+    }
+
+    /// Wait (async, bounded) until every spawned pane child has been reaped.
+    pub async fn wait_reaped_async(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if *self.live_children.lock() == 0 {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return *self.live_children.lock() == 0;
+            }
+            tokio::time::sleep((deadline - now).min(Duration::from_millis(10))).await;
+        }
     }
 
     fn close_where(&self, matches: impl Fn(&Pane) -> bool) -> Vec<WorkerMessage> {
@@ -308,8 +372,7 @@ impl PtyManager {
         };
         let mut events = Vec::new();
         for pane in closed {
-            let _ = pane.cancel.send(true);
-            if let Err(error) = pane.killer.lock().kill() {
+            if let Err(error) = terminate_pane(&pane) {
                 events.push(pty_error(&pane.pane_id, format!("kill pty: {error}")));
             }
         }
@@ -445,7 +508,9 @@ impl PtyManager {
         // its own also stops the output stream.
         let cancel = pane.cancel.clone();
         let manager = Arc::clone(self);
+        self.begin_child();
         tokio::task::spawn_blocking(move || {
+            let _reap_guard = ReapGuard(Arc::clone(&manager));
             let code = match child.wait() {
                 Ok(status) => Some(status.exit_code() as i32),
                 Err(_) => None,
@@ -454,6 +519,16 @@ impl PtyManager {
             manager.forget(generation, &pane_id);
             manager.emit(WorkerMessage::PtyExit { pane_id, code });
         });
+    }
+
+    fn begin_child(&self) {
+        *self.live_children.lock() += 1;
+    }
+
+    fn child_reaped(&self) {
+        let mut live = self.live_children.lock();
+        *live = live.saturating_sub(1);
+        self.reap_cv.notify_all();
     }
 
     fn forget(&self, generation: u64, pane_id: &str) {
@@ -465,6 +540,172 @@ impl PtyManager {
             panes.remove(pane_id);
         }
     }
+}
+
+/// A waiter decrements the live-child count when its blocking task ends,
+/// whether the child exited normally or wait failed.
+struct ReapGuard(Arc<PtyManager>);
+
+impl Drop for ReapGuard {
+    fn drop(&mut self) {
+        self.0.child_reaped();
+    }
+}
+
+/// Cancel the output stream, signal the direct child, and terminate the whole
+/// pty session/process group. The waiter task reaps the direct child.
+fn terminate_pane(pane: &Pane) -> std::io::Result<()> {
+    let _ = pane.cancel.send(true);
+    let killed = pane.killer.lock().kill();
+    if let Some(pid) = pane.pid {
+        terminate_process_session(pid);
+    }
+    killed
+}
+
+/// Kill a child that failed half-way through a PTY spawn and reap it so a
+/// reader/writer setup error cannot leave a zombie shell behind.
+fn reap_failed_spawn(mut child: Box<dyn Child + Send + Sync>, pid: Option<u32>) {
+    if let Some(pid) = pid {
+        terminate_process_session(pid);
+    }
+    let _ = child.kill();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                // SIGKILL was already delivered; the final wait is bounded in
+                // practice. Do not drop the child unreaped.
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn terminate_process_session(leader: u32) {
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+
+    let Ok(raw) = i32::try_from(leader) else {
+        return;
+    };
+    if raw <= 0 || raw == std::process::id() as i32 {
+        return;
+    }
+    // Snapshot the session members and process-tree descendants before
+    // signalling the leader: a pty child is a session leader (`setsid`), so its
+    // descendants stay in that session even if they moved to their own process
+    // group; the ppid walk also reaches descendants in the fallback/error paths.
+    let mut targets = session_members(leader);
+    targets.extend(descendant_pids(leader));
+    targets.push(leader);
+    targets.sort_unstable();
+    targets.dedup();
+    let _ = kill(Pid::from_raw(-raw), Signal::SIGKILL);
+    let _ = kill(Pid::from_raw(raw), Signal::SIGKILL);
+    for pid in targets {
+        if pid != std::process::id() {
+            let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_process_session(_leader: u32) {}
+
+/// All pids whose Linux `/proc/<pid>/stat` session id equals `leader`.
+#[cfg(target_os = "linux")]
+fn session_members(leader: u32) -> Vec<u32> {
+    let mut members = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return members;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // Field 2 (`comm`) is parenthesised and may contain spaces; parse after
+        // the last `)`: state, ppid, pgrp, session.
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
+        let mut fields = stat[close + 1..].split_whitespace();
+        let _state = fields.next();
+        let _ppid = fields.next();
+        let _pgrp = fields.next();
+        let Some(session) = fields.next() else {
+            continue;
+        };
+        if session.parse::<u32>().ok() == Some(leader) {
+            members.push(pid);
+        }
+    }
+    members
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn session_members(_leader: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// All descendants of `root` found by walking Linux `/proc/<pid>/stat` ppid
+/// links. Captured before the root is killed so reparenting cannot hide them.
+#[cfg(target_os = "linux")]
+fn descendant_pids(root: u32) -> Vec<u32> {
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
+        let mut fields = stat[close + 1..].split_whitespace();
+        let _state = fields.next();
+        let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        children.entry(ppid).or_default().push(pid);
+    }
+    let mut descendants = Vec::new();
+    let mut stack = vec![root];
+    while let Some(parent) = stack.pop() {
+        if let Some(kids) = children.get(&parent) {
+            for &kid in kids {
+                if kid != root {
+                    descendants.push(kid);
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    descendants
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn descendant_pids(_root: u32) -> Vec<u32> {
+    Vec::new()
 }
 
 /// Where an empty `OpenPty.cwd` lands, and where attachments are stored. A
@@ -491,7 +732,6 @@ fn pty_error(pane_id: &str, message: impl std::fmt::Display) -> WorkerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use tokio::time::timeout;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -738,5 +978,123 @@ mod tests {
 
         assert!(produced >= 65536);
         manager.close("conn", "pane");
+    }
+
+    fn read_pid(path: &std::path::Path) -> u32 {
+        for _ in 0..400 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("pid file {} never appeared", path.display());
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => {
+                    let state = stat
+                        .rfind(')')
+                        .and_then(|close| stat[close + 1..].split_whitespace().next());
+                    state != Some("Z")
+                }
+                Err(_) => false,
+            }
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+
+    fn wait_pid_gone(pid: u32) -> bool {
+        for _ in 0..500 {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn test_close_all_kills_pty_descendants_and_waits_to_reap() {
+        let (manager, mut events) = test_manager();
+        let dir = tempfile::tempdir().unwrap();
+        let shell_pid_file = dir.path().join("shell.pid");
+        let child_pid_file = dir.path().join("child.pid");
+        let cwd = dir.path().to_str().unwrap().to_string();
+
+        manager.spawn("conn", "pane", &cwd, 80, 24);
+        manager.input(
+            "conn",
+            "pane",
+            &encode_pty_bytes(
+                format!(
+                    "echo $$ > '{}'; sleep 120 & echo $! > '{}'\n",
+                    shell_pid_file.display(),
+                    child_pid_file.display()
+                )
+                .as_bytes(),
+            ),
+        );
+        let shell_pid = read_pid(&shell_pid_file);
+        let child_pid = read_pid(&child_pid_file);
+        assert_ne!(shell_pid, child_pid);
+
+        timeout(TEST_TIMEOUT, async {
+            assert!(manager.close_all().is_empty());
+            assert_eq!(manager.pane_count(), 0);
+            assert_eq!(
+                *manager.live_children.lock(),
+                0,
+                "close_all waits for the waiter task to reap the shell"
+            );
+            assert!(wait_pid_gone(shell_pid), "pty shell survived close_all");
+            assert!(
+                wait_pid_gone(child_pid),
+                "pty descendant survived close_all"
+            );
+            // The waiter emitted the exit for the reaped shell.
+            let exit = next_matching(
+                &mut events,
+                |m| matches!(m, WorkerMessage::PtyExit { pane_id, .. } if pane_id == "pane"),
+            )
+            .await;
+            assert!(matches!(exit, WorkerMessage::PtyExit { .. }));
+        })
+        .await
+        .expect("close_all timed out");
+    }
+
+    #[tokio::test]
+    async fn test_failed_spawn_reaps_the_child_and_its_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 120 & echo $! > '{}'; wait", pid_file.display());
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", &script]);
+        let child = cmd.spawn().expect("spawn fixture shell");
+        let shell_pid = child.id();
+        let grandchild_pid = read_pid(&pid_file);
+
+        timeout(TEST_TIMEOUT, async {
+            reap_failed_spawn(Box::new(child), Some(shell_pid));
+            assert!(!pid_alive(shell_pid), "direct child was not reaped");
+            assert!(
+                wait_pid_gone(grandchild_pid),
+                "descendant survived failed-spawn cleanup"
+            );
+        })
+        .await
+        .expect("failed-spawn cleanup timed out");
     }
 }

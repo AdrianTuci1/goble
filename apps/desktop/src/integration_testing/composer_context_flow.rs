@@ -661,23 +661,29 @@ fn work_in_a_new_worktree_leaves_the_checkout_untouched() {
     let commands = frame(&mut root, &app);
     let worktree = drawn_text(&commands, "Work in a New Worktree").expect("worktree row");
     click(&mut root, &app, worktree + vec2f(8.0, 6.0));
-    let commands = frame(&mut root, &app);
-    let texts = drawn_texts(&commands);
-    let worktree_path = {
-        let s = state.borrow();
-        let pane = s.active_pane_id;
-        let path = s
-            .pane_sessions
-            .get(&pane)
-            .map(|session| session.path.clone())
-            .expect("pane path");
+    // Worktree creation runs on a worker thread: the click returns at once and
+    // the pane moves on a later frame when the completion lands.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (commands, worktree_path) = loop {
+        let commands = frame(&mut root, &app);
+        let path = {
+            let s = state.borrow();
+            let pane = s.active_pane_id;
+            s.pane_sessions
+                .get(&pane)
+                .map(|session| session.path.clone())
+                .expect("pane path")
+        };
+        if path != repo.to_string_lossy() && Path::new(&path).exists() {
+            break (commands, path);
+        }
         assert!(
-            path != repo.to_string_lossy(),
+            std::time::Instant::now() < deadline,
             "the pane moved to the worktree: {path}"
         );
-        assert!(Path::new(&path).exists(), "the worktree exists: {path}");
-        path
+        std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    let texts = drawn_texts(&commands);
     let git = |cwd: &Path, args: &[&str]| -> String {
         String::from_utf8(
             std::process::Command::new("git")

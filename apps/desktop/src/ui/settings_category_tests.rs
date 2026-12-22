@@ -104,8 +104,33 @@ impl Fixture {
     }
 
     fn dispatch(&self, action: SettingsAction) {
+        self.dispatch_now(action);
+        self.settle_settings();
+    }
+
+    /// Dispatch without waiting for async probes/discovery, for tests that
+    /// assert the busy state and fold the completion in themselves.
+    fn dispatch_now(&self, action: SettingsAction) {
         let actions = self.actions();
         (actions.dispatch.borrow_mut())(action);
+    }
+
+    /// Pump completed background settings tasks until none remain, the same
+    /// poll the frame loop runs before each snapshot.
+    fn settle_settings(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            self.state.borrow_mut().poll_settings_tasks();
+            if !self.state.borrow().settings_tasks_pending() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background settings probe settles"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.state.borrow_mut().poll_settings_tasks();
     }
 
     fn actions(&self) -> crate::ui::settings::SettingsActions {
@@ -560,6 +585,15 @@ fn mock_models_server() -> (u16, Arc<AtomicUsize>) {
 }
 
 fn mock_models_server_body(body: &'static str) -> (u16, Arc<AtomicUsize>) {
+    mock_models_server_delayed(body, std::time::Duration::ZERO)
+}
+
+/// A mock models endpoint that waits `delay` before answering, so a test can
+/// observe the busy state while the worker is genuinely in flight.
+fn mock_models_server_delayed(
+    body: &'static str,
+    delay: std::time::Duration,
+) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
     let port = listener.local_addr().expect("addr").port();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -570,6 +604,9 @@ fn mock_models_server_body(body: &'static str) -> (u16, Arc<AtomicUsize>) {
             let mut buffer = [0u8; 8192];
             let _ = stream.read(&mut buffer);
             counter.fetch_add(1, Ordering::SeqCst);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -5056,5 +5093,209 @@ fn agent_cli_rows_and_overlay_surface_integration_health_auth_and_models() {
             .iter()
             .any(|text| text.contains("connected") && text.contains("ChatGPT Plus") && text.contains("1 model(s)")),
         "the overlay shows integration state: {texts:?}"
+    );
+}
+
+
+/// Q5: Settings Test* actions are async, each carries a visible busy key until
+/// the frame poll folds the result in, and the UI thread returns immediately.
+#[test]
+fn settings_test_actions_are_async_and_clear_their_busy_keys_on_poll() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let actions: Vec<(SettingsAction, &str)> = vec![
+        (
+            SettingsAction::TestModel("missing-model".to_string()),
+            "model.missing-model",
+        ),
+        (
+            SettingsAction::TestHarness("not-a-harness".to_string()),
+            "harness.not-a-harness",
+        ),
+        (
+            SettingsAction::TestConnector("missing-connector".to_string()),
+            "mcp.missing-connector",
+        ),
+        (
+            SettingsAction::TestHost("missing-host".to_string()),
+            "host.missing-host",
+        ),
+    ];
+    for (action, key) in actions {
+        let started = std::time::Instant::now();
+        fixture.dispatch_now(action);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "dispatching {key} returns without waiting on the probe: {:?}",
+            started.elapsed()
+        );
+        {
+            let state = fixture.state.borrow();
+            assert!(state.settings.busy, "{key}: the page reports busy");
+            assert!(
+                state.settings.busy_tests.contains(key),
+                "{key}: the row reports busy"
+            );
+            assert!(
+                !state.settings.test_results.contains_key(key),
+                "{key}: the result waits for the frame poll"
+            );
+        }
+        fixture.settle_settings();
+        {
+            let state = fixture.state.borrow();
+            assert!(!state.settings.busy, "{key}: busy clears after the poll");
+            assert!(state.settings.busy_tests.is_empty());
+            let (kind, _) = state
+                .settings
+                .test_results
+                .get(key)
+                .expect("the async result is stored");
+            assert_eq!(*kind, StatusKind::Error, "{key}: the missing target errors");
+        }
+    }
+}
+
+/// Q5: a slow model test returns immediately, paints its row as busy, and its
+/// success result lands only through the frame poll.
+#[test]
+fn a_slow_model_test_paints_busy_and_completes_on_poll() {
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let (port, hits) = mock_models_server_delayed(
+        r#"{"object":"list","data":[{"id":"live-model","object":"model"}]}"#,
+        std::time::Duration::from_millis(400),
+    );
+    let config = format!(
+        r#"[model.live]
+model = "live-model"
+base_url = "http://127.0.0.1:{port}"
+api_key = "sk-live"
+"#
+    );
+    let fixture = Fixture::new(&config);
+    let started = std::time::Instant::now();
+    fixture.dispatch_now(SettingsAction::TestModel("live".to_string()));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "the slow probe does not block dispatch: {:?}",
+        started.elapsed()
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.busy, "the page is busy");
+        assert!(state.settings.busy_tests.contains("model.live"));
+        assert!(
+            state.settings.status.as_ref().is_some_and(|(kind, text)| {
+                *kind == StatusKind::Info && text.contains("Testing model live")
+            }),
+            "the footer carries the busy sentence: {:?}",
+            state.settings.status
+        );
+    }
+    let texts = fixture.drawn_text(SettingsCategory::Providers);
+    assert!(
+        texts.iter().any(|text| text.contains("testing…")),
+        "the model row paints its busy state: {texts:?}"
+    );
+    fixture.settle_settings();
+    assert!(hits.load(Ordering::SeqCst) >= 1, "the probe hit the mock endpoint");
+    let state = fixture.state.borrow();
+    assert!(!state.settings.busy, "busy clears after the answer lands");
+    assert!(!state.settings.busy_tests.contains("model.live"));
+    let (kind, line) = state
+        .settings
+        .test_results
+        .get("model.live")
+        .expect("the probe result is stored");
+    assert_eq!(*kind, StatusKind::Success, "{line}");
+    assert!(line.contains("connected"), "{line}");
+}
+
+/// Q5: model discovery is async too: the provider modal paints
+/// "Asking the provider…" while the request is in flight, dispatch returns
+/// immediately, and the picker opens after the frame poll.
+#[test]
+fn model_discovery_paints_busy_and_completes_on_poll() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let (port, hits) = mock_models_server_delayed(
+        r#"{"object":"list","data":[{"id":"slow-model"}]}"#,
+        std::time::Duration::from_millis(400),
+    );
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch_now(SettingsAction::NewModel);
+    fixture.dispatch_now(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "slow-fetchy".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: format!("http://127.0.0.1:{port}/v1"),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-slow".to_string(),
+        },
+        SettingsAction::ModelRowDelete(0),
+    ] {
+        fixture.dispatch_now(action);
+    }
+    let started = std::time::Instant::now();
+    fixture.dispatch_now(SettingsAction::ModelFetchModels);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "discovery dispatch does not block on the provider: {:?}",
+        started.elapsed()
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.busy, "the page reports busy");
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form stays open");
+        };
+        assert!(form.busy, "the model form is locked while discovery runs");
+        assert!(form.fetch.is_none(), "no picker before the answer");
+    }
+    // The modal body scrolls inside its compact cap; scroll to the discovery
+    // button so the painted label is in view.
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .sheet_scroll
+        .borrow_mut()
+        .restore_position(100_000.0, false);
+    let app = AppContext::default();
+    let actions = fixture.actions();
+    let state = fixture.state.borrow();
+    let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+    let commands = render_element(&mut modal, vec2f(900.0, 1800.0), &app);
+    let texts: Vec<String> = commands
+        .into_iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Asking the provider…"),
+        "the fetch button paints its busy label: {texts:?}"
+    );
+    drop(state);
+    fixture.settle_settings();
+    assert!(hits.load(Ordering::SeqCst) >= 1);
+    let state = fixture.state.borrow();
+    assert!(!state.settings.busy, "busy clears after the answer lands");
+    let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+        panic!("form stays open");
+    };
+    assert!(!form.busy, "the form unlocks");
+    let fetch = form.fetch.as_ref().expect("the picker opens on completion");
+    assert_eq!(
+        fetch.candidates.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec!["slow-model"]
     );
 }

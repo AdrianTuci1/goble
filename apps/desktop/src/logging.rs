@@ -633,6 +633,43 @@ mod tests {
         assert!(rotated.contains("first line"), "{rotated}");
     }
 
+    /// The settings/git event paths must not print debug lines per event. A
+    /// regression here is a synchronous stderr write per frame/event (and a
+    /// profile line on every settings refresh or open).
+    #[test]
+    fn the_event_paths_do_not_print_debug_lines() {
+        let debug_print = ["eprint", "ln!"].concat();
+        let profile_tag = ["[settings", "-profile]"].concat();
+        let frame_debug = ["goble::", "frame"].concat();
+        let turn_debug = ["chat:turn_finished", " for "].concat();
+        let sources: [(&str, &str); 6] = [
+            ("settings state", include_str!("state/ui_state/settings.rs")),
+            ("spaces", include_str!("state/ui_state/spaces.rs")),
+            ("shell actions", include_str!("actions/make/shell.rs")),
+            ("root events", include_str!("root_view/events.rs")),
+            ("root element", include_str!("root_view/element.rs")),
+            ("git jobs", include_str!("state/ui_state/git_jobs.rs")),
+        ];
+        for (name, source) in sources {
+            assert!(
+                !source.contains(debug_print.as_str()),
+                "{name} still has a per-event eprintln!"
+            );
+            assert!(
+                !source.contains(profile_tag.as_str()),
+                "{name} still logs the settings profile"
+            );
+            assert!(
+                !source.contains(frame_debug.as_str()),
+                "{name} still logs frame layout timing"
+            );
+            assert!(
+                !source.contains(turn_debug.as_str()),
+                "{name} still logs every turn-finished event"
+            );
+        }
+    }
+
     #[test]
     fn an_over_verbose_message_is_cut_instead_of_written_whole() {
         let dir = tempfile::tempdir().expect("tempdir");

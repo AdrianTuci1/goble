@@ -149,4 +149,8 @@ pub struct DesktopState {
     /// same record to the app, which overlays it on the persisted rows so a
     /// running call is visible before the turn ends.
     tool_in_flight: Arc<Mutex<HashMap<String, HashMap<String, ToolCallEvent>>>>,
+    /// The skills discovered for the composer catalog, keyed by the roots they
+    /// were read from. Scanning skill directories and parsing each `SKILL.md`
+    /// happens once per home, not on every settings/model refresh.
+    skill_catalog: Mutex<Option<catalog::CachedSkillCatalog>>,
 }

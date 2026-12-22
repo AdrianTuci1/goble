@@ -188,7 +188,10 @@ fn model_list_detail(settings: &SettingsUiState, model: &ModelView) -> String {
     if model.is_default {
         detail.push_str(" · default");
     }
-    if let Some((_, text)) = settings.test_results.get(&format!("model.{}", model.slug)) {
+    let key = format!("model.{}", model.slug);
+    if settings.busy_tests.contains(&key) {
+        detail.push_str(" · testing…");
+    } else if let Some((_, text)) = settings.test_results.get(&key) {
         detail.push_str(" · ");
         detail.push_str(text);
     }
@@ -393,10 +396,10 @@ fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
                     detail.push_str(" · ");
                     detail.push_str(&integration_detail(integration));
                 }
-                if let Some((_, text)) = state
-                    .test_results
-                    .get(&format!("harness.{}", harness.id))
-                {
+                let key = format!("harness.{}", harness.id);
+                if state.busy_tests.contains(&key) {
+                    detail.push_str(" · testing…");
+                } else if let Some((_, text)) = state.test_results.get(&key) {
                     detail.push_str(" · ");
                     detail.push_str(text);
                 }

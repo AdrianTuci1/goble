@@ -502,7 +502,13 @@ fn render_footer(app: &AppContext, settings: &State) -> Box<dyn Element> {
         .status
         .as_ref()
         .map(|(_, text)| text.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            if settings.busy {
+                "Working…".to_string()
+            } else {
+                String::new()
+            }
+        });
     let status_text = Text::new(status)
         .with_font_size(11.0)
         .with_color(app.theme.color(ColorToken::Muted))

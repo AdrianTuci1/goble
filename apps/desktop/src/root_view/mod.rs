@@ -130,6 +130,10 @@ pub struct RootView {
     /// it is non-zero the clock stays live so the placeholder is replaced by the
     /// image as soon as the worker answers instead of at the idle heartbeat.
     image_pending: Rc<Cell<usize>>,
+    /// Test-only count of coalesced settings refreshes, so a burst of settings
+    /// events proves it re-read the files once rather than once per event.
+    #[cfg(test)]
+    settings_refreshes: usize,
 }
 
 #[cfg(target_os = "macos")]

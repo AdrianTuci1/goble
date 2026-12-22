@@ -199,6 +199,14 @@ fn provider_for_base_url(url: &str) -> Option<&'static str> {
     }
 }
 
+/// The skill catalog's discovered commands, remembered with the roots they
+/// came from. The root list is the key: a state whose home moved rescans, while
+/// repeated composer-catalog reads for the same home reuse the parsed entries.
+pub(crate) struct CachedSkillCatalog {
+    roots: Vec<PathBuf>,
+    commands: Vec<HarnessCommand>,
+}
+
 /// One column-one row of the composer's model tray: a harness mark, the label
 /// beside it, and the models that harness runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,11 +253,30 @@ impl DesktopState {
             ));
         }
         if let Ok(home) = goble_core::app_home::GobleHome::locate() {
-            commands.extend(skill_catalog_commands(&home.skill_roots()));
+            commands.extend(self.cached_skill_commands(&home.skill_roots()));
         }
         HarnessCatalog::empty()
             .with_commands(commands)
             .with_models(self.model_models(provider))
+    }
+
+    /// The skill commands for `roots`, cached per root list. The first call
+    /// scans the user and bundled skill directories once; later composer
+    /// catalog refreshes reuse the parsed entries instead of reading every
+    /// `SKILL.md` on the UI refresh path.
+    fn cached_skill_commands(&self, roots: &[PathBuf]) -> Vec<HarnessCommand> {
+        let mut cache = self.skill_catalog.lock();
+        if let Some(entry) = cache.as_ref() {
+            if entry.roots.as_slice() == roots {
+                return entry.commands.clone();
+            }
+        }
+        let commands = skill_catalog_commands(roots);
+        *cache = Some(CachedSkillCatalog {
+            roots: roots.to_vec(),
+            commands: commands.clone(),
+        });
+        commands
     }
 
     /// The models `provider` offers, each with the thinking levels the native
@@ -520,6 +547,42 @@ default = "deepseek-chat"
         assert!(flatten
             .iter()
             .any(|model| model.id == "o3-mini" && !model.thinking.is_empty()));
+    }
+
+    #[test]
+    fn the_skill_catalog_is_cached_per_root_list() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("skills");
+        skill_dir(&root, "cached-skill", "before");
+        let (_dir, state) = config_state("");
+        let roots = vec![root.clone()];
+
+        let first = state.cached_skill_commands(&roots);
+        let slash: Vec<_> = first
+            .iter()
+            .filter(|command| command.trigger == goble_harness_types::ComposerTrigger::Slash)
+            .collect();
+        assert_eq!(slash.len(), 1);
+        assert_eq!(slash[0].name, "cached-skill");
+        assert_eq!(slash[0].description, "before");
+
+        // Editing the skill file after the first scan proves the next read
+        // serves the cached catalog instead of re-reading the directory.
+        skill_dir(&root, "cached-skill", "after");
+        let second = state.cached_skill_commands(&roots);
+        let slash: Vec<_> = second
+            .iter()
+            .filter(|command| command.trigger == goble_harness_types::ComposerTrigger::Slash)
+            .collect();
+        assert_eq!(slash[0].description, "before", "the cached catalog is reused");
+
+        // A different root list is a different cache key, so it rescans.
+        let other = tmp.path().join("other");
+        skill_dir(&other, "other-skill", "other");
+        let third = state.cached_skill_commands(&[other]);
+        assert!(third
+            .iter()
+            .any(|command| command.name == "other-skill"));
     }
 
 }

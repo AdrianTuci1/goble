@@ -158,15 +158,21 @@ fn host_row(state: &SettingsUiState, host: &HostView) -> RowModel {
     if let Some(identity) = host.identity.clone() {
         hint.push_str(&format!(" · identity {identity}"));
     }
-    let mut row =
-        RowModel::new(format!("host.{}", host.name), host.name.clone(), hint).buttons(vec![
-            ActionModel::new("Test", SettingsAction::TestHost(host.name.clone())).with_icon("plug"),
-            ActionModel::new("Edit", SettingsAction::EditHost(host.name.clone())).with_icon("edit"),
-            ActionModel::new("Delete", SettingsAction::DeleteHost(host.name.clone()))
-                .with_icon("trash-02")
-                .destructive(),
-        ]);
-    if let Some((kind, text)) = state.test_results.get(&format!("host.{}", host.name)) {
+    let key = format!("host.{}", host.name);
+    let testing = state.busy_tests.contains(&key);
+    let test = ActionModel::new("Test", SettingsAction::TestHost(host.name.clone()))
+        .with_icon("plug");
+    let test = if testing { test.disabled() } else { test };
+    let mut row = RowModel::new(key.clone(), host.name.clone(), hint).buttons(vec![
+        test,
+        ActionModel::new("Edit", SettingsAction::EditHost(host.name.clone())).with_icon("edit"),
+        ActionModel::new("Delete", SettingsAction::DeleteHost(host.name.clone()))
+            .with_icon("trash-02")
+            .destructive(),
+    ]);
+    if testing {
+        row = row.with_status(StatusKind::Info, "Testing…");
+    } else if let Some((kind, text)) = state.test_results.get(&key) {
         row = row.with_status(*kind, text.clone());
     }
     row

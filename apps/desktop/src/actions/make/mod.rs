@@ -49,7 +49,7 @@ mod shell;
 mod terminal;
 
 mod asks;
-mod git;
+pub(crate) mod git;
 mod search;
 mod setup;
 mod spaces;

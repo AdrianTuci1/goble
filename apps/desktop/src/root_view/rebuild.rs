@@ -47,11 +47,11 @@ fn ssh_host_action(
     }
 }
 
-/// The action behind "Work in a New Worktree": create a sibling worktree and
-/// move the pane there, leaving the original checkout's HEAD and files alone.
+/// The action behind "Work in a New Worktree": create a sibling worktree on a
+/// worker thread and move the pane there when it lands, leaving the original
+/// checkout's HEAD and files alone. The frame that clicks never waits on git.
 fn new_worktree_action(
     state: Rc<RefCell<crate::state::UiState>>,
-    desktop: Option<std::sync::Arc<goble_desktop_service::DesktopState>>,
 ) -> impl FnMut() + 'static {
     move || {
         let mut state = state.borrow_mut();
@@ -61,27 +61,11 @@ fn new_worktree_action(
             .get(&pane_id)
             .map(|session| session.path.clone())
             .unwrap_or_default();
-        let handle = state.start_git_job(Some(pane_id));
-        let created = crate::ui::pickers::create_worktree_cancellable(
-            &cwd,
-            Some(handle.flag()),
-        );
-        handle.finish();
-        match created {
-            Ok((path, _branch)) => {
-                state.set_pane_path(pane_id, path.clone());
-                if let (Some(chat), Some(desktop)) =
-                    (state.pane_conversation_id(pane_id), desktop.as_deref())
-                {
-                    if let Err(error) = desktop.set_chat_working_dir(&chat, &path) {
-                        log::warn!("set_chat_working_dir failed: {error}");
-                    }
-                }
-            }
-            Err(error) => log::warn!("create_worktree failed for {cwd}: {error}"),
-        }
         let flag = state.pane_controls_mut(pane_id).branch_menu_open.clone();
         *flag.borrow_mut() = false;
+        if !cwd.trim().is_empty() {
+            state.start_sibling_worktree(pane_id, cwd);
+        }
     }
 }
 
@@ -183,6 +167,14 @@ impl RootView {
         // Its word — and the refresh a commit needs — lands here, before the
         // snapshot reads the pane.
         self.state.borrow_mut().collect_diff_git_results();
+        // Worktree creation and the file menu's revert-target lookup run on
+        // their own workers: fold their answers in before the snapshot reads
+        // pane paths and the open menu. Settings test/discovery probes run on
+        // their workers the same way.
+        if let Some(desktop) = self.desktop.as_ref() {
+            self.state.borrow_mut().poll_git_tasks(Some(desktop));
+        }
+        self.state.borrow_mut().poll_settings_tasks();
         // SQLite-backed harness titles/sessions resolve on their own worker:
         // fold a landed answer in before the snapshot names the cards.
         if let Some(desktop) = self.desktop.as_ref() {
@@ -686,6 +678,21 @@ impl RootView {
                             ctx.branch_ids = Vec::new();
                             ctx.branch_items = Vec::new();
                         }
+<<<<<<< HEAD
+=======
+                        if !cwd.trim().is_empty() {
+                            branch_items.push(
+                                PopupMenuItem::new("Work in a New Worktree")
+                                    .with_icon("branch-plus")
+                                    .with_description("Keeps your checkout untouched")
+                                    .with_separator_before()
+                                    .with_on_select(new_worktree_action(
+                                        Rc::clone(&self.state),
+                                    )),
+                            );
+                        }
+                        ctx.branch_items = branch_items;
+>>>>>>> 7455a7d7 (perf(desktop): move git/settings work off UI thread (TODO 2440 Q5))
 
                         // The working tree's changes, for the diff control.
                         // Only a local pane's own directory is read: a worker
@@ -831,9 +838,12 @@ impl RootView {
                 let mut pickers = self.pickers.borrow_mut();
                 review_panes
                     .iter()
-                    .map(|(id, cwd)| {
+                    .filter_map(|(id, cwd)| {
                         let generation = *s.pane_controls(*id).diff_refresh.borrow();
-                        (*id, pickers.diff_detail(cwd, generation))
+                        let detail = pickers.diff_detail(cwd, generation);
+                        pickers
+                            .diff_detail_ready(cwd)
+                            .then_some((*id, detail))
                     })
                     .collect()
             };

@@ -395,12 +395,10 @@ impl UiState {
         // Settings is exclusive with the full Customizations page: close it and
         // restore the side panel it hid before the sheet draws.
         self.leave_customizations();
-        let started = std::time::Instant::now();
         self.current_tab = AppTab::Chat;
         self.settings_overlay_open = true;
         self.settings.region = crate::ui::settings::SettingsRegion::Rail;
         self.settings.focused_field = None;
-        eprintln!("[settings-profile] open={:?}", started.elapsed());
     }
 
     /// Put the keyboard at the settings tab's rail, on its page's row, with no

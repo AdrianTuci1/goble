@@ -854,8 +854,8 @@ pub struct PickerCache {
     diff: HashMap<String, (Instant, Option<DiffSummary>)>,
     /// The review pane's full diffs per directory: the pane's refresh
     /// generation and when the read happened. The panel is rebuilt every
-    /// frame, so this is throttled like the summary; a generation bump reads
-    /// at once instead of waiting for the next stale entry.
+    /// frame, so this is throttled like the summary; a generation bump asks
+    /// the worker for the fresh read and serves the last answer until it lands.
     detail: HashMap<String, (u64, Instant, Option<Rc<DiffDetail>>)>,
     /// The thread that refreshes the two reads beside the frame. A periodic
     /// `git diff` costs a window's worth of paint, so it runs here and the
@@ -1008,7 +1008,6 @@ impl Drop for PickerListReader {
 struct DiffReader {
     jobs: Option<Sender<ReadWork>>,
     results: Receiver<ReadAnswer>,
-    cancel: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     done: Receiver<()>,
 }
@@ -1018,7 +1017,6 @@ impl DiffReader {
         let (jobs, incoming) = mpsc::channel::<ReadWork>();
         let (answers, results) = mpsc::channel::<ReadAnswer>();
         let (done_tx, done) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel);
         let thread = std::thread::Builder::new()
             .name("goble-diff-reader".to_string())
@@ -1051,7 +1049,6 @@ impl DiffReader {
         Self {
             jobs: Some(jobs),
             results,
-            cancel,
             thread,
             done,
         }
@@ -1066,7 +1063,8 @@ impl DiffReader {
 
 impl Drop for DiffReader {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        // Dropping the job sender ends the worker's `recv` loop; the shared
+        // cancellation flag bounds any git command it is still running.
         self.jobs.take();
         crate::preview::join_worker(
             self.thread.take(),
@@ -1210,9 +1208,9 @@ impl PickerCache {
 
     /// The working tree's changed files for `cwd`. Unlike the pickers this is
     /// read while the control is visible, so the answer is reused for
-    /// [`DIFF_CACHE_TTL`] instead of every frame. The first read is synchronous
-    /// so the control opens with its counts; a periodic refresh runs on the
-    /// reader thread and this keeps serving the last answer until it lands.
+    /// [`DIFF_CACHE_TTL`] instead of every frame. Both the first read and a
+    /// periodic refresh run on the reader thread: the control serves the last
+    /// answer (or `None` until the first lands) and no frame pays for `git diff`.
     pub fn diff(&mut self, cwd: &str) -> Option<DiffSummary> {
         self.collect_reads();
         if let Some((at, summary)) = self.diff.get(cwd) {
@@ -1225,20 +1223,19 @@ impl PickerCache {
             }
             return cached;
         }
-        let summary = diff_summary_cancellable(cwd, Some(self.cancel.as_ref()));
-        self.diff
-            .insert(cwd.to_string(), (Instant::now(), summary.clone()));
-        self.trim_summaries();
-        summary
+        if !self.summary_pending.contains(cwd) {
+            self.request_summary(cwd);
+        }
+        None
     }
 
     /// The review pane's diffs for `cwd`, read at most once per
     /// [`DIFF_CACHE_TTL`] or when `generation` changes.
     ///
-    /// The first read and a generation bump are synchronous, so opening the
-    /// pane shows the tree it asked for. The periodic refresh runs on the
-    /// reader thread: the card list keeps drawing what it has, then the fresh
-    /// read replaces it, and no frame pays for `git diff`.
+    /// The first read, a generation bump and the periodic refresh all run on
+    /// the reader thread. While a fresh read is in flight the card list keeps
+    /// drawing the last answer it has, and the fresh read replaces it when it
+    /// lands; opening or refreshing the pane never waits on git.
     pub fn diff_detail(&mut self, cwd: &str, generation: u64) -> Option<Rc<DiffDetail>> {
         self.collect_reads();
         let cached = self
@@ -1249,29 +1246,22 @@ impl PickerCache {
             if cached_generation == generation && at.elapsed() < DIFF_CACHE_TTL {
                 return detail;
             }
-            if cached_generation == generation {
-                if self.detail_pending.get(cwd) != Some(&generation) {
-                    self.request_detail(cwd, generation);
-                }
-                return detail;
+            if self.detail_pending.get(cwd) != Some(&generation) {
+                self.request_detail(cwd, generation);
             }
-            // An explicit refresh, or a new generation: read it now, and drop
-            // any periodic answer still in flight.
-            self.detail_pending.remove(cwd);
-            let fresh = diff_detail_with(cwd, detail.as_deref(), Some(self.cancel.as_ref()))
-                .map(Rc::new);
-            self.detail
-                .insert(cwd.to_string(), (generation, Instant::now(), fresh.clone()));
-            self.trim_details();
-            return fresh;
+            return detail;
         }
-        let detail = diff_detail_with(cwd, None, Some(self.cancel.as_ref())).map(Rc::new);
-        self.detail.insert(
-            cwd.to_string(),
-            (generation, Instant::now(), detail.clone()),
-        );
-        self.trim_details();
-        detail
+        if self.detail_pending.get(cwd) != Some(&generation) {
+            self.request_detail(cwd, generation);
+        }
+        None
+    }
+
+    /// Whether a review read for `cwd` has completed at least once. While it
+    /// has not, the pane paints its loading state instead of claiming there is
+    /// no working tree.
+    pub fn diff_detail_ready(&self, cwd: &str) -> bool {
+        self.detail.contains_key(cwd)
     }
 
     /// Take every finished background read and put it where the frame looks.
@@ -1318,11 +1308,7 @@ impl PickerCache {
         let reader = self
             .reader
             .get_or_insert_with(|| DiffReader::spawn(Arc::clone(&self.cancel)));
-        if reader
-            .jobs
-            .send(ReadWork::Summary(cwd.to_string()))
-            .is_err()
-        {
+        if !reader.send(ReadWork::Summary(cwd.to_string())) {
             self.reader = None;
             self.summary_pending.remove(cwd);
         }
@@ -1575,6 +1561,50 @@ mod tests {
         dir
     }
 
+    /// Poll the cache the way the frame loop does until the worker answer
+    /// satisfies `ready`, with a bounded deadline so a broken worker fails the
+    /// test instead of hanging it.
+    fn wait_summary(
+        cache: &mut PickerCache,
+        cwd: &str,
+        ready: impl Fn(&DiffSummary) -> bool,
+    ) -> DiffSummary {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(summary) = cache.diff(cwd) {
+                if ready(&summary) {
+                    return summary;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the background diff summary lands"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_detail(
+        cache: &mut PickerCache,
+        cwd: &str,
+        generation: u64,
+        ready: impl Fn(&DiffDetail) -> bool,
+    ) -> Rc<DiffDetail> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(detail) = cache.diff_detail(cwd, generation) {
+                if ready(&detail) {
+                    return detail;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the background diff detail lands"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn the_diff_summary_counts_tracked_and_untracked_files() {
         if !git_available() {
@@ -1747,21 +1777,76 @@ mod tests {
 
         let mut cache = PickerCache::default();
         assert!(
-            cache.diff_detail(&cwd, 0).expect("repository").is_empty(),
+            wait_detail(&mut cache, &cwd, 0, |detail| detail.is_empty()).is_empty(),
             "a fresh commit is clean"
         );
         std::fs::write(repo.path().join("new.txt"), "line\n").unwrap();
         assert!(
-            cache.diff_detail(&cwd, 0).expect("repository").is_empty(),
+            cache
+                .diff_detail(&cwd, 0)
+                .expect("the cached read is served")
+                .is_empty(),
             "the same generation serves the cached read"
         );
-        assert_eq!(
+        // The bump asks the worker and serves the previous answer immediately;
+        // the fresh tree arrives on a later pass, never on the frame's thread.
+        assert!(
             cache
                 .diff_detail(&cwd, 1)
-                .expect("repository")
-                .files_changed(),
+                .expect("the previous answer is still drawn")
+                .is_empty(),
+            "a generation bump does not block the frame on git"
+        );
+        assert_eq!(
+            wait_detail(&mut cache, &cwd, 1, |detail| detail.files_changed() == 1).files_changed(),
             1,
-            "a refresh reads the tree again"
+            "a refresh reads the tree again on the worker"
+        );
+    }
+
+    /// First reads are worker work too: the getters return before git has run
+    /// and the answers land through the same poll the frame loop uses.
+    #[test]
+    fn the_first_diff_reads_run_off_the_frame_thread() {
+        if !git_available() {
+            return;
+        }
+        let repo = repository();
+        let cwd = repo.path().to_string_lossy().to_string();
+        std::fs::write(repo.path().join("new.txt"), "line\n").unwrap();
+
+        let mut cache = PickerCache::default();
+        let started = Instant::now();
+        assert!(
+            cache.diff(&cwd).is_none(),
+            "the first summary is requested, not read inline"
+        );
+        assert!(
+            cache.summary_pending.contains(&cwd),
+            "the summary is queued for the worker"
+        );
+        assert!(
+            cache.diff_detail(&cwd, 0).is_none(),
+            "the first detail is requested, not read inline"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "asking for the first reads returns immediately: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            cache.detail_pending.get(&cwd),
+            Some(&0),
+            "the detail is queued for the worker"
+        );
+
+        assert_eq!(
+            wait_summary(&mut cache, &cwd, |summary| summary.files_changed() == 1).files_changed(),
+            1
+        );
+        assert_eq!(
+            wait_detail(&mut cache, &cwd, 0, |detail| detail.files_changed() == 1).files_changed(),
+            1
         );
     }
 
@@ -1790,7 +1875,7 @@ mod tests {
         let repo = repository();
         let cwd = repo.path().to_string_lossy().to_string();
         let mut cache = PickerCache::default();
-        assert!(cache.diff_detail(&cwd, 0).expect("repository").is_empty());
+        assert!(wait_detail(&mut cache, &cwd, 0, |detail| detail.is_empty()).is_empty());
 
         std::fs::write(repo.path().join("new.txt"), "line\n").unwrap();
         // Age the entry past the TTL instead of sleeping the suite.
@@ -1830,8 +1915,9 @@ mod tests {
         std::fs::write(second.path().join("now.txt"), "line\n").unwrap();
 
         let mut cache = PickerCache::default();
-        let first_read = cache.diff_detail(&first_cwd, 0).expect("repository");
-        let second_read = cache.diff_detail(&second_cwd, 0).expect("repository");
+        let first_read = wait_detail(&mut cache, &first_cwd, 0, |detail| detail.is_empty());
+        let second_read =
+            wait_detail(&mut cache, &second_cwd, 0, |detail| detail.files_changed() == 1);
         assert_eq!(second_read.files_changed(), 1);
         let first_again = cache.diff_detail(&first_cwd, 0).expect("repository");
         assert!(
@@ -1857,15 +1943,15 @@ mod tests {
         std::fs::write(second.path().join("now.txt"), "line\n").unwrap();
 
         let mut cache = PickerCache::default();
-        assert!(cache.diff(&first_cwd).expect("repository").is_empty());
+        assert!(wait_summary(&mut cache, &first_cwd, |s| s.is_empty()).is_empty());
         assert_eq!(
-            cache.diff(&second_cwd).expect("repository").files_changed(),
+            wait_summary(&mut cache, &second_cwd, |s| s.files_changed() == 1).files_changed(),
             1,
-            "a pane that moves to another directory reads it at once"
+            "a pane that moves to another directory reads it on the worker"
         );
         assert!(
             cache.diff(&first_cwd).expect("repository").is_empty(),
-            "and coming back reads the first directory again"
+            "and coming back serves the first directory's cached read"
         );
     }
 }

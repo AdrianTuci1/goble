@@ -41,6 +41,7 @@ mod reviewer;
 mod session;
 mod session_menu;
 mod settings;
+mod settings_tasks;
 mod ssh_window;
 mod spaces;
 mod title;
@@ -987,6 +988,12 @@ pub struct UiState {
     pub file_menu: Rc<RefCell<Option<FileMenu>>>,
     /// In-flight desktop git jobs, with their pane/window cancellation flags.
     pub(crate) git_jobs: Rc<RefCell<crate::git_process::GitJobRegistry>>,
+    /// Background git tasks whose results the frame loop folds in before the
+    /// snapshot reads pane paths and the open file menu.
+    pub(crate) git_tasks: git_jobs::GitTaskState,
+    /// Background Settings test/discovery probes; the frame loop folds their
+    /// answers into the page state.
+    pub(crate) settings_tasks: settings_tasks::SettingsTasks,
     /// Per-card interaction state (hover / delete menu), owned here so it
     /// survives the per-frame element rebuild. Keyed by conversation id.
     pub agent_cards: HashMap<String, Rc<RefCell<AgentCardUi>>>,

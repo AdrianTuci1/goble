@@ -118,8 +118,8 @@ fn review_root_with_app(
     (view, state, desktop, dir, app)
 }
 
-/// One frame of the real tree: layout and paint.
-fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
+/// One single frame of the real tree: layout and paint.
+fn frame_once(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
     let _ = root.layout(SizeConstraint::loose(window()), &mut LayoutContext, app);
     let mut paint_ctx = PaintContext::new(Renderer::new());
     root.paint(vec2f(0.0, 0.0), &mut paint_ctx, app);
@@ -128,6 +128,27 @@ fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
         .take()
         .map(|renderer| renderer.commands().to_vec())
         .unwrap_or_default()
+}
+
+/// One frame of the real tree after its first review read lands. The diff read
+/// runs on a worker; a test that reads the diff lets the loading frame pass so
+/// it measures the loaded tree, not the placeholder.
+fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
+    let start = std::time::Instant::now();
+    loop {
+        let commands = frame_once(root, app);
+        let reading = commands.iter().any(|command| {
+            matches!(command, RenderCommand::DrawText { text, .. } if text == "Reading the changes…")
+        });
+        if !reading {
+            return commands;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the review read lands"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// One frame with the pointer at `pointer`, so a control's hover paint can be
@@ -923,6 +944,38 @@ fn a_directory_outside_a_repository_says_there_is_no_working_tree() {
         "the pane names the state: {drawn:?}"
     );
     assert!(!drawn.iter().any(|text| text == "Reading the changes…"));
+}
+
+/// The review read runs on a worker, so the first frame paints the loading
+/// state instead of blocking or claiming there is no working tree; a later
+/// frame draws the changed files.
+#[test]
+fn the_review_paints_its_loading_state_while_the_worker_reads() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, _state, _desktop, _dir, app) = review_root(&cwd);
+
+    let commands = frame_once(&mut root, &app);
+    let drawn = texts(&commands);
+    assert!(
+        drawn.iter().any(|text| text == "Reading the changes…"),
+        "the first frame names the pending read: {drawn:?}"
+    );
+    assert!(
+        !drawn.iter().any(|text| text == "No working tree here"),
+        "a pending read is not a missing repository: {drawn:?}"
+    );
+
+    let commands = frame(&mut root, &app);
+    let drawn = texts(&commands);
+    assert!(
+        drawn.iter().any(|text| text == "beta"),
+        "the changed file lands after the worker answers: {drawn:?}"
+    );
 }
 
 /// Y: a file row expands its diff directly underneath; no second header.

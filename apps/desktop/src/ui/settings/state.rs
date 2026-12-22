@@ -1822,6 +1822,10 @@ pub struct SettingsUiState {
     /// The last probe/test line, by row id (a model slug, a connector name, a
     /// host name).
     pub test_results: BTreeMap<String, (StatusKind, String)>,
+    /// The test rows whose async probe is still in flight, by the same row id
+    /// as `test_results`. The row draws its busy line and disables its Test
+    /// action while the key is present.
+    pub busy_tests: BTreeSet<String>,
     /// The update checker's view (the Updates page).
     pub update_view: crate::update::UpdateView,
     /// The file diagnostics the Advanced page shows.
@@ -2007,6 +2011,7 @@ impl Default for SettingsUiState {
             ssh_hosts: None,
             ssh_home_override: None,
             test_results: BTreeMap::new(),
+            busy_tests: BTreeSet::new(),
             update_view: crate::update::UpdateView::default(),
             paths: SettingsPaths::default(),
             scroll: Rc::new(RefCell::new(ScrollState::default())),

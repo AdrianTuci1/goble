@@ -41,19 +41,20 @@ pub struct FileRevertTarget {
 impl UiState {
     /// Open the context menu for `path` at the point the right click landed
     /// on. `copy_path` is what the Copy path row writes. Revert is resolved
-    /// against the real git backend here, once per opening, rather than per
-    /// frame.
+    /// against the real git backend on a worker thread, once per opening, so
+    /// the click never waits on git; the row appears when the answer lands.
     pub fn open_file_menu(&mut self, path: String, copy_path: String, at: goble_ui::Vector2F) {
         let is_dir = Path::new(&path).is_dir();
-        let cancel = self.git_window_cancel();
-        let revert = file_revert_target(&path, Some(cancel.as_ref()));
         *self.file_menu.borrow_mut() = Some(FileMenu {
-            path,
+            path: path.clone(),
             is_dir,
             copy_path,
             at,
-            revert,
+            revert: None,
         });
+        if !is_dir {
+            self.resolve_file_menu_revert(path);
+        }
     }
 
     /// Put the file context menu away (a row was taken, a press landed outside
@@ -65,7 +66,7 @@ impl UiState {
 
 /// The repository root and relative path for `path`, if the real git backend
 /// can resolve it. Outside a work tree the menu carries no Revert row.
-fn file_revert_target(
+pub(super) fn file_revert_target(
     path: &str,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Option<FileRevertTarget> {

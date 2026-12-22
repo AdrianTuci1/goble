@@ -846,6 +846,8 @@ impl UiState {
             space_menu: Rc::new(RefCell::new(None)),
             file_menu: Rc::new(RefCell::new(None)),
             git_jobs: Rc::new(RefCell::new(crate::git_process::GitJobRegistry::new())),
+            git_tasks: Default::default(),
+            settings_tasks: Default::default(),
             agent_cards: HashMap::new(),
             new_agent_hover: Rc::new(RefCell::new(false)),
             spaces: default_spaces(),

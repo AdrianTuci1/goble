@@ -6,7 +6,7 @@
 //! can still render and save it.
 
 use super::super::model::{ActionModel, RowModel, SectionModel};
-use super::super::state::{ConnectorForm, SettingsAction, SettingsUiState};
+use super::super::state::{ConnectorForm, SettingsAction, SettingsUiState, StatusKind};
 
 pub(super) fn connector_form_section(
     state: &SettingsUiState,
@@ -93,22 +93,31 @@ pub(super) fn connector_form_section(
             )
             .toggle("connector-form.enabled", form.enabled),
         )
-        .with_row(
-            RowModel::new(
+        .with_row({
+            let editing = form.editing.clone().unwrap_or_default();
+            let testing = state
+                .busy_tests
+                .contains(&format!("mcp.{editing}"));
+            let test = ActionModel::new(
+                if testing { "Testing…" } else { "Test" },
+                SettingsAction::TestConnector(editing),
+            )
+            .with_icon("plug")
+            .disabled();
+            let mut row = RowModel::new(
                 "connector-form.actions",
                 "Save",
                 "Test probes tools before saving.",
             )
             .buttons(vec![
-                ActionModel::new(
-                    "Test",
-                    SettingsAction::TestConnector(form.editing.clone().unwrap_or_default()),
-                )
-                .with_icon("plug")
-                .disabled(),
+                test,
                 ActionModel::new("Save connector", SettingsAction::SaveConnectorForm).primary(),
                 ActionModel::new("Cancel", SettingsAction::CancelForm),
-            ]),
-        );
+            ]);
+            if testing {
+                row = row.with_status(StatusKind::Info, "Testing connector…");
+            }
+            row
+        });
     section
 }

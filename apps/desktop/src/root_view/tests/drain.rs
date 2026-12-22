@@ -546,3 +546,66 @@ fn a_streaming_delta_refreshes_only_its_chat_and_pane_and_gates_artifacts() {
         "the visible finished turn is read, not left unread-green"
     );
 }
+
+/// Q5: a burst of settings events in one drain re-reads the settings files
+/// once, not once per event. The count is the coalesced refresh counter the
+/// drain keeps for this acceptance.
+#[test]
+fn a_burst_of_settings_events_refreshes_the_files_once() {
+    let (mut root, bus, _dir) = root_with_bus();
+    assert_eq!(root.settings_refreshes, 0, "mounting emits no refresh");
+
+    for file in ["config", "environment", "hosts"] {
+        bus.emit(
+            "settings:changed",
+            serde_json::json!({
+                "file": file,
+                "revision": {"hash": file, "len": 1},
+            }),
+        );
+    }
+    bus.emit(
+        "settings:file-changed",
+        serde_json::json!({
+            "file": "config",
+            "path": "/tmp/config.toml",
+            "revision": {"hash": "config", "len": 1},
+            "external": true,
+        }),
+    );
+    bus.emit(
+        "settings:file-changed",
+        serde_json::json!({
+            "file": "hosts",
+            "path": "/tmp/hosts.toml",
+            "revision": {"hash": "hosts", "len": 1},
+            "external": true,
+        }),
+    );
+
+    root.drain_events();
+    assert_eq!(
+        root.settings_refreshes, 1,
+        "five settings events in one batch share one refresh"
+    );
+
+    // A later batch still refreshes once per batch, not once per event.
+    bus.emit(
+        "settings:file-changed",
+        serde_json::json!({
+            "file": "config",
+            "path": "/tmp/config.toml",
+            "revision": {"hash": "config2", "len": 2},
+            "external": true,
+        }),
+    );
+    bus.emit(
+        "settings:changed",
+        serde_json::json!({
+            "file": "config",
+            "revision": {"hash": "config2", "len": 2},
+        }),
+    );
+    root.drain_events();
+    assert_eq!(root.settings_refreshes, 2);
+}

@@ -87,6 +87,8 @@ impl RootView {
             origin: None,
             redraw_requested: false,
             image_pending: app.image_pending_counter(),
+            #[cfg(test)]
+            settings_refreshes: 0,
         };
         view.rebuild(app);
         view

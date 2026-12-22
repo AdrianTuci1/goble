@@ -24,6 +24,10 @@ impl RootView {
         // eye can follow. The batch is drained per frame, so this is one
         // refresh per frame at most.
         let mut conversations_dirty = false;
+        // A burst of settings events in one drain (a write plus its watcher
+        // echo, or several external edits) re-reads the three files once, after
+        // the batch, instead of once per event.
+        let mut settings_dirty = false;
         // `chat:updated` names the one conversation that changed; hold its id
         // and refresh only that chat/pane after the batch instead of rebuilding
         // the whole sidebar and every pane on each streamed delta.
@@ -92,17 +96,6 @@ impl RootView {
                         state.refresh_conversations(&desktop);
                         dirty_chats.clear();
                     }
-                    log::warn!(
-                        "chat:turn_finished for {}: {}",
-                        payload
-                            .get("chat_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
-                        payload
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("unknown")
-                    );
                     // A prompt queued while the agent was running is submitted
                     // automatically now that the turn finished (warp-new model).
                     // The queue's head goes first; the rows behind it stay in
@@ -419,11 +412,9 @@ impl RootView {
                 "vault:updated" => self.ai_state.borrow_mut().refresh_vault(&desktop),
                 // Settings files are the source of truth; an external edit (or
                 // another writer) is pulled into the page and the app's typed
-                // config here. The service already reloaded its own cache, so
-                // this is the one cheap read per change.
-                "settings:changed" | "settings:file-changed" => {
-                    state.refresh_settings_all(&desktop)
-                }
+                // config after the batch, coalesced with every other settings
+                // event in this drain.
+                "settings:changed" | "settings:file-changed" => settings_dirty = true,
                 "executions:updated" => {
                     self.projects_state.borrow_mut().refresh(&desktop);
                     // Sessions/projects come from the store; re-derive the tree
@@ -432,6 +423,13 @@ impl RootView {
                     state.refresh_observability(&desktop);
                 }
                 _ => {}
+            }
+        }
+        if settings_dirty {
+            state.refresh_settings_all(&desktop);
+            #[cfg(test)]
+            {
+                self.settings_refreshes += 1;
             }
         }
         if conversations_dirty {

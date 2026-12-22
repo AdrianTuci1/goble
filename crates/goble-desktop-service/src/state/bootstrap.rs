@@ -345,6 +345,7 @@ impl DesktopState {
             daemon,
             translator_spawned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_in_flight: Arc::new(Mutex::new(HashMap::new())),
+            skill_catalog: Mutex::new(None),
         })
     }
 

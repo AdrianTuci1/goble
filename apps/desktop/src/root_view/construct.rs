@@ -204,9 +204,9 @@ impl RootView {
         self.state.borrow().start_terminal_sessions();
     }
 
-    /// Close daemon sessions no pane in the restored layout owns. Only the
-    /// instance that owns the control socket calls this: a second instance
-    /// shares the daemon and must not close the first one's shells.
+    /// Close detached daemon sessions no pane in the restored layout owns.
+    /// Every window may call this: the daemon only reaps sessions with no
+    /// attached client, so another live window's shells are never touched.
     pub fn prune_orphan_terminal_sessions(&self) {
         self.state.borrow().prune_orphan_terminal_sessions();
     }

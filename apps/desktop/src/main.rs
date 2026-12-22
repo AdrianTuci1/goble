@@ -105,29 +105,25 @@ fn main() -> anyhow::Result<()> {
     // thread from the PTY daemon. A socket that cannot bind (another app
     // instance owns it) is logged, never fatal: the window still opens.
     #[cfg(unix)]
-    let (root, owns_control) = match goble_app::control::start_default() {
+    let root = match goble_app::control::start_default() {
         Ok(control) => {
             log::info!(
                 "control socket listening at {}",
                 control.socket_path().display()
             );
-            (root.with_control(control), true)
+            root.with_control(control)
         }
         Err(err) => {
             log::warn!("control socket is off for this run: {err}");
-            (root, false)
+            root
         }
     };
-    #[cfg(not(unix))]
-    let owns_control = true;
 
-    // The instance that owns the control socket is the one that may sweep the
-    // daemon: a second instance shares it and must leave the first one's
-    // shells alone. A run that was killed before it could close its panes
-    // leaves their sessions detached, and the daemon keeps those alive.
-    if owns_control && !is_ssh_window {
-        root.prune_orphan_terminal_sessions();
-    }
+    // Sweep detached daemon sessions no restored pane owns. The daemon itself
+    // only reaps sessions with no attached client, so every launch (including
+    // an SSH window or a second local window) can run this independently
+    // without touching another live window's shells.
+    root.prune_orphan_terminal_sessions();
     // The panes in the restored layout get their shells now, before the first
     // frame. Painting a pane must not start a process: a test that renders the
     // shell would otherwise leave a real shell running in the user's daemon.

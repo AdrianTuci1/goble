@@ -1039,9 +1039,9 @@ fn goble_app_pane_leaves(pane: &Pane, out: &mut Vec<(u64, PaneKind)>) {
     }
 }
 
-/// The side panel's Terminal tab still attaches a live shell to the active
-/// chat pane without creating a workspace terminal pane; closing it tears the
-/// shell down and leaves the chat pane intact.
+/// The side panel's Terminal tab opens its own reserved live shell without
+/// creating a workspace terminal pane; closing it tears only that shell down
+/// and leaves the chat pane intact.
 #[test]
 fn side_panel_terminal_attaches_and_closes_without_a_workspace_terminal() {
     let (desktop, _dir) = desktop_state();
@@ -1062,15 +1062,25 @@ fn side_panel_terminal_attaches_and_closes_without_a_workspace_terminal() {
         );
         assert_eq!(
             s.side_terminal_pane,
-            Some(pane),
-            "the side shell attaches to the active chat pane's session id"
+            Some(crate::state::SIDE_TERMINAL_PANE_ID),
+            "the side shell owns its reserved terminal id, not the chat pane's"
         );
         assert!(
-            s.terminal.borrow().sessions.contains_key(&pane),
+            s.terminal
+                .borrow()
+                .sessions
+                .contains_key(&crate::state::SIDE_TERMINAL_PANE_ID),
             "a live side-panel shell exists"
         );
         assert!(
-            s.terminal.borrow().sessions[&pane].is_alive() || s.terminal.borrow().sessions.contains_key(&pane),
+            s.terminal
+                .borrow()
+                .sessions[&crate::state::SIDE_TERMINAL_PANE_ID]
+                .is_alive()
+                || s.terminal
+                    .borrow()
+                    .sessions
+                    .contains_key(&crate::state::SIDE_TERMINAL_PANE_ID),
             "the side terminal session is mounted"
         );
         assert!(
@@ -1093,7 +1103,10 @@ fn side_panel_terminal_attaches_and_closes_without_a_workspace_terminal() {
     (actions.on_side_tab.borrow_mut())(crate::state::SideTabAction::Close(terminal_tab));
     let s = state.borrow();
     assert!(
-        !s.terminal.borrow().sessions.contains_key(&pane),
+        !s.terminal
+            .borrow()
+            .sessions
+            .contains_key(&crate::state::SIDE_TERMINAL_PANE_ID),
         "closing the Terminal tab kills its shell session"
     );
     assert!(

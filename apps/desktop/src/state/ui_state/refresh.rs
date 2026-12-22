@@ -96,26 +96,11 @@ impl UiState {
 
     /// The pane id the side panel's Terminal tab is attached to.
     ///
-    /// The panel attaches to a terminal session that already exists instead of
-    /// spawning one per visit: the remembered pane while its session is live,
-    /// then the active pane's session, then any live session. Only when none
-    /// exists does it fall back to the active pane, which
-    /// [`Self::ensure_side_terminal`] starts. The terminal has no workspace
-    /// pane of its own any more — it lives only in the side panel, attached to
-    /// a session id that may be the active chat pane's id — so no leaf kind is
-    /// consulted here.
+    /// The side terminal owns a reserved id outside the workspace pane tree,
+    /// so it never shares a session key with a chat pane or its agent shell.
+    /// It is the only interactive terminal surface.
     pub fn side_terminal_pane_id(&self) -> u64 {
-        let sessions = self.terminal.borrow();
-        let has = |id: u64| sessions.sessions.contains_key(&id);
-        if let Some(id) = self.side_terminal_pane.filter(|id| has(*id)) {
-            return id;
-        }
-        if has(self.active_pane_id) {
-            return self.active_pane_id;
-        }
-        let mut ids: Vec<u64> = sessions.sessions.keys().copied().collect();
-        ids.sort_unstable();
-        ids.first().copied().unwrap_or(self.active_pane_id)
+        super::SIDE_TERMINAL_PANE_ID
     }
 
     /// Attach the side panel's Terminal tab to its one terminal, starting one
@@ -124,11 +109,20 @@ impl UiState {
     pub fn ensure_side_terminal(&mut self) -> u64 {
         let pane_id = self.side_terminal_pane_id();
         self.side_terminal_pane = Some(pane_id);
+        // The side terminal follows the active pane's directory as its start
+        // cwd, but owns no workspace pane session state of its own.
+        let active = self.active_pane_id;
         let cwd = self
             .pane_sessions
             .get(&pane_id)
             .map(|session| session.path.clone())
             .filter(|path| !path.trim().is_empty())
+            .or_else(|| {
+                self.pane_sessions
+                    .get(&active)
+                    .map(|session| session.path.clone())
+                    .filter(|path| !path.trim().is_empty())
+            })
             .unwrap_or_else(|| self.composer_path.clone());
         self.terminal.borrow_mut().ensure_session(pane_id, &cwd);
         pane_id
@@ -142,11 +136,11 @@ impl UiState {
         vec![self.side_terminal_pane_id()]
     }
 
-    /// Point the Terminal tab at one of the rail's terminals without moving
-    /// the pane tree. The attached id is remembered, so the next frame and
-    /// every later re-open keep showing that same shell.
-    pub fn select_side_terminal(&mut self, pane_id: u64) {
-        self.side_terminal_pane = Some(pane_id);
+    /// Point the Terminal tab at its one terminal without moving the pane
+    /// tree. The side terminal always keeps its reserved id, so selecting it
+    /// never attaches to (or kills) a workspace pane's shell.
+    pub fn select_side_terminal(&mut self, _pane_id: u64) {
+        self.side_terminal_pane = Some(self.side_terminal_pane_id());
         self.ensure_side_terminal();
     }
 
@@ -525,10 +519,10 @@ impl UiState {
         }
     }
 
-    /// Terminate the terminal the side panel's Terminal tab shows. The shell
-    /// session is killed in place; the pane id it was attached to (usually the
-    /// active chat pane's) is untouched, because the terminal is only a
-    /// side-panel surface now. Returns the session id that was closed.
+    /// Terminate the terminal the side panel's Terminal tab shows. Only the
+    /// side terminal's own reserved session is killed: the active chat pane's
+    /// agent shell (and every workspace pane) is untouched. Returns the pane
+    /// id of the side terminal that was closed.
     fn close_side_terminal_pane(&mut self) -> u64 {
         let pane_id = self.side_terminal_pane_id();
         self.terminal.borrow_mut().kill_pane(pane_id);

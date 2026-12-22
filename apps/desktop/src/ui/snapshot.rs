@@ -403,9 +403,8 @@ pub struct UiSnapshot {
     /// Unlike [`Self::pane_live_work`], this keeps completed runs and their
     /// output so the panel can show history, not only work in flight.
     pub pane_background_tasks: HashMap<u64, Vec<BackgroundTaskRecord>>,
-    /// The terminal pane the side panel's Terminal tab shows. Chosen once from
-    /// an existing session and kept across re-opens, so focusing the tab never
-    /// attaches a second shell.
+    /// The terminal pane the side panel's Terminal tab shows: its reserved
+    /// side-terminal pane id, independent of every workspace pane.
     pub side_terminal_pane: u64,
     /// Every terminal the panel's rail lists: its own attached terminal, then
     /// the terminal panes the active space explicitly holds. Normally one.

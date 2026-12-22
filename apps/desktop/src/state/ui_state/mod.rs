@@ -96,6 +96,14 @@ pub const SIDE_FILE_PANE_ID: u64 = u64::MAX - 2;
 /// The reserved id the side panel's Subagent tab uses for the child view's
 /// pane-bound actions. It is not a leaf and never enters the pane tree.
 pub const SIDE_SUB_AGENT_PANE_ID: u64 = u64::MAX - 3;
+/// The reserved pane id the side panel's Terminal tab owns.
+///
+/// The side terminal is its own daemon session, never keyed by a workspace
+/// pane: closing the tab kills only this shell and can never touch the active
+/// chat pane's agent shell. Keeping it outside the pane tree also means
+/// converting the active pane to a remote viewer or closing it cannot take
+/// the side terminal with it.
+pub const SIDE_TERMINAL_PANE_ID: u64 = u64::MAX - 4;
 
 /// The subject a fresh side-panel agent conversation starts under. It is a
 /// placeholder like [`NEW_CONVERSATION_TITLE`], replaced by the first prompt's
@@ -1173,11 +1181,10 @@ pub struct UiState {
     /// The inner Terminals/Background Tasks rail is open in Terminal and Task
     /// Output. AF: the per-tab topbar toggles it.
     pub side_rail_open: bool,
-    /// The terminal pane the side panel's Terminal tab is attached to. Chosen
-    /// once from the existing session (or the active pane) and kept across
-    /// re-opens, so focusing Terminal never attaches a second shell. An
-    /// opened from the overview or the tab strip; the terminal lives only in
-    /// the side panel's Terminal tab now.
+    /// The terminal pane the side panel's Terminal tab is attached to. It is
+    /// always the reserved [`SIDE_TERMINAL_PANE_ID`], kept across re-opens so
+    /// focusing Terminal never attaches a second shell and never shares a key
+    /// with a workspace pane's shell.
     pub side_terminal_pane: Option<u64>,
     /// The background task whose output the panel's Background Task Output tab
     /// shows. `None` asks the tab for the newest run.

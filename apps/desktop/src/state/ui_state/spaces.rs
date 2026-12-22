@@ -117,15 +117,20 @@ impl UiState {
         self.terminal.borrow_mut().kill_all();
     }
 
-    /// Close the daemon sessions the layout does not name. A run that was
-    /// killed before it could close its shells leaves them detached; the next
-    /// launch sweeps them before it starts the restored panes.
+    /// Close detached daemon sessions the layout does not name. A run that
+    /// was killed before it could close its shells leaves them detached; every
+    /// launch can sweep them independently because the daemon only reaps
+    /// sessions with no attached client. Viewer panes never own a local shell,
+    /// so any session still claiming their pane id is an orphan too.
     pub fn prune_orphan_terminal_sessions(&self) {
         let mut keep = HashSet::new();
         for space in &self.spaces {
             let mut ids = Vec::new();
             collect_leaf_pane_ids(&space.root, &mut ids);
             for id in ids {
+                if matches!(space.root.leaf_kind(id), Some(PaneKind::Worker)) {
+                    continue;
+                }
                 let session_id = self
                     .pane_sessions
                     .get(&id)

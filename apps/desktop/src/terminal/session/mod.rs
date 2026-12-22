@@ -346,7 +346,7 @@ impl TerminalSession {
             }
         });
 
-        let (info, integration_dir, created) = match reuse {
+        let (info, mut integration_dir, created) = match reuse {
             Some(info) => (info, None, false),
             None => {
                 let launch = shell_command(&default_shell());
@@ -381,23 +381,77 @@ impl TerminalSession {
                 }
             }
         };
+        let created_session = created.then(|| info.session_id.clone());
 
-        // The reader has its own connection; `request` buffers the replayed
-        // events until its `attach` response arrives, then the loop feeds them.
-        let reader = match Client::connect(&socket) {
+        // The reader has its own connection but the same client_id; attach it
+        // synchronously so a refused hello/attach is reported as a spawn error
+        // and a session we just created is killed instead of left detached.
+        let mut reader = match Client::connect(&socket) {
             Ok(reader) => reader,
             Err(e) => {
-                remove_integration_dir(integration_dir);
-                if created {
-                    let id = control.next_id();
-                    let _ = control.send(&Request::Kill {
-                        id,
-                        session_id: info.session_id,
-                    });
-                }
+                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
                 return Err(format!("connect a reader to the PTY daemon: {e}"));
             }
         };
+        if let Err(e) = reader.set_read_timeout(Some(Duration::from_secs(10))) {
+            cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+            return Err(format!("set the PTY daemon reader timeout: {e}"));
+        }
+        let id = reader.next_id();
+        match reader.request(Request::Hello {
+            id,
+            client_id: client_id.clone(),
+        }) {
+            Ok(ServerMessage::Ok { .. }) => {}
+            Ok(other) => {
+                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                return Err(format!(
+                    "the PTY daemon refused the reader hello: {other:?}"
+                ));
+            }
+            Err(e) => {
+                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                return Err(format!("hello the PTY daemon reader: {e}"));
+            }
+        }
+        let id = reader.next_id();
+        let attached = match reader.request(Request::Attach {
+            id,
+            session_id: info.session_id.clone(),
+            from_seq: 0,
+        }) {
+            Ok(ServerMessage::Ok {
+                session: Some(info),
+                ..
+            }) => info,
+            Ok(ServerMessage::Error { message, .. }) => {
+                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                return Err(format!("attach to the PTY daemon session: {message}"));
+            }
+            Ok(other) => {
+                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                return Err(format!(
+                    "unexpected attach response from the PTY daemon: {other:?}"
+                ));
+            }
+            Err(e) => {
+                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                return Err(format!("attach to the PTY daemon session: {e}"));
+            }
+        };
+        if !attached.alive {
+            cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+            return Err(format!(
+                "the PTY daemon session {} is not alive",
+                attached.session_id
+            ));
+        }
+        let info = attached;
+        if let Err(e) = reader.set_read_timeout(Some(Duration::from_millis(200))) {
+            cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+            return Err(format!("set the PTY daemon reader polling timeout: {e}"));
+        }
+
         let state = Arc::new(Mutex::new(Emulator::new(
             info.cols as usize,
             info.rows as usize,
@@ -410,12 +464,9 @@ impl TerminalSession {
             let alive = Arc::clone(&alive);
             let stop = Arc::clone(&stop);
             let session_id = session_id.clone();
-            let client_id = client_id.clone();
             // Detached: it owns the blocking read end and feeds the screen until
             // the session ends or the pane detaches. The UI thread never joins.
-            std::thread::spawn(move || {
-                read_events(reader, client_id, session_id, out, alive, stop)
-            });
+            std::thread::spawn(move || read_events(reader, session_id, out, alive, stop));
         }
 
         let control = Arc::new(Mutex::new(control));
@@ -470,10 +521,19 @@ impl TerminalSession {
     /// Close the daemon session behind this pane. This is the pane-close path;
     /// dropping a session only detaches.
     pub fn kill(&mut self) {
+        self.kill_with_timeout(Duration::from_secs(2));
+    }
+
+    /// Close the daemon session, waiting at most `timeout` for the daemon's
+    /// acknowledgement. A quit kills every session in parallel with a short
+    /// timeout so an unresponsive daemon can never stall shutdown.
+    pub(super) fn kill_with_timeout(&mut self, timeout: Duration) {
         #[cfg(unix)]
         if let Some(link) = self.link.take() {
             link.stop.store(true, Ordering::SeqCst);
             if let Ok(mut client) = link.control.lock() {
+                let _ = client.set_read_timeout(Some(timeout));
+                let _ = client.set_write_timeout(Some(timeout));
                 let id = client.next_id();
                 let _ = client.request(Request::Kill {
                     id,
@@ -481,6 +541,8 @@ impl TerminalSession {
                 });
             }
         }
+        #[cfg(not(unix))]
+        let _ = timeout;
         self.writer = None;
     }
 
@@ -507,55 +569,11 @@ impl TerminalSession {
 #[cfg(unix)]
 fn read_events(
     mut client: Client,
-    client_id: String,
     session_id: String,
     state: Arc<Mutex<Emulator>>,
     alive: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
-    if client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .is_err()
-    {
-        alive.store(false, Ordering::SeqCst);
-        return;
-    }
-    let id = client.next_id();
-    match client.request(Request::Hello { id, client_id }) {
-        Ok(ServerMessage::Ok { .. }) => {}
-        _ => {
-            alive.store(false, Ordering::SeqCst);
-            return;
-        }
-    }
-    let id = client.next_id();
-    match client.request(Request::Attach {
-        id,
-        session_id,
-        from_seq: 0,
-    }) {
-        Ok(ServerMessage::Ok {
-            session: Some(info),
-            ..
-        }) => alive.store(info.alive, Ordering::SeqCst),
-        Ok(ServerMessage::Error { message, .. }) => {
-            log::warn!("attach to PTY daemon session failed: {message}");
-            alive.store(false, Ordering::SeqCst);
-            return;
-        }
-        Ok(other) => {
-            log::warn!("unexpected attach response from the PTY daemon: {other:?}");
-            alive.store(false, Ordering::SeqCst);
-            return;
-        }
-        Err(e) => {
-            log::warn!("attach to the PTY daemon failed: {e}");
-            alive.store(false, Ordering::SeqCst);
-            return;
-        }
-    }
-
-    let _ = client.set_read_timeout(Some(Duration::from_millis(200)));
     while !stop.load(Ordering::Relaxed) {
         match client.next_message() {
             Ok(ServerMessage::Output { bytes_b64, .. }) => {
@@ -582,6 +600,20 @@ fn read_events(
                 ) => {}
             Err(_) => break,
         }
+    }
+}
+
+#[cfg(unix)]
+fn cleanup_failed_spawn(control: &mut Client, integration_dir: Option<PathBuf>, created: Option<&str>) {
+    remove_integration_dir(integration_dir);
+    if let Some(session_id) = created {
+        let _ = control.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = control.set_write_timeout(Some(Duration::from_secs(2)));
+        let id = control.next_id();
+        let _ = control.request(Request::Kill {
+            id,
+            session_id: session_id.to_string(),
+        });
     }
 }
 

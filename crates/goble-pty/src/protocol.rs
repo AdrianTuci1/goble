@@ -30,6 +30,15 @@ pub enum Request {
     Hello { id: u64, client_id: String },
     /// List every session, alive or exited.
     List { id: u64 },
+    /// Close detached sessions that are not in `keep`, where each keep entry
+    /// is a `(pane_id, session_id)` pair. Sessions with at least one attached
+    /// client are never touched, so an independent launch can sweep after a
+    /// crash without disturbing another running window.
+    Sweep {
+        id: u64,
+        #[serde(default)]
+        keep: Vec<(String, String)>,
+    },
     /// Open a PTY and start `shell` in `cwd`.
     ///
     /// `args` and `env` are optional so an existing client keeps working; they
@@ -92,6 +101,7 @@ impl Request {
         match self {
             Self::Hello { id, .. }
             | Self::List { id }
+            | Self::Sweep { id, .. }
             | Self::Create { id, .. }
             | Self::Attach { id, .. }
             | Self::Detach { id, .. }
@@ -303,6 +313,10 @@ mod tests {
                 client_id: "gui".into(),
             },
             Request::List { id: 2 },
+            Request::Sweep {
+                id: 10,
+                keep: vec![("pane-1".into(), "s1".into())],
+            },
             Request::Create {
                 id: 3,
                 pane_id: "pane-1".into(),

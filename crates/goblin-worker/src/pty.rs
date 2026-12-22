@@ -165,7 +165,7 @@ impl PtyManager {
         // what a terminal inside the sandbox should see.
         let mut command = CommandBuilder::new(&shell);
         command.cwd(&cwd);
-        let child = match pair.slave.spawn_command(command) {
+        let mut child = match pair.slave.spawn_command(command) {
             Ok(child) => child,
             Err(error) => {
                 return vec![pty_error(

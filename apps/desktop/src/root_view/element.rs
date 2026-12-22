@@ -138,6 +138,12 @@ impl Element for RootView {
         if self.redraw_requested {
             return true;
         }
+        // An image decode still running on the worker earns the frame that
+        // swaps its placeholder for the pixels; once it lands the count drops
+        // back to zero and the window idles again.
+        if self.image_pending.get() > 0 {
+            return true;
+        }
         // A flyout with a pending hover-grace swap/close needs the frame that
         // applies it, even if the pointer has come to rest.
         if goble_ui::elements::popup_menu::hover_grace_pending() {

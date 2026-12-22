@@ -8,7 +8,7 @@
 
 mod bubble;
 mod code_card;
-mod image;
+pub(crate) mod image;
 pub(crate) mod plan_card;
 mod quote_rail;
 mod shimmer;
@@ -23,7 +23,8 @@ pub use bubble::ChatMessageBubble;
 pub use plan_card::build_plan_card;
 pub use image::{
     decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,
-    DecodedImage, FileImageView, ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
+    wait_for_image_decodes, DecodedImage, FileImageView, ImageCacheStats, ImageDecodeError,
+    ImageFitMode, ImagePreview, ImagePreviewState,
 };
 pub(crate) use quote_rail::QuoteRail;
 pub(crate) use tool_call::{live_activity_label, tool_fold_targets, ToolFoldTarget};

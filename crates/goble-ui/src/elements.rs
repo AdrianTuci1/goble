@@ -45,8 +45,8 @@ pub use accent::{
 };
 pub use chat_message_bubble::{
     decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,
-    ChatMessageBubble, DecodedImage, FileImageView, ImageDecodeError, ImageFitMode, ImagePreview,
-    ImagePreviewState,
+    wait_for_image_decodes, ChatMessageBubble, DecodedImage, FileImageView, ImageCacheStats,
+    ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
 };
 pub use checkbox::Checkbox;
 pub use chip::Chip;
@@ -386,10 +386,20 @@ pub struct AppContext {
     /// `1.0` is the logical/1x answer every host that does not publish one
     /// gets.
     pub render_scale: Rc<Cell<f32>>,
+    /// Decoded-image LRU and off-thread decode channels shared by every clone
+    /// of this context: transcript bubbles and the file viewer use one cache.
+    pub(crate) image_cache: Rc<RefCell<chat_message_bubble::image::ImageRuntime>>,
+    /// How many image decodes are still pending for this context. The root view
+    /// reads a clone to keep the frame clock awake until they land.
+    pub(crate) image_pending: Rc<Cell<usize>>,
 }
 
 impl Default for AppContext {
     fn default() -> Self {
+        let image_pending = Rc::new(Cell::new(0));
+        let image_cache = Rc::new(RefCell::new(
+            chat_message_bubble::image::ImageRuntime::new(Rc::clone(&image_pending)),
+        ));
         Self {
             theme: crate::theme::Theme::default(),
             window_control: crate::platform::window::WindowControl::default(),
@@ -402,11 +412,38 @@ impl Default for AppContext {
             open_menus: OpenMenus::default(),
             window_size: Rc::new(Cell::new(Vector2F::zero())),
             render_scale: Rc::new(Cell::new(1.0)),
+            image_cache,
+            image_pending,
         }
     }
 }
 
 impl AppContext {
+    /// The decoded-image cache counters for this context.
+    pub fn image_cache_stats(&self) -> ImageCacheStats {
+        self.image_cache.borrow().stats()
+    }
+
+    /// Whether any image decode requested on this context is still pending.
+    pub fn image_decodes_pending(&self) -> bool {
+        self.image_cache.borrow().has_pending()
+    }
+
+    /// A shared counter of pending image decodes, for the frame clock.
+    pub fn image_pending_counter(&self) -> Rc<Cell<usize>> {
+        self.image_cache.borrow().pending_counter()
+    }
+
+    /// Wait until every image decode requested on this context has landed.
+    /// Returns `false` on timeout; deterministic for tests and shutdown.
+    pub fn wait_for_image_decodes(&self, timeout: std::time::Duration) -> bool {
+        wait_for_image_decodes(self, timeout)
+    }
+
+    pub(crate) fn image_runtime(&self) -> &Rc<RefCell<chat_message_bubble::image::ImageRuntime>> {
+        &self.image_cache
+    }
+
     /// The window's one open-menu state.
     pub fn menus(&self) -> &OpenMenus {
         &self.open_menus

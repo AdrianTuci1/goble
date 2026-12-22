@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
+use super::image::{
+    lookup_image, resolve_image_target, ChatImage, ImageFigure, ImageLoading, ImageLookup,
+};
 use super::read_excerpt::{read_excerpt, read_excerpt_column, EXPANDED_LINE_CAP};
 use super::tool_call::{
     argument_str, call_diff_totals, clipped_line, tool_body_row, tool_body_span_row,
@@ -505,9 +507,17 @@ fn screenshot_detail(
         .and_then(serde_json::Value::as_str)
         .or_else(|| value.get("savedPath").and_then(serde_json::Value::as_str))?;
     let target = resolve_image_target(path);
-    let decoded = decoded_image(&target)?;
-    let image = ChatImage::new(decoded, false, app);
-    let figure = ImageFigure::new(image.finish(), None).finish();
+    let figure = match lookup_image(&target, app) {
+        ImageLookup::Ready(decoded) => {
+            let image = ChatImage::new(decoded, false, app);
+            ImageFigure::new(image.finish(), None).finish()
+        }
+        ImageLookup::Pending => {
+            let image = ImageLoading::chat(false, app);
+            ImageFigure::new(image.finish(), None).finish()
+        }
+        ImageLookup::Failed(_) | ImageLookup::Remote => return None,
+    };
     Some(DetailBlock::new("Screenshot", vec![figure]).with_max_height(300.0))
 }
 

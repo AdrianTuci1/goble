@@ -4666,15 +4666,35 @@ fn expanded_computer_use_screenshot_renders_the_stored_attachment() {
         "dataOmitted": true,
     })
     .to_string();
-    let (commands, _) = paint_tool_calls_with_fold(
-        vec![call(
-            "computer_use",
-            r#"{"method":"screenshot","params":{"appHandle":"a1","windowId":"w1"}}"#,
-            ToolCallStatus::Finished,
-            Some(&result),
-        )],
-        Some(ToolDisplayMode::Expanded),
+    let app = AppContext::default();
+    let call = call(
+        "computer_use",
+        r#"{"method":"screenshot","params":{"appHandle":"a1","windowId":"w1"}}"#,
+        ToolCallStatus::Finished,
+        Some(&result),
     );
+    let fold = HashMap::from([(tool_fold_key(&call, 0), ToolDisplayMode::Expanded)]);
+    let mut bubble = ChatMessageBubble::new(ChatRole::Assistant, Vec::new())
+        .with_tool_calls(vec![call])
+        .with_tool_fold(Rc::new(RefCell::new(fold)));
+
+    let first = paint_bubble(&mut bubble, &app);
+    let first_texts = drawn_texts(&first);
+    assert!(
+        first_texts.iter().any(|text| text == "Screenshot"),
+        "the screenshot detail block draws while loading: {first_texts:?}"
+    );
+    assert!(
+        !first.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. }
+                if source.ends_with(".png") && source.contains("goble-ui-cua-shot-")
+        )),
+        "the first frame is the placeholder, not a UI-thread decode"
+    );
+    assert!(app.wait_for_image_decodes(std::time::Duration::from_secs(10)));
+
+    let commands = paint_bubble(&mut bubble, &app);
     let texts = drawn_texts(&commands);
     assert!(
         texts.iter().any(|text| text == "Screenshot"),

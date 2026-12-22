@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::image::{decoded_image, resolve_image_target, ChatImage, ImageFigure};
+use super::image::{
+    lookup_image, resolve_image_target, ChatImage, ImageFigure, ImageLoading, ImageLookup,
+};
 use super::quote_rail::{QuoteRail, QUOTE_RAIL_WIDTH};
 use super::tool_call::{build_live_chain_row, build_tool_call_rows, clipped_line, to_text_span};
 use crate::color::ColorU;
@@ -976,29 +978,53 @@ impl ChatMessageBubble {
             ChatBlock::Image { alt, url } => {
                 let target = resolve_image_target(url);
                 let action = target.action();
-                if let Some(decoded) = decoded_image(&target) {
-                    let on_action = self.on_action.clone();
-                    let click = action.clone();
-                    let image = ChatImage::new(decoded, self.role == ChatRole::User, app);
-                    // The picture is the hit target: a local file opens in a
-                    // file pane, a remote URL through the guarded opener. The
-                    // caption below stays inert prose.
-                    let image = Chip::flat(image.finish())
-                        .with_on_click(move || {
-                            if let Some(cb) = on_action.as_ref() {
-                                (cb.borrow_mut())(click.clone());
-                            }
-                        })
-                        .finish();
-                    let caption = (!alt.trim().is_empty()).then(|| {
-                        Text::new(alt.clone())
-                            .with_color(chat_typography::chat_ink_quiet(app))
-                            .with_font_family(chat_typography::chat_font(app))
-                            .with_font_size(chat_typography::SMALL_SIZE)
-                            .with_line_height(chat_typography::SMALL_LH)
-                            .finish()
-                    });
-                    return ImageFigure::new(image, caption).finish();
+                match lookup_image(&target, app) {
+                    ImageLookup::Ready(decoded) => {
+                        let on_action = self.on_action.clone();
+                        let click = action.clone();
+                        let image = ChatImage::new(decoded, self.role == ChatRole::User, app);
+                        // The picture is the hit target: a local file opens in a
+                        // file pane, a remote URL through the guarded opener. The
+                        // caption below stays inert prose.
+                        let image = Chip::flat(image.finish())
+                            .with_on_click(move || {
+                                if let Some(cb) = on_action.as_ref() {
+                                    (cb.borrow_mut())(click.clone());
+                                }
+                            })
+                            .finish();
+                        let caption = (!alt.trim().is_empty()).then(|| {
+                            Text::new(alt.clone())
+                                .with_color(chat_typography::chat_ink_quiet(app))
+                                .with_font_family(chat_typography::chat_font(app))
+                                .with_font_size(chat_typography::SMALL_SIZE)
+                                .with_line_height(chat_typography::SMALL_LH)
+                                .finish()
+                        });
+                        return ImageFigure::new(image, caption).finish();
+                    }
+                    ImageLookup::Pending => {
+                        let on_action = self.on_action.clone();
+                        let click = action.clone();
+                        let image = ImageLoading::chat(self.role == ChatRole::User, app);
+                        let image = Chip::flat(image.finish())
+                            .with_on_click(move || {
+                                if let Some(cb) = on_action.as_ref() {
+                                    (cb.borrow_mut())(click.clone());
+                                }
+                            })
+                            .finish();
+                        let caption = (!alt.trim().is_empty()).then(|| {
+                            Text::new(alt.clone())
+                                .with_color(chat_typography::chat_ink_quiet(app))
+                                .with_font_family(chat_typography::chat_font(app))
+                                .with_font_size(chat_typography::SMALL_SIZE)
+                                .with_line_height(chat_typography::SMALL_LH)
+                                .finish()
+                        });
+                        return ImageFigure::new(image, caption).finish();
+                    }
+                    ImageLookup::Failed(_) | ImageLookup::Remote => {}
                 }
                 // No local bytes to draw (a network URL, an unsupported file,
                 // a failed decode): the alt text is the honest fallback. It

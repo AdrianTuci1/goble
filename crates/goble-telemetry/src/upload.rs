@@ -627,7 +627,9 @@ mod tests {
     #[test]
     fn a_queue_that_waited_long_enough_drains_anyway() {
         let dir = tempfile::tempdir().unwrap();
-        let queue = queue(dir.path());
+        // The item is two hours old, so the queue's age bound must not prune it
+        // before the drain policy sees that it waited past `max_wait`.
+        let queue = CrashQueue::new(dir.path(), 50, Duration::from_secs(24 * 60 * 60));
         let mut entry = QueueEntry::new(event());
         entry.queued_at = Utc::now() - chrono::Duration::hours(2);
         queue.enqueue_entry(entry).unwrap();

@@ -2878,20 +2878,28 @@ mod tests {
         );
 
         let app = AppContext::default();
-        let mut view = FileImageView::new(&path, &app).expect("the image decodes for the viewer");
-        let size = view.layout(
-            SizeConstraint::loose(vec2f(200.0, 100.0)),
-            &mut LayoutContext,
-            &app,
+        let mut view = FileImageView::new(&path, &app).expect("the image starts loading");
+        let paint_once = |view: &mut FileImageView| {
+            let size = view.layout(
+                SizeConstraint::loose(vec2f(200.0, 100.0)),
+                &mut LayoutContext,
+                &app,
+            );
+            assert_eq!(size, vec2f(200.0, 100.0), "the view fills its pane");
+            let mut ctx = PaintContext::new(Renderer::new());
+            view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+            ctx.renderer
+                .take()
+                .map(|r| r.commands().to_vec())
+                .unwrap_or_default()
+        };
+        let first = paint_once(&mut view);
+        assert!(
+            !first.iter().any(|command| matches!(command, RenderCommand::DrawImage { .. })),
+            "the first frame is the loading placeholder, not a synchronous decode"
         );
-        assert_eq!(size, vec2f(200.0, 100.0), "the view fills its pane");
-        let mut ctx = PaintContext::new(Renderer::new());
-        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-        let commands = ctx
-            .renderer
-            .take()
-            .map(|r| r.commands().to_vec())
-            .unwrap_or_default();
+        assert!(app.wait_for_image_decodes(std::time::Duration::from_secs(10)));
+        let commands = paint_once(&mut view);
         let drawn = commands.iter().find_map(|command| match command {
             RenderCommand::DrawImage {
                 rect,
@@ -2908,6 +2916,7 @@ mod tests {
             (200.0, 100.0),
             "the image is fitted to the pane, preserving its 2:1 aspect"
         );
+        assert_eq!(app.image_cache_stats().cached, 1);
     }
 
     #[test]

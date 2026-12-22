@@ -10,7 +10,7 @@
 //! impl (`element`). What the surfaces share — the root's own element and the
 //! app state it renders — stays here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -96,6 +96,10 @@ pub struct RootView {
     /// once, so the platform pulls the frame in instead of waiting out the idle
     /// heartbeat, and the frame that draws the change clears it.
     redraw_requested: bool,
+    /// Shared count of image decodes requested through the app's context. While
+    /// it is non-zero the clock stays live so the placeholder is replaced by the
+    /// image as soon as the worker answers instead of at the idle heartbeat.
+    image_pending: Rc<Cell<usize>>,
 }
 
 #[cfg(target_os = "macos")]

@@ -182,6 +182,9 @@ fn main() -> anyhow::Result<()> {
         telemetry.app_exited(Some(if result.is_ok() { 0 } else { 1 }));
         telemetry.shutdown(SHUTDOWN_DRAIN);
     }
+    // The file sink writes on its own thread; drain every record it accepted
+    // before the process leaves, including the shutdown path's own lines.
+    log::logger().flush();
     result
 }
 

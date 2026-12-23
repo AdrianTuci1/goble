@@ -4833,6 +4833,43 @@ fn notifications_page_matches_the_reference_and_controls_persist() {
     }
 }
 
+/// The General page no longer carries the old "not wired" placeholder: its
+/// System notifications row is the real app.agent_notifications toggle and
+/// writes the config file like every other switch.
+#[test]
+fn general_notification_row_is_wired_and_writes_the_config() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let row = fixture.row(SettingsCategory::General, "app.agent_notifications");
+    assert_eq!(row.label, "System notifications");
+    match row.control {
+        ControlModel::Toggle { ref path, value, .. } => {
+            assert_eq!(path, "app.agent_notifications");
+            assert!(value, "notifications default on");
+        }
+        other => panic!("system notifications is a toggle: {other:?}"),
+    }
+    let texts = fixture.drawn_text(SettingsCategory::General);
+    assert!(
+        !texts.iter().any(|text| text.to_lowercase().contains("not wired")),
+        "General has no not-wired notification placeholder: {texts:?}"
+    );
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.agent_notifications".to_string(),
+        value: false,
+    });
+    assert!(
+        fixture.text().contains("agent_notifications = false"),
+        "{}",
+        fixture.text()
+    );
+    assert!(matches!(
+        fixture
+            .row(SettingsCategory::General, "app.agent_notifications")
+            .control,
+        ControlModel::Toggle { value: false, .. }
+    ));
+}
+
 /// The page header override reaches both the overlay and the embedded settings
 /// renderer: Notifications / Manage your notification preferences., never the
 /// legacy Updates title or its old update-status content.

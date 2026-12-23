@@ -147,6 +147,11 @@ impl UiState {
             let id = self.inbox[0].id.clone();
             self.announce(&id);
         }
+        // A newly accepted report also drives the OS notification/sound
+        // backend (or its injected test double). Duplicate pushes returned
+        // above never reach this, so one event cannot alert twice.
+        let item = self.inbox[0].clone();
+        self.dispatch_agent_alert(&item);
         true
     }
 

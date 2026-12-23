@@ -32,6 +32,7 @@ impl RootView {
         state.borrow_mut().browser_meta = app.window_control.browser_meta_handle();
         state.borrow_mut().browser_close_requested =
             app.window_control.browser_close_handle();
+        state.borrow_mut().window_focused = app.window_control.focused_handle();
         if let Some(width) = desktop.get_ui_sidebar_width() {
             state.borrow_mut().sidebar_width = width.clamp(200.0, 480.0);
         }

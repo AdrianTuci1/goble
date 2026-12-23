@@ -253,6 +253,9 @@ impl Element for RootView {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
+        if let DispatchedEvent::Focus { gained } = event {
+            self.state.borrow_mut().set_window_focused(*gained);
+        }
         // The chord modifier's own press and release decide whether the
         // sidebar's conversation cards and every workspace tab advertise their
         // shortcut numbers. Tracked before the shortcuts, so the frame this

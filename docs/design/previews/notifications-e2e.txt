@@ -1,0 +1,16 @@
+Settings → Notifications real OS delivery e2e (headless Linux)
+platform: linux · desktop session: absent
+
+[PASS] headless/missing-tool honesty: backend reports Unsupported("notify-send is not installed (install libnotify-bin)") (no fake delivered)
+[PASS] notifications ON (action needed approval): notify-send	--app-name=Goble	--icon=dialog-warning	--hint=string:x-dunst-stack-tag:goble-conversation-c1	--hint=string:goble-conversation:c1	--hint=string:desktop-entry:goble	--action=default=Open	--wait	--	Command needs approval	Ada — git status
+[PASS] notifications ON (action needed question): notify-send	--app-name=Goble	--icon=dialog-warning	--hint=string:x-dunst-stack-tag:goble-conversation-c1	--hint=string:goble-conversation:c1	--hint=string:desktop-entry:goble	--action=default=Open	--wait	--	Agent asked a question	Ada — Deploy?
+[PASS] notifications ON (turn finished trigger): notify-send	--app-name=Goble	--icon=dialog-information	--hint=string:x-dunst-stack-tag:goble-conversation-c1	--hint=string:goble-conversation:c1	--hint=string:desktop-entry:goble	--action=default=Open	--wait	--	Agent turn finished	Ada — The turn completed.
+[PASS] notifications OFF: fake notify-send received 0 calls; sounds default OFF (0 sound calls)
+[PASS] sound ON with notifications OFF, volume 42%: paplay	--volume=27525	/tmp/goble/agent-notification.wav
+[PASS] sound OFF while notifications ON: 0 sound calls; notify=notify-send	--app-name=Goble	--icon=dialog-warning	--hint=string:x-dunst-stack-tag:goble-conversation-c2	--hint=string:goble-conversation:c2	--hint=string:desktop-entry:goble	--action=default=Open	--wait	--	Agent asked a question	Coder — Continue?
+[PASS] settings persistence/reload: notifications=false sounds=true volume=42 survived config.toml reload
+[PASS] focus suppression: focused+visible conversation c1 produced 0 notifications
+[PASS] focused app, background conversation c2: notify-send	--app-name=Goble	--icon=dialog-information	--hint=string:x-dunst-stack-tag:goble-conversation-c2	--hint=string:goble-conversation:c2	--hint=string:desktop-entry:goble	--action=default=Open	--wait	--	Agent turn finished	Coder — The turn completed.
+[PASS] notification click: opened/focused conversation c2
+[PASS] duplicate + throttle: duplicate error/finish and repeated approval in same conversation produced 1 notification each
+[PASS] volume 0: silent (no fake player invocation); volume 100 default confirmed

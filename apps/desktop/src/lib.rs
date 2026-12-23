@@ -17,6 +17,7 @@ pub mod features;
 pub mod git_process;
 pub mod logging;
 pub mod media;
+pub mod notifications;
 pub mod preview;
 pub mod projects;
 pub mod root_view;

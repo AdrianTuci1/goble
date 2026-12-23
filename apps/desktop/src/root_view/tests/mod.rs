@@ -56,6 +56,7 @@ mod filter_chord;
 mod hover_chip;
 mod models;
 mod nested_child;
+mod notifications;
 mod shimmer;
 mod sub_agent_events;
 mod topbar;

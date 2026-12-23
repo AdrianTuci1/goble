@@ -111,6 +111,17 @@ impl RootView {
         #[cfg(unix)]
         self.process_control_requests();
         self.drain_events();
+        // A clicked OS notification names the conversation to open/focus. The
+        // backend queues the id off the UI thread; adopt it here on the frame
+        // thread, then ask the window to come forward.
+        let notification_clicks = self
+            .state
+            .borrow_mut()
+            .poll_notification_clicks(self.desktop.as_deref());
+        if notification_clicks > 0 {
+            self.window_control.request_activate();
+            self.redraw_requested = true;
+        }
         // Collect the global search the worker has finished, if it answered the
         // query the field holds now. The walk runs off this thread, so this is
         // where its answer reaches the rows the sidebar draws.

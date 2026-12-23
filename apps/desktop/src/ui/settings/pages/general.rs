@@ -150,11 +150,12 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 "The turn-finished banner inside Goble.",
                 true,
             ))
-            .with_row(super::unavailable_row(
-                "system-notifications",
+            .with_row(toggle_row(
+                state,
+                "app.agent_notifications",
                 "System notifications",
-                "A system banner when a turn finishes.",
-                "system notifications are not wired yet",
+                "Show agent notifications from Goble.",
+                true,
             )),
     );
     sections.push(

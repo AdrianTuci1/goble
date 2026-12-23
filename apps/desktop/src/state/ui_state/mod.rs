@@ -1415,6 +1415,27 @@ pub struct UiState {
     pub announcements: Vec<AnnouncementEntry>,
     /// Monotonic id source for event-derived inbox items.
     pub next_inbox_id: u64,
+    /// Settings → Notifications: whether agent OS notifications are enabled
+    /// (`app.agent_notifications`, default true). Synced from config on every
+    /// settings refresh/write.
+    pub agent_notifications: bool,
+    /// Settings → Notifications: whether agent sounds play
+    /// (`app.agent_sounds`, default false).
+    pub agent_sounds: bool,
+    /// Settings → Notifications: sound output volume, 0–100
+    /// (`app.agent_sound_volume`, default 100).
+    pub agent_sound_volume: u8,
+    /// Whether the app window currently has OS focus. Shared with the
+    /// platform window handle so a focus change suppresses notifications for
+    /// the visible conversation without waiting for a frame.
+    pub window_focused: Rc<Cell<bool>>,
+    /// Real (or injected) OS notification/sound delivery backend.
+    pub notification_backend: Rc<RefCell<dyn crate::notifications::NotificationBackend>>,
+    /// Gating/dedupe/throttle policy for agent notifications.
+    pub notification_policy: crate::notifications::NotificationPolicy,
+    /// The last agent alert decision/result, kept for tests, previews and
+    /// honest diagnostics.
+    pub last_alert_outcome: Option<crate::notifications::AlertOutcome>,
     /// The agent-management panel (the topbar's dashboard): whether it is up,
     /// what narrows the roster, and its drafts.
     pub agent_dashboard: AgentDashboardState,

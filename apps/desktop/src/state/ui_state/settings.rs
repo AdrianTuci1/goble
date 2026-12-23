@@ -243,6 +243,18 @@ impl UiState {
         ));
         self.reduce_motion =
             crate::ui::settings::fields::app_bool(&self.settings, "reduce_motion", false);
+        // Settings → Notifications preferences drive the OS notification/sound
+        // backend; keep the app-wide copy in step with every write/reload.
+        self.agent_notifications =
+            crate::ui::settings::fields::app_bool(&self.settings, "agent_notifications", true);
+        self.agent_sounds =
+            crate::ui::settings::fields::app_bool(&self.settings, "agent_sounds", false);
+        self.agent_sound_volume = crate::ui::settings::fields::app_i64(
+            &self.settings,
+            "agent_sound_volume",
+            100,
+        )
+        .clamp(0, 100) as u8;
         // The Providers page's Accounts and Agent CLIs sections read the
         // catalog's PATH detection (a stat/resolve pass, no --version probe) so
         // a page opened from a restored layout is already populated. Only on

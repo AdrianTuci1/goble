@@ -327,6 +327,7 @@ fn render_notifications_previews(
     desktop: &Arc<DesktopState>,
     size: Vector2F,
 ) -> anyhow::Result<()> {
+    apply_notification_prefs_preview(desktop, true, false, 100)?;
     for (case, dark, accent) in [
         ("dark", true, None),
         ("light", false, None),
@@ -336,7 +337,33 @@ fn render_notifications_previews(
         apply_theme_mode_preview(desktop, dark, accent)?;
         render_notifications_case(assets, desktop, size, case)?;
     }
+    // TODO 2487-2489: the wired backend state — sounds ON with a non-default
+    // 42% volume — in dark and light, proving the toggle/slider/readout draw
+    // their persisted values.
+    apply_notification_prefs_preview(desktop, true, true, 42)?;
+    for (case, dark) in [("configured-dark", true), ("configured-light", false)] {
+        apply_theme_mode_preview(desktop, dark, None)?;
+        render_notifications_case(assets, desktop, size, case)?;
+    }
+    apply_notification_prefs_preview(desktop, true, false, 100)?;
     Ok(())
+}
+
+fn apply_notification_prefs_preview(
+    desktop: &Arc<DesktopState>,
+    notifications: bool,
+    sounds: bool,
+    volume: i64,
+) -> anyhow::Result<()> {
+    let ops = vec![
+        ConfigOp::set(
+            &["app", "agent_notifications"],
+            ConfigValue::Bool(notifications),
+        ),
+        ConfigOp::set(&["app", "agent_sounds"], ConfigValue::Bool(sounds)),
+        ConfigOp::set(&["app", "agent_sound_volume"], ConfigValue::Int(volume)),
+    ];
+    apply_appearance_ops(desktop, &ops)
 }
 
 fn render_notifications_case(

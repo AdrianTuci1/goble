@@ -67,7 +67,7 @@ pub struct BrowserRequest {
     pub frame: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WindowControl {
     inner: Rc<RefCell<Option<Box<dyn FnMut(bool)>>>>,
     /// The window's fullscreen state as the platform last reported it, shared
@@ -110,6 +110,36 @@ pub struct WindowControl {
     /// whose Stop SSH Server action finished stopping the remote process). The
     /// platform event loop exits on the next frame/event tick.
     close_requested: Rc<Cell<bool>>,
+    /// Whether the real window currently has OS keyboard focus, as reported by
+    /// winit's `WindowEvent::Focused`. Shared with the app state so agent
+    /// notifications can suppress the visible conversation. A headless tree
+    /// (tests/previews with no window) starts focused, so the focused
+    /// conversation is suppressed unless a test explicitly unfocuses it.
+    focused: Rc<Cell<bool>>,
+    /// Set when a notification click asked the window to come to the front;
+    /// the platform event loop consumes it and calls `focus_window`.
+    activate_requested: Rc<Cell<bool>>,
+}
+
+impl Default for WindowControl {
+    fn default() -> Self {
+        Self {
+            inner: Rc::default(),
+            fullscreen: Rc::default(),
+            cursor: Rc::default(),
+            cursor_handler: Rc::default(),
+            movable_handler: Rc::default(),
+            drag_handler: Rc::default(),
+            commands: Rc::default(),
+            browser: Rc::default(),
+            browser_frame: Rc::default(),
+            browser_meta: Rc::default(),
+            browser_close_requested: Rc::default(),
+            close_requested: Rc::default(),
+            focused: Rc::new(Cell::new(true)),
+            activate_requested: Rc::new(Cell::new(false)),
+        }
+    }
 }
 
 impl WindowControl {
@@ -308,6 +338,35 @@ impl WindowControl {
     /// before the event loop exits.
     pub fn request_close(&self) {
         self.close_requested.set(true);
+    }
+
+    /// Record the window's OS focus state (winit `WindowEvent::Focused`).
+    pub fn note_window_focused(&self, focused: bool) {
+        self.focused.set(focused);
+    }
+
+    /// Whether the window currently has OS focus. A tree with no window
+    /// (tests/previews) reads `true`, the product default for the focused
+    /// conversation.
+    pub fn is_window_focused(&self) -> bool {
+        self.focused.get()
+    }
+
+    /// Shared focus cell for app state that needs to observe focus changes
+    /// without waiting for a frame (agent notifications).
+    pub fn focused_handle(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.focused)
+    }
+
+    /// Ask the platform loop to bring the window to the front on its next
+    /// tick (used when an OS notification is clicked).
+    pub fn request_activate(&self) {
+        self.activate_requested.set(true);
+    }
+
+    /// Consume a pending activation request.
+    pub fn take_activate_request(&self) -> bool {
+        self.activate_requested.replace(false)
     }
 
     /// Whether the tree asked this window to close.
@@ -805,6 +864,7 @@ impl ApplicationHandler for App {
         // now on; the frame loop keeps the record current. Recording it here
         // means the first frame reads a real answer instead of "no window".
         window_control.note_window_fullscreen(window.fullscreen().is_some());
+        window_control.note_window_focused(window.has_focus());
         #[cfg(target_os = "macos")]
         {
             let movable_window = Arc::clone(&window);
@@ -1011,6 +1071,10 @@ impl ApplicationHandler for App {
             // A terminal tells the program it hosts whether the user is looking
             // at it (mode 1004), so the focus has to reach the element tree.
             winit::event::WindowEvent::Focused(gained) => {
+                self.app_context
+                    .borrow()
+                    .window_control
+                    .note_window_focused(gained);
                 let event = DispatchedEvent::Focus { gained };
                 let mut event_ctx = crate::elements::EventContext::default();
                 let app_context = self.app_context.borrow().clone();
@@ -1224,6 +1288,16 @@ impl ApplicationHandler for App {
             self.browser.destroy();
             event_loop.exit();
             return;
+        }
+        if self
+            .app_context
+            .borrow()
+            .window_control
+            .take_activate_request()
+        {
+            if let Some(window) = self.window.as_ref() {
+                window.focus_window();
+            }
         }
         #[cfg(target_os = "linux")]
         {
@@ -1540,6 +1614,23 @@ mod tests {
         wc.set_fullscreen(true);
         assert_eq!(*asked.borrow(), Some(true), "the window is told");
         assert!(wc.is_fullscreen(), "and the state reads back from the tree");
+    }
+
+    #[test]
+    fn focus_and_activate_state_is_shared_and_consumed() {
+        let wc = WindowControl::default();
+        assert!(wc.is_window_focused(), "headless trees start focused");
+        let handle = wc.focused_handle();
+        wc.note_window_focused(false);
+        assert!(!wc.is_window_focused());
+        assert!(!handle.get(), "the shared app-state cell follows the window");
+        handle.set(true);
+        assert!(wc.is_window_focused(), "window reads the shared cell back");
+
+        assert!(!wc.take_activate_request());
+        wc.request_activate();
+        assert!(wc.take_activate_request(), "the platform consumes one request");
+        assert!(!wc.take_activate_request(), "the request is one-shot");
     }
 
     #[test]

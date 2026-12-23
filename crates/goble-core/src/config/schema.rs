@@ -231,7 +231,7 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         path: &["app", "in_app_notifications"],
         label: "In-app announcements",
         description:
-            "The turn-finished banner. System notifications are not available in this build.",
+            "The turn-finished banner. System notifications live under Notifications.",
         kind: FieldKind::Bool,
         default: Some("true"),
         page: SettingsPage::General,

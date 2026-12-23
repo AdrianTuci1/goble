@@ -380,15 +380,15 @@ fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
     }
     let size = vec2f(1200.0, 1000.0);
     let commands = render_element(&mut root, size, &app);
-    // The side panel's file topbar magnifier (not the sidebar's search). The
-    // file topbar is its own row below the 44 pt chrome band.
+    // The side panel's file topbar ellipsis opens the actions menu; Find is a
+    // menu row there now.
     let topbar_top = crate::ui::chrome::CHROME_HEIGHT;
     let topbar_bottom = topbar_top + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
-    let search = commands
+    let menu = commands
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if *name == "search"
+                if *name == "dots-vertical"
                     && origin.x > size.x * 0.55
                     && origin.y >= topbar_top
                     && origin.y < topbar_bottom =>
@@ -397,8 +397,17 @@ fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
             }
             _ => None,
         })
-        .expect("the file topbar draws a search icon");
-    click(&mut root, &app, search + vec2f(6.0, 6.0));
+        .expect("the file topbar draws its menu control");
+    click(&mut root, &app, menu + vec2f(6.0, 6.0));
+    let commands = render_element(&mut root, size, &app);
+    let find = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } if text == "Find in file" => Some(*origin),
+            _ => None,
+        })
+        .expect("the file actions menu draws Find in file");
+    click(&mut root, &app, find + vec2f(12.0, 6.0));
 
     let commands = render_element(&mut root, size, &app);
     let opened = drawn_texts(&commands);
@@ -1259,6 +1268,28 @@ fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
             _ => None,
         })
     };
+    let click_menu_item = |root: &mut Box<dyn Element>,
+                           app: &AppContext,
+                           label: &str| {
+        let commands = render_element(root, size, app);
+        for name in ["dots-vertical", "search", "square-split-horizontal", "code", "eye"] {
+            assert!(
+                topbar_icon(&commands, name).is_none() || name == "dots-vertical",
+                "the file topbar only keeps the four allowed icons: {name}"
+            );
+        }
+        let menu = topbar_icon(&commands, "dots-vertical").expect("the topbar menu control");
+        click(root, app, menu);
+        let commands = render_element(root, size, app);
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the menu draws {label:?}: {:?}", drawn_texts(&commands)));
+        click(root, app, row + vec2f(12.0, 6.0));
+    };
     let commands = render_element(&mut root, size, &app);
     assert_eq!(
         state.borrow().side_file_formatted,
@@ -1266,12 +1297,12 @@ fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
         "a Markdown file opens in source mode until the user asks for the preview"
     );
     assert!(
-        topbar_icon(&commands, "code").is_some(),
-        "source mode shows the code glyph"
+        topbar_icon(&commands, "code").is_none(),
+        "the code toggle moved into the ellipsis menu"
     );
     assert!(
         topbar_icon(&commands, "eye").is_none(),
-        "the eye belongs to formatted mode"
+        "the eye belongs to formatted mode and lives in the menu"
     );
     assert!(
         drawn_texts(&commands).iter().any(|text| text == "```"),
@@ -1279,8 +1310,7 @@ fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
         drawn_texts(&commands)
     );
 
-    let toggle = topbar_icon(&commands, "code").expect("the source-mode toggle");
-    click(&mut root, &app, toggle);
+    click_menu_item(&mut root, &app, "Show formatted preview");
     assert!(
         state.borrow().side_file_formatted,
         "the toggle switches the tab to the formatted preview"
@@ -1307,10 +1337,6 @@ fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
         !texts.iter().any(|text| text == "```"),
         "formatted mode is not the raw source: {texts:?}"
     );
-    assert!(
-        topbar_icon(&commands, "eye").is_some(),
-        "formatted mode shows the eye glyph"
-    );
 
     // Leaving the document and returning keeps its mode.
     {
@@ -1325,17 +1351,19 @@ fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
     );
     let commands = render_element(&mut root, size, &app);
     assert!(
-        topbar_icon(&commands, "eye").is_some(),
-        "the remembered preview still wears its own glyph"
+        drawn_texts(&commands)
+            .iter()
+            .any(|text| text == "Field guide"),
+        "the remembered preview is the formatted document: {:?}",
+        drawn_texts(&commands)
     );
 
-    let toggle = topbar_icon(&commands, "eye").expect("the preview-mode toggle");
-    click(&mut root, &app, toggle);
+    click_menu_item(&mut root, &app, "Show source code");
     assert!(!state.borrow().side_file_formatted);
     let commands = render_element(&mut root, size, &app);
     assert!(
-        topbar_icon(&commands, "code").is_some(),
-        "switching back returns the code glyph"
+        topbar_icon(&commands, "code").is_none(),
+        "the code glyph stays inside the menu"
     );
     assert!(
         drawn_texts(&commands).iter().any(|text| text == "```"),
@@ -1464,4 +1492,583 @@ fn formatted_artifact_reuses_its_markdown_parse_until_the_file_revision_changes(
         third_texts.iter().any(|text| text == "Updated Body"),
         "the updated Markdown body is drawn: {third_texts:?}"
     );
+}
+
+/// GN: the standalone file view wraps long code lines by default, keeps the
+/// gutter aligned and syntax colours across the fold, and its topbar toggle
+/// turns wrapping off into horizontal scrolling and back on, persisted.
+#[test]
+fn the_file_view_wraps_long_code_and_its_toggle_restores_sideways_scroll() {
+    let app = AppContext::default();
+    let (mut root, state, _store_dir, desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let path = workspace.path().join("wrapped.rs");
+    let long = "let long_expression = alpha_token + beta_token + gamma_token + delta_token + epsilon_token + zeta_token + eta_token + theta_token + iota_token + kappa_token + lambda_token + mu_token + nu_token + xi_token + omicron_token + pi_token + rho_token + sigma_token + tau_token + upsilon_token + phi_token + chi_token + psi_token + omega_token;";
+    std::fs::write(&path, format!("fn main() {{\n{long}\n}}\n")).unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.sidebar_visible = false;
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_file_tree_open = false;
+        s.open_file_tab(path_string.clone());
+    }
+    let size = vec2f(1200.0, 900.0);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let topbar_bottom = crate::ui::chrome::CHROME_HEIGHT
+        + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
+
+    // Default wrapped: the long line is drawn across multiple visual rows at
+    // the same code column, with the line number only on the first row.
+    let alpha = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y > topbar_bottom =>
+            {
+                Some((*origin, text.clone()))
+            }
+            _ => None,
+        })
+        .expect("the wrapped line's first token is drawn");
+    let omega = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y > topbar_bottom =>
+            {
+                Some((*origin, text.clone()))
+            }
+            _ => None,
+        })
+        .expect("the wrapped line's last token is drawn");
+    assert!(
+        (omega.0.y - alpha.0.y).abs() > crate::ui::file_view::LINE_BOX * 0.5,
+        "the long line wraps across visual rows: alpha {alpha:?}, omega {omega:?}"
+    );
+    let numbers: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.trim() == "2" && origin.y > topbar_bottom =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers.len(), 1, "the line number is drawn once for the wrapped line");
+    let row_start_x = |y: f32| -> f32 {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. }
+                    if (origin.y - y).abs() < 0.75
+                        && origin.y > topbar_bottom
+                        && origin.x > numbers[0].x + 10.0
+                        && !text.trim().is_empty() =>
+                {
+                    Some(origin.x)
+                }
+                _ => None,
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    let first_row_x = row_start_x(alpha.0.y);
+    let next_row_x = row_start_x(omega.0.y);
+    assert!(
+        first_row_x.is_finite() && next_row_x.is_finite(),
+        "both wrapped rows draw code: {first_row_x} {next_row_x}"
+    );
+    assert!(
+        (first_row_x - next_row_x).abs() < 0.5,
+        "continuation rows keep the code column aligned with the first row: {first_row_x} vs {next_row_x}"
+    );
+    let colours: std::collections::HashSet<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText {
+                color,
+                origin,
+                font_family,
+                ..
+            } if origin.y > topbar_bottom
+                && origin.x >= alpha.0.x - 1.0
+                && *font_family == goble_ui::theme::FontFamily::Mono =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        colours.len() > 1,
+        "syntax colours survive wrapping the long line: {colours:?}"
+    );
+    let hscroll = state
+        .borrow()
+        .file_hscroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the file viewer keeps a horizontal scroll handle");
+    assert_eq!(
+        hscroll.borrow().max_offset(),
+        0.0,
+        "wrapped code does not need horizontal travel"
+    );
+
+    // Toggle wrap off from the topbar: the line unwraps to one clipped row and
+    // horizontal scrolling returns; the choice is persisted.
+    let wrap_icon = file_topbar_icon_origin(&commands, "wrap-text", size)
+        .expect("the file topbar draws the word-wrap toggle");
+    click(&mut root, &app, wrap_icon + vec2f(7.0, 7.0));
+    assert!(!state.borrow().word_wrap, "the topbar toggle turns wrap off");
+    assert!(
+        !desktop.get_word_wrap(),
+        "the wrap choice is persisted to the desktop store"
+    );
+    let commands = render_element(&mut root, size, &app);
+    let unwrapped_alpha = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y > topbar_bottom =>
+            {
+                Some((*origin, text.clone()))
+            }
+            _ => None,
+        })
+        .expect("the unwrapped line's first token is still drawn");
+    let unwrapped_omega = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y > topbar_bottom =>
+            {
+                Some((*origin, text.clone()))
+            }
+            _ => None,
+        })
+        .expect("the unwrapped line's last token is still in the clipped row");
+    assert!(
+        (unwrapped_omega.0.y - unwrapped_alpha.0.y).abs() < 0.5,
+        "wrap off puts the whole line back on one row"
+    );
+    let hscroll = state
+        .borrow()
+        .file_hscroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the unwrapped viewer has a horizontal scroll handle");
+    assert!(
+        hscroll.borrow().max_offset() > 0.0,
+        "wrap off restores horizontal scrolling to the end of the long line"
+    );
+
+    // Toggle wrap back on: rows wrap again and the sideways offset resets.
+    let commands = render_element(&mut root, size, &app);
+    let wrap_icon = file_topbar_icon_origin(&commands, "wrap-text", size)
+        .expect("the word-wrap toggle stays on the topbar");
+    click(&mut root, &app, wrap_icon + vec2f(7.0, 7.0));
+    assert!(state.borrow().word_wrap, "the toggle turns wrap back on");
+    assert!(desktop.get_word_wrap());
+    let commands = render_element(&mut root, size, &app);
+    let alpha = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y > topbar_bottom =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the rewrapped line is drawn");
+    let omega = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y > topbar_bottom =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the rewrapped line's tail is drawn");
+    assert!(
+        (omega.y - alpha.y).abs() > crate::ui::file_view::LINE_BOX * 0.5,
+        "turning wrap back on folds the line again"
+    );
+    let hscroll = state
+        .borrow()
+        .file_hscroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the rewrapped viewer keeps a horizontal scroll handle");
+    assert_eq!(
+        hscroll.borrow().max_offset(),
+        0.0,
+        "the sideways offset is cleared when wrap returns"
+    );
+}
+
+/// GN: the ellipsis menu carries Copy content, Download file, Copy path and
+/// the platform reveal row, and every action runs the real handler.
+#[test]
+fn the_file_topbar_menu_runs_copy_download_copy_path_and_reveal() {
+    let app = AppContext::default();
+    let (mut root, state, _store_dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+    let path = workspace.path().join("docs/sample.rs");
+    let content = "fn main() {\n    let value = 42;\n}\n";
+    std::fs::write(&path, content).unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.sidebar_visible = false;
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_file_tree_open = false;
+        s.open_file_tab(path_string.clone());
+    }
+    let size = vec2f(1200.0, 900.0);
+    let run_menu = |root: &mut Box<dyn Element>, label: &str| {
+        let commands = render_element(root, size, &app);
+        let menu = file_topbar_icon_origin(&commands, "dots-vertical", size)
+            .expect("the file topbar draws its menu control");
+        click(root, &app, menu + vec2f(7.0, 7.0));
+        let commands = render_element(root, size, &app);
+        let row = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the menu draws {label:?}: {:?}", drawn_texts(&commands)));
+        click(root, &app, row + vec2f(12.0, 6.0));
+    };
+
+    let commands = render_element(&mut root, size, &app);
+    let menu = file_topbar_icon_origin(&commands, "dots-vertical", size)
+        .expect("the file topbar draws its menu control");
+    click(&mut root, &app, menu + vec2f(7.0, 7.0));
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    let reveal = crate::ui::file_menu::file_actions_reveal_label();
+    for label in ["Copy content", "Download file", "Copy path", reveal] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the file menu draws {label:?}: {texts:?}"
+        );
+    }
+    // Close the open menu by Escape before running rows one at a time.
+    let mut ctx = EventContext::default();
+    let _ = root.dispatch_event(
+        &DispatchedEvent::KeyDown {
+            key: "Escape".to_string(),
+            modifiers: ModifiersState::none(),
+        },
+        &mut ctx,
+        &app,
+    );
+
+    run_menu(&mut root, "Copy content");
+    assert_eq!(
+        crate::clipboard::paste_text().as_deref(),
+        Some(content),
+        "Copy content puts the file's text on the clipboard"
+    );
+    run_menu(&mut root, "Copy path");
+    assert_eq!(
+        crate::clipboard::paste_text().as_deref(),
+        Some(path_string.as_str()),
+        "Copy path puts the file's path on the clipboard"
+    );
+
+    let downloads = tempfile::tempdir().expect("downloads");
+    state.borrow_mut().settings.browser_download_dir =
+        downloads.path().to_string_lossy().to_string();
+    run_menu(&mut root, "Download file");
+    let downloaded = downloads.path().join("sample.rs");
+    assert!(
+        downloaded.is_file(),
+        "Download file copies the file into the download folder: {:?}",
+        std::fs::read_dir(downloads.path())
+            .map(|rows| rows.flatten().map(|row| row.path()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&downloaded).unwrap(),
+        content,
+        "the downloaded file carries the original bytes"
+    );
+
+    run_menu(&mut root, reveal);
+    assert_eq!(
+        state.borrow().side_file_tab.as_deref(),
+        Some(path_string.as_str()),
+        "reveal leaves the open file untouched"
+    );
+}
+
+/// GN: Refresh re-reads the file immediately, even inside the stat throttle,
+/// and draws the new contents on the next frame.
+#[test]
+fn the_file_topbar_refresh_rereads_the_file_at_once() {
+    let app = AppContext::default();
+    let (mut root, state, _store_dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let path = workspace.path().join("refresh_me.txt");
+    std::fs::write(&path, "old content\n").unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.sidebar_visible = false;
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_file_tree_open = false;
+        s.open_file_tab(path_string);
+    }
+    let size = vec2f(1200.0, 900.0);
+    let commands = render_element(&mut root, size, &app);
+    assert!(drawn_texts(&commands).iter().any(|text| text.contains("old content")));
+    std::fs::write(&path, "new content\n").unwrap();
+    let commands = render_element(&mut root, size, &app);
+    let refresh = file_topbar_icon_origin(&commands, "refresh", size)
+        .expect("the file topbar draws Refresh");
+    click(&mut root, &app, refresh + vec2f(7.0, 7.0));
+    let commands = render_element(&mut root, size, &app);
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text.contains("new content")),
+        "Refresh re-reads the file and draws the new text: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("old content")),
+        "the old contents are gone after Refresh: {texts:?}"
+    );
+}
+
+/// GN: the four-icon file topbar stays ordered and inside a narrow panel with
+/// a long filename; the wrap toggle shows its active fill and tooltips name
+/// each icon.
+#[test]
+fn the_file_topbar_fits_four_icons_at_narrow_width_and_marks_wrap_active() {
+    let app = AppContext::default();
+    let (mut root, state, _store_dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let path = workspace.path().join(
+        "a_very_long_file_name_that_must_elide_without_pushing_the_four_controls_out_of_the_topbar.rs",
+    );
+    std::fs::write(&path, "fn main() {}\n").unwrap();
+    let path_string = path.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.sidebar_visible = true;
+        s.sidebar_width = 250.0;
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = false;
+        s.side_split_ratio = 0.6;
+        s.side_file_tree_open = false;
+        s.open_file_tab(path_string);
+    }
+    let size = vec2f(900.0, 700.0);
+    let commands = render_element(&mut root, size, &app);
+    let icons: Vec<(String, Vector2F, f32, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name,
+                origin,
+                size: icon_size,
+                ..
+            } if origin.y >= crate::ui::chrome::CHROME_HEIGHT
+                && origin.y
+                    < crate::ui::chrome::CHROME_HEIGHT + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
+                && origin.x > size.x * 0.5 =>
+            {
+                Some((name.clone(), *origin, *icon_size, *icon_size))
+            }
+            _ => None,
+        })
+        .collect();
+    let names: Vec<&str> = icons.iter().map(|(name, ..)| name.as_str()).collect();
+    let expected = ["dots-vertical", "wrap-text", "refresh", "list"];
+    assert_eq!(
+        names, expected,
+        "the narrow file topbar keeps exactly the four icons in order: {icons:?}"
+    );
+    for (name, origin, width, _) in &icons {
+        assert!(
+            origin.x + width <= size.x - 20.0,
+            "{name} stays inside the narrow panel: {origin:?} in {size:?}"
+        );
+    }
+    // The active wrap toggle paints its Selected fill behind the glyph.
+    let wrap = icons
+        .iter()
+        .find(|(name, ..)| name == "wrap-text")
+        .expect("wrap icon");
+    let selected = app.theme.color(ColorToken::Selected);
+    let wrap_center = wrap.1 + vec2f(7.0, 7.0);
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == selected
+                    && rect.contains(goble_ui::geometry::PointF::new(
+                        wrap_center.x,
+                        wrap_center.y
+                    ))
+        )),
+        "the active wrap toggle draws an active fill behind its icon"
+    );
+    // Hovering each icon shows its named tooltip.
+    for (name, tip) in [
+        ("dots-vertical", "More actions"),
+        ("wrap-text", "Word wrap"),
+        ("refresh", "Refresh file"),
+        ("list", "Hide file sidebar"),
+    ] {
+        let origin = icons
+            .iter()
+            .find(|(drawn, ..)| drawn == name)
+            .map(|(_, origin, ..)| *origin)
+            .expect("icon");
+        let commands = render_at(&mut root, &app, size, origin + vec2f(7.0, 7.0));
+        assert!(
+            drawn_texts(&commands).iter().any(|text| text == tip),
+            "the {name} icon names its action in a tooltip: {:?}",
+            drawn_texts(&commands)
+        );
+    }
+}
+
+/// GN: the read-only body (here with the Find bar open) also wraps long code
+/// lines and keeps the gutter aligned.
+#[test]
+fn the_read_only_file_body_wraps_with_find_open() {
+    let app = AppContext::default();
+    let (mut root, state, _store_dir, _desktop) = app_root_with_desktop();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let path = workspace.path().join("readonly.rs");
+    let long = "let long_read = alpha_token + beta_token + gamma_token + delta_token + epsilon_token + zeta_token + eta_token + theta_token + iota_token + kappa_token + lambda_token + mu_token + nu_token + xi_token + omicron_token + pi_token + omega_token;";
+    std::fs::write(&path, format!("{long}\n")).unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
+        s.sidebar_visible = false;
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_file_tree_open = false;
+        s.open_file_tab(path.to_string_lossy().to_string());
+        s.open_file_find();
+    }
+    let size = vec2f(1200.0, 900.0);
+    let _ = render_element(&mut root, size, &app);
+    let commands = render_element(&mut root, size, &app);
+    let body_top = crate::ui::chrome::CHROME_HEIGHT
+        + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
+        + crate::ui::file_find::FIND_BAR_HEIGHT;
+    let alpha_y = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y >= body_top - 2.0 =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("the read-only wrap draws the start");
+    let omega_y = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y >= body_top - 2.0 =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("the read-only wrap draws the end");
+    assert!(
+        (omega_y - alpha_y).abs() > crate::ui::file_view::LINE_BOX * 0.5,
+        "the read-only body folds the long line: {alpha_y} -> {omega_y}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawText { text, origin, .. }
+                if text.trim() == "1" && origin.y >= body_top - 2.0))
+            .count(),
+        1,
+        "the line number stays on the first visual row"
+    );
+
+    state.borrow_mut().word_wrap = false;
+    let commands = render_element(&mut root, size, &app);
+    let alpha_off = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y >= body_top - 2.0 =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("unwrapped start is drawn");
+    let omega_off = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y >= body_top - 2.0 =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("unwrapped end is drawn");
+    assert!(
+        (omega_off - alpha_off).abs() < 0.5,
+        "wrap off returns the read-only line to one row: {alpha_off} -> {omega_off}"
+    );
+    let hscroll = state
+        .borrow()
+        .file_hscroll
+        .get(&crate::state::SIDE_FILE_PANE_ID)
+        .cloned()
+        .expect("the read-only viewer keeps its horizontal scroll");
+    assert!(
+        hscroll.borrow().max_offset() > 0.0,
+        "wrap off restores horizontal scroll in the read-only body"
+    );
+}
+
+fn file_topbar_icon_origin(
+    commands: &[RenderCommand],
+    name: &str,
+    size: Vector2F,
+) -> Option<Vector2F> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::DrawIcon { name: drawn, origin, .. }
+            if drawn == name
+                && origin.y >= crate::ui::chrome::CHROME_HEIGHT
+                && origin.y
+                    < crate::ui::chrome::CHROME_HEIGHT
+                        + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
+                && origin.x > size.x * 0.5 =>
+        {
+            Some(*origin)
+        }
+        _ => None,
+    })
 }

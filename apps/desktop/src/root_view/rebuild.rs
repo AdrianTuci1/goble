@@ -322,6 +322,12 @@ impl RootView {
         // frame reads the file caches and draws the buffers.
         self.file_cache.borrow_mut().poll_saves();
         self.diff_files.borrow_mut().poll_saves();
+        // A Refresh press marks its path for a forced re-read even if the stat
+        // throttle would otherwise reuse the cached answer.
+        let file_refreshes = std::mem::take(&mut self.state.borrow_mut().file_refresh_requests);
+        if !file_refreshes.is_empty() {
+            self.file_cache.borrow_mut().invalidate(&file_refreshes);
+        }
         let snapshot = {
             let s = self.state.borrow();
             let pane_chat = s.pane_chat_snapshot();
@@ -1041,6 +1047,7 @@ impl RootView {
                 interface_layout: s.interface_layout,
                 reduce_motion: s.reduce_motion,
                 auto_save_on_close: s.auto_save_on_close,
+                word_wrap: s.word_wrap,
                 pending_close_pane: s.pending_close_pane,
                 pending_close_file: s.pending_close_file.clone(),
                 theme_primary: s.theme_primary.clone(),
@@ -1175,6 +1182,7 @@ impl RootView {
                 side_file_formatted: s.side_file_formatted,
                 side_files_show_explorer: s.side_files_show_explorer,
                 side_file_tree_open: s.side_file_tree_open,
+                file_topbar_menu_open: s.file_topbar_menu_open.clone(),
                 side_file_tree_width: s.side_file_tree_width.clone(),
                 side_file_tree_resizing: s.side_file_tree_resizing.clone(),
                 file_find_open: s.file_find_open,

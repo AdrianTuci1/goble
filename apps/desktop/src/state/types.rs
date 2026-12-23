@@ -1084,6 +1084,9 @@ pub struct PaneControls {
     pub diff_commit_focus: Rc<RefCell<bool>>,
     /// Whether the commit split button's menu (push, pull request) is open.
     pub diff_commit_menu_open: Rc<RefCell<bool>>,
+    /// Whether the review topbar's ellipsis actions menu is open. App-owned so
+    /// the menu survives the per-frame rebuild.
+    pub diff_actions_menu_open: Rc<RefCell<bool>>,
     pub diff_commit_message: Rc<RefCell<String>>,
     /// The file whose revert icon was pressed, while its header asks whether
     /// to discard the change. One at a time, and never a press that reverts on
@@ -1185,6 +1188,7 @@ impl PaneControls {
             diff_commit_open: Rc::new(RefCell::new(false)),
             diff_commit_focus: Rc::new(RefCell::new(false)),
             diff_commit_menu_open: Rc::new(RefCell::new(false)),
+            diff_actions_menu_open: Rc::new(RefCell::new(false)),
             diff_commit_message: Rc::new(RefCell::new(String::new())),
             diff_revert_confirm: Rc::new(RefCell::new(None)),
             diff_git_status: Rc::new(RefCell::new(None)),

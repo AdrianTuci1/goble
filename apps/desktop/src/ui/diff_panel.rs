@@ -206,7 +206,8 @@ pub(crate) fn build_diff_pane(
     // would be covered by the cards under it.
     let toolbar = match (detail, controls.as_ref()) {
         (Some(Some(detail)), Some(controls)) => {
-            let view = crate::state::review_for(&actions.review_views, pane_id);
+            let mut view = crate::state::review_for(&actions.review_views, pane_id);
+            view.wrap = state.word_wrap;
             let selected = controls.diff_selected.borrow().clone();
             let expanded = controls.diff_expanded.borrow().clone();
             Some(review_controls(
@@ -219,6 +220,7 @@ pub(crate) fn build_diff_pane(
                 &view,
                 *controls.diff_sidebar.borrow(),
                 compact,
+                controls.diff_actions_menu_open.clone(),
                 &CommitView {
                     open: commit_open,
                     menu_open: controls.diff_commit_menu_open.clone(),
@@ -301,6 +303,7 @@ pub(crate) fn build_diff_pane(
                     visible,
                     sidebar,
                     state.active_pane_id == pane_id,
+                    state.word_wrap,
                     controls.diff_scroll.clone(),
                     controls.diff_list_scroll.clone(),
                     controls.diff_revert_confirm.clone(),
@@ -437,6 +440,7 @@ pub(crate) fn build_review_tab(
                     controls.diff_visible.clone(),
                     show_rail,
                     true,
+                    state.word_wrap,
                     controls.diff_scroll.clone(),
                     controls.diff_list_scroll.clone(),
                     controls.diff_revert_confirm.clone(),
@@ -494,55 +498,35 @@ fn build_review_topbar(
     actions: &UiActions,
     pane_id: u64,
 ) -> Box<dyn Element> {
-    let on_diff = actions.on_diff_panel.clone();
-    let toggle_files = {
-        let on_diff = on_diff.clone();
-        move || (on_diff.borrow_mut())(pane_id, DiffPanelAction::ToggleSidebar)
-    };
-    let on_search = actions.on_spotlight.clone();
-    let search = Tooltip::new(
-        TopbarButton::new(
-            Icon::new("search")
-                .with_size(14.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
-        .with_size(26.0)
-        .with_corner_radius(7.0)
-        .with_on_click(move || {
-            (on_search.borrow_mut())(crate::ui::spotlight::SpotlightAction::Open)
-        })
-        .finish(),
-        "Search",
-    )
-    .with_position(TooltipPosition::Below)
-    .finish();
-    let sidebar = Tooltip::new(
-        TopbarButton::new(
-            // GP: the Review content topbar's file-sidebar toggle is the
-            // lucide `list` glyph, in the same 26 pt / 14 pt control as the
-            // magnifier beside it. The general topbar keeps its own panel
-            // control.
-            Icon::new("list")
-                .with_size(14.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
-        .with_size(26.0)
-        .with_corner_radius(7.0)
-        .with_on_click(toggle_files)
-        .finish(),
-        "Show/hide files",
-    )
-    .with_position(TooltipPosition::Below)
-    .finish();
+    let controls = state.pane_controls.get(&pane_id).cloned();
+    let selected = controls
+        .as_ref()
+        .and_then(|controls| controls.diff_selected.borrow().clone());
+    let sidebar_open = controls
+        .as_ref()
+        .is_some_and(|controls| *controls.diff_sidebar.borrow());
+    let menu_open = controls
+        .as_ref()
+        .map(|controls| controls.diff_actions_menu_open.clone())
+        .unwrap_or_else(|| Rc::new(RefCell::new(false)));
     let detail = state
         .pane_diffs
         .get(&pane_id)
-        .and_then(|detail| detail.as_ref());
+        .and_then(|detail| detail.as_deref());
     let files = detail.map(|detail| detail.files.len()).unwrap_or(0);
+    let icon_controls = diff_action_controls(
+        app,
+        actions,
+        pane_id,
+        detail,
+        selected.as_deref(),
+        sidebar_open,
+        state.word_wrap,
+        menu_open,
+        None,
+    );
     if files == 0 {
-        // 595: empty review keeps only the magnifier and the sidebar toggle.
+        // 595: empty review keeps only the same minimal trailing icon set.
         return crate::ui::chrome::side_tab_topbar_frame(
             Container::new(
                 Flex::row()
@@ -550,8 +534,7 @@ fn build_review_topbar(
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
                     .with_spacing(2.0)
                     .with_child(Expanded::new(Empty::new().finish()).finish())
-                    .with_child(search)
-                    .with_child(sidebar)
+                    .with_child(icon_controls)
                     .finish(),
             )
             .with_padding(EdgeInsets::new(
@@ -618,13 +601,6 @@ fn build_review_topbar(
                 .finish(),
         )
         .finish();
-    // 1290: the Review side panel's Commit is the same joined split control
-    // as Automations' New: one casing, a 1 pt divider, the label and the
-    // chevron-down in the same button, and the live Appearance accent fill.
-    // The control keeps its 24 pt segment height (26 pt with the casing) in
-    // every state; a clean tree or a running git job only dims it and reports
-    // why in the tooltip.
-    let controls = state.pane_controls.get(&pane_id).cloned();
     let commit_busy = controls
         .as_ref()
         .is_some_and(|controls| *controls.diff_git_busy.borrow());
@@ -645,24 +621,6 @@ fn build_review_topbar(
         files > 0,
         commit_status,
     );
-    let on_diff_kebab = on_diff.clone();
-    let kebab = Tooltip::new(
-        TopbarButton::new(
-            Icon::new("dots-vertical")
-                .with_size(14.0)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
-        .with_size(26.0)
-        .with_corner_radius(7.0)
-        .with_on_click(move || {
-            (on_diff_kebab.borrow_mut())(pane_id, DiffPanelAction::ToggleSidebar)
-        })
-        .finish(),
-        "Review options",
-    )
-    .with_position(TooltipPosition::Below)
-    .finish();
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -671,9 +629,7 @@ fn build_review_topbar(
         .with_child(counts)
         .with_child(Expanded::new(Empty::new().finish()).finish())
         .with_child(split)
-        .with_child(kebab)
-        .with_child(search)
-        .with_child(sidebar)
+        .with_child(icon_controls)
         .finish();
     crate::ui::chrome::side_tab_topbar_frame(
         Container::new(row)
@@ -685,6 +641,230 @@ fn build_review_topbar(
             ))
             .finish(),
     )
+}
+
+/// The four trailing icon controls the diff/review toolbar shares with the
+/// standalone file topbar: ellipsis actions menu, word-wrap toggle, refresh
+/// and file-list toggle, in that order. No other icon button belongs on the
+/// row.
+#[allow(clippy::too_many_arguments)]
+fn diff_action_controls(
+    app: &AppContext,
+    actions: &UiActions,
+    pane_id: u64,
+    detail: Option<&DiffDetail>,
+    selected: Option<&str>,
+    sidebar: bool,
+    wrap: bool,
+    menu_open: Rc<RefCell<bool>>,
+    fold: Option<(Vec<String>, bool)>,
+) -> Box<dyn Element> {
+    #[derive(Clone)]
+    enum MenuAction {
+        CopyContent(String),
+        DownloadFile(String),
+        CopyPath(String),
+        RevealFile(String),
+        Refresh,
+        Search,
+        ToggleSidebar,
+        FoldAll(Vec<String>, bool),
+    }
+    let target = detail
+        .and_then(|detail| {
+            selected
+                .and_then(|selected| detail.files.iter().find(|file| file.path == selected))
+                .or_else(|| detail.files.first())
+        })
+        .map(|file| file.absolute_path.clone());
+    let exists = target
+        .as_deref()
+        .is_some_and(|path| std::path::Path::new(path).exists());
+    let reveal_label = crate::ui::file_menu::file_actions_reveal_label();
+    let mut items: Vec<PopupMenuItem> = Vec::new();
+    let mut dispatch: Vec<MenuAction> = Vec::new();
+    let mut push = |item: PopupMenuItem, action: MenuAction| {
+        items.push(item);
+        dispatch.push(action);
+    };
+    if let Some(path) = target.clone() {
+        let mut content = PopupMenuItem::new("Copy content").with_icon("copy");
+        if !exists {
+            content = content.disabled();
+        }
+        push(content, MenuAction::CopyContent(path.clone()));
+        let mut download = PopupMenuItem::new("Download file").with_icon("download");
+        if !exists {
+            download = download.disabled();
+        }
+        push(download, MenuAction::DownloadFile(path.clone()));
+        push(
+            PopupMenuItem::new("Copy path").with_icon("link"),
+            MenuAction::CopyPath(path.clone()),
+        );
+        let mut reveal = PopupMenuItem::new(reveal_label).with_icon("folder-open");
+        if !exists {
+            reveal = reveal.disabled();
+        }
+        push(reveal, MenuAction::RevealFile(path));
+    }
+    push(
+        PopupMenuItem::new("Search")
+            .with_icon("search")
+            .with_separator_before(),
+        MenuAction::Search,
+    );
+    push(
+        PopupMenuItem::new("Refresh changes").with_icon("refresh"),
+        MenuAction::Refresh,
+    );
+    push(
+        PopupMenuItem::new(if sidebar { "Hide files" } else { "Show files" })
+            .with_icon("list"),
+        MenuAction::ToggleSidebar,
+    );
+    if let Some((paths, all_open)) = fold {
+        push(
+            PopupMenuItem::new(if all_open { "Fold all" } else { "Unfold all" })
+                .with_icon(if all_open { "chevron-up" } else { "chevron-down" }),
+            MenuAction::FoldAll(paths, all_open),
+        );
+    }
+
+    let menu_trigger = Tooltip::new(
+        TopbarButton::new(
+            Icon::new("dots-vertical")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_size(24.0)
+        .with_corner_radius(6.0)
+        .with_active(*menu_open.borrow())
+        .finish(),
+        "More actions",
+    )
+    .with_position(TooltipPosition::Below)
+    .finish();
+    let on_diff_menu = actions.on_diff_panel.clone();
+    let on_spotlight_menu = actions.on_spotlight.clone();
+    let menu = PopupMenu::new(menu_trigger, items)
+        .with_open(menu_open)
+        .with_menu_id("diff.actions")
+        .with_position(PopupMenuPosition::BelowEnd)
+        .with_max_height(popover::max_height(
+            app.window_size().map(|size| size.y).unwrap_or(768.0),
+        ))
+        .with_last_layer_panel(true)
+        .with_on_select(move |index| {
+            let Some(action) = dispatch.get(index).cloned() else {
+                return;
+            };
+            match action {
+                MenuAction::CopyContent(path) => {
+                    (on_diff_menu.borrow_mut())(pane_id, DiffPanelAction::CopyContent(path))
+                }
+                MenuAction::DownloadFile(path) => {
+                    (on_diff_menu.borrow_mut())(pane_id, DiffPanelAction::DownloadFile(path))
+                }
+                MenuAction::CopyPath(path) => {
+                    (on_diff_menu.borrow_mut())(pane_id, DiffPanelAction::CopyPaths(vec![path]))
+                }
+                MenuAction::RevealFile(path) => {
+                    (on_diff_menu.borrow_mut())(pane_id, DiffPanelAction::RevealFile(path))
+                }
+                MenuAction::Refresh => {
+                    (on_diff_menu.borrow_mut())(pane_id, DiffPanelAction::Refresh)
+                }
+                MenuAction::Search => {
+                    (on_spotlight_menu.borrow_mut())(
+                        crate::ui::spotlight::SpotlightAction::Open,
+                    )
+                }
+                MenuAction::ToggleSidebar => {
+                    (on_diff_menu.borrow_mut())(pane_id, DiffPanelAction::ToggleSidebar)
+                }
+                MenuAction::FoldAll(paths, all_open) => {
+                    let mut on_diff = on_diff_menu.borrow_mut();
+                    for path in paths {
+                        (on_diff)(pane_id, DiffPanelAction::SetFileOpen(path, !all_open));
+                    }
+                }
+            }
+        })
+        .finish();
+
+    let on_diff_wrap = actions.on_diff_panel.clone();
+    let wrap_button = Tooltip::new(
+        TopbarButton::new(
+            Icon::new("wrap-text")
+                .with_size(14.0)
+                .with_color(if wrap {
+                    app.theme.color(ColorToken::Accent)
+                } else {
+                    app.theme.color(ColorToken::Text)
+                })
+                .finish(),
+        )
+        .with_size(24.0)
+        .with_corner_radius(6.0)
+        .with_active(wrap)
+        .with_on_click(move || {
+            (on_diff_wrap.borrow_mut())(pane_id, DiffPanelAction::ToggleWrap)
+        })
+        .finish(),
+        "Word wrap",
+    )
+    .with_position(TooltipPosition::Below)
+    .finish();
+
+    let on_diff_refresh = actions.on_diff_panel.clone();
+    let refresh_button = Tooltip::new(
+        TopbarButton::new(
+            Icon::new("refresh")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_size(24.0)
+        .with_corner_radius(6.0)
+        .with_on_click(move || {
+            (on_diff_refresh.borrow_mut())(pane_id, DiffPanelAction::Refresh)
+        })
+        .finish(),
+        "Refresh changes",
+    )
+    .with_position(TooltipPosition::Below)
+    .finish();
+
+    let on_diff_sidebar = actions.on_diff_panel.clone();
+    let sidebar_button = Tooltip::new(
+        TopbarButton::new(
+            Icon::new("list")
+                .with_size(14.0)
+                .with_theme_color(ColorToken::Text, app)
+                .finish(),
+        )
+        .with_size(24.0)
+        .with_corner_radius(6.0)
+        .with_active(sidebar)
+        .with_on_click(move || {
+            (on_diff_sidebar.borrow_mut())(pane_id, DiffPanelAction::ToggleSidebar)
+        })
+        .finish(),
+        if sidebar { "Hide files" } else { "Show files" },
+    )
+    .with_position(TooltipPosition::Below)
+    .finish();
+
+    Flex::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(2.0)
+        .with_child(menu)
+        .with_child(wrap_button)
+        .with_child(refresh_button)
+        .with_child(sidebar_button)
+        .finish()
 }
 
 /// The topbar's leading content: the directory this review covers, its branch
@@ -743,9 +923,10 @@ fn review_title(
     title.finish()
 }
 
-/// The review's second topbar: the file-list toggle at the leading edge and
-/// the commit split at the trailing one, with room between them for the last
-/// git job's word.
+/// The review's second topbar: the shared ReviewTab header (file selector,
+/// counts, split/unified and wrap choices), the last git job's word and the
+/// commit split, plus the same four trailing icons the standalone file view
+/// uses: ellipsis menu, wrap toggle, refresh and file-list toggle.
 #[allow(clippy::too_many_arguments)]
 fn review_controls(
     app: &AppContext,
@@ -757,19 +938,9 @@ fn review_controls(
     view: &crate::state::DiffReviewState,
     sidebar: bool,
     compact: bool,
+    menu_open: Rc<RefCell<bool>>,
     commit: &CommitView,
 ) -> Box<dyn Element> {
-    // The list toggle is the pane's one icon for the rail, the way warp-new's
-    // is: the tooltip names it, so the bar stays a row of controls rather than
-    // a sentence.
-    let on_diff = actions.on_diff_panel.clone();
-    let sidebar_tip = if sidebar { "Hide files" } else { "Show files" };
-    let sidebar_button = icon_button(app, "layers-three-01", sidebar_tip, move || {
-        (on_diff.borrow_mut())(pane_id, DiffPanelAction::ToggleSidebar);
-    });
-
-    // A finished job's word sits beside the button that started it: a commit
-    // closes the bar, so the topbar is where its outcome has to be read.
     let mut trailing = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(4.0);
@@ -789,34 +960,27 @@ fn review_controls(
         commit.status.clone(),
     ));
 
-    // DSH's own review-tab header: the changed-file selector, the selected
-    // file's counts and the split/unified and wrap choices, composed from the
-    // shared goble-ui element rather than a second ad-hoc copy of the row.
     let review_tab = review_tab_header(app, actions, pane_id, detail, selected, view);
     let all_open = detail.files.iter().all(|file| file_open(file, expanded));
-    let on_fold = actions.on_diff_panel.clone();
     let fold_paths: Vec<String> = detail.files.iter().map(|file| file.path.clone()).collect();
-    let fold_button = text_button(
+    let icon_controls = diff_action_controls(
         app,
-        if all_open { "Fold all" } else { "Unfold all" },
-        move || {
-            for path in &fold_paths {
-                (on_fold.borrow_mut())(
-                    pane_id,
-                    DiffPanelAction::SetFileOpen(path.clone(), !all_open),
-                );
-            }
-        },
+        actions,
+        pane_id,
+        Some(detail),
+        selected,
+        sidebar,
+        view.wrap,
+        menu_open,
+        Some((fold_paths, all_open)),
     );
-    let _ = selected;
     let bar = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.0)
-        .with_child(sidebar_button)
         .with_child(Expanded::new(review_tab).finish())
-        .with_child(fold_button)
         .with_child(trailing.finish())
+        .with_child(icon_controls)
         .finish();
     // The row under the pane's topbar belongs to the panel's own surface, so
     // it keeps the panel's black rather than the bar gray above it.
@@ -1570,6 +1734,7 @@ fn body(
     visible: Rc<RefCell<Vec<String>>>,
     sidebar: bool,
     active: bool,
+    word_wrap: bool,
     scroll: Rc<RefCell<goble_ui::ScrollState>>,
     list_scroll: Rc<RefCell<goble_ui::ScrollState>>,
     revert: Rc<RefCell<Option<String>>>,
@@ -1585,7 +1750,8 @@ fn body(
     let selected = selected.filter(|path| detail.files.iter().any(|file| file.path == *path));
     let selected_path = selected.clone();
 
-    let view = crate::state::review_for(&actions.review_views, pane_id);
+    let mut view = crate::state::review_for(&actions.review_views, pane_id);
+    view.wrap = word_wrap;
     // R: the stacked diff is the left column; the single file-list rail is the
     // narrow "Files Changed" column on the RIGHT. The diff column is not a
     // second file list — each file opens inline under its own header.

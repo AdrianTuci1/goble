@@ -37,9 +37,10 @@ use crate::terminal::{classify_input, InputClass};
 use crate::ui::pickers::{change_directory_command, checkout_branch_command};
 use crate::ui::{
     AgentDashboardAction, AppTab, ArchivedFilter, CronEntry, DiffPanelAction, FileMenuAction,
-    FloatingDrag, FloatingDragMode, LayoutKind, NavDir, NewProjectAction, NewProjectResource,
-    NewProjectTarget, OnboardingAction, Pane, PaneDropTarget, PaneKind, PaneRect, SideChatAction,
-    SidebarView, Space, SplitDir, TabMenuAction, UiActions, WorkspaceRouting,
+    FileViewAction, FloatingDrag, FloatingDragMode, LayoutKind, NavDir, NewProjectAction,
+    NewProjectResource, NewProjectTarget, OnboardingAction, Pane, PaneDropTarget, PaneKind,
+    PaneRect, SideChatAction, SidebarView, Space, SplitDir, TabMenuAction, UiActions,
+    WorkspaceRouting,
 };
 
 mod chat;
@@ -181,6 +182,7 @@ pub fn make_actions(
         on_file_menu_close: panels.on_file_menu_close,
         on_media_preview: panels.on_media_preview,
         on_toggle_markdown_preview: panels.on_toggle_markdown_preview,
+        on_file_view: panels.on_file_view,
         on_toggle_conversations_expanded: panels.on_toggle_conversations_expanded,
         on_select_sidebar_view: panels.on_select_sidebar_view,
         on_toggle_section: panels.on_toggle_section,

@@ -916,15 +916,15 @@ fn the_review_owns_its_icon_row_below_the_general_topbar() {
             _ => None,
         })
         .collect();
-    // 472/GP: the Review row is only Search and the new lucide `list`
-    // sidebar toggle; the general bar above keeps its own panel control.
-    for icon in ["search", "list"] {
+    // GN: the Review row carries the same four allowed icons as the
+    // standalone file topbar: menu, word wrap, refresh and sidebar toggle.
+    for icon in ["dots-vertical", "wrap-text", "refresh", "list"] {
         assert!(
             review_row.contains(&icon),
             "the review's own row carries {icon:?}: {review_row:?}"
         );
     }
-    for icon in ["dots-vertical", "menu-01", "panel-left-outline"] {
+    for icon in ["search", "menu-01", "panel-left-outline"] {
         assert!(
             !review_row.contains(&icon),
             "the review's own row drops {icon:?}: {review_row:?}"
@@ -1154,11 +1154,17 @@ fn the_review_and_file_topbars_use_the_list_toggle_only() {
     let commands = render_element(&mut root, window_size, &app);
     let review_list =
         icon(&commands, "list", true).expect("the Review content topbar draws the list toggle");
-    let review_search =
-        icon(&commands, "search", true).expect("the Review content topbar keeps its magnifier");
+    let review_refresh =
+        icon(&commands, "refresh", true).expect("the Review content topbar draws refresh");
+    icon(&commands, "wrap-text", true).expect("the Review content topbar draws wrap");
+    icon(&commands, "dots-vertical", true).expect("the Review content topbar draws its menu");
+    assert!(
+        icon(&commands, "search", true).is_none(),
+        "the Review content topbar no longer keeps an extra magnifier"
+    );
     assert_eq!(review_list.1, 14.0, "the list glyph is a 14 pt control");
     assert_eq!(
-        review_list.2, review_search.2,
+        review_list.2, review_refresh.2,
         "the list toggle shares the neighbouring control's ink"
     );
     assert!(
@@ -1189,11 +1195,17 @@ fn the_review_and_file_topbars_use_the_list_toggle_only() {
     let commands = render_element(&mut root, window_size, &app);
     let file_list =
         icon(&commands, "list", true).expect("the File content topbar draws the list toggle");
-    let file_search =
-        icon(&commands, "search", true).expect("the File content topbar keeps its magnifier");
+    let file_refresh =
+        icon(&commands, "refresh", true).expect("the File content topbar draws refresh");
+    icon(&commands, "wrap-text", true).expect("the File content topbar draws wrap");
+    icon(&commands, "dots-vertical", true).expect("the File content topbar draws its menu");
+    assert!(
+        icon(&commands, "search", true).is_none(),
+        "the File content topbar no longer keeps an extra magnifier"
+    );
     assert_eq!(file_list.1, 14.0, "the File list glyph is 14 pt");
     assert_eq!(
-        file_list.2, file_search.2,
+        file_list.2, file_refresh.2,
         "the File list toggle shares the neighbouring control's ink"
     );
     assert!(

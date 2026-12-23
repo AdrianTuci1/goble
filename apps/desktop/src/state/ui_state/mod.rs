@@ -655,6 +655,10 @@ pub struct UiState {
     /// Whether closing a file pane with unsaved edits saves the buffer first.
     /// Persisted as `auto_save_on_close`; off asks the user at the close.
     pub auto_save_on_close: bool,
+    /// Whether code in the diff and standalone file views wraps long lines.
+    /// One app-wide choice shared by both surfaces and persisted as
+    /// `word_wrap`; on by default so diffs and file views open wrapped.
+    pub word_wrap: bool,
     /// Settings → Appearance → Chat Layout: the conversation column width.
     /// Persisted as `[app] conversation_width`.
     pub conversation_width: crate::ui::settings::state::ConversationWidth,
@@ -1245,6 +1249,9 @@ pub struct UiState {
     /// 848: whether a side-panel file tab draws the workspace tree beside its
     /// file. Every file opens with the tree shown; the tab's topbar toggles it.
     pub side_file_tree_open: bool,
+    /// Whether the standalone-file topbar's ellipsis menu is open. App-owned
+    /// because the element tree is rebuilt every frame.
+    pub file_topbar_menu_open: Rc<RefCell<bool>>,
     /// 848: the tree column's width in logical points, dragged from the divider
     /// between the tree and the file. Shared with the split element so a drag
     /// survives the per-frame tree rebuild.
@@ -1361,6 +1368,9 @@ pub struct UiState {
     /// lines do not wrap, so the view scrolls sideways to the end of the
     /// longest one. Kept beside the vertical offset for the same reason.
     pub file_hscroll: HashMap<u64, Rc<RefCell<ScrollState>>>,
+    /// Paths the Refresh control asked to re-read on the next frame, even
+    /// while the file cache's stat throttle is still warm.
+    pub file_refresh_requests: HashSet<String>,
     /// The files each pane holds open as chips, in the order they were opened.
     /// A pane keeps one `PaneKind::File` path — the one it shows — and the
     /// list here names the files it can switch between without leaving the

@@ -28,6 +28,7 @@ pub(super) struct PanelsBindings {
     pub on_file_menu_close: Rc<RefCell<dyn FnMut()>>,
     pub on_media_preview: Rc<RefCell<dyn FnMut(MediaPreviewAction)>>,
     pub on_toggle_markdown_preview: Rc<RefCell<dyn FnMut()>>,
+    pub on_file_view: Rc<RefCell<dyn FnMut(FileViewAction)>>,
     pub on_toggle_conversations_expanded: Rc<RefCell<dyn FnMut()>>,
     pub on_select_sidebar_view: Rc<RefCell<dyn FnMut(SidebarView)>>,
     pub on_toggle_section: Rc<RefCell<dyn FnMut(String)>>,
@@ -166,6 +167,8 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
     let on_file_spotlight = Rc::clone(&state);
     let on_toggle_side_file_tree = Rc::clone(&state);
     let on_toggle_markdown_preview = Rc::clone(&state);
+    let on_file_view = Rc::clone(&state);
+    let desktop_file_view = desktop.clone();
     let on_file_find = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
@@ -642,7 +645,31 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         state.toggle_diff_view(pane_id);
                     }
                     DiffPanelAction::ToggleWrap => {
-                        state.toggle_diff_wrap(pane_id);
+                        let enabled = state.toggle_word_wrap();
+                        if let Some(desktop) = desktop_diff_panel.as_ref() {
+                            if let Err(error) = desktop.set_word_wrap(enabled) {
+                                log::warn!("set_word_wrap failed: {error}");
+                            }
+                        }
+                    }
+                    DiffPanelAction::Refresh => {
+                        state.request_diff_refresh(pane_id);
+                    }
+                    DiffPanelAction::DownloadFile(path) => {
+                        let name = path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(path.as_str())
+                            .to_string();
+                        match state.download_file(&path) {
+                            Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
+                            Err(reason) => {
+                                state.show_toast(crate::state::ToastKind::DownloadFailed { reason })
+                            }
+                        }
+                    }
+                    DiffPanelAction::RevealFile(path) => {
+                        state.reveal_workspace_in_file_manager(&path);
                     }
                     DiffPanelAction::ToggleDir(path) => {
                         state.toggle_diff_dir(pane_id, &path);
@@ -900,6 +927,62 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
             on_toggle_markdown_preview
                 .borrow_mut()
                 .toggle_side_file_markdown();
+        })),
+        on_file_view: Rc::new(RefCell::new(move |action: FileViewAction| {
+            let mut state = on_file_view.borrow_mut();
+            match action {
+                FileViewAction::ToggleWrap => {
+                    let enabled = state.toggle_word_wrap();
+                    if let Some(desktop) = desktop_file_view.as_ref() {
+                        if let Err(error) = desktop.set_word_wrap(enabled) {
+                            log::warn!("set_word_wrap failed: {error}");
+                        }
+                    }
+                }
+                FileViewAction::Refresh(path) => {
+                    state.request_file_refresh(&path);
+                }
+                FileViewAction::ToggleSidebar => {
+                    state.toggle_side_file_tree();
+                }
+                FileViewAction::CopyContent(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => crate::clipboard::copy_text(&text),
+                    Err(error) => {
+                        log::warn!("copy content {path}: {error}");
+                        state.show_toast(crate::state::ToastKind::CopyFailed {
+                            what: "file content".to_string(),
+                        });
+                    }
+                },
+                FileViewAction::DownloadFile(path) => {
+                    let name = path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(path.as_str())
+                        .to_string();
+                    match state.download_file(&path) {
+                        Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
+                        Err(reason) => {
+                            state.show_toast(crate::state::ToastKind::DownloadFailed { reason })
+                        }
+                    }
+                }
+                FileViewAction::CopyPath(path) => {
+                    crate::clipboard::copy_text(&path);
+                }
+                FileViewAction::Reveal(path) => {
+                    state.reveal_workspace_in_file_manager(&path);
+                }
+                FileViewAction::Find => {
+                    state.toggle_file_find();
+                }
+                FileViewAction::ToggleMarkdownPreview => {
+                    state.toggle_side_file_markdown();
+                }
+                FileViewAction::ReviewChanges(pane_id) => {
+                    open_diff_pane(&mut state, pane_id, None, desktop_file_view.as_ref());
+                }
+            }
         })),
         on_toggle_conversations_expanded: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_conversations_expanded.borrow_mut();

@@ -100,6 +100,38 @@ pub enum DiffPanelAction {
     OpenFile(String),
     /// Copy these paths to the system clipboard, one per line.
     CopyPaths(Vec<String>),
+    /// Re-read the working tree now, ignoring the diff cache's throttle.
+    Refresh,
+    /// Copy the whole file at this path into the download folder.
+    DownloadFile(String),
+    /// Reveal this changed file in the platform's file manager.
+    RevealFile(String),
+}
+
+/// One gesture the standalone-file view sends to the host: its topbar menu,
+/// wrap toggle, refresh control and sidebar toggle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileViewAction {
+    /// Flip the shared code word-wrap choice.
+    ToggleWrap,
+    /// Re-read the file now, ignoring the stat throttle.
+    Refresh(String),
+    /// Show or hide the file tab's tree column.
+    ToggleSidebar,
+    /// Copy the file's whole text to the clipboard.
+    CopyContent(String),
+    /// Copy the file into the download folder.
+    DownloadFile(String),
+    /// Copy the file's path to the clipboard.
+    CopyPath(String),
+    /// Reveal the file in the platform's file manager.
+    Reveal(String),
+    /// Open the Find band over the file.
+    Find,
+    /// Switch a Markdown document between source and formatted preview.
+    ToggleMarkdownPreview,
+    /// Open the Review pane for this pane's working tree.
+    ReviewChanges(u64),
 }
 
 /// One interaction in the agent-management panel (the topbar's dashboard).
@@ -380,6 +412,9 @@ pub struct UiActions {
     /// 1360: switch the File tab's Markdown document between its formatted
     /// preview and the source editor.
     pub on_toggle_markdown_preview: Rc<RefCell<dyn FnMut()>>,
+    /// One dispatch for the standalone-file topbar: its ellipsis menu, wrap
+    /// toggle, refresh and sidebar toggle both surfaces share.
+    pub on_file_view: Rc<RefCell<dyn FnMut(FileViewAction)>>,
     /// Toggle the sidebar conversation list between "a few cards" and the full,
     /// scrollable list.
     pub on_toggle_conversations_expanded: Rc<RefCell<dyn FnMut()>>,

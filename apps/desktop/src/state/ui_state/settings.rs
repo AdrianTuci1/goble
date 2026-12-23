@@ -292,6 +292,11 @@ impl UiState {
         }
         self.vim_mode = desktop.get_vim_mode();
         self.auto_save_on_close = desktop.get_auto_save_on_close();
+        self.word_wrap = desktop.get_word_wrap();
+        let word_wrap = self.word_wrap;
+        for review in self.diff_reviews.borrow_mut().values_mut() {
+            review.wrap = word_wrap;
+        }
         // 1031: the model/integration and remote views are a separate pass. The
         // open path reads cached state; this light function stays file/theme
         // reads only. `refresh_settings_all` is for startup and explicit

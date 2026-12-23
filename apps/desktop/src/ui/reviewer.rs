@@ -1486,8 +1486,15 @@ mod ui_tests {
             "the button now offers the other view: {drawn:?}"
         );
 
+        assert!(
+            state.borrow().diff_review(7).wrap,
+            "diffs default to wrapped code"
+        );
         click_text(&mut root, &app, "Wrap");
-        assert!(state.borrow().diff_review(7).wrap);
+        assert!(
+            !state.borrow().diff_review(7).wrap,
+            "a press switches wrapping off"
+        );
         let drawn = texts(&frame(&mut root, &app));
         assert!(
             drawn.iter().any(|text| text == "Wrap"),
@@ -1495,8 +1502,8 @@ mod ui_tests {
         );
         click_text(&mut root, &app, "Wrap");
         assert!(
-            !state.borrow().diff_review(7).wrap,
-            "a second press switches wrapping back off"
+            state.borrow().diff_review(7).wrap,
+            "a second press switches wrapping back on"
         );
     }
 

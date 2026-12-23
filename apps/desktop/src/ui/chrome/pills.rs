@@ -714,16 +714,102 @@ pub(super) fn side_tab_topbar(
                     })),
                 ));
             }
-            let on_diff = actions.on_diff_panel.clone();
             let pane_id = state.active_pane_id;
-            // 1299: the magnifier opens the Find band under this topbar. It is
-            // a normal trailing control, so the row's height never changes.
-            let on_find = actions.on_file_find.clone();
-            let find = Tooltip::new(
+            let exists = !path.is_empty() && std::path::Path::new(&path).exists();
+            let markdown = !path.is_empty() && crate::state::is_markdown_file(&path);
+            let reveal_label = crate::ui::file_menu::file_actions_reveal_label();
+            let mut items: Vec<PopupMenuItem> = Vec::new();
+            let mut dispatch: Vec<crate::ui::FileViewAction> = Vec::new();
+            let mut item = |menu: PopupMenuItem, action: crate::ui::FileViewAction| {
+                items.push(menu);
+                dispatch.push(action);
+            };
+
+            let mut copy_content = PopupMenuItem::new("Copy content").with_icon("copy");
+            if !exists {
+                copy_content = copy_content.disabled();
+            }
+            item(copy_content, crate::ui::FileViewAction::CopyContent(path.clone()));
+
+            let mut download = PopupMenuItem::new("Download file").with_icon("download");
+            if !exists {
+                download = download.disabled();
+            }
+            item(download, crate::ui::FileViewAction::DownloadFile(path.clone()));
+
+            let mut copy_path = PopupMenuItem::new("Copy path").with_icon("link");
+            if path.is_empty() {
+                copy_path = copy_path.disabled();
+            }
+            item(copy_path, crate::ui::FileViewAction::CopyPath(path.clone()));
+
+            let mut reveal = PopupMenuItem::new(reveal_label).with_icon("folder-open");
+            if !exists {
+                reveal = reveal.disabled();
+            }
+            item(reveal, crate::ui::FileViewAction::Reveal(path.clone()));
+
+            item(
+                PopupMenuItem::new("Find in file")
+                    .with_icon("search")
+                    .with_separator_before(),
+                crate::ui::FileViewAction::Find,
+            );
+            if markdown {
+                item(
+                    PopupMenuItem::new(if state.side_file_formatted {
+                        "Show source code"
+                    } else {
+                        "Show formatted preview"
+                    })
+                    .with_icon(if state.side_file_formatted {
+                        "code"
+                    } else {
+                        "eye"
+                    }),
+                    crate::ui::FileViewAction::ToggleMarkdownPreview,
+                );
+            }
+            item(
+                PopupMenuItem::new("Review changes").with_icon("square-split-horizontal"),
+                crate::ui::FileViewAction::ReviewChanges(pane_id),
+            );
+
+            let menu_trigger = Tooltip::new(
                 TopbarButton::new(
-                    Icon::new("search")
+                    Icon::new("dots-vertical")
                         .with_size(14.0)
-                        .with_color(if state.file_find_open {
+                        .with_theme_color(ColorToken::Text, app)
+                        .finish(),
+                )
+                .with_size(24.0)
+                .with_corner_radius(6.0)
+                .with_active(*state.file_topbar_menu_open.borrow())
+                .finish(),
+                "More actions",
+            )
+            .with_position(TooltipPosition::Below)
+            .finish();
+            let on_menu = actions.on_file_view.clone();
+            let menu = PopupMenu::new(menu_trigger, items)
+                .with_open(state.file_topbar_menu_open.clone())
+                .with_menu_id("file.actions")
+                .with_position(PopupMenuPosition::BelowEnd)
+                .with_max_height(popover::max_height(state.window_size.y))
+                .with_last_layer_panel(true)
+                .with_on_select(move |index| {
+                    if let Some(action) = dispatch.get(index) {
+                        (on_menu.borrow_mut())(action.clone());
+                    }
+                })
+                .finish();
+
+            let on_wrap = actions.on_file_view.clone();
+            let wrap = Tooltip::new(
+                TopbarButton::new(
+                    Icon::new("wrap-text")
+                        .with_size(14.0)
+                        .with_color(if state.word_wrap {
                             app.theme.color(ColorToken::Accent)
                         } else {
                             app.theme.color(ColorToken::Text)
@@ -732,76 +818,18 @@ pub(super) fn side_tab_topbar(
                 )
                 .with_size(24.0)
                 .with_corner_radius(6.0)
-                .with_active(state.file_find_open)
+                .with_active(state.word_wrap)
                 .with_on_click(move || {
-                    (on_find.borrow_mut())(crate::ui::file_find::FileFindAction::Toggle)
+                    (on_wrap.borrow_mut())(crate::ui::FileViewAction::ToggleWrap)
                 })
                 .finish(),
-                "Find in file",
+                "Word wrap",
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            // 1360: only a Markdown document gets the mode toggle. The glyph
-            // names the mode the tab is in (code for source, eye for the
-            // formatted preview) and the tooltip names what the press does, so
-            // the control never asks the user to guess.
-            let markdown = !path.is_empty() && crate::state::is_markdown_file(&path);
-            let markdown_toggle = markdown.then(|| {
-                let on_markdown = actions.on_toggle_markdown_preview.clone();
-                Tooltip::new(
-                    TopbarButton::new(
-                        Icon::new(if state.side_file_formatted {
-                            "eye"
-                        } else {
-                            "code"
-                        })
-                        .with_size(14.0)
-                        .with_theme_color(ColorToken::Text, app)
-                        .finish(),
-                    )
-                    .with_size(24.0)
-                    .with_corner_radius(6.0)
-                    .with_active(state.side_file_formatted)
-                    .with_on_click(move || (on_markdown.borrow_mut())())
-                    .finish(),
-                    if state.side_file_formatted {
-                        "Show source code"
-                    } else {
-                        "Show formatted preview"
-                    },
-                )
-                .with_position(TooltipPosition::Below)
-                .finish()
-            });
-            let kebab = TopbarButton::new(
-                Icon::new("dots-vertical")
-                    .with_size(14.0)
-                    .with_theme_color(ColorToken::Text, app)
-                    .finish(),
-            )
-            .with_size(24.0)
-            .with_corner_radius(6.0)
-            .finish();
-            let diff = Tooltip::new(
-                TopbarButton::new(
-                    Icon::new("square-split-horizontal")
-                        .with_size(14.0)
-                        .with_theme_color(ColorToken::Text, app)
-                        .finish(),
-                )
-                .with_size(24.0)
-                .with_corner_radius(6.0)
-                .with_on_click({
-                    let on_diff = on_diff.clone();
-                    move || (on_diff.borrow_mut())(pane_id, DiffPanelAction::Open(None))
-                })
-                .finish(),
-                "Review changes",
-            )
-            .with_position(TooltipPosition::Below)
-            .finish();
+
             let refresh_path = path.clone();
-            let on_refresh = actions.on_explorer_file_click.clone();
+            let on_refresh = actions.on_file_view.clone();
             let refresh = Tooltip::new(
                 TopbarButton::new(
                     Icon::new("refresh")
@@ -811,19 +839,22 @@ pub(super) fn side_tab_topbar(
                 )
                 .with_size(24.0)
                 .with_corner_radius(6.0)
-                .with_on_click(move || (on_refresh.borrow_mut())(refresh_path.clone()))
+                .with_disabled(path.is_empty())
+                .with_on_click(move || {
+                    (on_refresh.borrow_mut())(crate::ui::FileViewAction::Refresh(
+                        refresh_path.clone(),
+                    ))
+                })
                 .finish(),
-                "Reload file",
+                "Refresh file",
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            // 1319: the leftmost of the two panel toggles is gone. The one
-            // remaining control toggles the file sidebar (the tab's tree) and
-            // keeps the normal secondary icon ink, like the rest of the row.
-            let on_tree = actions.on_toggle_side_file_tree.clone();
-            // GP: one lucide `list` control toggles the file sidebar; its
-            // 24 pt box, 14 pt glyph and active fill match the other File
-            // topbar controls (find, markdown, diff, reload).
+
+            // 1319/GN: one lucide `list` control toggles the file sidebar; its
+            // 24 pt box, 14 pt glyph and active fill match the other three
+            // controls on the row.
+            let on_tree = actions.on_file_view.clone();
             let file_tree = Tooltip::new(
                 TopbarButton::new(
                     Icon::new("list")
@@ -834,7 +865,9 @@ pub(super) fn side_tab_topbar(
                 .with_size(24.0)
                 .with_corner_radius(6.0)
                 .with_active(state.side_file_tree_open)
-                .with_on_click(move || (on_tree.borrow_mut())())
+                .with_on_click(move || {
+                    (on_tree.borrow_mut())(crate::ui::FileViewAction::ToggleSidebar)
+                })
                 .finish(),
                 if state.side_file_tree_open {
                     "Hide file sidebar"
@@ -844,16 +877,12 @@ pub(super) fn side_tab_topbar(
             )
             .with_position(TooltipPosition::Below)
             .finish();
-            let mut controls = Flex::row()
+
+            let controls = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_spacing(2.0)
-                .with_child(find);
-            if let Some(toggle) = markdown_toggle {
-                controls = controls.with_child(toggle);
-            }
-            let controls = controls
-                .with_child(kebab)
-                .with_child(diff)
+                .with_child(menu)
+                .with_child(wrap)
                 .with_child(refresh)
                 .with_child(file_tree)
                 .finish();

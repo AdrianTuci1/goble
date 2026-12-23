@@ -562,6 +562,8 @@ pub struct UiSnapshot {
     /// Whether closing a file pane with unsaved edits saves it first instead
     /// of asking.
     pub auto_save_on_close: bool,
+    /// Whether code in the diff and standalone file views wraps long lines.
+    pub word_wrap: bool,
     /// The pane a close is waiting on, or `None` when no dialog is up.
     pub pending_close_pane: Option<u64>,
     /// The one file chip a close is waiting on, as `(pane, path)`.
@@ -733,6 +735,8 @@ pub struct UiSnapshot {
     pub side_files_show_explorer: bool,
     /// 848: the side file tab's tree column.
     pub side_file_tree_open: bool,
+    /// Whether the standalone-file topbar's ellipsis menu is open.
+    pub file_topbar_menu_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub side_file_tree_width: std::rc::Rc<std::cell::RefCell<f32>>,
     pub side_file_tree_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 1299/1300: the side file tab's Find bar.

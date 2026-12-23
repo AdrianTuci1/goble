@@ -328,6 +328,15 @@ impl FileCache {
         content
     }
 
+    /// Forget the cached read and stat stamp for `paths`, so the next
+    /// `read_open` reads them from disk again even inside the stat throttle.
+    pub fn invalidate(&mut self, paths: &std::collections::HashSet<String>) {
+        for path in paths {
+            self.files.remove(path);
+            self.stat_checked.remove(path);
+        }
+    }
+
     /// Poll every open buffer's asynchronous save. Returns whether any save
     /// settled this frame.
     pub fn poll_saves(&mut self) -> bool {
@@ -1927,6 +1936,7 @@ fn build_file_view_impl(
     find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
+    let word_wrap = state.word_wrap;
     let file = state.pane_files.get(&pane_id);
     let editor = state
         .file_buffers
@@ -1945,6 +1955,7 @@ fn build_file_view_impl(
             pane_id,
             buffer,
             file.and_then(|file| file.runs.as_ref()),
+            word_wrap,
         ),
         _ => match file {
             Some(FileContent {
@@ -1959,6 +1970,7 @@ fn build_file_view_impl(
                 runs.as_ref(),
                 *total,
                 find,
+                word_wrap,
             ),
             // 939: an image is fitted to the tab, with no wrapper inset and no
             // scroll range of its own — the viewport is its frame.
@@ -2585,6 +2597,7 @@ fn editor_view(
     pane_id: u64,
     buffer: &Rc<RefCell<FileBuffer>>,
     runs: Option<&Rc<Vec<HighlightedLine>>>,
+    word_wrap: bool,
 ) -> Box<dyn Element> {
     let (value, caret, anchor) = {
         let buffer = buffer.borrow();
@@ -2613,6 +2626,7 @@ fn editor_view(
         .with_line_numbers(GUTTER_DIGITS)
         .with_line_height(LINE_HEIGHT)
         .with_min_height(0.0)
+        .with_wrapping(word_wrap)
         // A press on the empty tail of a line is a press in the file.
         .with_full_width(true)
         // The pane is the keyboard's owner only while it is the active one: a
@@ -2627,20 +2641,23 @@ fn editor_view(
     // buffer of as many lines as the pane will open is laid out a screenful at a
     // time, and the caret is brought into view when it moves off that window.
     let field = field.with_scroll_state(Rc::clone(&scroll));
-    // Lines are not folded: the horizontal region lets a long one run past the
-    // pane, and the vertical one scrolls the rows.
+    // Wrapped lines stay inside the pane: one vertical region owns the wheel
+    // and the long line folds at the width the viewport gives it. Unwrapped,
+    // the horizontal region is the outer one so it measures the text at its
+    // intrinsic width while the vertical region inside still knows the
+    // viewport's height.
+    let field = Scrollable::new(field.finish(), Axis::Vertical)
+        .with_state(scroll)
+        .with_scrollbar(true)
+        .finish();
+    if word_wrap {
+        return field;
+    }
     let hscroll = state
         .file_hscroll
         .get(&pane_id)
         .cloned()
         .unwrap_or_default();
-    // The horizontal region is the outer one: it measures the text at its
-    // intrinsic width while the vertical region inside it still knows the
-    // viewport's height, so the wheel scrolls sideways anywhere in the body.
-    let field = Scrollable::new(field.finish(), Axis::Vertical)
-        .with_state(scroll)
-        .with_scrollbar(true)
-        .finish();
     Scrollable::new(field, Axis::Horizontal)
         .with_state(hscroll)
         .with_scrollbar(true)
@@ -2779,6 +2796,7 @@ fn filler(lines: usize) -> Box<dyn Element> {
 /// `runs` are the lines already highlighted for the file's type, one entry per
 /// line, or `None` when the type did not resolve — a line without runs of its
 /// own (or a file without any) is drawn plain.
+#[allow(clippy::too_many_arguments)]
 fn lines_view(
     app: &AppContext,
     state: &UiSnapshot,
@@ -2787,7 +2805,35 @@ fn lines_view(
     runs: Option<&Rc<Vec<HighlightedLine>>>,
     total: usize,
     find: Option<&super::file_find::FindView>,
+    word_wrap: bool,
 ) -> Box<dyn Element> {
+    if word_wrap {
+        let scroll = state.file_scroll.get(&pane_id).cloned().unwrap_or_default();
+        let mut list = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for index in 0..lines.len() {
+            let line = &lines[index];
+            let line_runs = runs
+                .and_then(|runs| runs.get(index))
+                .filter(|runs| !runs.is_empty());
+            let matches = find.map(|find| find.line_matches(index)).unwrap_or(&[]);
+            list = list.with_child(wrapped_line_row(
+                app,
+                index + 1,
+                line,
+                line_runs,
+                matches,
+            ));
+        }
+        if total > lines.len() {
+            list = list.with_child(note(app, &format!("… {} more lines", total - lines.len())));
+        }
+        return Scrollable::new(list.finish(), Axis::Vertical)
+            .with_state(scroll)
+            .with_scrollbar(true)
+            .finish();
+    }
     let window = drawn_window(state, pane_id, lines.len());
     let mut list = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -2885,6 +2931,78 @@ fn line_row(
         )
         .with_child(text)
         .finish()
+}
+
+/// One wrapped line: the gutter number on the first visual row, then the full
+/// line folded to the pane width by the shared `Code` painter, preserving the
+/// highlighted runs across the fold. Continuation rows carry a blank gutter of
+/// the same width so the code column stays aligned.
+fn wrapped_line_row(
+    app: &AppContext,
+    number: usize,
+    line: &str,
+    runs: Option<&HighlightedLine>,
+    matches: &[(usize, usize, bool)],
+) -> Box<dyn Element> {
+    // Hold each visual row to the same LINE_BOX the pane's scroll offset is
+    // counted in: 17 / 12 = 1.4167, so one wrapped row is exactly 17 pt.
+    let wrapped_line_height = LINE_BOX / LINE_FONT_SIZE;
+    let text: Box<dyn Element> = match runs {
+        Some(runs) => Code::new(line.to_string())
+            .with_font_size(LINE_FONT_SIZE)
+            .with_line_height(wrapped_line_height)
+            .with_highlighted_lines(vec![runs.clone()])
+            .with_wrap(true)
+            .finish(),
+        None => Code::new(line.to_string())
+            .with_font_size(LINE_FONT_SIZE)
+            .with_line_height(wrapped_line_height)
+            .with_color(app.theme.color(ColorToken::Text))
+            .with_wrap(true)
+            .finish(),
+    };
+    let text: Box<dyn Element> = if matches.is_empty() {
+        text
+    } else {
+        super::file_find::highlight_line(app, line, text, matches)
+    };
+    let gutter = ConstrainedBox::new(
+        Text::new("")
+            .with_font_family(FontFamily::Mono)
+            .with_font_size(LINE_FONT_SIZE)
+            .finish(),
+    )
+    .with_width(gutter_width())
+    .finish();
+    let number_text = Text::new(format!("{:>width$} ", number, width = GUTTER_DIGITS))
+        .with_font_size(LINE_FONT_SIZE)
+        .with_line_height(wrapped_line_height)
+        .with_font_family(FontFamily::Mono)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish();
+    let gutter = Stack::new()
+        .with_children(vec![gutter])
+        .with_overlay(number_text, Vector2F::zero())
+        .finish();
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(gutter)
+        .with_child(Expanded::new(text).finish())
+        .finish()
+}
+
+/// The fixed width of the file pane's line-number gutter, padded to
+/// [`GUTTER_DIGITS`] digits plus one separating space.
+fn gutter_width() -> f32 {
+    goble_ui::platform::text_atlas::advance_width(
+        &format!("{:>width$} ", 0, width = GUTTER_DIGITS),
+        LINE_FONT_SIZE,
+        goble_ui::platform::text_atlas::FontWeight::Regular,
+        FontFamily::Mono,
+        false,
+    )
 }
 
 /// A muted line saying why the file is not drawn.
@@ -4548,6 +4666,7 @@ mod tests {
         let path = path.to_string_lossy().to_string();
 
         let (mut root, state, _desktop, pane_id, _store) = file_pane(&app, &path);
+        state.borrow_mut().word_wrap = false;
         let _ = draw(&mut root, &app);
         let _ = draw(&mut root, &app);
         let hscroll = state

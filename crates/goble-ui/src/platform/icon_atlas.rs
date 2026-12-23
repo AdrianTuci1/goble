@@ -149,6 +149,10 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     // The review card's revert control: warp-new's curved undo arrow.
     icon_bytes!("undo", "undo.svg"),
     icon_bytes!("refresh", "refresh.svg"),
+    // The standalone-file and diff topbars' word-wrap toggle: lucide's
+    // `wrap-text` glyph, with `text-wrap` as its alternate spelling.
+    icon_bytes!("wrap-text", "wrap-text.svg"),
+    icon_bytes!("text-wrap", "wrap-text.svg"),
     icon_bytes!("terminal", "terminal.svg"),
     icon_bytes!("terminal-input", "terminal-input.svg"),
     icon_bytes!("prompt", "prompt.svg"),

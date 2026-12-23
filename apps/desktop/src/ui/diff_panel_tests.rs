@@ -454,7 +454,7 @@ fn toolbar_y(cmds: &[RenderCommand]) -> f32 {
     cmds.iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { origin, name, .. }
-                if name == "layers-three-01" && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                if name == "wrap-text" && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
             {
                 Some(origin.y)
             }
@@ -871,7 +871,7 @@ fn the_file_list_icon_shows_and_hides_the_rail() {
         "the rail row, the ReviewTab selector and the diff header all name it: {drawn:?}"
     );
 
-    click_toolbar_icon(&mut root, &app, "layers-three-01");
+    click_toolbar_icon(&mut root, &app, "list");
     let commands = frame(&mut root, &app);
     assert_eq!(
         times(&commands, "new.txt"),
@@ -880,7 +880,7 @@ fn the_file_list_icon_shows_and_hides_the_rail() {
         texts(&commands)
     );
 
-    click_toolbar_icon(&mut root, &app, "layers-three-01");
+    click_toolbar_icon(&mut root, &app, "list");
     let commands = frame(&mut root, &app);
     assert_eq!(
         times(&commands, "new.txt"),
@@ -1631,7 +1631,8 @@ fn a_long_line_swipes_sideways_inside_its_file_box() {
     let body = format!("{long}\nlet tail = 1;\n");
     std::fs::write(repo.path().join("wide.rs"), body).unwrap();
     let cwd = repo.path().to_string_lossy().to_string();
-    let (mut root, _state, _desktop, _dir, app) = review_root(&cwd);
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    state.borrow_mut().word_wrap = false;
 
     let commands = frame_until(&mut root, &app, |commands| {
         texts(commands).iter().any(|text| text == "let")
@@ -3246,4 +3247,277 @@ fn the_review_rail_never_squeezes_the_diff_below_its_minimum() {
         700.0 - compact - 1.0 >= REVIEW_DIFF_MIN_WIDTH - 0.01,
         "even the compact floor leaves the diff usable: {compact}"
     );
+}
+
+/// GN: diffs wrap long changed lines by default; the toolbar's wrap toggle
+/// controls the diff code, switches off to horizontal scrolling and back on,
+/// and persists the shared choice.
+#[test]
+fn diffs_wrap_long_lines_by_default_and_the_toggle_controls_the_diff_code() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    let long = "let long_expression = alpha_token + beta_token + gamma_token + delta_token + epsilon_token + zeta_token + eta_token + theta_token + iota_token + kappa_token + lambda_token + mu_token + nu_token + xi_token + omicron_token + pi_token + rho_token + sigma_token + tau_token + upsilon_token + phi_token + chi_token + psi_token + omega_token;";
+    let wide = repo.path().join("wide.rs");
+    std::fs::write(&wide, format!("fn main() {{\n    {long}\n}}\n")).unwrap();
+    let wide_abs = wide.to_string_lossy().to_string();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, desktop, _dir, app) = review_root(&cwd);
+    assert!(
+        state.borrow().word_wrap,
+        "word wrap starts on, so diffs show wrapped code by default"
+    );
+
+    let commands = frame_until(&mut root, &app, |commands| {
+        texts(commands).iter().any(|text| text.contains("alpha_token"))
+    });
+    let toolbar = toolbar_y(&commands);
+    let alpha = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y > toolbar + 14.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the wrapped diff draws the start of the long line");
+    let omega = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y > toolbar + 14.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the wrapped diff draws the end of the long line");
+    assert!(
+        (omega.y - alpha.y).abs() > 6.0,
+        "the long diff line folds across visual rows: {alpha:?} then {omega:?}"
+    );
+    let horizontal_offset = |state: &Rc<RefCell<crate::state::UiState>>| {
+        state
+            .borrow()
+            .pane_controls(7)
+            .diff_hscroll
+            .borrow()
+            .get(&wide_abs)
+            .map(|scroll| scroll.borrow().max_offset())
+            .unwrap_or(0.0)
+    };
+    assert_eq!(
+        horizontal_offset(&state),
+        0.0,
+        "a wrapped diff has no sideways travel"
+    );
+
+    click_toolbar_icon(&mut root, &app, "wrap-text");
+    assert!(!state.borrow().word_wrap, "the icon flips wrap off");
+    assert!(!state.borrow().diff_review(7).wrap);
+    assert!(
+        !desktop.get_word_wrap(),
+        "the diff wrap toggle persists the shared choice"
+    );
+    let commands = frame(&mut root, &app);
+    let toolbar = toolbar_y(&commands);
+    let alpha_off = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y > toolbar + 14.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the unwrapped diff draws the long line");
+    let omega_off = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y > toolbar + 14.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the unwrapped diff keeps the whole line on its row");
+    assert!(
+        (omega_off.y - alpha_off.y).abs() < 0.5,
+        "wrap off collapses the diff row to one line: {alpha_off:?} {omega_off:?}"
+    );
+    assert!(
+        horizontal_offset(&state) > 0.0,
+        "wrap off restores horizontal scrolling for the long diff line"
+    );
+
+    click_toolbar_icon(&mut root, &app, "wrap-text");
+    assert!(state.borrow().word_wrap, "the icon flips wrap on again");
+    assert!(state.borrow().diff_review(7).wrap);
+    let commands = frame(&mut root, &app);
+    let toolbar = toolbar_y(&commands);
+    let alpha = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("alpha_token") && origin.y > toolbar + 14.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the rewrapped diff draws the long line");
+    let omega = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. }
+                if text.contains("omega_token") && origin.y > toolbar + 14.0 =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .expect("the rewrapped diff draws the line's end");
+    assert!(
+        (omega.y - alpha.y).abs() > 6.0,
+        "wrap back on folds the diff line again"
+    );
+    assert_eq!(horizontal_offset(&state), 0.0);
+}
+
+/// GN: the diff toolbar carries the same four trailing icon controls
+/// (ellipsis menu, wrap, refresh, file-list toggle) and no old extras; refresh
+/// bumps the review generation and the menu carries the file actions.
+#[test]
+fn the_diff_toolbar_uses_the_minimal_four_icon_set_and_refreshes() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    let commands = frame_until(&mut root, &app, |commands| {
+        texts(commands).iter().any(|text| text == "beta")
+    });
+    let toolbar = toolbar_y(&commands);
+    let mut icons: Vec<(f32, String)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if in_toolbar_band(origin.y, toolbar)
+                    && matches!(
+                        name.as_str(),
+                        "dots-vertical" | "wrap-text" | "refresh" | "list" | "search" | "layers-three-01"
+                    ) =>
+            {
+                Some((origin.x, name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    icons.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    assert_eq!(
+        icons.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(),
+        vec!["dots-vertical", "wrap-text", "refresh", "list"],
+        "the diff toolbar keeps only the four minimal trailing icons: {icons:?}"
+    );
+
+    let generation_before = *state.borrow().pane_controls(7).diff_refresh.borrow();
+    click_toolbar_icon(&mut root, &app, "refresh");
+    assert_eq!(
+        *state.borrow().pane_controls(7).diff_refresh.borrow(),
+        generation_before + 1,
+        "Refresh bumps the diff read generation"
+    );
+
+    // Open the ellipsis menu and check the shared file actions are present.
+    click_toolbar_icon(&mut root, &app, "dots-vertical");
+    let commands = frame(&mut root, &app);
+    let texts = texts(&commands);
+    let reveal = crate::ui::file_menu::file_actions_reveal_label();
+    for label in [
+        "Copy content",
+        "Download file",
+        "Copy path",
+        reveal,
+        "Refresh changes",
+        "Hide files",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == label),
+            "the diff menu draws {label:?}: {texts:?}"
+        );
+    }
+}
+
+/// GN: the side-panel Review topbar also keeps the minimal four icon set, and
+/// its wrap toggle controls the diff code shown there.
+#[test]
+fn the_side_review_topbar_uses_the_minimal_icons_and_its_wrap_controls_the_diff() {
+    if !git_available() {
+        return;
+    }
+    let repo = repository();
+    std::fs::write(repo.path().join("tracked.txt"), "alpha\nbeta\n").unwrap();
+    let cwd = repo.path().to_string_lossy().to_string();
+    let (mut root, state, _desktop, _dir, app) = review_root(&cwd);
+    {
+        let mut s = state.borrow_mut();
+        s.right_sidebar_open = true;
+        s.side_panel_maximized = true;
+        s.side_tabs = vec![crate::state::SideTabKind::Review];
+        s.active_side_tab = 0;
+        s.select_diff_file(7, None);
+    }
+    let commands = frame(&mut root, &app);
+    let topbar_bottom = crate::ui::chrome::CHROME_HEIGHT
+        + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
+    let icons: Vec<(f32, String)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if origin.y >= crate::ui::chrome::CHROME_HEIGHT
+                    && origin.y < topbar_bottom
+                    && matches!(
+                        name.as_str(),
+                        "dots-vertical" | "wrap-text" | "refresh" | "list" | "search"
+                    ) =>
+            {
+                Some((origin.x, name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut sorted = icons.clone();
+    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    assert_eq!(
+        sorted.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(),
+        vec!["dots-vertical", "wrap-text", "refresh", "list"],
+        "the side Review topbar keeps only the four icons: {icons:?}"
+    );
+    let wrap = icons
+        .iter()
+        .find(|(_, name)| name == "wrap-text")
+        .map(|(x, _)| *x)
+        .expect("the wrap icon");
+    let y = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. } if name == "wrap-text" => Some(origin.y),
+            _ => None,
+        })
+        .expect("wrap icon y");
+    let at = vec2f(wrap + 7.0, y + 7.0);
+    click(&mut root, &app, at);
+    assert!(
+        !state.borrow().word_wrap,
+        "the side Review wrap icon flips the shared wrap choice"
+    );
+    let _ = frame(&mut root, &app);
+    assert!(!state.borrow().diff_review(7).wrap);
 }

@@ -1504,7 +1504,7 @@ fn the_file_view_wraps_long_code_and_its_toggle_restores_sideways_scroll() {
     let workspace = tempfile::tempdir().expect("workspace");
     let path = workspace.path().join("wrapped.rs");
     let long = "let long_expression = alpha_token + beta_token + gamma_token + delta_token + epsilon_token + zeta_token + eta_token + theta_token + iota_token + kappa_token + lambda_token + mu_token + nu_token + xi_token + omicron_token + pi_token + rho_token + sigma_token + tau_token + upsilon_token + phi_token + chi_token + psi_token + omega_token;";
-    std::fs::write(&path, format!("fn main() {{\n{long}\n}}\n")).unwrap();
+    std::fs::write(&path, format!("fn main() {{\n    {long}\n}}\n")).unwrap();
     let path_string = path.to_string_lossy().to_string();
     {
         let mut s = state.borrow_mut();
@@ -1521,8 +1521,10 @@ fn the_file_view_wraps_long_code_and_its_toggle_restores_sideways_scroll() {
     let topbar_bottom = crate::ui::chrome::CHROME_HEIGHT
         + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
 
-    // Default wrapped: the long line is drawn across multiple visual rows at
-    // the same code column, with the line number only on the first row.
+    // Default wrapped: the long line is drawn across multiple visual rows;
+    // the source indentation stays on the first row and every continuation
+    // starts at the left code margin, with the line number only on the first
+    // row.
     let alpha = commands
         .iter()
         .find_map(|command| match command {
@@ -1561,31 +1563,45 @@ fn the_file_view_wraps_long_code_and_its_toggle_restores_sideways_scroll() {
         })
         .collect();
     assert_eq!(numbers.len(), 1, "the line number is drawn once for the wrapped line");
-    let row_start_x = |y: f32| -> f32 {
-        commands
-            .iter()
-            .filter_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. }
-                    if (origin.y - y).abs() < 0.75
-                        && origin.y > topbar_bottom
-                        && origin.x > numbers[0].x + 10.0
-                        && !text.trim().is_empty() =>
+    let row_span = |y: f32| -> (f32, String) {
+        let mut x = f32::INFINITY;
+        let mut text = String::new();
+        for command in &commands {
+            if let RenderCommand::DrawText {
+                text: drawn,
+                origin,
+                ..
+            } = command
+            {
+                if (origin.y - y).abs() < 0.75
+                    && origin.y > topbar_bottom
+                    && origin.x > numbers[0].x + 10.0
+                    && !drawn.is_empty()
                 {
-                    Some(origin.x)
+                    x = x.min(origin.x);
+                    text.push_str(drawn);
                 }
-                _ => None,
-            })
-            .fold(f32::INFINITY, f32::min)
+            }
+        }
+        (x, text)
     };
-    let first_row_x = row_start_x(alpha.0.y);
-    let next_row_x = row_start_x(omega.0.y);
+    let (first_row_x, first_row_text) = row_span(alpha.0.y);
+    let (next_row_x, next_row_text) = row_span(omega.0.y);
     assert!(
         first_row_x.is_finite() && next_row_x.is_finite(),
         "both wrapped rows draw code: {first_row_x} {next_row_x}"
     );
     assert!(
+        first_row_text.starts_with("    let long_expression"),
+        "the source indentation stays on the first visual row: {first_row_text:?}"
+    );
+    assert!(
+        !next_row_text.starts_with(' '),
+        "the continuation carries no phantom leading indent: {next_row_text:?}"
+    );
+    assert!(
         (first_row_x - next_row_x).abs() < 0.5,
-        "continuation rows keep the code column aligned with the first row: {first_row_x} vs {next_row_x}"
+        "the continuation starts at the left code margin, not the original column: {first_row_x} vs {next_row_x}"
     );
     let colours: std::collections::HashSet<_> = commands
         .iter()
@@ -1960,7 +1976,7 @@ fn the_read_only_file_body_wraps_with_find_open() {
     let workspace = tempfile::tempdir().expect("workspace");
     let path = workspace.path().join("readonly.rs");
     let long = "let long_read = alpha_token + beta_token + gamma_token + delta_token + epsilon_token + zeta_token + eta_token + theta_token + iota_token + kappa_token + lambda_token + mu_token + nu_token + xi_token + omicron_token + pi_token + omega_token;";
-    std::fs::write(&path, format!("{long}\n")).unwrap();
+    std::fs::write(&path, format!("    {long}\n")).unwrap();
     {
         let mut s = state.borrow_mut();
         s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
@@ -2011,6 +2027,46 @@ fn the_read_only_file_body_wraps_with_find_open() {
             .count(),
         1,
         "the line number stays on the first visual row"
+    );
+    let row_span = |y: f32| -> (f32, String) {
+        let mut x = f32::INFINITY;
+        let mut text = String::new();
+        for command in &commands {
+            if let RenderCommand::DrawText {
+                text: drawn,
+                origin,
+                ..
+            } = command
+            {
+                if (origin.y - y).abs() < 0.75
+                    && origin.y >= body_top - 2.0
+                    && !drawn.is_empty()
+                    && drawn.trim() != "1"
+                {
+                    x = x.min(origin.x);
+                    text.push_str(drawn);
+                }
+            }
+        }
+        (x, text)
+    };
+    let (alpha_x, alpha_text) = row_span(alpha_y);
+    let (omega_x, omega_text) = row_span(omega_y);
+    assert!(
+        alpha_x.is_finite() && omega_x.is_finite(),
+        "both read-only wrapped rows draw code: {alpha_x} {omega_x}"
+    );
+    assert!(
+        alpha_text.starts_with("    let long_read"),
+        "the source indentation stays on the first visual row: {alpha_text:?}"
+    );
+    assert!(
+        !omega_text.starts_with(' '),
+        "the continuation carries no phantom leading indent: {omega_text:?}"
+    );
+    assert!(
+        (alpha_x - omega_x).abs() < 0.5,
+        "the read-only continuation starts at the left code margin: {alpha_x} vs {omega_x}"
     );
 
     state.borrow_mut().word_wrap = false;

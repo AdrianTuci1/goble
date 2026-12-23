@@ -698,6 +698,61 @@ mod tests {
         );
     }
 
+    /// NH: the shared highlighted `Code` painter (the standalone file view's
+    /// read-only body) resets every wrapped continuation to the left margin.
+    #[test]
+    fn wrapped_highlighted_code_starts_continuations_at_the_left_margin() {
+        let line = "    let subtotal_cents: u64 = items.iter().map(|unit_cents| unit_cents.saturating_mul(100)).sum::<u64>();";
+        let lines = crate::syntax::highlight(line, "rust").expect("rust resolves");
+        let app = AppContext::default();
+        let mut code = Code::new(line)
+            .with_highlighted_lines(lines)
+            .with_wrap(true);
+        code.layout(
+            SizeConstraint::loose(vec2f(140.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut paint_ctx = PaintContext::new(Renderer::new());
+        code.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
+        let commands = paint_ctx
+            .renderer
+            .take()
+            .map(|r| r.commands().to_vec())
+            .unwrap_or_default();
+        let mut rows: Vec<(f32, Vec<(f32, String)>)> = Vec::new();
+        for command in commands {
+            if let RenderCommand::DrawText { origin, text, .. } = command {
+                match rows.iter_mut().find(|(y, _)| (y - origin.y).abs() < 0.5) {
+                    Some((_, runs)) => runs.push((origin.x, text)),
+                    None => rows.push((origin.y, vec![(origin.x, text)])),
+                }
+            }
+        }
+        rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        assert!(rows.len() >= 2, "the code folds: {rows:?}");
+        let first_text: String = rows[0].1.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(
+            first_text.starts_with("    let"),
+            "the first row keeps the source indentation: {first_text:?}"
+        );
+        for (y, runs) in rows.iter().skip(1) {
+            let left = runs
+                .iter()
+                .map(|(x, _)| *x)
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                left.abs() < 0.5,
+                "continuation row at y {y} starts at {left}, not the left margin: {runs:?}"
+            );
+            let text: String = runs.iter().map(|(_, text)| text.as_str()).collect();
+            assert!(
+                !text.starts_with(' '),
+                "no phantom leading spaces on continuation: {text:?}"
+            );
+        }
+    }
+
     #[test]
     fn inline_code_has_no_label() {
         let mut code = Code::new("x").with_language("rust").with_inline(true);

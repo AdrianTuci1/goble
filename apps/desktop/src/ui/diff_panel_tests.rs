@@ -3299,6 +3299,46 @@ fn diffs_wrap_long_lines_by_default_and_the_toggle_controls_the_diff_code() {
         (omega.y - alpha.y).abs() > 6.0,
         "the long diff line folds across visual rows: {alpha:?} then {omega:?}"
     );
+    let row_span = |y: f32| -> (f32, String) {
+        let mut x = f32::INFINITY;
+        let mut text = String::new();
+        for command in &commands {
+            if let RenderCommand::DrawText {
+                text: drawn,
+                origin,
+                ..
+            } = command
+            {
+                if (origin.y - y).abs() < 0.75
+                    && origin.y > toolbar + 14.0
+                    && !drawn.is_empty()
+                    && !drawn.trim().chars().all(|ch| ch.is_ascii_digit())
+                {
+                    x = x.min(origin.x);
+                    text.push_str(drawn);
+                }
+            }
+        }
+        (x, text)
+    };
+    let (first_row_x, first_row_text) = row_span(alpha.y);
+    let (next_row_x, next_row_text) = row_span(omega.y);
+    assert!(
+        first_row_x.is_finite() && next_row_x.is_finite(),
+        "both wrapped diff rows draw code: {first_row_x} {next_row_x}"
+    );
+    assert!(
+        first_row_text.starts_with("    let long_expression"),
+        "the diff keeps the source indentation on the first visual row: {first_row_text:?}"
+    );
+    assert!(
+        !next_row_text.starts_with(' '),
+        "the wrapped diff continuation has no phantom leading spaces: {next_row_text:?}"
+    );
+    assert!(
+        (first_row_x - next_row_x).abs() < 0.5,
+        "the wrapped diff continuation starts at the left code margin: {first_row_x} vs {next_row_x}"
+    );
     let horizontal_offset = |state: &Rc<RefCell<crate::state::UiState>>| {
         state
             .borrow()

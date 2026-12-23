@@ -1053,17 +1053,23 @@ fn draw_sliced_runs(
         if text.is_empty() {
             continue;
         }
-        // Place the run from the exact source prefix with the exact pen
-        // advance, not the whole-pixel layout budget: the renderer draws each
-        // glyph at fontdue's fractional advance, so the rounded budget would
-        // overshoot at every style boundary and read as an inserted space.
-        let run_x = x + advance_width_exact(
-            &full_text[..lo],
-            FONT_SIZE,
-            FontWeight::Regular,
-            FontFamily::Mono,
-            false,
-        );
+        // Place the run from the exact source prefix *within this visual row*
+        // with the exact pen advance, not the whole-pixel layout budget: the
+        // renderer draws each glyph at fontdue's fractional advance, so the
+        // rounded budget would overshoot at every style boundary and read as
+        // an inserted space. Starting the prefix at `start` is what keeps a
+        // wrapped continuation at the left code margin instead of indenting it
+        // to the column the character occupied on the original line.
+        let prefix_start = start.min(lo).min(full_text.len());
+        let prefix = full_text.get(prefix_start..lo).unwrap_or("");
+        let run_x = x
+            + advance_width_exact(
+                prefix,
+                FONT_SIZE,
+                FontWeight::Regular,
+                FontFamily::Mono,
+                false,
+            );
         renderer.draw_text_with_font(
             vec2f(run_x, y),
             text,

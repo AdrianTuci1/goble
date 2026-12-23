@@ -1271,6 +1271,73 @@ fn wrapped_highlighted_runs_keep_the_space_at_a_run_boundary() {
     assert_eq!(rows.concat(), line);
 }
 
+/// NH: a wrapped continuation row starts at the left code margin, never at
+/// the original character column of the line. The line's own leading
+/// indentation stays on the first visual row only.
+#[test]
+fn wrapped_continuation_rows_start_at_the_left_code_margin() {
+    let line = "    let subtotal_cents: u64 = items.iter().map(|unit_cents| unit_cents.saturating_mul(100)).sum::<u64>();";
+    let mut element: Box<dyn Element> = FileDiffView::new(context_hunk(line))
+        .with_language("src/items.rs")
+        .with_wrap(true)
+        .finish();
+    let commands = commands_for(&mut element, 260.0);
+    let mut rows: Vec<(f32, Vec<(f32, String, ColorU)>)> = Vec::new();
+    for command in &commands {
+        if let RenderCommand::DrawText {
+            origin, text, color, ..
+        } = command
+        {
+            // Body only, and without the one-digit gutter number drawn beside
+            // the first visual row.
+            if origin.y < 30.0 || text.trim() == "1" {
+                continue;
+            }
+            match rows.iter_mut().find(|(y, _)| (y - origin.y).abs() < 0.5) {
+                Some((_, runs)) => runs.push((origin.x, text.clone(), *color)),
+                None => rows.push((origin.y, vec![(origin.x, text.clone(), *color)])),
+            }
+        }
+    }
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    assert!(
+        rows.len() >= 2,
+        "the long line folds across visual rows: {rows:?}"
+    );
+    let left_edge = |runs: &[(f32, String, ColorU)]| -> f32 {
+        runs.iter()
+            .map(|(x, _, _)| *x)
+            .fold(f32::INFINITY, f32::min)
+    };
+    let margin = left_edge(&rows[0].1);
+    let first_text: String = rows[0].1.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert!(
+        first_text.starts_with("    let"),
+        "the original leading indentation stays on the first visual row: {first_text:?}"
+    );
+    for (y, runs) in rows.iter().skip(1) {
+        let left = left_edge(runs);
+        assert!(
+            (left - margin).abs() < 0.5,
+            "continuation row at y {y} starts at {left}, not the left code margin {margin}: {runs:?}"
+        );
+        let text: String = runs.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert!(
+            !text.starts_with(' '),
+            "a continuation row has no phantom leading spaces: {text:?}"
+        );
+    }
+    let colours: std::collections::HashSet<_> = rows
+        .iter()
+        .skip(1)
+        .flat_map(|(_, runs)| runs.iter().map(|(_, _, color)| *color))
+        .collect();
+    assert!(
+        colours.len() > 1,
+        "syntax colours stay on the continuation rows: {colours:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // One-sided comparisons: split collapses to one full-width column.
 // ---------------------------------------------------------------------------

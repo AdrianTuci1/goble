@@ -420,7 +420,7 @@ fn antigravity_title_for(root: &Path, conversation: &str) -> Option<String> {
          from conversation_summaries where conversation_id = '{}' limit 1;",
         conversation.replace('\'', "''")
     );
-    clean_title(&sqlite_query(&database, &query, true)?)
+    clean_title(&sqlite_query(&database, &query)?)
 }
 
 /// Hermes keeps its sessions in SQLite. The CLI's own query answers the newest
@@ -437,7 +437,7 @@ fn hermes_title_at(base: &Path) -> Option<String> {
         "select nullif(trim({}), '') from sessions{filter} order by {} desc limit 1;",
         schema.value, schema.order
     );
-    clean_title(&sqlite_query(&database, &query, false)?)
+    clean_title(&sqlite_query(&database, &query)?)
 }
 
 /// The title Hermes recorded for its own session `session`.
@@ -456,7 +456,7 @@ fn hermes_title_for(base: &Path, session: &str) -> Option<String> {
         schema.value,
         conditions.join(" and ")
     );
-    clean_title(&sqlite_query(&database, &query, false)?)
+    clean_title(&sqlite_query(&database, &query)?)
 }
 
 /// The columns a Hermes store names a session by, read from its own schema: the
@@ -485,7 +485,7 @@ impl HermesSchema {
 }
 
 fn hermes_schema(database: &Path) -> Option<HermesSchema> {
-    let columns = sqlite_query(database, "pragma table_info(sessions);", false)?;
+    let columns = sqlite_query(database, "pragma table_info(sessions);")?;
     let names: Vec<String> = columns
         .lines()
         .filter_map(|line| line.split('|').nth(1).map(str::to_string))

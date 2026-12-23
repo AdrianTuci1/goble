@@ -118,36 +118,47 @@ impl SwiftHelper {
             )
         })?;
         if writeln!(stdin, "{frame}").is_err() || stdin.flush().is_err() {
-            return Err(CuaError::new(
+            let failure = CuaError::new(
                 "NATIVE_EOF",
                 "macOS native helper connection closed while writing the request",
-            ));
+            );
+            self.terminate();
+            return Err(failure);
         }
         loop {
             let line = match self.lines.recv_timeout(self.timeout) {
                 Ok(line) => line,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(CuaError::new(
+                    let failure = CuaError::new(
                         "NATIVE_TIMEOUT",
                         format!("{method} exceeded {} ms", self.timeout.as_millis()),
-                    ))
+                    );
+                    self.terminate();
+                    return Err(failure);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(CuaError::new(
+                    let failure = CuaError::new(
                         "NATIVE_EOF",
                         "macOS native helper connection ended; select applications again",
-                    ))
+                    );
+                    self.terminate();
+                    return Err(failure);
                 }
             };
             if line.trim().is_empty() {
                 continue;
             }
-            let response: Response = serde_json::from_str(&line).map_err(|error| {
-                CuaError::new(
-                    "NATIVE_PROTOCOL",
-                    format!("Invalid macOS native helper response: {error}"),
-                )
-            })?;
+            let response: Response = match serde_json::from_str(&line) {
+                Ok(response) => response,
+                Err(error) => {
+                    let failure = CuaError::new(
+                        "NATIVE_PROTOCOL",
+                        format!("Invalid macOS native helper response: {error}"),
+                    );
+                    self.terminate();
+                    return Err(failure);
+                }
+            };
             if response.id != id {
                 // Diagnostics/late replies never satisfy the single-flight request.
                 continue;
@@ -157,6 +168,14 @@ impl SwiftHelper {
             }
             return Ok(response.result.unwrap_or(Value::Null));
         }
+    }
+
+    /// Kill and reap immediately after a timeout or transport failure, where
+    /// the proxy may be stuck and cannot drain its stdin.
+    fn terminate(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// Closing stdin asks the Swift proxy to drain and disconnect so the shared

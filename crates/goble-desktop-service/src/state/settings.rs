@@ -241,6 +241,26 @@ impl DesktopState {
         Ok(())
     }
 
+    /// Whether code in the diff and standalone file views wraps long lines
+    /// instead of clipping or scrolling sideways. On by default; the choice is
+    /// shared by both surfaces and survives a restart.
+    pub fn get_word_wrap(&self) -> bool {
+        self.store
+            .lock()
+            .get_setting("word_wrap")
+            .ok()
+            .flatten()
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    }
+
+    pub fn set_word_wrap(&self, enabled: bool) -> anyhow::Result<()> {
+        self.store
+            .lock()
+            .set_setting("word_wrap", if enabled { "1" } else { "0" })?;
+        Ok(())
+    }
+
     /// The side panel's tabs/layout for one conversation, persisted in the
     /// store so each conversation reopens with its own windows.
     pub fn get_ui_side_panel(&self, chat_id: &str) -> Option<String> {

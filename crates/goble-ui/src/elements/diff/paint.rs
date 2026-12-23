@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::model::{
-    build_rows, build_split_rows, gap_text, header_text, DiffLineKind, DiffRow, DiffStats, Hunk,
-    SplitDiffRow,
+    build_rows, build_split_rows, gap_text, header_text, DiffLine, DiffLineKind, DiffRow,
+    DiffStats, Hunk, SplitDiffRow,
 };
 use super::spec::DiffSpec;
 use crate::color::ColorU;
@@ -34,6 +34,16 @@ struct Metrics {
     row_h: f32,
 }
 
+/// The narrow gutter the comparison measures from its widest line number.
+/// Stored per layout so the digits stay right-aligned and the code column is
+/// the same on every row.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GutterWidths {
+    pub(crate) unified: f32,
+    pub(crate) split_old: f32,
+    pub(crate) split_new: f32,
+}
+
 /// The rows and syntax runs of a parsed diff, prepared once and shared by every
 /// frame that draws it.
 ///
@@ -52,6 +62,11 @@ pub struct PreparedDiff {
     /// them again is what made a large review cost the frame.
     text_width: f32,
     gutter_digits: u32,
+    /// The comparison's gutter widths and one-sidedness, measured once when
+    /// the rows are built. A per-frame host that hands the prepared diff to
+    /// [`super::FileDiffView`] reuses them instead of walking every row again.
+    gutters: GutterWidths,
+    one_sided: bool,
     /// `None` until a host asks for the colour, so a working-tree read can
     /// prepare every diff's rows while only the cards in view pay for syntax.
     /// A review of many hundred changed files would otherwise highlight every
@@ -134,11 +149,15 @@ impl PreparedDiff {
         let split_rows = build_split_rows(hunks);
         let text_width = rows_text_width(&rows);
         let gutter_digits = gutter_digits(hunks);
+        let gutters = measure_gutters(&rows, &split_rows);
+        let one_sided = rows_are_one_sided(&rows);
         Self {
             rows: Rc::new(rows),
             split_rows: Rc::new(split_rows),
             text_width,
             gutter_digits,
+            gutters,
+            one_sided,
             highlights: Rc::new(RefCell::new(None)),
         }
     }
@@ -164,9 +183,13 @@ impl PreparedDiff {
         if slot.is_some() {
             return;
         }
-        let lines: Vec<Option<Vec<HighlightedLine>>> = answers
+        let lines: Vec<Option<Rc<Vec<HighlightedLine>>>> = answers
             .iter()
-            .map(|answer| answer.as_ref().map(crate::syntax::spans_to_lines))
+            .map(|answer| {
+                answer
+                    .as_ref()
+                    .map(|spans| Rc::new(crate::syntax::spans_to_lines(spans)))
+            })
             .collect();
         let assembled = assemble_highlights(&self.rows, &job.sides, &lines);
         *slot = Some(Rc::new(assembled));
@@ -258,6 +281,116 @@ impl PreparedDiff {
     pub fn gutter_digits(&self) -> u32 {
         self.gutter_digits
     }
+
+    /// The gutter widths measured once with the rows, reused by the view.
+    pub(crate) fn gutters(&self) -> GutterWidths {
+        self.gutters
+    }
+
+    /// Whether the diff carries additions or deletions only, measured once
+    /// with the rows; a requested split collapses to one column for it.
+    pub(crate) fn is_one_sided(&self) -> bool {
+        self.one_sided
+    }
+}
+
+/// The one number a unified row shows in the shared gutter.
+///
+/// Context and added lines are numbered by the new file; a removed line has no
+/// new-file number, so it keeps its old-file number in the same column instead
+/// of opening a second one. The column is therefore always populated, and its
+/// width and right edge do not depend on the change kind.
+pub(crate) fn unified_line_number(row: &DiffLine) -> Option<u32> {
+    match row.kind {
+        DiffLineKind::Context | DiffLineKind::Added => row.new_line,
+        DiffLineKind::Removed => row.old_line,
+    }
+}
+
+/// The gutter width for a digit count: the measured digits plus the small
+/// left/right pads. `font` width is the same on every row, so a one-digit and a
+/// three-digit number share the column's right edge.
+fn number_gutter(digits: u32) -> f32 {
+    let digits = digits.max(1);
+    line_width(&"0".repeat(digits as usize))
+        + DiffSpec::DIFF_GUTTER_PAD_LEFT
+        + DiffSpec::DIFF_GUTTER_PAD_RIGHT
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Per-thread so tests running in parallel do not see one another's row
+    /// walks when asserting the prepared diff did not re-scan.
+    static DIFF_SCAN_COUNTS: std::cell::Cell<(usize, usize)> = std::cell::Cell::new((0, 0));
+}
+
+#[cfg(test)]
+pub(crate) fn diff_scan_counts() -> (usize, usize) {
+    DIFF_SCAN_COUNTS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_diff_scan_counts() {
+    DIFF_SCAN_COUNTS.with(|counts| counts.set((0, 0)));
+}
+
+pub(crate) fn measure_gutters(rows: &[DiffRow], split_rows: &[SplitDiffRow]) -> GutterWidths {
+    #[cfg(test)]
+    DIFF_SCAN_COUNTS.with(|counts| {
+        let (gutters, one_sided) = counts.get();
+        counts.set((gutters + 1, one_sided));
+    });
+    let mut unified = 1;
+    for row in rows {
+        if let DiffRow::Line(line) = row {
+            if let Some(number) = unified_line_number(line) {
+                unified = unified.max(digit_count(number));
+            }
+        }
+    }
+    let mut split_old = 1;
+    let mut split_new = 1;
+    for row in split_rows {
+        if let SplitDiffRow::Row(row) = row {
+            if let Some(number) = row.left.as_ref().and_then(|line| line.old_line) {
+                split_old = split_old.max(digit_count(number));
+            }
+            if let Some(number) = row.right.as_ref().and_then(|line| line.new_line) {
+                split_new = split_new.max(digit_count(number));
+            }
+        }
+    }
+    GutterWidths {
+        unified: number_gutter(unified),
+        split_old: number_gutter(split_old),
+        split_new: number_gutter(split_new),
+    }
+}
+
+/// Whether `rows` carry only additions or only deletions (or neither). A
+/// comparison with both kinds keeps the side-by-side layout; a comparison with
+/// one kind is drawn as a single full-width column.
+pub(crate) fn rows_are_one_sided(rows: &[DiffRow]) -> bool {
+    #[cfg(test)]
+    DIFF_SCAN_COUNTS.with(|counts| {
+        let (gutters, one_sided) = counts.get();
+        counts.set((gutters, one_sided + 1));
+    });
+    let mut added = false;
+    let mut removed = false;
+    for row in rows {
+        if let DiffRow::Line(line) = row {
+            match line.kind {
+                DiffLineKind::Added => added = true,
+                DiffLineKind::Removed => removed = true,
+                DiffLineKind::Context => {}
+            }
+        }
+        if added && removed {
+            return false;
+        }
+    }
+    added != removed
 }
 
 /// The width of the widest drawn row, headers and gap notes included.
@@ -467,9 +600,12 @@ impl Diff {
 /// flat line colour, the change's own for an added or removed line.
 pub(crate) fn highlight_changed_rows(rows: &[DiffRow], language: &str) -> DiffHighlightSets {
     let sides = diff_sides(rows);
-    let answers: Vec<Option<Vec<HighlightedLine>>> = sides
+    // Each side is joined as one text so the parser's state carries across
+    // lines. The shared memo keys on that exact text and language, so a tool
+    // diff rebuilt on every frame reuses its colouring instead of re-parsing.
+    let answers: Vec<Option<Rc<Vec<HighlightedLine>>>> = sides
         .iter()
-        .map(|side| crate::syntax::highlight(&side.text, language))
+        .map(|side| crate::syntax::highlight_shared(&side.text, language))
         .collect();
     assemble_highlights(rows, &sides, &answers)
 }
@@ -518,7 +654,7 @@ fn diff_sides(rows: &[DiffRow]) -> Vec<DiffHighlightSide> {
 fn assemble_highlights(
     rows: &[DiffRow],
     sides: &[DiffHighlightSide],
-    answers: &[Option<Vec<HighlightedLine>>],
+    answers: &[Option<Rc<Vec<HighlightedLine>>>],
 ) -> DiffHighlightSets {
     let mut unified: Vec<Option<HighlightedLine>> = vec![None; rows.len()];
     let mut old = HashMap::new();

@@ -122,7 +122,7 @@ impl Element for SettingsSlider {
         let accent = if self.disabled {
             app.theme.color(ColorToken::Muted)
         } else {
-            app.theme.color(ColorToken::Accent)
+            crate::elements::switch_visual::live_accent(app)
         };
         renderer.fill_rounded_rect(filled, accent, SLIDER_TRACK_HEIGHT / 2.0);
         let knob_x = origin.x + self.width * fraction - SLIDER_KNOB / 2.0;
@@ -136,7 +136,7 @@ impl Element for SettingsSlider {
         let knob_fill = if self.disabled {
             app.theme.color(ColorToken::Muted)
         } else {
-            app.theme.color(ColorToken::Text)
+            crate::elements::switch_visual::live_accent(app)
         };
         renderer.fill_rounded_rect(knob, knob_fill, SLIDER_KNOB / 2.0);
         if self.focused {

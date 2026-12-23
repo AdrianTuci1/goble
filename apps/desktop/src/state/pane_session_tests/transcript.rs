@@ -494,7 +494,7 @@ fn reasoning_events_feed_the_turn_without_rendering_content() {
     let render = |state: &UiState| -> Vec<RenderCommand> {
         let messages = state.pane_runtime.get(&1).unwrap().messages.clone();
         let mut view: Box<dyn goble_ui::Element> = ChatView::new()
-            .with_messages(messages)
+            .with_shared_messages(messages.shared())
             .with_reasoning_expanded(state.reasoning_expanded.clone())
             .finish();
         render_element(&mut view, goble_ui::vec2f(600.0, 400.0), &app)
@@ -1089,4 +1089,121 @@ fn a_finished_plan_call_updates_the_card_without_waiting_for_a_store_re_read() {
     assert_eq!(plan.progress(), "2/2 · Done");
     assert_eq!(messages[0].tool_calls[0].status, ToolCallStatus::Finished);
     assert_ne!(messages[0].revision, before);
+}
+
+
+/// The resolved output is cached by reply group: an unchanged frame reuses
+/// every group without summarising or merging again, and one streamed delta
+/// re-parses and rebuilds only that row's group while the other rows keep
+/// their resolved messages.
+#[test]
+fn resolve_caches_groups_and_rebuilds_only_the_changed_row_group() {
+    let row = |id: &str, role: &str, content: &str, created_at: &str| {
+        goble_desktop_service::ChatMessage {
+            id: id.into(),
+            role: role.into(),
+            content: content.into(),
+            tool_calls: None,
+            created_at: created_at.into(),
+        }
+    };
+    let rows = vec![
+        row("u1", "user", "first question", "2026-09-10T00:00:00Z"),
+        row("a1", "assistant", "first answer", "2026-09-10T00:00:01Z"),
+        row("u2", "user", "second question", "2026-09-10T00:00:02Z"),
+        row("a2", "assistant", "second answer", "2026-09-10T00:00:03Z"),
+    ];
+    let mut cache = MessageParseCache::default();
+    let first = cache.resolve(&rows);
+    assert_eq!(first.len(), 4);
+    assert_eq!(cache.parse_count(), 4, "the first resolve parses each row once");
+    assert_eq!(cache.rebuild_count(), 4, "each row is its own reply group");
+    assert_eq!(cache.reuse_count(), 0);
+
+    let second = cache.resolve(&rows);
+    assert_eq!(second, first, "an unchanged resolve returns the same transcript");
+    assert_eq!(cache.parse_count(), 4, "an unchanged resolve parses nothing");
+    assert_eq!(cache.rebuild_count(), 4, "an unchanged resolve rebuilds no group");
+    assert_eq!(cache.reuse_count(), 4, "every cached group is reused");
+
+    let mut streaming = rows.clone();
+    streaming[2].content = "second question, now with a delta".to_string();
+    let third = cache.resolve(&streaming);
+    assert_eq!(
+        cache.parse_count(),
+        5,
+        "only the changed row is re-parsed"
+    );
+    assert_eq!(
+        cache.rebuild_count(),
+        5,
+        "only the changed row's reply group rebuilds"
+    );
+    assert_eq!(
+        cache.reuse_count(),
+        7,
+        "the three unchanged groups are reused"
+    );
+    assert_eq!(
+        third[2].fragments,
+        ChatMessage::from_markdown(ChatRole::User, "second question, now with a delta")
+            .fragments,
+        "the delta is reflected in the rebuilt group"
+    );
+    assert_eq!(third[0], first[0], "unchanged rows keep their resolved messages");
+    assert_eq!(third[1], first[1]);
+    assert_eq!(third[3], first[3]);
+}
+
+/// A tool result row folded into a call belongs to that call's reply group:
+/// updating only the result rebuilds that group without re-parsing the call
+/// row or rebuilding neighbouring turns.
+#[test]
+fn a_changed_tool_result_rebuilds_only_its_own_reply_group() {
+    let call = goble_desktop_service::ChatMessage {
+        id: "m1".into(),
+        role: "assistant".into(),
+        content: String::new(),
+        tool_calls: Some(
+            r#"[{"id":"call_1","name":"read_file","arguments":{"path":"src/lib.rs"},"status":"finished"}]"#
+                .to_string(),
+        ),
+        created_at: "2026-09-10T00:00:00Z".into(),
+    };
+    let result = goble_desktop_service::ChatMessage {
+        id: "m2".into(),
+        role: "tool".into(),
+        content: "call_1\nfirst output".into(),
+        tool_calls: None,
+        created_at: "2026-09-10T00:00:01Z".into(),
+    };
+    let later_user = goble_desktop_service::ChatMessage {
+        id: "m3".into(),
+        role: "user".into(),
+        content: "next turn".into(),
+        tool_calls: None,
+        created_at: "2026-09-10T00:00:02Z".into(),
+    };
+    let mut rows = vec![call, result, later_user];
+    let mut cache = MessageParseCache::default();
+    let first = cache.resolve(&rows);
+    assert_eq!(first.len(), 2, "the result folds into its call");
+    assert_eq!(cache.parse_count(), 2, "only the call and user rows parse");
+    assert_eq!(cache.rebuild_count(), 2, "the call+result and user are two groups");
+
+    rows[1].content = "call_1\nupdated output".to_string();
+    let second = cache.resolve(&rows);
+    assert_eq!(cache.parse_count(), 2, "the folded result row is not re-parsed");
+    assert_eq!(
+        cache.rebuild_count(),
+        3,
+        "only the call's reply group rebuilds"
+    );
+    assert_eq!(cache.reuse_count(), 1, "the later user turn is reused");
+    assert_eq!(
+        second[0].tool_calls[0].result.as_deref(),
+        Some("updated output"),
+        "the new result body reaches the rebuilt call"
+    );
+    assert_eq!(second[1], first[1], "the neighbouring turn is unchanged");
 }

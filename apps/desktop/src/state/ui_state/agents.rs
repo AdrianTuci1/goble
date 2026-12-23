@@ -146,6 +146,12 @@ impl UiState {
                 &workspace,
                 message_id.as_deref(),
             );
+            // A finished write is its own artifact gate: attach the recorded
+            // document to its turn card now, without waiting for the next
+            // turn-finish full artifact scan.
+            if self.pane_conversation_id(pane_id).as_deref() == Some(call.chat_id.as_str()) {
+                self.attach_turn_artifacts(pane_id, &call.chat_id);
+            }
         }
         if pane_id == self.active_pane_id {
             self.sync_active_view();
@@ -762,7 +768,7 @@ impl UiState {
         let mut view = SubAgentChildView {
             child_id: child_id.to_string(),
             row,
-            messages: Vec::new(),
+            messages: Vec::new().into(),
             returned_to: self.pane_view(owner),
             parse_cache: MessageParseCache::default(),
             draft: Rc::new(RefCell::new(String::new())),
@@ -1543,7 +1549,7 @@ impl UiState {
         let mut view = SubAgentChildView {
             child_id: child_id.to_string(),
             row,
-            messages: Vec::new(),
+            messages: Vec::new().into(),
             returned_to,
             parse_cache: MessageParseCache::default(),
             draft: Rc::new(RefCell::new(String::new())),

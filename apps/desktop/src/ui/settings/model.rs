@@ -14,6 +14,8 @@
 use goble_core::config::ConfigFile;
 use goble_ui::color::ColorU;
 
+use crate::ui::SettingsCategory;
+
 use super::state::{SettingsAction, StatusKind};
 
 /// How an action button reads.
@@ -822,6 +824,13 @@ pub struct PageModel {
     pub search: Option<PageSearch>,
     /// The page's own body when it is not a list of standard sections.
     pub body: PageBody,
+    /// The heading the page draws over its sections when its rail label is not
+    /// the title the reference uses (Settings → Notifications is served by the
+    /// legacy `Updates` category).
+    pub title: Option<String>,
+    /// The muted line under the title; `None` falls back to the category's
+    /// description (with Appearance's deliberate blank subtitle kept).
+    pub subtitle: Option<String>,
 }
 
 impl PageModel {
@@ -830,7 +839,35 @@ impl PageModel {
             sections,
             search: None,
             body: PageBody::Standard,
+            title: None,
+            subtitle: None,
         }
+    }
+
+    /// The page's own title override, when it has one.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// The page's own subtitle override, when it has one.
+    pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// The heading drawn at the top of the page: the model's own override when
+    /// set, otherwise the category's rail label.
+    pub fn page_title<'a>(&'a self, page: SettingsCategory) -> &'a str {
+        self.title.as_deref().unwrap_or_else(|| page.label())
+    }
+
+    /// The muted subtitle under the heading: the model's override when set,
+    /// otherwise the category's description, except Appearance which has none.
+    pub fn page_subtitle<'a>(&'a self, page: SettingsCategory) -> Option<&'a str> {
+        self.subtitle
+            .as_deref()
+            .or_else(|| (page != SettingsCategory::Appearance).then_some(page.description()))
     }
 
     pub fn with_search(mut self, search: PageSearch) -> Self {

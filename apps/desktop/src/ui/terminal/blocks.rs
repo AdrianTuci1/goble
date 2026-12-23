@@ -39,18 +39,17 @@ pub fn executed_command_block_at(
     // the block this view draws, streaming as its output grows.
     if session.is_bootstrapped() {
         let view = BlockView::Terminal;
-        let block = session
-            .visible_blocks(&view)
-            .into_iter()
-            .rev()
-            .find(|block| {
-                block.card.is_none()
-                    && block.owner == BlockOwner::User
-                    && !block.command.trim().is_empty()
-            })?;
-        let cells = session.block_output_lines_of(block.id);
-        let data = section_data_with(&block, cells.as_deref(), session.palette())?;
-        return Some((data, block.started_at));
+        // The same revision-keyed memo the pane's own view uses, so a
+        // transcript row does not re-clone every block's output or rebuild its
+        // `TerminalData` on every frame while the block is unchanged.
+        let sections = session.cached_sections(&view, session.palette());
+        let section = sections.into_iter().rev().find(|section| {
+            section.card.is_none()
+                && section.owner == BlockOwner::User
+                && section.data.is_some()
+        })?;
+        let data = section.data.map(|data| (*data).clone())?;
+        return Some((data, section.started_at));
     }
 
     // A shell that has not delimited a block yet: the live screen is the block,
@@ -86,13 +85,7 @@ pub fn executed_command_block_at(
 /// from a boolean: a block that has not finished is still running, so it is
 /// never painted as a success, and only a finished non-zero exit is an error.
 pub(super) fn block_status(block: &VisibleBlock) -> TerminalStatus {
-    if !block.state.is_done() {
-        return TerminalStatus::Running;
-    }
-    match block.exit_code {
-        Some(code) if code != 0 => TerminalStatus::Error,
-        _ => TerminalStatus::Success,
-    }
+    crate::terminal::section_status(block.state, block.exit_code)
 }
 
 /// One section of the pane's own history: the command as a block, with the
@@ -103,20 +96,6 @@ pub(super) fn block_status(block: &VisibleBlock) -> TerminalStatus {
 /// block view hides rather than draws as an empty section.
 pub fn section_data(block: &VisibleBlock) -> Option<TerminalData> {
     section_data_with(block, None, Palette::xterm())
-}
-
-/// The same section, with the block's own output cells: the command's screen
-/// keeps the colours, backgrounds and attributes the program painted, and the
-/// plain [`VisibleBlock::output`] text has already lost them.
-///
-/// `palette` is the palette the block was painted with, so a cell that asked for
-/// one of the three default colours resolves the way the pane's grid does.
-pub fn styled_section_data(
-    block: &VisibleBlock,
-    output: &[ScreenLine],
-    palette: Palette,
-) -> Option<TerminalData> {
-    section_data_with(block, Some(output), palette)
 }
 
 fn section_data_with(

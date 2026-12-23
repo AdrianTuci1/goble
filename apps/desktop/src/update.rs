@@ -30,7 +30,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -432,6 +432,19 @@ pub struct UpdateService {
     /// the periodic startup/six-hour checks are skipped; a manual check still
     /// runs.
     automatic_checks: AtomicBool,
+    /// Set by the install thread once the swap is arranged. The main loop sees
+    /// it on the next frame and closes the window, which runs the app's normal
+    /// cleanup before the process exits.
+    restart_requested: AtomicBool,
+    /// Every worker thread this service starts, plus the stop flag its waits
+    /// wake on so shutdown can join them without waiting out a sleep.
+    lifecycle: Mutex<Lifecycle>,
+    lifecycle_wake: Condvar,
+}
+
+struct Lifecycle {
+    stopped: bool,
+    threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 struct Inner {
@@ -513,6 +526,12 @@ impl UpdateService {
             installing: AtomicBool::new(false),
             started: AtomicBool::new(false),
             automatic_checks: AtomicBool::new(true),
+            restart_requested: AtomicBool::new(false),
+            lifecycle: Mutex::new(Lifecycle {
+                stopped: false,
+                threads: Vec::new(),
+            }),
+            lifecycle_wake: Condvar::new(),
         }))
     }
 
@@ -557,13 +576,101 @@ impl UpdateService {
             return;
         }
         let service = Arc::clone(self);
-        spawn("goble-update-check", move || loop {
+        self.spawn_tracked("goble-update-check", move || loop {
+            if service.stopped() {
+                break;
+            }
             if service.automatic_checks.load(Ordering::SeqCst) && service.check_due() {
                 service.check_once();
             }
-            std::thread::sleep(CHECK_TICK);
+            if service.wait_or_stop(CHECK_TICK) {
+                break;
+            }
         });
         self.start_health_watch();
+    }
+
+    fn stopped(&self) -> bool {
+        self.lifecycle
+            .lock()
+            .map(|lifecycle| lifecycle.stopped)
+            .unwrap_or(true)
+    }
+
+    /// Wait up to `duration` for the stop signal. Returns whether the service
+    /// has stopped, so background loops can exit promptly on quit.
+    fn wait_or_stop(&self, duration: Duration) -> bool {
+        let lifecycle = match self.lifecycle.lock() {
+            Ok(lifecycle) => lifecycle,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if lifecycle.stopped {
+            return true;
+        }
+        let (lifecycle, _) = match self
+            .lifecycle_wake
+            .wait_timeout_while(lifecycle, duration, |lifecycle| !lifecycle.stopped)
+        {
+            Ok(result) => result,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        lifecycle.stopped
+    }
+
+    fn spawn_tracked<F>(self: &Arc<Self>, name: &str, work: F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let mut lifecycle = match self.lifecycle.lock() {
+            Ok(lifecycle) => lifecycle,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if lifecycle.stopped {
+            return false;
+        }
+        match std::thread::Builder::new().name(name.to_owned()).spawn(work) {
+            Ok(handle) => {
+                lifecycle.threads.push(handle);
+                true
+            }
+            Err(err) => {
+                log::warn!("could not start the {name} thread: {err}");
+                false
+            }
+        }
+    }
+
+    /// Whether the install thread arranged a restart and the main loop should
+    /// close the window so cleanup runs before exit.
+    pub fn restart_requested(&self) -> bool {
+        self.restart_requested.load(Ordering::SeqCst)
+    }
+
+    /// Read and clear the restart request, so the main loop requests one close.
+    pub fn take_restart_requested(&self) -> bool {
+        self.restart_requested.swap(false, Ordering::SeqCst)
+    }
+
+    /// Stop and join every thread this service started. Periodic waits wake
+    /// immediately; an in-flight check/install finishes its current request
+    /// first so its work is not cut off mid-file.
+    pub fn shutdown(&self) {
+        let handles = {
+            let mut lifecycle = match self.lifecycle.lock() {
+                Ok(lifecycle) => lifecycle,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            lifecycle.stopped = true;
+            self.lifecycle_wake.notify_all();
+            std::mem::take(&mut lifecycle.threads)
+        };
+        let current = std::thread::current().id();
+        for handle in handles {
+            if handle.thread().id() == current {
+                continue;
+            }
+            let _ = handle.join();
+        }
     }
 
     fn check_due(&self) -> bool {
@@ -580,9 +687,11 @@ impl UpdateService {
             return;
         }
         let service = Arc::clone(self);
-        spawn("goble-update-check-now", move || {
+        if !self.spawn_tracked("goble-update-check-now", move || {
             service.check_once();
-        });
+        }) {
+            self.checking.store(false, Ordering::SeqCst);
+        }
     }
 
     fn mark_checking(&self) -> bool {
@@ -686,7 +795,7 @@ impl UpdateService {
         };
 
         let service = Arc::clone(self);
-        let started = spawn("goble-update-install", move || {
+        let started = self.spawn_tracked("goble-update-install", move || {
             service.run_install(update);
             service.installing.store(false, Ordering::SeqCst);
         });
@@ -696,6 +805,10 @@ impl UpdateService {
     }
 
     fn run_install(&self, update: AvailableUpdate) {
+        if self.stopped() {
+            log::info!("update install cancelled because the app is shutting down");
+            return;
+        }
         if !update.verified && !self.allow_unsigned {
             self.finish_with_error(
                 "the release is not signed with the key this build trusts, so it was not installed",
@@ -711,6 +824,10 @@ impl UpdateService {
                 return;
             }
         };
+        if self.stopped() {
+            log::info!("update install cancelled before applying the staged update");
+            return;
+        }
         // `download` has hashed the bytes and compared them with the signed
         // manifest; this is the second half of the promise, re-checked here so
         // a bug in staging cannot install unchecked bytes.
@@ -740,10 +857,13 @@ impl UpdateService {
                 if let Ok(mut inner) = self.model.lock() {
                     inner.model.download_finished(version.clone());
                 }
-                log::info!("Goble {version} is installed; restarting to use it");
+                log::info!("Goble {version} is installed; requesting a clean restart");
                 // The swap script (macOS) and the installer wait for this
                 // process to exit, and the new AppImage replaces this file.
-                std::process::exit(0);
+                // Signal the main loop instead of exiting from this worker:
+                // terminal sessions, the Browser WebView, update threads and
+                // telemetry all run their normal shutdown first.
+                self.restart_requested.store(true, Ordering::SeqCst);
             }
             Ok(InstallOutcome::Applied {
                 restart_required: false,
@@ -775,8 +895,11 @@ impl UpdateService {
         let paths = self.paths.clone();
         let state_path = self.state_path.clone();
         let running = self.running_version.clone();
-        spawn("goble-update-healthy", move || {
-            std::thread::sleep(HEALTHY_AFTER);
+        let service = Arc::clone(self);
+        self.spawn_tracked("goble-update-healthy", move || {
+            if service.wait_or_stop(HEALTHY_AFTER) {
+                return;
+            }
             match confirm_healthy(&paths, &state_path, &running) {
                 Ok(Some(version)) => {
                     log::info!("Goble {version} stayed up; the install is confirmed")
@@ -817,21 +940,6 @@ pub fn confirm_healthy(
         .save(state_path)
         .map_err(|err| InstallError::State(err.to_string()))?;
     Ok(confirmed)
-}
-
-/// Spawn a named background thread, logging rather than panicking when the
-/// machine refuses another thread.
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
-    match std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(work)
-    {
-        Ok(_) => true,
-        Err(err) => {
-            log::warn!("could not start the {name} thread: {err}");
-            false
-        }
-    }
 }
 
 /// A check error in the words the page shows.
@@ -1153,5 +1261,73 @@ mod tests {
         let state = UpdateState::load(&state_path).unwrap();
         assert_eq!(state.installed_version(), Some("0.1.0"));
         assert_eq!(state.installed_epoch(), 0);
+    }
+    fn test_service(home: &std::path::Path) -> Arc<UpdateService> {
+        let paths = UpdatePaths::under(home);
+        let state_path = paths.state_path();
+        let config = UpdateConfig::new("https://downloads.goble.dev/channel_versions.json");
+        let client = Arc::new(
+            UpdateClient::new(config, "goble/test".to_owned()).expect("test client"),
+        );
+        Arc::new(UpdateService {
+            client,
+            model: Mutex::new(Inner {
+                model: UpdateViewModel::new("0.1.0", "stable", 0),
+                offer: None,
+            }),
+            paths,
+            state_path,
+            running_version: "0.1.0".to_owned(),
+            channel: Channel::Stable,
+            allow_unsigned: false,
+            checking: AtomicBool::new(false),
+            installing: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            automatic_checks: AtomicBool::new(true),
+            restart_requested: AtomicBool::new(false),
+            lifecycle: Mutex::new(Lifecycle {
+                stopped: false,
+                threads: Vec::new(),
+            }),
+            lifecycle_wake: Condvar::new(),
+        })
+    }
+
+    /// Quitting must not wait out the 60-second health sleep or periodic check
+    /// tick: shutdown wakes both waits and joins their threads.
+    #[test]
+    fn shutdown_joins_check_and_health_threads_without_waiting_out_sleeps() {
+        let home = tempfile::tempdir().unwrap();
+        let service = test_service(home.path());
+        service.set_automatic_checks(false);
+        service.start();
+        assert_eq!(
+            service.lifecycle.lock().unwrap().threads.len(),
+            2,
+            "the periodic checker and health watch are tracked"
+        );
+
+        let started = std::time::Instant::now();
+        service.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "shutdown interrupts the periodic and health sleeps"
+        );
+        assert!(service.stopped());
+        assert!(service.lifecycle.lock().unwrap().threads.is_empty());
+    }
+
+    /// The install worker signals the main loop instead of calling
+    /// `process::exit(0)` itself; the loop consumes the signal once.
+    #[test]
+    fn the_restart_signal_is_consumed_by_the_main_loop() {
+        let home = tempfile::tempdir().unwrap();
+        let service = test_service(home.path());
+        assert!(!service.restart_requested());
+        service.restart_requested.store(true, Ordering::SeqCst);
+        assert!(service.restart_requested());
+        assert!(service.take_restart_requested());
+        assert!(!service.restart_requested());
+        assert!(!service.take_restart_requested());
     }
 }

@@ -202,3 +202,48 @@ pub(super) fn spawn_remote_deploy(
         }
     });
 }
+
+/// Release the remote sandbox of `project`. The release is a provider call, so
+/// it runs off the UI thread. The project id is resolved by the caller before
+/// any conversation row is deleted, so the async task only carries an id.
+pub(super) fn spawn_remote_release(desktop: Arc<DesktopState>, project: String) {
+    let project = project.trim().to_string();
+    if project.is_empty() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        log::warn!("remote sandbox release for {project} skipped: no tokio runtime");
+        return;
+    };
+    handle.spawn(async move {
+        match desktop.release_remote_agent(Some(&project)).await {
+            Ok(Some(release)) => log::info!(
+                "released remote sandbox {} for {} after closing its conversation",
+                release.sandbox_id,
+                release.project_id
+            ),
+            Ok(None) => {}
+            Err(error) => log::warn!(
+                "remote sandbox release for project {project} failed: {error:#}"
+            ),
+        }
+    });
+}
+
+/// Resolve the project each closing conversation works in and schedule its
+/// release. A conversation with no durable project or no live sandbox is a
+/// no-op. Call this before deleting the conversation's store row.
+pub(super) fn release_conversations_on_close(
+    desktop: Option<&Arc<DesktopState>>,
+    conversations: impl IntoIterator<Item = String>,
+) {
+    let Some(desktop) = desktop else {
+        return;
+    };
+    for conversation in conversations {
+        let Some(project) = desktop.remote_project_for_chat(conversation.trim()) else {
+            continue;
+        };
+        spawn_remote_release(Arc::clone(desktop), project);
+    }
+}

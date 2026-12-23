@@ -205,6 +205,11 @@ impl BlockList {
         if let Some(honor) = value.honor_ps1 {
             self.session.honor_ps1 = honor;
         }
+        // A synthesized header prompt is built from the session's host/shell, so
+        // a session-info change can change every block's derived header.
+        for block in &mut self.blocks {
+            block.touch();
+        }
         vec![BlockEvent::SessionInitialized {
             session_id: self.session.session_id.clone(),
             shell: self.session.shell.clone(),
@@ -268,6 +273,7 @@ impl BlockList {
         if let Some(conversation) = conversation {
             if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
                 block.visibility = BlockVisibility::agent(conversation);
+                block.touch();
             }
         }
         vec![BlockEvent::BlockStarted { id }]
@@ -379,7 +385,11 @@ impl BlockList {
         let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) else {
             return false;
         };
-        block.visibility.associate(conversation_id)
+        let changed = block.visibility.associate(conversation_id);
+        if changed {
+            block.touch();
+        }
+        changed
     }
 
     /// Replace a block's visibility wholesale. Returns false when the block is
@@ -389,6 +399,7 @@ impl BlockList {
             return false;
         };
         block.visibility = visibility;
+        block.touch();
         true
     }
 

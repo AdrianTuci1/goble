@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use goble_desktop_service::{CollectingEventBus, DesktopState};
 use goble_ui::elements::{
@@ -70,8 +71,17 @@ impl GobleApp {
     pub fn run(self) -> anyhow::Result<()> {
         log::info!("Starting Goble native desktop app");
         let root = self.build_root();
-        goble_ui::platform::run_with_root(root, Rc::clone(&self.app_context))?;
-        Ok(())
+        let result = goble_ui::platform::run_with_root(root, Rc::clone(&self.app_context));
+        // Closing the app releases the remote sandboxes it kept alive, bounded
+        // so a slow provider cannot hold the exit open.
+        let _ = self.runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                self.state.release_all_remote_agents(),
+            )
+            .await
+        });
+        result
     }
 
     fn build_root(&self) -> Box<dyn Element> {

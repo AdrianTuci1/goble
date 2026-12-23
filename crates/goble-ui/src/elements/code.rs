@@ -42,7 +42,7 @@ pub struct Code {
     line_height: f32,
     inline: bool,
     wrap: bool,
-    highlighted: Option<Vec<crate::syntax::HighlightedLine>>,
+    highlighted: Option<Rc<Vec<crate::syntax::HighlightedLine>>>,
     /// When set, every visual row this element draws is recorded here so a
     /// surface can select and copy the code. See [`SelectableText`].
     selection: Option<Rc<RefCell<SelectableText>>>,
@@ -143,19 +143,21 @@ impl Code {
         self
     }
 
-    /// Highlight the body as `language` through [`crate::syntax::highlight`].
-    /// The body is painted run by run in the runs' own colours. A language that
-    /// cannot be resolved leaves the body in the plain colour it had before, so
-    /// an unknown fence falls back rather than drawing nothing.
+    /// Highlight the body as `language` through the shared, bounded
+    /// highlighter memo. The body is painted run by run in the runs' own
+    /// colours. A language that cannot be resolved leaves the body in the plain
+    /// colour it had before, so an unknown fence falls back rather than drawing
+    /// nothing. The runs are shared (`Rc`), so a rebuilt card reuses its
+    /// colouring instead of tokenising the same text again.
     pub fn with_highlight(mut self, language: &str) -> Self {
-        self.highlighted = crate::syntax::highlight(&self.text, language);
+        self.highlighted = crate::syntax::highlight_shared(&self.text, language);
         self
     }
 
     /// Carry pre-highlighted lines — the runs [`crate::syntax::highlight`]
     /// returns — when the caller already resolved the language.
     pub fn with_highlighted_lines(mut self, lines: Vec<crate::syntax::HighlightedLine>) -> Self {
-        self.highlighted = Some(lines);
+        self.highlighted = Some(Rc::new(lines));
         self
     }
 
@@ -241,7 +243,7 @@ impl Element for Code {
         let max_width = self.measure_max_width(constraint);
         let mut size = match &self.highlighted {
             Some(lines) => {
-                measure_highlighted_lines(lines, self.font_size, self.line_height, max_width)
+                measure_highlighted_lines(lines.as_slice(), self.font_size, self.line_height, max_width)
             }
             None => measure_text_family(
                 &self.text,
@@ -302,7 +304,7 @@ impl Element for Code {
                 // Each logical line is folded into the visual rows that fit the
                 // box, then every row's characters are grouped back into
                 // same-styled runs so the colours survive the fold.
-                let chars = styled_chars(lines);
+                let chars = styled_chars(lines.as_slice());
                 let mut row = 0usize;
                 for line in &chars {
                     for (start, end) in wrap_styled(line, self.wrap_width, self.font_size) {
@@ -694,6 +696,61 @@ mod tests {
             narrow_size.y > wide_size.y,
             "folding the line grows the block: {narrow_size:?} vs {wide_size:?}"
         );
+    }
+
+    /// NH: the shared highlighted `Code` painter (the standalone file view's
+    /// read-only body) resets every wrapped continuation to the left margin.
+    #[test]
+    fn wrapped_highlighted_code_starts_continuations_at_the_left_margin() {
+        let line = "    let subtotal_cents: u64 = items.iter().map(|unit_cents| unit_cents.saturating_mul(100)).sum::<u64>();";
+        let lines = crate::syntax::highlight(line, "rust").expect("rust resolves");
+        let app = AppContext::default();
+        let mut code = Code::new(line)
+            .with_highlighted_lines(lines)
+            .with_wrap(true);
+        code.layout(
+            SizeConstraint::loose(vec2f(140.0, 400.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        let mut paint_ctx = PaintContext::new(Renderer::new());
+        code.paint(vec2f(0.0, 0.0), &mut paint_ctx, &app);
+        let commands = paint_ctx
+            .renderer
+            .take()
+            .map(|r| r.commands().to_vec())
+            .unwrap_or_default();
+        let mut rows: Vec<(f32, Vec<(f32, String)>)> = Vec::new();
+        for command in commands {
+            if let RenderCommand::DrawText { origin, text, .. } = command {
+                match rows.iter_mut().find(|(y, _)| (y - origin.y).abs() < 0.5) {
+                    Some((_, runs)) => runs.push((origin.x, text)),
+                    None => rows.push((origin.y, vec![(origin.x, text)])),
+                }
+            }
+        }
+        rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        assert!(rows.len() >= 2, "the code folds: {rows:?}");
+        let first_text: String = rows[0].1.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(
+            first_text.starts_with("    let"),
+            "the first row keeps the source indentation: {first_text:?}"
+        );
+        for (y, runs) in rows.iter().skip(1) {
+            let left = runs
+                .iter()
+                .map(|(x, _)| *x)
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                left.abs() < 0.5,
+                "continuation row at y {y} starts at {left}, not the left margin: {runs:?}"
+            );
+            let text: String = runs.iter().map(|(_, text)| text.as_str()).collect();
+            assert!(
+                !text.starts_with(' '),
+                "no phantom leading spaces on continuation: {text:?}"
+            );
+        }
     }
 
     #[test]

@@ -619,6 +619,7 @@ impl UiState {
             .copied()
             .or_else(|| restored.first().copied())
             .unwrap_or(SideTabKind::Overview);
+        let had_browser = self.side_tabs.contains(&SideTabKind::Browser);
         let mut seen: Vec<SideTabKind> = Vec::new();
         self.side_tabs = restored
             .into_iter()
@@ -633,6 +634,9 @@ impl UiState {
             .collect();
         if self.side_tabs.is_empty() {
             self.side_tabs.push(SideTabKind::Overview);
+        }
+        if had_browser && !self.side_tabs.contains(&SideTabKind::Browser) {
+            self.browser_close_requested.set(true);
         }
         self.active_side_tab = self
             .side_tabs
@@ -1006,8 +1010,8 @@ impl UiState {
     /// mock/dev path that has no backend store). Keeps the global view in sync.
     pub fn push_active_message(&mut self, message: ChatMessage) {
         let rt = self.pane_runtime.entry(self.active_pane_id).or_default();
-        rt.messages.push(message.clone());
-        self.chat_messages.push(message);
+        rt.messages.push(message);
+        self.chat_messages = rt.messages.clone();
     }
 
     /// This pane's transcript scroll state, creating nothing if it has no entry
@@ -1081,7 +1085,7 @@ impl UiState {
                 *pane_id,
                 PaneChatSnapshot {
                     conversation_id: session.conversation_id.clone(),
-                    messages: rt.map(|r| r.messages.clone()).unwrap_or_default(),
+                    messages: rt.map(|r| r.messages.shared()).unwrap_or_default(),
                     history_has_more: self
                         .chat_pages
                         .get(&session.conversation_id)
@@ -1188,7 +1192,7 @@ impl UiState {
                             row: self
                                 .live_sub_agent_row(*pane_id, &view.child_id)
                                 .or_else(|| view.row.clone()),
-                            messages: view.messages.clone(),
+                            messages: view.messages.shared(),
                             draft: view.draft.clone(),
                             caret: view.caret.clone(),
                             selection_anchor: view.selection_anchor.clone(),

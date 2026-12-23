@@ -383,11 +383,12 @@ pub(super) fn action_button(
     actions: &SettingsActions,
 ) -> Box<dyn Element> {
     let dispatch = actions.dispatch.clone();
+    let _ = app;
     SettingsButton::new(label)
         .primary()
+        .pill()
         .with_height(30.0)
-        .with_fill(app.theme.color(ColorToken::Accent))
-        .with_ink(ACCENT_INK)
+        .with_live_accent()
         .with_on_click(move || (dispatch.borrow_mut())(action.clone()))
         .finish()
 }

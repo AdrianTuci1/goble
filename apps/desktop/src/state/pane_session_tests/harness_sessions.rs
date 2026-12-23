@@ -269,8 +269,22 @@ fn an_antigravity_conversation_is_named_by_the_row_its_conversation_owns() {
     }
 
     let mut state = UiState::mock();
-    state.refresh_conversations(&desktop);
-
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        state.refresh_conversations(&desktop);
+        let both_named = card_title(&state, "chat-a") == "First antigravity"
+            && card_title(&state, "chat-b") == "Second antigravity"
+            && card(&desktop, "chat-a").agent_id.as_deref() == Some("conv-a")
+            && card(&desktop, "chat-b").agent_id.as_deref() == Some("conv-b");
+        if both_named {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the background sqlite lookup names both cards"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(card(&desktop, "chat-a").agent_id.as_deref(), Some("conv-a"));
     assert_eq!(card(&desktop, "chat-b").agent_id.as_deref(), Some("conv-b"));
     assert_eq!(card_title(&state, "chat-a"), "First antigravity");

@@ -22,12 +22,16 @@
 //! of it the pane holds over the rest would destroy the file.
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use goble_ui::elements::diff::{DiffHighlightJob, PreparedDiff};
 use goble_ui::elements::interactive::{contains, handle_mouse_event, InteractiveState};
@@ -75,6 +79,10 @@ const FIRST_FRAME_LINES: usize = 64;
 /// The rows a window keeps beyond the viewport, so a pane scrolled to a line
 /// that is not its first still fills, top and bottom.
 const WINDOW_SLACK: usize = 4;
+/// How long a file's size/mtime answer is reused before the next metadata check.
+/// External writes are still noticed, at most this window later; a frame that
+/// changes nothing performs no `stat` for every open file.
+const FILE_STAT_TTL: Duration = Duration::from_millis(250);
 
 /// What a file view draws for one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +162,10 @@ pub struct FileContent {
     /// The file's size and modification time at the read that produced this
     /// content, which is what tells a buffer the file moved under it.
     stamp: Option<FileStamp>,
+    /// A content revision computed once at read time, so a derived view can
+    /// cache its parse by path + revision without re-hashing the file on each
+    /// frame.
+    revision: u64,
 }
 
 /// A run carries a click callback, so the runs themselves are not printable;
@@ -173,6 +185,13 @@ impl FileContent {
     /// artifact cannot be rendered from.
     pub(crate) fn text(&self) -> Option<&str> {
         self.text.as_deref().map(String::as_str)
+    }
+
+    /// The content revision this read produced, stable for an unchanged file
+    /// and different when the bytes or stamp change. Derived parsers key their
+    /// caches on path + this value.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The file's lines as the highlighted runs of its own type, one entry per
@@ -214,6 +233,13 @@ fn bytes_label(bytes: u64) -> String {
 #[derive(Default)]
 pub(crate) struct FileCache {
     files: HashMap<String, FileContent>,
+    /// When each cached file's stamp was last checked against the disk. The
+    /// metadata call is throttled by [`FILE_STAT_TTL`] so a frame that changes
+    /// nothing does not stat every open file.
+    stat_checked: HashMap<String, Instant>,
+    /// Counts metadata checks in tests, to pin the throttle.
+    #[cfg(test)]
+    stat_checks: usize,
     /// Every buffer a pane holds, keyed by the pane and the file it edits: a
     /// pane can keep several files open as chips, and switching between them
     /// must not drop the text of the one it leaves.
@@ -247,6 +273,8 @@ impl FileCache {
         }
         self.files
             .retain(|path, _| open.iter().any(|(_, wanted)| wanted == path));
+        self.stat_checked
+            .retain(|path, _| open.iter().any(|(_, wanted)| wanted == path));
         self.settle(open, &contents);
         active
             .iter()
@@ -266,19 +294,63 @@ impl FileCache {
     }
 
     fn content(&mut self, path: &str) -> FileContent {
+        self.content_at(path, Instant::now())
+    }
+
+    fn content_at(&mut self, path: &str, now: Instant) -> FileContent {
+        if let Some(cached) = self.files.get(path) {
+            if self
+                .stat_checked
+                .get(path)
+                .is_some_and(|checked| now.saturating_duration_since(*checked) < FILE_STAT_TTL)
+            {
+                return cached.clone();
+            }
+        }
+        #[cfg(test)]
+        {
+            self.stat_checks += 1;
+        }
         let stamp = fs::metadata(path)
             .ok()
             .map(|metadata| (metadata.len(), metadata.modified().ok()));
         if let Some(cached) = self.files.get(path) {
             if stamp.is_some() && cached.stamp == stamp {
+                self.stat_checked.insert(path.to_string(), now);
                 return cached.clone();
             }
         }
         let content = read(path);
         if stamp.is_some() {
             self.files.insert(path.to_string(), content.clone());
+            self.stat_checked.insert(path.to_string(), now);
         }
         content
+    }
+
+    /// Forget the cached read and stat stamp for `paths`, so the next
+    /// `read_open` reads them from disk again even inside the stat throttle.
+    pub fn invalidate(&mut self, paths: &std::collections::HashSet<String>) {
+        for path in paths {
+            self.files.remove(path);
+            self.stat_checked.remove(path);
+        }
+    }
+
+    /// Poll every open buffer's asynchronous save. Returns whether any save
+    /// settled this frame.
+    pub fn poll_saves(&mut self) -> bool {
+        let mut changed = false;
+        for buffer in self.buffers.values() {
+            changed |= buffer.borrow_mut().poll_save();
+        }
+        changed
+    }
+
+    /// Whether any open buffer still has a save in flight, so the frame clock
+    /// stays live until its result is drawn.
+    pub fn saves_pending(&self) -> bool {
+        self.buffers.values().any(|buffer| buffer.borrow().is_saving())
     }
 
     /// Settle every open view's buffer against the read that just happened.
@@ -308,6 +380,7 @@ impl FileCache {
             // next frame re-reads and re-highlights what the save wrote.
             if buffer.borrow_mut().take_written() {
                 self.files.remove(path);
+                self.stat_checked.remove(path);
                 continue;
             }
             if buffer.borrow().stamp() == content.stamp {
@@ -371,6 +444,11 @@ const MAX_REVIEW_FILES: usize = 48;
 #[derive(Default)]
 pub(crate) struct DiffFileCache {
     files: HashMap<String, FileContent>,
+    /// When each cached review file's stamp was last checked, throttling the
+    /// per-frame metadata read exactly like [`FileCache`].
+    stat_checked: HashMap<String, Instant>,
+    #[cfg(test)]
+    stat_checks: usize,
     buffers: HashMap<String, Rc<RefCell<FileBuffer>>>,
     /// The run mapping for each path's live text, keyed by the text it was
     /// built from: a frame with no edit reuses it, and an edit rebuilds it once.
@@ -388,8 +466,13 @@ pub(crate) struct DiffFileCache {
     /// The cards the worker is colouring, keyed by absolute path.
     diff_pending: HashMap<String, PendingDiff>,
     /// The colouring thread, started by the first file the review opens. It
-    /// lives here so closing every review closes it too.
+    /// lives here so closing every review closes it too, and its Drop cancels
+    /// and joins it.
     highlighter: Option<HighlightWorker>,
+    /// The current request token per path (files and diff cards share the
+    /// namespace). The worker checks this before parsing a queued job, so a
+    /// job whose file/card left the view is cancelled instead of parsed.
+    highlight_tokens: Arc<Mutex<HashMap<String, u64>>>,
     next_token: u64,
     /// The order files were last in view, least recent first. It bounds the
     /// cache by what the review moved past rather than by what one frame shows.
@@ -444,20 +527,39 @@ enum HighlightAnswer {
 /// never spends its highlight inside a frame. Jobs are coloured in the order
 /// they arrive; the UI drops an answer whose text moved on.
 struct HighlightWorker {
-    jobs: Sender<HighlightWork>,
+    jobs: Option<Sender<HighlightWork>>,
     results: Receiver<HighlightAnswer>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    done: Receiver<()>,
 }
 
 impl HighlightWorker {
-    fn spawn() -> Self {
+    fn spawn(tokens: Arc<Mutex<HashMap<String, u64>>>) -> Self {
         let (jobs, incoming) = mpsc::channel::<HighlightWork>();
         let (answers, results) = mpsc::channel::<HighlightAnswer>();
-        std::thread::Builder::new()
+        let (done_tx, done) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
             .name("goble-highlight".to_string())
             .spawn(move || {
-                while let Ok(work) = incoming.recv() {
+                while !thread_cancel.load(Ordering::Relaxed) {
+                    let Ok(work) = incoming.recv() else {
+                        break;
+                    };
+                    if thread_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let answer = match work {
                         HighlightWork::File(job) => {
+                            let current = tokens
+                                .lock()
+                                .ok()
+                                .is_some_and(|tokens| tokens.get(&job.path) == Some(&job.token));
+                            if !current {
+                                continue;
+                            }
                             let spans = goble_ui::syntax::highlight_spans(&job.text, &job.language);
                             HighlightAnswer::File(HighlightResult {
                                 path: job.path,
@@ -466,6 +568,13 @@ impl HighlightWorker {
                             })
                         }
                         HighlightWork::Diff(job) => {
+                            let current = tokens
+                                .lock()
+                                .ok()
+                                .is_some_and(|tokens| tokens.get(&job.path) == Some(&job.token));
+                            if !current {
+                                continue;
+                            }
                             let answers = job
                                 .job
                                 .sides
@@ -485,9 +594,36 @@ impl HighlightWorker {
                         break;
                     }
                 }
+                let _ = done_tx.send(());
             })
-            .expect("the highlighter thread must start");
-        Self { jobs, results }
+            .ok();
+        Self {
+            jobs: Some(jobs),
+            results,
+            cancel,
+            thread,
+            done,
+        }
+    }
+
+    fn send(&self, work: HighlightWork) -> bool {
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(work).is_ok())
+    }
+}
+
+impl Drop for HighlightWorker {
+    fn drop(&mut self) {
+        // Cancel queued/in-flight jobs and close the channel, then wait a
+        // bounded grace for the thread to finish its current parse.
+        self.cancel.store(true, Ordering::SeqCst);
+        self.jobs.take();
+        crate::preview::join_worker(
+            self.thread.take(),
+            &self.done,
+            crate::preview::WORKER_JOIN_GRACE,
+        );
     }
 }
 
@@ -511,6 +647,19 @@ impl DiffFileCache {
         let keep: std::collections::HashSet<String> =
             wanted.iter().map(|(_, path)| path.clone()).collect();
         self.collect();
+        let stale_editors: Vec<String> = self
+            .versions
+            .keys()
+            .filter(|path| !keep.contains(*path))
+            .cloned()
+            .collect();
+        for path in stale_editors {
+            self.pending.remove(&path);
+            self.versions.remove(&path);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.remove(&path);
+            }
+        }
         for path in &keep {
             self.touch(path);
             let content = self.content(path);
@@ -587,12 +736,16 @@ impl DiffFileCache {
             if !wanted.contains(&path) && !dirty {
                 self.order.remove(index);
                 self.files.remove(&path);
+                self.stat_checked.remove(&path);
                 self.buffers.remove(&path);
                 self.runs.remove(&path);
                 self.versions.remove(&path);
                 self.highlighted.remove(&path);
                 self.pending.remove(&path);
                 self.diff_pending.remove(&path);
+                if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                    tokens.remove(&path);
+                }
             } else {
                 index += 1;
             }
@@ -645,19 +798,51 @@ impl DiffFileCache {
     }
 
     fn content(&mut self, path: &str) -> FileContent {
+        self.content_at(path, Instant::now())
+    }
+
+    fn content_at(&mut self, path: &str, now: Instant) -> FileContent {
+        if let Some(cached) = self.files.get(path) {
+            if self
+                .stat_checked
+                .get(path)
+                .is_some_and(|checked| now.saturating_duration_since(*checked) < FILE_STAT_TTL)
+            {
+                return cached.clone();
+            }
+        }
+        #[cfg(test)]
+        {
+            self.stat_checks += 1;
+        }
         let stamp = fs::metadata(path)
             .ok()
             .map(|metadata| (metadata.len(), metadata.modified().ok()));
         if let Some(cached) = self.files.get(path) {
             if stamp.is_some() && cached.stamp == stamp {
+                self.stat_checked.insert(path.to_string(), now);
                 return cached.clone();
             }
         }
         let content = read_without_highlight(path);
         if stamp.is_some() {
             self.files.insert(path.to_string(), content.clone());
+            self.stat_checked.insert(path.to_string(), now);
         }
         content
+    }
+
+    /// Poll every review buffer's asynchronous save.
+    pub fn poll_saves(&mut self) -> bool {
+        let mut changed = false;
+        for buffer in self.buffers.values() {
+            changed |= buffer.borrow_mut().poll_save();
+        }
+        changed
+    }
+
+    pub fn saves_pending(&self) -> bool {
+        self.buffers.values().any(|buffer| buffer.borrow().is_saving())
     }
 
     /// Take every answer the worker has finished. An answer for a text that
@@ -678,6 +863,11 @@ impl DiffFileCache {
                         continue;
                     }
                     self.pending.remove(&result.path);
+                    if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                        if tokens.get(&result.path) == Some(&result.token) {
+                            tokens.remove(&result.path);
+                        }
+                    }
                     let Some(spans) = result.spans else {
                         continue;
                     };
@@ -699,6 +889,11 @@ impl DiffFileCache {
                     let Some(pending) = self.diff_pending.remove(&result.path) else {
                         continue;
                     };
+                    if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                        if tokens.get(&result.path) == Some(&result.token) {
+                            tokens.remove(&result.path);
+                        }
+                    }
                     pending
                         .prepared
                         .install_highlights(&pending.job, &result.answers);
@@ -739,23 +934,42 @@ impl DiffFileCache {
                     job: job.clone(),
                 },
             );
-            let worker = self.highlighter.get_or_insert_with(HighlightWorker::spawn);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.insert(path.clone(), token);
+            }
+            let tokens = Arc::clone(&self.highlight_tokens);
+            let worker = self
+                .highlighter
+                .get_or_insert_with(|| HighlightWorker::spawn(tokens));
             let work = HighlightWork::Diff(DiffJob {
                 path: path.clone(),
                 token,
                 language: path.clone(),
                 job,
             });
-            if worker.jobs.send(work).is_err() {
+            if !worker.send(work) {
                 self.highlighter = None;
                 self.diff_pending.remove(path);
+                if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                    tokens.remove(path);
+                }
             }
         }
         // A card that left the view no longer needs its answer; dropping the
-        // entry lets the late answer fall on the floor and bounds the work
-        // held between frames.
-        self.diff_pending
-            .retain(|path, _| wanted.iter().any(|(_, wanted_path)| wanted_path == path));
+        // entry and cancel token skips any queued job the worker has not
+        // started, and lets a late answer fall on the floor.
+        let stale: Vec<String> = self
+            .diff_pending
+            .keys()
+            .filter(|path| !wanted.iter().any(|(_, wanted_path)| wanted_path == *path))
+            .cloned()
+            .collect();
+        for path in stale {
+            self.diff_pending.remove(&path);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.remove(&path);
+            }
+        }
     }
 
     /// Ask the worker to colour `path`'s text, once per text version. A file
@@ -776,19 +990,28 @@ impl DiffFileCache {
         self.versions
             .insert(path.to_string(), (Rc::clone(&text), token));
         self.pending.insert(path.to_string(), token);
-        let worker = self.highlighter.get_or_insert_with(HighlightWorker::spawn);
+        if let Ok(mut tokens) = self.highlight_tokens.lock() {
+            tokens.insert(path.to_string(), token);
+        }
+        let tokens = Arc::clone(&self.highlight_tokens);
+        let worker = self
+            .highlighter
+            .get_or_insert_with(|| HighlightWorker::spawn(tokens));
         let job = HighlightWork::File(HighlightJob {
             path: path.to_string(),
             token,
             text: (*text).clone(),
             language: path.to_string(),
         });
-        if worker.jobs.send(job).is_err() {
+        if !worker.send(job) {
             // The thread died: forget it and the request, so the next frame
             // starts a fresh one instead of waiting forever.
             self.highlighter = None;
             self.pending.remove(path);
             self.versions.remove(path);
+            if let Ok(mut tokens) = self.highlight_tokens.lock() {
+                tokens.remove(path);
+            }
         }
     }
 
@@ -805,6 +1028,7 @@ impl DiffFileCache {
         };
         if buffer.borrow_mut().take_written() {
             self.files.remove(path);
+            self.stat_checked.remove(path);
             return buffer;
         }
         if buffer.borrow().stamp() == content.stamp {
@@ -837,6 +1061,21 @@ pub(crate) fn read_without_highlight(path: &str) -> FileContent {
     read_inner(path, false)
 }
 
+/// A cheap revision for a file read: its stamp plus, when text was read, the
+/// text itself. Computed once when the file is read, not per frame.
+fn content_revision(stamp: Option<FileStamp>, text: Option<&str>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    if let Some((len, modified)) = stamp {
+        len.hash(&mut hasher);
+        let nanos = modified
+            .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos());
+        nanos.hash(&mut hasher);
+    }
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn read_inner(path: &str, highlight: bool) -> FileContent {
     /// A file the view will not draw.
     fn none(body: FileBody, stamp: Option<FileStamp>) -> FileContent {
@@ -845,6 +1084,7 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
             runs: None,
             text: None,
             stamp,
+            revision: content_revision(stamp, None),
         }
     }
 
@@ -895,6 +1135,7 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
     // over the rest of it.
     let whole = total == shown.len();
     let runs = highlight.then(|| highlight_lines(&shown, path)).flatten();
+    let revision = content_revision(stamp, whole.then_some(text.as_str()));
     FileContent {
         body: FileBody::Lines {
             shown: Rc::new(shown),
@@ -903,6 +1144,7 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
         runs,
         text: whole.then(|| Rc::new(text)),
         stamp,
+        revision,
     }
 }
 
@@ -942,7 +1184,7 @@ fn image_size(path: &str) -> Option<(u32, u32)> {
 /// exactly as it bounds the body, and the whole thing runs inside [`FileCache`]
 /// with the read rather than per frame.
 fn highlight_lines(lines: &[String], path: &str) -> Option<Rc<Vec<HighlightedLine>>> {
-    goble_ui::syntax::highlight(&lines.join("\n"), path).map(Rc::new)
+    goble_ui::syntax::highlight_shared(&lines.join("\n"), path)
 }
 
 /// Why a file that was read cannot be written back, or `None` when it can.
@@ -962,6 +1204,16 @@ fn read_only_reason(content: &FileContent) -> Option<&'static str> {
         FileBody::NotText => Some("not text, so not editable"),
         FileBody::Unreadable => Some("not readable, so not editable"),
     }
+}
+
+/// One in-flight asynchronous save. The worker owns the bytes it writes and
+/// reports back the file's new stamp; the buffer folds the result in on the
+/// next frame (or blocks once when a synchronous close/quit save must win).
+struct PendingSave {
+    text: String,
+    result: Receiver<Result<Option<FileStamp>, String>>,
+    done: Receiver<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// One file pane's editing state: the text the pane holds, the bytes it is
@@ -1004,6 +1256,11 @@ pub struct FileBuffer {
     /// changed on disk under an unsaved edit.
     status: Option<String>,
     note: Option<String>,
+    /// The background write this buffer asked for, if it is still in flight.
+    saving: Option<PendingSave>,
+    /// A save chord arrived while a write was in flight; run a follow-up once
+    /// that write settles.
+    save_again: bool,
 }
 
 /// A buffer can hold a whole file, so a failing assertion prints what the
@@ -1018,6 +1275,15 @@ impl std::fmt::Debug for FileBuffer {
             .field("error", &self.error)
             .field("note", &self.note)
             .finish()
+    }
+}
+
+impl Drop for FileBuffer {
+    fn drop(&mut self) {
+        // Never abandon a write the user already asked for: wait for the
+        // worker to finish if the last handle to the buffer is dropped while
+        // its save is still in flight.
+        self.drain_pending_save_blocking();
     }
 }
 
@@ -1049,6 +1315,8 @@ impl FileBuffer {
             error: None,
             status: None,
             note: None,
+            saving: None,
+            save_again: false,
         }
     }
 
@@ -1138,11 +1406,158 @@ impl FileBuffer {
         self.status = None;
     }
 
-    /// Write the buffer to its file. Refuses on a read-only buffer — the caps
-    /// are a rule of this state machine, not of the view that draws no editor —
-    /// and on any write that fails, carrying the reason back so the pane can
-    /// show it. The bytes written are the buffer's own, whole.
+    /// Write the buffer to its file from the frame thread: the write runs on a
+    /// short-lived worker, so a slow disk cannot stall input/paint. The result
+    /// is folded in by [`Self::poll_save`] on a later frame (or by the blocking
+    /// [`Self::wait_for_save`] in tests). Refuses on a read-only buffer at
+    /// once, exactly as the synchronous path did.
+    pub fn request_save(&mut self) -> Result<(), String> {
+        if let Some(reason) = self.read_only {
+            return Err(self.fail(format!("Not saved: this file is {reason}.")));
+        }
+        if self.saving.is_some() {
+            self.save_again = true;
+            return Ok(());
+        }
+        self.begin_save()
+    }
+
+    /// Whether a save is currently in flight for this buffer.
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Collect a finished asynchronous save, if one landed. Returns whether
+    /// the buffer changed this frame.
+    pub fn poll_save(&mut self) -> bool {
+        let Some(save) = self.saving.as_mut() else {
+            return false;
+        };
+        match save.result.try_recv() {
+            Ok(result) => {
+                let save = self.saving.take().expect("save exists");
+                self.complete_save(save, result, true);
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let save = self.saving.take().expect("save exists");
+                self.complete_save(
+                    save,
+                    Err("Not saved: the save worker stopped.".to_string()),
+                    true,
+                );
+                true
+            }
+        }
+    }
+
+    /// Wait for any in-flight save and fold it in. Tests drive the async path
+    /// through this instead of sleeping; close/quit paths use it to make sure a
+    /// pending write cannot race a synchronous one.
+    #[cfg(test)]
+    pub(crate) fn wait_for_save(&mut self) {
+        while self.saving.is_some() {
+            let save = self.saving.take().expect("save exists");
+            let result = save.result.recv().unwrap_or_else(|_| {
+                Err("Not saved: the save worker stopped.".to_string())
+            });
+            self.complete_save(save, result, true);
+        }
+    }
+
+    fn begin_save(&mut self) -> Result<(), String> {
+        let path = self.path.clone();
+        let written = (*self.text).clone();
+        let bytes = written.clone().into_bytes();
+        let (result_tx, result_rx) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("goble-file-save".to_string())
+            .spawn(move || {
+                let outcome = fs::write(&path, &bytes)
+                    .map_err(|error| format!("Not saved: {error}"))
+                    .map(|()| {
+                        fs::metadata(&path).ok().map(|metadata| {
+                            (metadata.len(), metadata.modified().ok())
+                        })
+                    });
+                let _ = result_tx.send(outcome);
+                let _ = done_tx.send(());
+            });
+        match thread {
+            Ok(thread) => {
+                self.saving = Some(PendingSave {
+                    text: written,
+                    result: result_rx,
+                    done,
+                    thread: Some(thread),
+                });
+                Ok(())
+            }
+            // A machine that refuses the worker thread still saves, exactly as
+            // the synchronous path did before.
+            Err(_) => self.save_sync(),
+        }
+    }
+
+    fn complete_save(
+        &mut self,
+        save: PendingSave,
+        result: Result<Option<FileStamp>, String>,
+        allow_respawn: bool,
+    ) {
+        let PendingSave {
+            text: written,
+            result: _,
+            done,
+            thread,
+        } = save;
+        crate::preview::join_worker(thread, &done, crate::preview::WORKER_JOIN_GRACE);
+        match result {
+            Ok(stamp) => {
+                self.saved = written;
+                self.dirty = *self.text != self.saved;
+                self.written = true;
+                self.stamp = stamp;
+                self.error = None;
+                self.status = Some("saved".to_string());
+                self.note = None;
+            }
+            Err(message) => {
+                self.status = None;
+                self.error = Some(message);
+            }
+        }
+        if allow_respawn && self.save_again {
+            self.save_again = false;
+            if self.dirty && self.read_only.is_none() {
+                let _ = self.begin_save();
+            }
+        }
+    }
+
+    fn drain_pending_save_blocking(&mut self) {
+        self.save_again = false;
+        while let Some(save) = self.saving.take() {
+            let result = save
+                .result
+                .recv()
+                .unwrap_or_else(|_| Err("Not saved: the save worker stopped.".to_string()));
+            self.complete_save(save, result, false);
+        }
+    }
+
+    /// Write the buffer to its file synchronously. Refuses on a read-only
+    /// buffer — the caps are a rule of this state machine, not of the view that
+    /// draws no editor — and on any write that fails, carrying the reason back
+    /// so the pane can show it. The bytes written are the buffer's own, whole.
     pub fn save(&mut self) -> Result<(), String> {
+        self.drain_pending_save_blocking();
+        self.save_sync()
+    }
+
+    fn save_sync(&mut self) -> Result<(), String> {
         if let Some(reason) = self.read_only {
             return Err(self.fail(format!("Not saved: this file is {reason}.")));
         }
@@ -1244,12 +1659,137 @@ pub(crate) fn build_side_file_view(
     build_file_view_impl(app, state, actions, pane_id, path, false, false, find)
 }
 
+/// Bounds of the per-thread parsed artifact/skill Markdown memo: a handful of
+/// opened documents, bounded further by total text bytes so opening a large
+/// file cannot grow the memo without limit. A document past the per-file cap
+/// is parsed without being kept.
+const ARTIFACT_CACHE_ENTRIES: usize = 8;
+const ARTIFACT_CACHE_MAX_BYTES: usize = 512 * 1024;
+
+struct ParsedArtifact {
+    path: String,
+    revision: u64,
+    bytes: usize,
+    metadata: goble_core::front_matter::DocumentMetadata,
+    message: ChatMessage,
+}
+
+struct ArtifactMemo {
+    entries: Vec<Rc<ParsedArtifact>>,
+    bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl Default for ArtifactMemo {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+thread_local! {
+    /// The parsed Markdown artifact/skill documents on this thread, keyed by
+    /// path and the file read's content revision. The side panel rebuilds the
+    /// element tree every frame; without this memo the front matter parser and
+    /// `ChatMessage::from_markdown` would re-parse the whole document on each
+    /// frame. No lock, no worker, bounded.
+    static ARTIFACT_MEMO: RefCell<ArtifactMemo> = RefCell::new(ArtifactMemo::default());
+}
+
+#[cfg(test)]
+pub(crate) fn artifact_cache_stats() -> (u64, u64, usize) {
+    ARTIFACT_MEMO.with(|memo| {
+        let memo = memo.borrow();
+        (memo.hits, memo.misses, memo.entries.len())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn clear_artifact_cache() {
+    ARTIFACT_MEMO.with(|memo| *memo.borrow_mut() = ArtifactMemo::default());
+}
+
+/// The parsed document and its Markdown message for `text` at `path` and
+/// `revision`, reusing the bounded per-thread parse when the same document is
+/// still the one drawn. Output is identical to parsing every frame: the front
+/// matter metadata and body fragments are exactly what `parse_document` and
+/// `ChatMessage::from_markdown` produce.
+fn parsed_artifact(path: &str, revision: u64, text: &str) -> Rc<ParsedArtifact> {
+    if text.len() <= ARTIFACT_CACHE_MAX_BYTES {
+        let hit = ARTIFACT_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if let Some(index) = memo
+                .entries
+                .iter()
+                .position(|entry| entry.path == path && entry.revision == revision)
+            {
+                memo.hits += 1;
+                Some(Rc::clone(&memo.entries[index]))
+            } else {
+                memo.misses += 1;
+                None
+            }
+        });
+        if let Some(parsed) = hit {
+            return parsed;
+        }
+    } else {
+        ARTIFACT_MEMO.with(|memo| memo.borrow_mut().misses += 1);
+    }
+
+    let document = goble_core::front_matter::parse_document(text);
+    let metadata = document.metadata;
+    let message = ChatMessage::from_markdown(ChatRole::Assistant, document.body.to_string());
+    let parsed = Rc::new(ParsedArtifact {
+        path: path.to_string(),
+        revision,
+        bytes: text.len(),
+        metadata,
+        message,
+    });
+    if text.len() <= ARTIFACT_CACHE_MAX_BYTES {
+        ARTIFACT_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            // One cached revision per path: a file that moved on replaces its
+            // older parse rather than piling stale revisions in the memo.
+            let mut index = 0;
+            while index < memo.entries.len() {
+                if memo.entries[index].path == parsed.path {
+                    let removed = memo.entries.remove(index);
+                    memo.bytes = memo.bytes.saturating_sub(removed.bytes);
+                } else {
+                    index += 1;
+                }
+            }
+            while memo.entries.len() >= ARTIFACT_CACHE_ENTRIES
+                || memo.bytes + parsed.bytes > ARTIFACT_CACHE_MAX_BYTES
+            {
+                if memo.entries.is_empty() {
+                    break;
+                }
+                let removed = memo.entries.remove(0);
+                memo.bytes = memo.bytes.saturating_sub(removed.bytes);
+            }
+            memo.entries.push(Rc::clone(&parsed));
+            memo.bytes += parsed.bytes;
+        });
+    }
+    parsed
+}
+
 /// The side panel's formatted Markdown artifact view.
 ///
 /// The file's real text is parsed by the same `goble-ui` Markdown renderer the
 /// chat transcript uses, so headings, paragraphs, lists, fenced code, tables,
 /// links and blockquotes keep their shape. It is read here from the snapshot's
-/// file cache (the side file was read once this frame), not per paint.
+/// file cache (the side file was read once this frame), not per paint, and the
+/// front matter + Markdown parse is cached by path and content revision so an
+/// unchanged frame reuses it.
 pub(crate) fn build_artifact_view(
     app: &AppContext,
     state: &UiSnapshot,
@@ -1257,26 +1797,25 @@ pub(crate) fn build_artifact_view(
     pane_id: u64,
     path: &str,
 ) -> Box<dyn Element> {
-    let text = state
-        .pane_files
-        .get(&pane_id)
+    let file = state.pane_files.get(&pane_id);
+    let text = file
         .and_then(|content| content.text())
-        .map(str::to_string)
         .filter(|text| !text.trim().is_empty());
     let body: Box<dyn Element> = match text {
         Some(text) => {
             // A leading YAML front matter block is metadata, not Markdown: the
             // viewer draws only its name/description definition rows above the
             // body, and the rest of the block (skill UI metadata, nested
-            // mappings) never reaches the Markdown renderer.
-            let document = goble_core::front_matter::parse_document(&text);
-            let metadata = document.metadata;
-            let markdown = document.body.to_string();
-            let message = ChatMessage::from_markdown(ChatRole::Assistant, markdown);
+            // mappings) never reaches the Markdown renderer. The parse is
+            // memoised by path + the read's content revision.
+            let revision = file.map(|content| content.revision()).unwrap_or(0);
+            let parsed = parsed_artifact(path, revision, text);
+            let metadata = parsed.metadata.clone();
+            let message = &parsed.message;
             let on_url = actions.on_open_url.clone();
             let on_copy = actions.on_copy_terminal.clone();
             let on_file = actions.on_explorer_file_click.clone();
-            let bubble = ChatMessageBubble::new(message.role, message.fragments)
+            let bubble = ChatMessageBubble::new(message.role, message.fragments.clone())
                 .with_band_padding(EdgeInsets::new(0.0, 0.0, 0.0, 0.0))
                 .with_on_action(move |action: ChatAction| match action {
                     ChatAction::OpenUrl(url) => (on_url.borrow_mut())(url),
@@ -1397,6 +1936,7 @@ fn build_file_view_impl(
     find: Option<&super::file_find::FindView>,
 ) -> Box<dyn Element> {
     let sm = app.theme.spacing_px(SpacingToken::Sm);
+    let word_wrap = state.word_wrap;
     let file = state.pane_files.get(&pane_id);
     let editor = state
         .file_buffers
@@ -1415,6 +1955,7 @@ fn build_file_view_impl(
             pane_id,
             buffer,
             file.and_then(|file| file.runs.as_ref()),
+            word_wrap,
         ),
         _ => match file {
             Some(FileContent {
@@ -1429,6 +1970,7 @@ fn build_file_view_impl(
                 runs.as_ref(),
                 *total,
                 find,
+                word_wrap,
             ),
             // 939: an image is fitted to the tab, with no wrapper inset and no
             // scroll range of its own — the viewport is its frame.
@@ -2055,6 +2597,7 @@ fn editor_view(
     pane_id: u64,
     buffer: &Rc<RefCell<FileBuffer>>,
     runs: Option<&Rc<Vec<HighlightedLine>>>,
+    word_wrap: bool,
 ) -> Box<dyn Element> {
     let (value, caret, anchor) = {
         let buffer = buffer.borrow();
@@ -2083,6 +2626,7 @@ fn editor_view(
         .with_line_numbers(GUTTER_DIGITS)
         .with_line_height(LINE_HEIGHT)
         .with_min_height(0.0)
+        .with_wrapping(word_wrap)
         // A press on the empty tail of a line is a press in the file.
         .with_full_width(true)
         // The pane is the keyboard's owner only while it is the active one: a
@@ -2097,20 +2641,23 @@ fn editor_view(
     // buffer of as many lines as the pane will open is laid out a screenful at a
     // time, and the caret is brought into view when it moves off that window.
     let field = field.with_scroll_state(Rc::clone(&scroll));
-    // Lines are not folded: the horizontal region lets a long one run past the
-    // pane, and the vertical one scrolls the rows.
+    // Wrapped lines stay inside the pane: one vertical region owns the wheel
+    // and the long line folds at the width the viewport gives it. Unwrapped,
+    // the horizontal region is the outer one so it measures the text at its
+    // intrinsic width while the vertical region inside still knows the
+    // viewport's height.
+    let field = Scrollable::new(field.finish(), Axis::Vertical)
+        .with_state(scroll)
+        .with_scrollbar(true)
+        .finish();
+    if word_wrap {
+        return field;
+    }
     let hscroll = state
         .file_hscroll
         .get(&pane_id)
         .cloned()
         .unwrap_or_default();
-    // The horizontal region is the outer one: it measures the text at its
-    // intrinsic width while the vertical region inside it still knows the
-    // viewport's height, so the wheel scrolls sideways anywhere in the body.
-    let field = Scrollable::new(field.finish(), Axis::Vertical)
-        .with_state(scroll)
-        .with_scrollbar(true)
-        .finish();
     Scrollable::new(field, Axis::Horizontal)
         .with_state(hscroll)
         .with_scrollbar(true)
@@ -2192,7 +2739,7 @@ impl Element for FileKeys {
                 && !modifiers.shift
                 && key.eq_ignore_ascii_case("s")
             {
-                let _ = self.buffer.borrow_mut().save();
+                let _ = self.buffer.borrow_mut().request_save();
                 return true;
             }
         }
@@ -2249,6 +2796,7 @@ fn filler(lines: usize) -> Box<dyn Element> {
 /// `runs` are the lines already highlighted for the file's type, one entry per
 /// line, or `None` when the type did not resolve — a line without runs of its
 /// own (or a file without any) is drawn plain.
+#[allow(clippy::too_many_arguments)]
 fn lines_view(
     app: &AppContext,
     state: &UiSnapshot,
@@ -2257,7 +2805,35 @@ fn lines_view(
     runs: Option<&Rc<Vec<HighlightedLine>>>,
     total: usize,
     find: Option<&super::file_find::FindView>,
+    word_wrap: bool,
 ) -> Box<dyn Element> {
+    if word_wrap {
+        let scroll = state.file_scroll.get(&pane_id).cloned().unwrap_or_default();
+        let mut list = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for index in 0..lines.len() {
+            let line = &lines[index];
+            let line_runs = runs
+                .and_then(|runs| runs.get(index))
+                .filter(|runs| !runs.is_empty());
+            let matches = find.map(|find| find.line_matches(index)).unwrap_or(&[]);
+            list = list.with_child(wrapped_line_row(
+                app,
+                index + 1,
+                line,
+                line_runs,
+                matches,
+            ));
+        }
+        if total > lines.len() {
+            list = list.with_child(note(app, &format!("… {} more lines", total - lines.len())));
+        }
+        return Scrollable::new(list.finish(), Axis::Vertical)
+            .with_state(scroll)
+            .with_scrollbar(true)
+            .finish();
+    }
     let window = drawn_window(state, pane_id, lines.len());
     let mut list = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -2357,6 +2933,78 @@ fn line_row(
         .finish()
 }
 
+/// One wrapped line: the gutter number on the first visual row, then the full
+/// line folded to the pane width by the shared `Code` painter, preserving the
+/// highlighted runs across the fold. Continuation rows carry a blank gutter of
+/// the same width so the code column stays aligned.
+fn wrapped_line_row(
+    app: &AppContext,
+    number: usize,
+    line: &str,
+    runs: Option<&HighlightedLine>,
+    matches: &[(usize, usize, bool)],
+) -> Box<dyn Element> {
+    // Hold each visual row to the same LINE_BOX the pane's scroll offset is
+    // counted in: 17 / 12 = 1.4167, so one wrapped row is exactly 17 pt.
+    let wrapped_line_height = LINE_BOX / LINE_FONT_SIZE;
+    let text: Box<dyn Element> = match runs {
+        Some(runs) => Code::new(line.to_string())
+            .with_font_size(LINE_FONT_SIZE)
+            .with_line_height(wrapped_line_height)
+            .with_highlighted_lines(vec![runs.clone()])
+            .with_wrap(true)
+            .finish(),
+        None => Code::new(line.to_string())
+            .with_font_size(LINE_FONT_SIZE)
+            .with_line_height(wrapped_line_height)
+            .with_color(app.theme.color(ColorToken::Text))
+            .with_wrap(true)
+            .finish(),
+    };
+    let text: Box<dyn Element> = if matches.is_empty() {
+        text
+    } else {
+        super::file_find::highlight_line(app, line, text, matches)
+    };
+    let gutter = ConstrainedBox::new(
+        Text::new("")
+            .with_font_family(FontFamily::Mono)
+            .with_font_size(LINE_FONT_SIZE)
+            .finish(),
+    )
+    .with_width(gutter_width())
+    .finish();
+    let number_text = Text::new(format!("{:>width$} ", number, width = GUTTER_DIGITS))
+        .with_font_size(LINE_FONT_SIZE)
+        .with_line_height(wrapped_line_height)
+        .with_font_family(FontFamily::Mono)
+        .with_theme_color(ColorToken::Muted, app)
+        .with_max_lines(1)
+        .finish();
+    let gutter = Stack::new()
+        .with_children(vec![gutter])
+        .with_overlay(number_text, Vector2F::zero())
+        .finish();
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(gutter)
+        .with_child(Expanded::new(text).finish())
+        .finish()
+}
+
+/// The fixed width of the file pane's line-number gutter, padded to
+/// [`GUTTER_DIGITS`] digits plus one separating space.
+fn gutter_width() -> f32 {
+    goble_ui::platform::text_atlas::advance_width(
+        &format!("{:>width$} ", 0, width = GUTTER_DIGITS),
+        LINE_FONT_SIZE,
+        goble_ui::platform::text_atlas::FontWeight::Regular,
+        FontFamily::Mono,
+        false,
+    )
+}
+
 /// A muted line saying why the file is not drawn.
 fn note(app: &AppContext, text: &str) -> Box<dyn Element> {
     let xs = app.theme.spacing_px(SpacingToken::Xs);
@@ -2429,8 +3077,11 @@ mod tests {
         );
 
         // A different size re-reads it (the modification time can share a
-        // timestamp with the previous write on a coarse clock).
+        // timestamp with the previous write on a coarse clock). The stat
+        // window is aged here so the pre-existing external-write semantics are
+        // tested without waiting; the throttle itself has its own test.
         fs::write(&path, "one\ntwo\n").expect("write again");
+        cache.stat_checked.clear();
         let third = cache.read(&wanted);
         match third.get(&1).map(|content| &content.body) {
             Some(FileBody::Lines { total, .. }) => assert_eq!(*total, 2, "the new text is read"),
@@ -2609,20 +3260,28 @@ mod tests {
         );
 
         let app = AppContext::default();
-        let mut view = FileImageView::new(&path, &app).expect("the image decodes for the viewer");
-        let size = view.layout(
-            SizeConstraint::loose(vec2f(200.0, 100.0)),
-            &mut LayoutContext,
-            &app,
+        let mut view = FileImageView::new(&path, &app).expect("the image starts loading");
+        let paint_once = |view: &mut FileImageView| {
+            let size = view.layout(
+                SizeConstraint::loose(vec2f(200.0, 100.0)),
+                &mut LayoutContext,
+                &app,
+            );
+            assert_eq!(size, vec2f(200.0, 100.0), "the view fills its pane");
+            let mut ctx = PaintContext::new(Renderer::new());
+            view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+            ctx.renderer
+                .take()
+                .map(|r| r.commands().to_vec())
+                .unwrap_or_default()
+        };
+        let first = paint_once(&mut view);
+        assert!(
+            !first.iter().any(|command| matches!(command, RenderCommand::DrawImage { .. })),
+            "the first frame is the loading placeholder, not a synchronous decode"
         );
-        assert_eq!(size, vec2f(200.0, 100.0), "the view fills its pane");
-        let mut ctx = PaintContext::new(Renderer::new());
-        view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
-        let commands = ctx
-            .renderer
-            .take()
-            .map(|r| r.commands().to_vec())
-            .unwrap_or_default();
+        assert!(app.wait_for_image_decodes(std::time::Duration::from_secs(10)));
+        let commands = paint_once(&mut view);
         let drawn = commands.iter().find_map(|command| match command {
             RenderCommand::DrawImage {
                 rect,
@@ -2639,6 +3298,7 @@ mod tests {
             (200.0, 100.0),
             "the image is fitted to the pane, preserving its 2:1 aspect"
         );
+        assert_eq!(app.image_cache_stats().cached, 1);
     }
 
     #[test]
@@ -2849,8 +3509,10 @@ mod tests {
         cache.read(&wanted);
         assert_eq!(buffer_at(&cache, 3).borrow().text(), "one\n");
 
-        // Clean: the pane shows the file as it now is.
+        // Clean: the pane shows the file as it now is once the stat window
+        // has elapsed (the throttle's own test covers the window itself).
         fs::write(&path, "one\ntwo\n").expect("write outside the app");
+        cache.stat_checked.clear();
         cache.read(&wanted);
         assert_eq!(
             buffer_at(&cache, 3).borrow().text(),
@@ -2865,6 +3527,7 @@ mod tests {
             .borrow_mut()
             .set_text("mine\n".to_string());
         fs::write(&path, "one\ntwo\nthree\n").expect("write outside the app");
+        cache.stat_checked.clear();
         cache.read(&wanted);
         assert_eq!(
             buffer_at(&cache, 3).borrow().text(),
@@ -2925,6 +3588,98 @@ mod tests {
         assert_eq!(buffer_at(&cache, 5).borrow().note(), None);
     }
 
+    /// The asynchronous save path writes the exact bytes off the frame thread
+    /// and folds its result into the buffer: saving while in flight, then a
+    /// clean dirty marker and "saved" status once the worker answers.
+    #[test]
+    fn a_buffer_saves_asynchronously_and_polls_its_result() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("async.txt");
+        fs::write(&path, "one\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+
+        let mut cache = FileCache::default();
+        cache.read(&[(1, path.clone())]);
+        let buffer = buffer_at(&cache, 1);
+        buffer.borrow_mut().set_text("two\n".to_string());
+
+        buffer.borrow_mut().request_save().expect("save starts");
+        assert!(
+            buffer.borrow().is_saving(),
+            "the write is on its worker, not done in the frame"
+        );
+        // The accepted chord is a no-op while the worker writes; the follow-up
+        // runs once the first write lands.
+        buffer.borrow_mut().request_save().expect("queued follow-up");
+        buffer.borrow_mut().wait_for_save();
+        assert!(!buffer.borrow().is_saving());
+        assert!(!buffer.borrow().dirty(), "the save clears the dirty mark");
+        assert_eq!(buffer.borrow().status(), Some("saved"));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            "two\n",
+            "the worker wrote the buffer's exact bytes"
+        );
+    }
+
+    /// File stamps are checked against metadata at most once per cache window;
+    /// an external edit still lands when the window expires.
+    #[test]
+    fn file_cache_throttles_metadata_checks_within_the_window() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("stat.txt");
+        fs::write(&path, "original\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+
+        let mut cache = FileCache::default();
+        let t0 = Instant::now();
+        let first = cache.content_at(&path, t0);
+        assert_eq!(first.text(), Some("original\n"));
+        assert_eq!(cache.stat_checks, 1);
+
+        fs::write(&path, "changed\n").expect("external write");
+        let throttled = cache.content_at(&path, t0 + Duration::from_millis(10));
+        assert_eq!(
+            throttled.text(),
+            Some("original\n"),
+            "inside the window the cached read is served without a stat"
+        );
+        assert_eq!(cache.stat_checks, 1);
+
+        let refreshed = cache.content_at(&path, t0 + FILE_STAT_TTL + Duration::from_millis(1));
+        assert_eq!(refreshed.text(), Some("changed\n"));
+        assert_eq!(cache.stat_checks, 2, "the expired window stats once");
+    }
+
+    #[test]
+    fn diff_file_cache_throttles_metadata_checks_within_the_window() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("review.txt");
+        fs::write(&path, "old\n").expect("write");
+        let path = path.to_string_lossy().to_string();
+
+        let mut cache = DiffFileCache::default();
+        let t0 = Instant::now();
+        assert_eq!(cache.content_at(&path, t0).text(), Some("old\n"));
+        assert_eq!(cache.stat_checks, 1);
+        fs::write(&path, "newer\n").expect("external write");
+        assert_eq!(
+            cache
+                .content_at(&path, t0 + Duration::from_millis(10))
+                .text(),
+            Some("old\n")
+        );
+        assert_eq!(cache.stat_checks, 1);
+        assert_eq!(
+            cache
+                .content_at(&path, t0 + FILE_STAT_TTL + Duration::from_millis(1))
+                .text(),
+            Some("newer\n")
+        );
+        assert_eq!(cache.stat_checks, 2);
+    }
+
+    /// The pane's own chord belongs to the active pane: a background file pane
     /// The pane's own chord belongs to the active pane: a background file pane
     /// leaves Cmd+S to whatever has the keyboard, and never writes its file from
     /// it.
@@ -2968,6 +3723,7 @@ mod tests {
             active.dispatch_event(&chord, &mut ctx, &app),
             "the active pane answers it"
         );
+        buffer.borrow_mut().wait_for_save();
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             "changed\n",
@@ -3008,8 +3764,8 @@ mod tests {
         let path = path.to_string_lossy().to_string();
 
         let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
         {
-            let state = view.state_rc();
             let mut state = state.borrow_mut();
             state.show_workspace_choice = false;
             state.show_llm_key_banner = false;
@@ -3082,6 +3838,7 @@ mod tests {
             ),
             "Cmd+S is the pane's own chord"
         );
+        state.borrow_mut().wait_for_pending_file_saves_for_test();
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             "!alpha\nbeta\n",
@@ -3909,6 +4666,7 @@ mod tests {
         let path = path.to_string_lossy().to_string();
 
         let (mut root, state, _desktop, pane_id, _store) = file_pane(&app, &path);
+        state.borrow_mut().word_wrap = false;
         let _ = draw(&mut root, &app);
         let _ = draw(&mut root, &app);
         let hscroll = state

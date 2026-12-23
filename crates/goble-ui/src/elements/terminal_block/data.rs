@@ -244,7 +244,9 @@ impl TerminalStatus {
 /// highlighter splits across lines, leaves the line plain rather than drawing a
 /// fragment of it.
 fn command_runs(command: &str) -> Vec<TerminalRun> {
-    let Some(lines) = crate::syntax::highlight(command, "bash") else {
+    // The shell row is rebuilt with the block on every frame; the shared memo
+    // returns the same colouring for the same command instead of re-parsing.
+    let Some(lines) = crate::syntax::highlight_shared(command, "bash") else {
         return Vec::new();
     };
     if lines.len() != 1 {

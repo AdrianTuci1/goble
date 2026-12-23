@@ -2,7 +2,6 @@
 //! callback this surface owns. Moved verbatim from the former `make_actions`.
 
 use super::asks::*;
-use super::git::*;
 use super::spaces::*;
 use super::*;
 
@@ -111,7 +110,6 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let on_select_medium = Rc::clone(&media);
     let on_create_medium = Rc::clone(&media);
     let on_select_branch = Rc::clone(&state);
-    let desktop_select_branch = desktop.clone();
     let on_stop = Rc::clone(&state);
     let on_open_sub_agent = Rc::clone(&state);
     let on_stop_sub_agent = Rc::clone(&state);
@@ -1131,26 +1129,15 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 let root = goble_core::app_home::GobleHome::locate()
                     .map(|home| home.worktrees_dir())
                     .map_err(|error| error.to_string());
-                let created = root.and_then(|root| create_linked_worktree(&cwd, &root));
-                match created {
-                    Ok(path) => {
-                        state.set_pane_path(pane_id, path.clone());
-                        if let (Some(chat), Some(desktop)) = (
-                            state.pane_conversation_id(pane_id),
-                            desktop_select_branch.as_ref(),
-                        ) {
-                            if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
-                                log::warn!("set_chat_working_dir failed: {e}");
-                            }
-                        }
-                    }
+                let flag = state.pane_controls(pane_id).branch_menu_open.clone();
+                *flag.borrow_mut() = false;
+                match root {
+                    Ok(root) => state.start_linked_worktree(pane_id, cwd, root),
                     Err(reason) => {
                         log::warn!("worktree create failed: {reason}");
                         state.show_toast(crate::state::ToastKind::WorktreeFailed { reason });
                     }
                 }
-                let flag = state.pane_controls(pane_id).branch_menu_open.clone();
-                *flag.borrow_mut() = false;
                 return;
             }
             let has_shell = state.terminal.borrow().sessions.contains_key(&pane_id);

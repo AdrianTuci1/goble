@@ -211,4 +211,23 @@ mod tests {
         // GP: the panel topbars' sidebar toggle is a canonical atlas entry.
         assert_eq!(icon_atlas_name("list"), "list");
     }
+
+    #[test]
+    fn theme_triple_aliases_resolve_to_registered_canonical_glyphs() {
+        for (alias, canonical) in [
+            ("monitor", "monitor"),
+            ("display", "monitor"),
+            ("follow-system", "monitor"),
+            ("sun", "sun"),
+            ("light-mode", "sun"),
+            ("moon", "moon"),
+            ("dark-mode", "moon"),
+        ] {
+            assert_eq!(icon_atlas_name(alias), canonical, "{alias} alias");
+            assert!(
+                is_registered(canonical),
+                "{canonical} must be in ICON_FILES so the real renderer draws it"
+            );
+        }
+    }
 }

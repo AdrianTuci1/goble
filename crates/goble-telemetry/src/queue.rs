@@ -71,6 +71,29 @@ impl CrashQueue {
         Ok(path)
     }
 
+    /// Write several entries as one batch, then prune once. Each entry still
+    /// has its own JSON file in the same format; only the directory scan and
+    /// prune are coalesced. Returns how many files were written.
+    pub(crate) fn enqueue_entries(
+        &self,
+        entries: impl IntoIterator<Item = QueueEntry>,
+    ) -> std::io::Result<usize> {
+        std::fs::create_dir_all(&self.dir)?;
+        let mut written = 0usize;
+        for entry in entries {
+            let path = self.path_for(&entry);
+            let text = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
+            crate::write_atomic(&path, text.as_bytes())?;
+            written += 1;
+        }
+        if written > 0 {
+            if let Err(err) = self.prune() {
+                log::warn!("could not prune the telemetry queue: {err}");
+            }
+        }
+        Ok(written)
+    }
+
     /// Pending items, oldest first. Unreadable entries are dropped: a file that
     /// cannot be parsed can never be uploaded, and keeping it would block the
     /// queue forever.

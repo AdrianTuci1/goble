@@ -200,7 +200,9 @@ fn build_results(
         .with_spacing(1.0);
     let mut extra_row = false;
     if all.is_empty() {
-        let message = if state.file_spotlight_query.trim().is_empty() {
+        let message = if state.recent_files_loading {
+            "Reading recent files…".to_string()
+        } else if state.file_spotlight_query.trim().is_empty() {
             "No recent files in this workspace yet.".to_string()
         } else {
             format!(

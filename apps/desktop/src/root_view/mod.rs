@@ -10,7 +10,7 @@
 //! impl (`element`). What the surfaces share — the root's own element and the
 //! app state it renders — stays here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -37,6 +37,24 @@ mod theme;
 
 #[cfg(test)]
 mod tests;
+
+/// How many times the lazy composer menus were built (only while open).
+/// Tests read this to lock the closed-menu zero-allocation contract.
+#[derive(Default)]
+struct ComposerMenuBuilds {
+    ssh_hosts_menu: u64,
+    dir_menu: u64,
+    branch_menu: u64,
+}
+
+/// One cached sidebar model and the fingerprint of the inputs it was built
+/// from, plus a build counter the performance tests read.
+#[derive(Default)]
+struct SidebarCache {
+    fingerprint: Option<u64>,
+    model: crate::ui::sidebar::SidebarModel,
+    builds: u64,
+}
 
 /// Root element that renders the app UI and drives the event loop.
 pub struct RootView {
@@ -75,6 +93,18 @@ pub struct RootView {
     /// path beside the state for the same reason: the tree is built while the
     /// state is borrowed, and a frame that changes nothing reads nothing.
     diff_files: Rc<RefCell<DiffFileCache>>,
+    /// The composer's `@` mention listings, read off the frame thread and
+    /// cached so typing a mention does not `read_dir` on every frame.
+    mention: crate::ui::palette::MentionCache,
+    /// The sidebar's derived order/directory/starred model, shared with the
+    /// frame snapshot and the Cmd/Ctrl+1..9 shortcut; rebuilt only when its
+    /// inputs change.
+    sidebar_cache: SidebarCache,
+    /// Composer menu build counts for the last frame.
+    composer_menu_builds: ComposerMenuBuilds,
+    /// Per-query cache for the composer's `/`, `$` and `@` menus, shared with
+    /// the frame snapshot so repeated frames reuse the list and its rows.
+    slash_cache: Rc<RefCell<crate::ui::palette::SlashCommandCache>>,
     /// The callbacks built on the last rebuild; kept here so the root can
     /// dispatch global keyboard shortcuts (split/space) before the tree does.
     actions: Option<UiActions>,
@@ -96,6 +126,14 @@ pub struct RootView {
     /// once, so the platform pulls the frame in instead of waiting out the idle
     /// heartbeat, and the frame that draws the change clears it.
     redraw_requested: bool,
+    /// Shared count of image decodes requested through the app's context. While
+    /// it is non-zero the clock stays live so the placeholder is replaced by the
+    /// image as soon as the worker answers instead of at the idle heartbeat.
+    image_pending: Rc<Cell<usize>>,
+    /// Test-only count of coalesced settings refreshes, so a burst of settings
+    /// events proves it re-read the files once rather than once per event.
+    #[cfg(test)]
+    settings_refreshes: usize,
 }
 
 #[cfg(target_os = "macos")]

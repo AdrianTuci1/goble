@@ -33,8 +33,10 @@ impl UiState {
     /// Open the "Open File" spotlight, re-reading the workspace's files. The
     /// launcher action and the Files tab's folder control both land here.
     pub fn open_file_spotlight(&mut self) {
-        self.recent_files =
-            recent::scan_recent_files(&self.active_working_directory());
+        let root = self.active_working_directory();
+        self.recent_files.clear();
+        self.recent_files_loading = true;
+        self.recent_scan_worker.scan(&root);
         self.file_spotlight_open = true;
         self.file_spotlight_query.clear();
         self.file_spotlight_expanded = false;
@@ -44,9 +46,37 @@ impl UiState {
     /// Dismiss the spotlight without opening anything.
     pub fn close_file_spotlight(&mut self) {
         self.file_spotlight_open = false;
+        self.recent_scan_worker.cancel();
+        self.recent_files_loading = false;
         self.file_spotlight_query.clear();
         self.file_spotlight_expanded = false;
         self.file_spotlight_selected = 0;
+    }
+
+    /// Fold a finished background recent-file walk into the spotlight. Called
+    /// once per frame before the snapshot reads the list.
+    pub fn poll_recent_files(&mut self) {
+        if !self.file_spotlight_open {
+            if self.recent_files_loading {
+                self.recent_scan_worker.cancel();
+                self.recent_files_loading = false;
+            }
+            return;
+        }
+        if let Some(outcome) = self.recent_scan_worker.take() {
+            self.recent_files = outcome.rows;
+            self.recent_files_loading = false;
+        }
+    }
+
+    /// Deterministic test hook: wait for the background recent-file walk and
+    /// fold its answer in, so tests do not race the worker thread.
+    #[cfg(test)]
+    pub(crate) fn settle_recent_files_for_test(&mut self) {
+        if let Some(outcome) = self.recent_scan_worker.wait_for_latest() {
+            self.recent_files = outcome.rows;
+            self.recent_files_loading = false;
+        }
     }
 
     /// Narrow the recent-file list. A new query starts from the first row and

@@ -96,13 +96,18 @@ impl DiffReviewState {
 }
 
 impl UiState {
-    /// The review choices for `pane_id`, created on first use.
+    /// The review choices for `pane_id`, created on first use. The wrap flag
+    /// mirrors the app-wide word-wrap choice so the diff and file views always
+    /// agree.
     pub fn diff_review(&self, pane_id: u64) -> DiffReviewState {
-        self.diff_reviews
+        let mut state = self
+            .diff_reviews
             .borrow()
             .get(&pane_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        state.wrap = self.word_wrap;
+        state
     }
 
     /// Show one file's comparison in a review pane, or every file when `file`
@@ -124,11 +129,88 @@ impl UiState {
         state.view = state.view.toggled();
     }
 
-    /// Turn line wrapping on or off for one review pane.
-    pub fn toggle_diff_wrap(&mut self, pane_id: u64) {
-        let mut reviews = self.diff_reviews.borrow_mut();
-        let state = reviews.entry(pane_id).or_default();
-        state.wrap = !state.wrap;
+    /// Turn line wrapping on or off for the review pane. Wrapping is one
+    /// app-wide choice shared with the standalone file view, so every open
+    /// review follows the same toggle.
+    pub fn toggle_diff_wrap(&mut self, _pane_id: u64) {
+        self.toggle_word_wrap();
+    }
+
+    /// Flip the shared word-wrap choice, keep every review's copy in step and
+    /// clear horizontal offsets so turning wrap back on/off never jumps the
+    /// view sideways. Returns the new state.
+    pub fn toggle_word_wrap(&mut self) -> bool {
+        self.word_wrap = !self.word_wrap;
+        let word_wrap = self.word_wrap;
+        for review in self.diff_reviews.borrow_mut().values_mut() {
+            review.wrap = word_wrap;
+        }
+        for scroll in self.file_hscroll.values_mut() {
+            *scroll = Rc::new(RefCell::new(goble_ui::ScrollState::default()));
+        }
+        for controls in self.pane_controls.values() {
+            for scroll in controls.diff_hscroll.borrow_mut().values_mut() {
+                *scroll = Rc::new(RefCell::new(goble_ui::ScrollState::default()));
+            }
+        }
+        word_wrap
+    }
+
+    /// Ask the next frame to re-read `path` even while the file cache's stat
+    /// throttle is warm. The Refresh control uses this.
+    pub fn request_file_refresh(&mut self, path: &str) {
+        if !path.trim().is_empty() {
+            self.file_refresh_requests.insert(path.to_string());
+        }
+    }
+
+    /// Re-read one review pane's working tree on the next frame.
+    pub fn request_diff_refresh(&mut self, pane_id: u64) {
+        let controls = self.pane_controls_mut(pane_id);
+        *controls.diff_refresh.borrow_mut() += 1;
+    }
+
+    /// Copy `path` into the app's download folder (the configured browser
+    /// download location, else the platform Downloads folder). A name already
+    /// taken gets a numbered suffix instead of overwriting the earlier file.
+    pub fn download_file(&mut self, path: &str) -> Result<std::path::PathBuf, String> {
+        let source = std::path::Path::new(path);
+        let Some(name) = source.file_name() else {
+            return Err(format!("no file name in {path}"));
+        };
+        let configured = self.settings.browser_download_dir.trim();
+        let dir = if configured.is_empty() {
+            crate::state::home_directory()
+                .map(|home| format!("{}/Downloads", home.trim_end_matches('/')))
+                .unwrap_or_else(|| "~/Downloads".to_string())
+        } else {
+            configured.to_string()
+        };
+        let dir = crate::state::expand_path(&dir);
+        let dir_path = std::path::PathBuf::from(&dir);
+        std::fs::create_dir_all(&dir_path)
+            .map_err(|error| format!("cannot create {dir}: {error}"))?;
+        let mut destination = dir_path.join(name);
+        if destination.exists() {
+            let stem = source
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_else(|| name.to_string_lossy().to_string());
+            let extension = source
+                .extension()
+                .map(|extension| format!(".{}", extension.to_string_lossy()))
+                .unwrap_or_default();
+            for index in 1..10_000 {
+                let candidate = dir_path.join(format!("{stem} ({index}){extension}"));
+                if !candidate.exists() {
+                    destination = candidate;
+                    break;
+                }
+            }
+        }
+        std::fs::copy(source, &destination)
+            .map_err(|error| format!("cannot download {path}: {error}"))?;
+        Ok(destination)
     }
 
     /// Fold or unfold one directory of a review's changed-file tree.
@@ -330,26 +412,33 @@ mod tests {
         assert_eq!(*state.pane_controls(7).diff_selected.borrow(), None);
     }
 
-    /// The review starts unified and unwrapped; both toggles are per pane, so
-    /// choosing split in one review never changes another.
+    /// Split stays per review pane; wrap is the one app-wide word-wrap choice
+    /// shared with the standalone file view, on by default.
     #[test]
-    fn split_and_wrap_toggle_per_review_pane() {
+    fn split_is_per_pane_and_wrap_is_the_shared_default_on_choice() {
         let mut state = UiState::mock();
+        assert!(state.word_wrap, "word wrap starts on");
         assert_eq!(state.diff_review(7).view, DiffViewMode::Unified);
-        assert!(!state.diff_review(7).wrap);
-        state.toggle_diff_view(7);
-        state.toggle_diff_wrap(7);
-        assert_eq!(state.diff_review(7).view, DiffViewMode::Split);
         assert!(state.diff_review(7).wrap);
+        state.toggle_diff_view(7);
+        assert_eq!(state.diff_review(7).view, DiffViewMode::Split);
         assert_eq!(
             state.diff_review(8).view,
             DiffViewMode::Unified,
-            "another review keeps its own choice"
+            "another review keeps its own layout choice"
         );
-        state.toggle_diff_view(7);
         state.toggle_diff_wrap(7);
-        assert_eq!(state.diff_review(7).view, DiffViewMode::Unified);
+        assert!(!state.word_wrap);
         assert!(!state.diff_review(7).wrap);
+        assert!(
+            !state.diff_review(8).wrap,
+            "every review follows the shared wrap choice"
+        );
+        state.toggle_diff_wrap(8);
+        assert!(state.word_wrap);
+        assert!(state.diff_review(7).wrap);
+        state.toggle_diff_view(7);
+        assert_eq!(state.diff_review(7).view, DiffViewMode::Unified);
     }
 
     /// "Open in floating panel" adds one window above the layout: the space's

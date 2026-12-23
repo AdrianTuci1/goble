@@ -101,13 +101,20 @@ sandbox ran instead.
 | Variable | Default | Meaning |
 |---|---|---|
 | `GOBLE_SANDBOX_IDLE_SECS` | `1800` | Idle window before the reaper snapshots and stops a project sandbox; `0` disables the reaper |
+| `GOBLE_SANDBOX_REAP_INTERVAL_SECS` | `60` | How often the production reaper checks bindings; blank/invalid/`0` uses the default |
 | `GOBLE_SANDBOX_SNAPSHOT_ON_CLOSE` | on | `0`, `false` or `no` makes a close a plain destroy, so state is not kept |
+| `GOBLE_REMOTE_COMMAND_TIMEOUT_SECS` | `120` | Wall-clock timeout for a local provider command; a timed-out command is killed with its process group |
 
 `DesktopState::deploy_remote_agent` resumes or creates;
 `release_remote_agent` stops one project's sandbox and leaves the binding
 resumable; `reap_idle_remote_agents` releases every binding idle past the
-window; `record_remote_native_session` stores the conversation a worker
-reports. Deploy and release report on `remote:deploy` / `remote:release`; the
+window; `release_remote_agent_for_chat` releases the sandbox of a conversation
+that is closing; `release_all_remote_agents` is the app-close sweep.
+`DesktopState` starts the idle reaper at startup (once immediately, then every
+`GOBLE_SANDBOX_REAP_INTERVAL_SECS`), and a closing pane/tab/conversation or the
+app exit triggers the same release path. `record_remote_native_session` stores
+the conversation a worker reports. Deploy and release report on
+`remote:deploy` / `remote:release`; the
 deploy report carries `resumed` (`reused` / `restored` / `created` /
 `created_without_snapshot`), `snapshot_id`, `native_session_id` and
 `snapshot_support`.

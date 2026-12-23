@@ -104,8 +104,33 @@ impl Fixture {
     }
 
     fn dispatch(&self, action: SettingsAction) {
+        self.dispatch_now(action);
+        self.settle_settings();
+    }
+
+    /// Dispatch without waiting for async probes/discovery, for tests that
+    /// assert the busy state and fold the completion in themselves.
+    fn dispatch_now(&self, action: SettingsAction) {
         let actions = self.actions();
         (actions.dispatch.borrow_mut())(action);
+    }
+
+    /// Pump completed background settings tasks until none remain, the same
+    /// poll the frame loop runs before each snapshot.
+    fn settle_settings(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            self.state.borrow_mut().poll_settings_tasks();
+            if !self.state.borrow().settings_tasks_pending() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background settings probe settles"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.state.borrow_mut().poll_settings_tasks();
     }
 
     fn actions(&self) -> crate::ui::settings::SettingsActions {
@@ -185,7 +210,7 @@ fn every_page_renders_from_a_real_config_file() {
         (SettingsCategory::Environments, "Add a group"),
         (SettingsCategory::Secrets, "Network secrets"),
         (SettingsCategory::Shortcuts, "Keyboard"),
-        (SettingsCategory::Updates, "This build"),
+        (SettingsCategory::Updates, "Notification settings"),
         (SettingsCategory::Advanced, "config.toml"),
         (SettingsCategory::About, "Goble"),
     ];
@@ -560,6 +585,15 @@ fn mock_models_server() -> (u16, Arc<AtomicUsize>) {
 }
 
 fn mock_models_server_body(body: &'static str) -> (u16, Arc<AtomicUsize>) {
+    mock_models_server_delayed(body, std::time::Duration::ZERO)
+}
+
+/// A mock models endpoint that waits `delay` before answering, so a test can
+/// observe the busy state while the worker is genuinely in flight.
+fn mock_models_server_delayed(
+    body: &'static str,
+    delay: std::time::Duration,
+) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
     let port = listener.local_addr().expect("addr").port();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -570,6 +604,9 @@ fn mock_models_server_body(body: &'static str) -> (u16, Arc<AtomicUsize>) {
             let mut buffer = [0u8; 8192];
             let _ = stream.read(&mut buffer);
             counter.fetch_add(1, Ordering::SeqCst);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -2265,6 +2302,385 @@ fn the_agent_cli_list_rows_open_the_configuration_overlay() {
     assert_eq!(state.settings.page, SettingsCategory::Providers);
 }
 
+fn agent_cli_fixture_status(
+    id: &str,
+    name: &str,
+    installed: bool,
+    configured: bool,
+) -> goble_core::harness::HarnessStatus {
+    goble_core::harness::HarnessStatus {
+        id: id.to_string(),
+        name: name.to_string(),
+        installed,
+        path: installed.then(|| format!("/usr/local/bin/{id}")),
+        version: installed.then(|| format!("{id} 1.0.0")),
+        command: id.to_string(),
+        args: Vec::new(),
+        enabled: true,
+        configured,
+        error: None,
+    }
+}
+
+fn render_agent_cli_section_commands(
+    app: &AppContext,
+    fixture: &Fixture,
+    title: &str,
+) -> (
+    Box<dyn Element>,
+    Vec<goble_ui::render::RenderCommand>,
+    Vec<String>,
+) {
+    let actions = fixture.actions();
+    let settings = fixture.state.borrow().settings.clone();
+    let mut section = pages::render_agent_clis_section(app, &settings, &actions, title);
+    let commands = render_element(&mut section, vec2f(900.0, 1400.0), app);
+    let texts = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    (section, commands, texts)
+}
+
+fn click_agent_cli_text(
+    section: &mut Box<dyn Element>,
+    commands: &[goble_ui::render::RenderCommand],
+    app: &AppContext,
+    label: &str,
+) {
+    let origin = commands
+        .iter()
+        .find_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, origin, .. } if text == label => {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {label:?} row is drawn"));
+    let at = origin + vec2f(18.0, 6.0);
+    let mut ctx = goble_ui::elements::EventContext::default();
+    section.dispatch_event(
+        &goble_ui::event::DispatchedEvent::MouseDown {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    section.dispatch_event(
+        &goble_ui::event::DispatchedEvent::MouseUp {
+            position: at,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+}
+
+/// TODO 2457-2458: the Agent CLIs list shows at most four rows initially in
+/// catalog order and a single `Load more` row that reveals every remaining
+/// row; 0/1/4 rows never show the control, and the header badge always counts
+/// the whole catalog rather than the visible slice.
+#[test]
+fn agent_cli_list_caps_the_first_view_at_four_rows_and_load_more_reveals_all() {
+    use goble_ui::render::RenderCommand;
+
+    let app = AppContext::default();
+    for total in [0usize, 1, 4, 5, 12] {
+        let fixture = Fixture::new(SEEDED_CONFIG);
+        {
+            let mut state = fixture.state.borrow_mut();
+            state.settings.page = SettingsCategory::Providers;
+            state.settings.integrations.clear();
+            if total == 0 {
+                // With no scan and no loaded config projection there are truly
+                // zero rows (the config fallback normally resolves the catalog).
+                state.settings.config = None;
+            }
+            state.settings.harnesses = (0..total)
+                .map(|index| {
+                    let id = format!("cli-{index:02}");
+                    let name = format!("CLI {:02}", index + 1);
+                    agent_cli_fixture_status(&id, &name, true, true)
+                })
+                .collect();
+        }
+
+        let (_section, commands, texts) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        assert!(
+            texts.iter().any(|text| text == &total.to_string()),
+            "the badge counts all {total} Agent CLIs: {texts:?}"
+        );
+        let expected_visible = total.min(pages::AGENT_CLI_INITIAL_ROWS);
+        for index in 0..total {
+            let name = format!("CLI {:02}", index + 1);
+            let drawn = texts.iter().any(|text| text == &name);
+            assert_eq!(
+                drawn,
+                index < expected_visible,
+                "with {total} rows, {name:?} visible={drawn}; expected only the first {expected_visible}: {texts:?}"
+            );
+        }
+        let expects_load_more = total > pages::AGENT_CLI_INITIAL_ROWS;
+        assert_eq!(
+            texts.iter().any(|text| text == "Load more"),
+            expects_load_more,
+            "with {total} rows Load more presence: {texts:?}"
+        );
+        // The page model mirrors the visible list rows (plus the empty
+        // placeholder at zero); the header badge is rendered from the full
+        // catalog above.
+        {
+            let state = fixture.state.borrow();
+            let model = pages::page_model(SettingsCategory::Providers, &state.settings);
+            let harnesses = model
+                .sections
+                .iter()
+                .find(|section| section.id == "harnesses")
+                .expect("Agent CLIs section");
+            let expected_model_rows = if total == 0 {
+                1
+            } else {
+                expected_visible
+            };
+            assert_eq!(
+                harnesses.rows.len(),
+                expected_model_rows,
+                "with {total} rows the model exposes the visible slice"
+            );
+        }
+        if !expects_load_more {
+            assert!(!fixture.state.borrow().settings.agent_clis_expanded);
+            continue;
+        }
+
+        // Clicking Load more switches the app-owned expanded flag and the next
+        // frame shows every remaining row with no Load more row left.
+        let (mut section, commands, _texts) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        let load_more_origin = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, .. } if text == "Load more" => {
+                    Some(*origin)
+                }
+                _ => None,
+            })
+            .expect("Load more is drawn when the catalog exceeds four rows");
+        let at = load_more_origin + vec2f(18.0, 6.0);
+        let mut ctx = goble_ui::elements::EventContext::default();
+        section.dispatch_event(
+            &goble_ui::event::DispatchedEvent::MouseDown {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        section.dispatch_event(
+            &goble_ui::event::DispatchedEvent::MouseUp {
+                position: at,
+                button: 0,
+            },
+            &mut ctx,
+            &app,
+        );
+        assert!(
+            fixture.state.borrow().settings.agent_clis_expanded,
+            "Load more sets the expanded flag in app state"
+        );
+
+        let (_section, _commands, expanded_texts) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        for index in 0..total {
+            let name = format!("CLI {:02}", index + 1);
+            assert!(
+                expanded_texts.iter().any(|text| text == &name),
+                "after Load more every row is visible, missing {name:?}: {expanded_texts:?}"
+            );
+        }
+        assert!(
+            !expanded_texts.iter().any(|text| text == "Load more"),
+            "Load more disappears once every row is shown: {expanded_texts:?}"
+        );
+        assert!(
+            expanded_texts.iter().any(|text| text == &total.to_string()),
+            "the badge still counts all {total} rows after expanding"
+        );
+        {
+            let state = fixture.state.borrow();
+            let model = pages::page_model(SettingsCategory::Providers, &state.settings);
+            let harnesses = model
+                .sections
+                .iter()
+                .find(|section| section.id == "harnesses")
+                .expect("Agent CLIs section");
+            assert_eq!(harnesses.rows.len(), total);
+        }
+    }
+}
+
+/// The initial four-row slice keeps configured/detected CLIs first and the
+/// catalog order inside each group; expanding survives per-frame rebuilds and
+/// fold-state changes, and a revealed row still clicks through to the config
+/// overlay.
+#[test]
+fn agent_cli_load_more_keeps_order_and_survives_rebuilds_and_folds() {
+    let app = AppContext::default();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.integrations.clear();
+        // Catalog order: eight undetected entries first, then four detected
+        // ones. The detected group must be promoted ahead of them, preserving
+        // its own order.
+        state.settings.harnesses = (1..=12)
+            .map(|index| {
+                let detected = index > 8;
+                agent_cli_fixture_status(
+                    &format!("cli-{index:02}"),
+                    &format!("CLI {index:02}"),
+                    detected,
+                    detected,
+                )
+            })
+            .collect();
+    }
+
+    let (_section, _commands, texts) =
+        render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+    for index in 9..=12 {
+        let name = format!("CLI {index:02}");
+        assert!(
+            texts.iter().any(|text| text == &name),
+            "detected {name:?} is in the initial four: {texts:?}"
+        );
+    }
+    for index in 1..=8 {
+        let name = format!("CLI {index:02}");
+        assert!(
+            !texts.iter().any(|text| text == &name),
+            "undetected {name:?} waits behind Load more: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|text| text == "12"),
+        "the badge reports the full catalog count: {texts:?}"
+    );
+
+    // Expand through the rendered control.
+    let (mut section, commands, _) =
+        render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+    click_agent_cli_text(&mut section, &commands, &app, "Load more");
+    assert!(fixture.state.borrow().settings.agent_clis_expanded);
+
+    // Per-frame rebuilds keep every row visible without another Load more.
+    for _ in 0..2 {
+        let (_section, _commands, rebuilt) =
+            render_agent_cli_section_commands(&app, &fixture, "Agent CLIs");
+        assert!(rebuilt.iter().any(|text| text == "CLI 01"), "{rebuilt:?}");
+        assert!(rebuilt.iter().any(|text| text == "CLI 12"), "{rebuilt:?}");
+        assert!(!rebuilt.iter().any(|text| text == "Load more"));
+    }
+
+    // Toggling the Appearance fold state (the settings fold store the rebuild
+    // reads) does not reset the expansion.
+    fixture.dispatch(SettingsAction::ToggleFold(
+        crate::ui::settings::pages::ADVANCED_FOLD_ID.to_string(),
+    ));
+    assert!(fixture.state.borrow().settings.agent_clis_expanded);
+    let page_texts = fixture.drawn_text(SettingsCategory::Providers);
+    assert!(page_texts.iter().any(|text| text == "CLI 01"), "{page_texts:?}");
+    assert!(page_texts.iter().any(|text| text == "CLI 12"), "{page_texts:?}");
+    assert!(!page_texts.iter().any(|text| text == "Load more"));
+    // Models and Agent CLIs stay two sections of the same page.
+    let model = fixture.model(SettingsCategory::Providers);
+    assert!(model.sections.iter().any(|section| section.id == "models"));
+    assert!(model.sections.iter().any(|section| section.id == "harnesses"));
+
+    // A row revealed by Load more opens the same configuration overlay.
+    let actions = fixture.actions();
+    let settings = fixture.state.borrow().settings.clone();
+    let mut tall = pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+    let tall_commands = render_element(&mut tall, vec2f(900.0, 3200.0), &app);
+    click_agent_cli_text(&mut tall, &tall_commands, &app, "CLI 01");
+    {
+        let state = fixture.state.borrow();
+        match state.settings.form.as_ref() {
+            Some(SettingsForm::Harness(form)) => {
+                assert_eq!(form.editing.as_deref(), Some("cli-01"));
+            }
+            other => panic!("clicking a revealed row opens the harness overlay, got {other:?}"),
+        }
+        assert_eq!(state.settings.region, SettingsRegion::Sheet);
+        assert!(pages::side_sheet_section(&state.settings).is_none());
+    }
+}
+
+/// Expanding the list keeps the page's scroll viewport usable: the scroll
+/// offset survives the rebuild while the maximum scroll grows to reach the
+/// extra rows.
+#[test]
+fn agent_cli_load_more_extends_the_scroll_range_without_resetting_the_offset() {
+    use goble_ui::elements::{Axis, Scrollable, ScrollState};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = AppContext::default();
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.settings.page = SettingsCategory::Providers;
+        state.settings.integrations.clear();
+        state.settings.harnesses = (1..=12)
+            .map(|index| {
+                agent_cli_fixture_status(
+                    &format!("cli-{index:02}"),
+                    &format!("CLI {index:02}"),
+                    true,
+                    true,
+                )
+            })
+            .collect();
+    }
+    let scroll = Rc::new(RefCell::new(ScrollState::default()));
+    scroll.borrow_mut().restore_position(60.0, false);
+    let render_scrolled = |fixture: &Fixture| -> (Box<dyn Element>, f32, f32) {
+        let actions = fixture.actions();
+        let settings = fixture.state.borrow().settings.clone();
+        let body = pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+        let mut scrollable = Scrollable::new(body, Axis::Vertical)
+            .with_state(Rc::clone(&scroll))
+            .finish();
+        let _ = render_element(&mut scrollable, vec2f(900.0, 260.0), &app);
+        (
+            scrollable,
+            scroll.borrow().offset(),
+            scroll.borrow().max_offset(),
+        )
+    };
+    let (_initial, offset_before, max_before) = render_scrolled(&fixture);
+    assert!(
+        max_before > 0.0,
+        "the four-row list already scrolls in the short viewport"
+    );
+    fixture.dispatch(SettingsAction::LoadMoreAgentClis);
+    let (_expanded, offset_after, max_after) = render_scrolled(&fixture);
+    assert!(
+        max_after > max_before,
+        "expanding adds rows and grows the scroll range: {max_before} -> {max_after}"
+    );
+    assert!(
+        (offset_after - offset_before).abs() < 0.01,
+        "the expansion keeps the current scroll offset: {offset_before} -> {offset_after}"
+    );
+}
+
 /// Add/Edit host is a centred modal over the settings sheet (not the right
 /// side sheet): it validates inline, Cancel/Escape discards, a successful add
 /// updates the hosts list in place and closes, and the sidebar is untouched.
@@ -2670,6 +3086,9 @@ fn every_settings_description_is_five_to_seven_words() {
                             | "app.screen_reader_mode"
                             | "notifications.system"
                             | "app.automatic_update_check"
+                            | "app.agent_notifications"
+                            | "app.agent_sounds"
+                            | "app.agent_sound_volume"
                     );
                     assert!(
                         (5..=7).contains(&words) || reference_copy,
@@ -3695,6 +4114,64 @@ fn appearance_mode_heading_follows_the_triple() {
     }
 }
 
+/// NC (TODOs 2461-2462): the Appearance theme triple draws the three Lucide
+/// glyphs (monitor/sun/moon) while keeping the three-way labels, model options
+/// and selection writes unchanged.
+#[test]
+fn appearance_theme_triple_draws_monitor_sun_and_moon_and_writes_the_mode() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture
+        .state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Appearance);
+    let row = fixture.row(SettingsCategory::Appearance, "appearance.theme");
+    assert_eq!(row.segment_icons, vec!["monitor", "sun", "moon"]);
+    assert!(row.segment_icon_only, "the icons stand in for the labels");
+    match &row.control {
+        ControlModel::Segmented {
+            path,
+            options,
+            selected,
+            ..
+        } => {
+            assert_eq!(path, "theme.mode");
+            assert_eq!(options, &vec!["System", "Light", "Dark"]);
+            assert_eq!(*selected, 2);
+        }
+        other => panic!("Theme is a segmented control: {other:?}"),
+    }
+    let commands = fixture.drawn(SettingsCategory::Appearance);
+    let icons: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawIcon { name, .. }
+                if matches!(name.as_str(), "monitor" | "sun" | "moon") =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons, vec!["monitor", "sun", "moon"]);
+
+    for (index, mode) in [(0usize, "system"), (1, "light"), (2, "dark")] {
+        fixture.dispatch(SettingsAction::SetSelect {
+            path: "theme.mode".to_string(),
+            index,
+        });
+        assert!(
+            fixture.text().contains(&format!("mode = \"{mode}\"")),
+            "choosing {mode} persists to config.toml: {}",
+            fixture.text()
+        );
+        let row = fixture.row(SettingsCategory::Appearance, "appearance.theme");
+        match row.control {
+            ControlModel::Segmented { selected, .. } => assert_eq!(selected, index),
+            other => panic!("Theme stays segmented: {other:?}"),
+        }
+    }
+}
+
 /// Code Preview expands in place to the TypeScript block, and the continuation
 /// cards draw their reference rows.
 #[test]
@@ -4102,6 +4579,400 @@ fn settings_about_is_only_the_logo_name_and_version() {
         )),
         "the About page draws the Goble logo"
     );
+}
+
+/// Settings → Notifications (served by the legacy Updates category) is the
+/// reference page: three cards only, two switches and a 0-100 volume slider
+/// persisted to config.toml, the OS-preferences pill action, and the
+/// title/subtitle override used by the overlay and embedded renderers.
+#[test]
+fn notifications_page_matches_the_reference_and_controls_persist() {
+    use goble_ui::color::ColorU;
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::Theme;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let model = fixture.model(SettingsCategory::Updates);
+    let titles: Vec<&str> = model.sections.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["General", "Sound", "Notifications"],
+        "only the three reference sections remain"
+    );
+    assert_eq!(model.page_title(SettingsCategory::Updates), "Notifications");
+    assert_eq!(
+        model.page_subtitle(SettingsCategory::Updates),
+        Some("Manage your notification preferences.")
+    );
+    assert_eq!(
+        model.sections[0]
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["app.agent_notifications"]
+    );
+    assert_eq!(
+        model.sections[1]
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["app.agent_sounds", "app.agent_sound_volume"]
+    );
+    assert_eq!(
+        model.sections[2]
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["notifications.system"]
+    );
+
+    let notification_toggle = fixture.row(SettingsCategory::Updates, "app.agent_notifications");
+    assert_eq!(notification_toggle.label, "Enable notifications for agent");
+    assert_eq!(
+        notification_toggle.hint,
+        "Show system notifications when your action is needed or the agent finishes."
+    );
+    match notification_toggle.control {
+        ControlModel::Toggle { value, .. } => assert!(value, "notifications default on"),
+        other => panic!("notifications is a toggle: {other:?}"),
+    }
+    let sound_toggle = fixture.row(SettingsCategory::Updates, "app.agent_sounds");
+    assert_eq!(sound_toggle.label, "Enable sounds for agent");
+    assert_eq!(
+        sound_toggle.hint,
+        "Play a sound when your action is needed or the agent finishes."
+    );
+    match sound_toggle.control {
+        ControlModel::Toggle { value, .. } => assert!(!value, "sounds default off"),
+        other => panic!("sounds is a toggle: {other:?}"),
+    }
+    let volume = fixture.row(SettingsCategory::Updates, "app.agent_sound_volume");
+    assert_eq!(volume.label, "Volume");
+    assert_eq!(volume.hint, "Set the volume of agent sounds.");
+    match volume.control {
+        ControlModel::Slider { min, max, value, .. } => {
+            assert_eq!((min, max, value), (0.0, 100.0, 100.0));
+        }
+        other => panic!("volume is a slider: {other:?}"),
+    }
+    let system = fixture.row(SettingsCategory::Updates, "notifications.system");
+    assert_eq!(system.label, "Notification settings");
+    assert_eq!(
+        system.hint,
+        "To modify notification settings, open your operating system's system preferences."
+    );
+    match &system.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].label, "Open System Preferences");
+            assert_eq!(
+                actions[0].action,
+                SettingsAction::OpenSystemNotificationSettings
+            );
+            assert!(actions[0].pill, "Open System Preferences is a pill");
+        }
+        other => panic!("Notification settings carries the pill button: {other:?}"),
+    }
+
+    let commands = fixture.drawn_text(SettingsCategory::Updates);
+    for needle in [
+        "General",
+        "Enable notifications for agent",
+        "Show system notifications when your action is needed or the agent finishes.",
+        "Sound",
+        "Enable sounds for agent",
+        "Play a sound when your action is needed or the agent finishes.",
+        "Volume",
+        "Set the volume of agent sounds.",
+        "100%",
+        "Notification settings",
+        "To modify notification settings, open your operating system's system preferences.",
+        "Open System Preferences",
+    ] {
+        assert!(
+            drawn_contains(&commands, needle),
+            "Notifications draws {needle:?}: {commands:?}"
+        );
+    }
+    for gone in [
+        "Update status",
+        "This build",
+        "How notifications work",
+        "In-app announcements",
+        "System notifications are not wired",
+    ] {
+        assert!(
+            !commands.iter().any(|text| text == gone),
+            "the old Updates content is gone: {gone:?}"
+        );
+    }
+
+    // The two switches and the slider persist as real config.toml writes.
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.agent_notifications".to_string(),
+        value: false,
+    });
+    assert!(
+        fixture.text().contains("agent_notifications = false"),
+        "{}",
+        fixture.text()
+    );
+    match fixture
+        .row(SettingsCategory::Updates, "app.agent_notifications")
+        .control
+    {
+        ControlModel::Toggle { value, .. } => assert!(!value),
+        other => panic!("notifications stays a toggle: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.agent_sounds".to_string(),
+        value: true,
+    });
+    assert!(fixture.text().contains("agent_sounds = true"), "{}", fixture.text());
+    match fixture
+        .row(SettingsCategory::Updates, "app.agent_sounds")
+        .control
+    {
+        ControlModel::Toggle { value, .. } => assert!(value),
+        other => panic!("sounds stays a toggle: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::SetSlider {
+        path: "app.agent_sound_volume".to_string(),
+        value: 42.4,
+    });
+    assert!(
+        fixture.text().contains("agent_sound_volume = 42"),
+        "the volume is stored as an integer 0-100: {}",
+        fixture.text()
+    );
+    match fixture
+        .row(SettingsCategory::Updates, "app.agent_sound_volume")
+        .control
+    {
+        ControlModel::Slider { value, .. } => assert_eq!(value, 42.0),
+        other => panic!("volume stays a slider: {other:?}"),
+    }
+    let after = fixture.drawn_text(SettingsCategory::Updates);
+    assert!(
+        drawn_contains(&after, "42%"),
+        "the readout follows the slider: {after:?}"
+    );
+
+    // The OS action routes through the existing handler and reports status.
+    fixture.dispatch(SettingsAction::OpenSystemNotificationSettings);
+    let status = fixture
+        .state
+        .borrow()
+        .settings
+        .status
+        .clone()
+        .expect("the OS action reports its result");
+    assert!(
+        status.1.contains("system notification settings"),
+        "the OS action status explains the result: {status:?}"
+    );
+
+    // The slider track, knob and readout follow the Appearance accent in both
+    // base schemes, default and custom accents alike.
+    for (base, custom) in [
+        (Theme::dark(), None),
+        (Theme::light(), None),
+        (Theme::dark(), Some(ColorU::hex(0xe0552f))),
+        (Theme::light(), Some(ColorU::hex(0xe0552f))),
+    ] {
+        let mut theme = base;
+        theme.custom_accent = custom;
+        let accent = theme.live_accent();
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let state = fixture.state.borrow();
+        let model = pages::page_model(SettingsCategory::Updates, &state.settings);
+        let actions = fixture.actions();
+        let mut element: Box<dyn Element> =
+            render::render_page(&app, &model, &state.settings, &actions);
+        let commands = render_element(&mut element, vec2f(900.0, 1600.0), &app);
+        let readout = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text, color, ..
+            } if text == "42%" => Some(*color),
+            _ => None,
+        });
+        assert_eq!(
+            readout,
+            Some(accent),
+            "the percent readout uses the Appearance accent in {}",
+            app.theme.name
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == accent
+                        && (rect.height() - 4.0).abs() < 0.01
+                        && (rect.width() - 160.0 * 0.42).abs() < 1.0
+            )),
+            "the slider fill uses the Appearance accent in {}",
+            app.theme.name
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == accent
+                        && (rect.width() - 14.0).abs() < 0.01
+                        && (rect.height() - 14.0).abs() < 0.01
+            )),
+            "the slider knob uses the Appearance accent in {}",
+            app.theme.name
+        );
+    }
+}
+
+/// The General page no longer carries the old "not wired" placeholder: its
+/// System notifications row is the real app.agent_notifications toggle and
+/// writes the config file like every other switch.
+#[test]
+fn general_notification_row_is_wired_and_writes_the_config() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let row = fixture.row(SettingsCategory::General, "app.agent_notifications");
+    assert_eq!(row.label, "System notifications");
+    match row.control {
+        ControlModel::Toggle { ref path, value, .. } => {
+            assert_eq!(path, "app.agent_notifications");
+            assert!(value, "notifications default on");
+        }
+        other => panic!("system notifications is a toggle: {other:?}"),
+    }
+    let texts = fixture.drawn_text(SettingsCategory::General);
+    assert!(
+        !texts.iter().any(|text| text.to_lowercase().contains("not wired")),
+        "General has no not-wired notification placeholder: {texts:?}"
+    );
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.agent_notifications".to_string(),
+        value: false,
+    });
+    assert!(
+        fixture.text().contains("agent_notifications = false"),
+        "{}",
+        fixture.text()
+    );
+    assert!(matches!(
+        fixture
+            .row(SettingsCategory::General, "app.agent_notifications")
+            .control,
+        ControlModel::Toggle { value: false, .. }
+    ));
+}
+
+/// The page header override reaches both the overlay and the embedded settings
+/// renderer: Notifications / Manage your notification preferences., never the
+/// legacy Updates title or its old update-status content.
+#[test]
+fn notifications_title_and_subtitle_override_in_overlay_and_embedded_render() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, SEEDED_CONFIG).expect("seed config");
+    let desktop = Arc::new(DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(dir.path()).expect("thread store"),
+    ));
+    desktop.set_config_path(config);
+
+    let app_context = Rc::new(RefCell::new(AppContext {
+        theme: goble_ui::theme::Theme::dark(),
+        ..AppContext::default()
+    }));
+    let mut root = crate::root_view::RootView::new(&app_context.borrow(), &desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state = root.state_rc();
+    {
+        use crate::ui::{Pane, PaneKind, Space};
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        // Embedded settings pane: a Settings leaf in the pane tree.
+        s.spaces = vec![Space::unnamed(Pane::Leaf {
+            id: 7,
+            kind: PaneKind::Settings {
+                page: SettingsCategory::Updates,
+            },
+        })];
+        s.active_space = 0;
+        s.active_pane_id = 7;
+        s.settings_overlay_open = false;
+        s.settings_set_page(SettingsCategory::Updates);
+        s.refresh_settings_all(&desktop);
+    }
+    let texts: Vec<String> = live_root_frame(&mut root, &app_context)
+        .into_iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Notifications"),
+        "embedded title: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Manage your notification preferences."),
+        "embedded subtitle: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "This build, update checks and releases"),
+        "the legacy Updates subtitle is gone: {texts:?}"
+    );
+
+    // The overlay sheet renders the same title/subtitle override.
+    {
+        let mut s = state.borrow_mut();
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings_set_page(SettingsCategory::Updates);
+        s.refresh_settings_all(&desktop);
+    }
+    let texts: Vec<String> = live_root_frame(&mut root, &app_context)
+        .into_iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Notifications"),
+        "overlay title: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Manage your notification preferences."),
+        "overlay subtitle: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "This build, update checks and releases"),
+        "the overlay never shows the legacy Updates subtitle: {texts:?}"
+    );
+    for gone in ["Update status", "How notifications work"] {
+        assert!(!texts.iter().any(|text| text == gone), "overlay old content: {texts:?}");
+    }
 }
 
 /// LA/LB: Settings → Application is the screenshot's composition: the
@@ -5057,4 +5928,552 @@ fn agent_cli_rows_and_overlay_surface_integration_health_auth_and_models() {
             .any(|text| text.contains("connected") && text.contains("ChatGPT Plus") && text.contains("1 model(s)")),
         "the overlay shows integration state: {texts:?}"
     );
+}
+
+
+/// Q5: Settings Test* actions are async, each carries a visible busy key until
+/// the frame poll folds the result in, and the UI thread returns immediately.
+#[test]
+fn settings_test_actions_are_async_and_clear_their_busy_keys_on_poll() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let actions: Vec<(SettingsAction, &str)> = vec![
+        (
+            SettingsAction::TestModel("missing-model".to_string()),
+            "model.missing-model",
+        ),
+        (
+            SettingsAction::TestHarness("not-a-harness".to_string()),
+            "harness.not-a-harness",
+        ),
+        (
+            SettingsAction::TestConnector("missing-connector".to_string()),
+            "mcp.missing-connector",
+        ),
+        (
+            SettingsAction::TestHost("missing-host".to_string()),
+            "host.missing-host",
+        ),
+    ];
+    for (action, key) in actions {
+        let started = std::time::Instant::now();
+        fixture.dispatch_now(action);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "dispatching {key} returns without waiting on the probe: {:?}",
+            started.elapsed()
+        );
+        {
+            let state = fixture.state.borrow();
+            assert!(state.settings.busy, "{key}: the page reports busy");
+            assert!(
+                state.settings.busy_tests.contains(key),
+                "{key}: the row reports busy"
+            );
+            assert!(
+                !state.settings.test_results.contains_key(key),
+                "{key}: the result waits for the frame poll"
+            );
+        }
+        fixture.settle_settings();
+        {
+            let state = fixture.state.borrow();
+            assert!(!state.settings.busy, "{key}: busy clears after the poll");
+            assert!(state.settings.busy_tests.is_empty());
+            let (kind, _) = state
+                .settings
+                .test_results
+                .get(key)
+                .expect("the async result is stored");
+            assert_eq!(*kind, StatusKind::Error, "{key}: the missing target errors");
+        }
+    }
+}
+
+/// Q5: a slow model test returns immediately, paints its row as busy, and its
+/// success result lands only through the frame poll.
+#[test]
+fn a_slow_model_test_paints_busy_and_completes_on_poll() {
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let (port, hits) = mock_models_server_delayed(
+        r#"{"object":"list","data":[{"id":"live-model","object":"model"}]}"#,
+        std::time::Duration::from_millis(400),
+    );
+    let config = format!(
+        r#"[model.live]
+model = "live-model"
+base_url = "http://127.0.0.1:{port}"
+api_key = "sk-live"
+"#
+    );
+    let fixture = Fixture::new(&config);
+    let started = std::time::Instant::now();
+    fixture.dispatch_now(SettingsAction::TestModel("live".to_string()));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "the slow probe does not block dispatch: {:?}",
+        started.elapsed()
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.busy, "the page is busy");
+        assert!(state.settings.busy_tests.contains("model.live"));
+        assert!(
+            state.settings.status.as_ref().is_some_and(|(kind, text)| {
+                *kind == StatusKind::Info && text.contains("Testing model live")
+            }),
+            "the footer carries the busy sentence: {:?}",
+            state.settings.status
+        );
+    }
+    let texts = fixture.drawn_text(SettingsCategory::Providers);
+    assert!(
+        texts.iter().any(|text| text.contains("testing…")),
+        "the model row paints its busy state: {texts:?}"
+    );
+    fixture.settle_settings();
+    assert!(hits.load(Ordering::SeqCst) >= 1, "the probe hit the mock endpoint");
+    let state = fixture.state.borrow();
+    assert!(!state.settings.busy, "busy clears after the answer lands");
+    assert!(!state.settings.busy_tests.contains("model.live"));
+    let (kind, line) = state
+        .settings
+        .test_results
+        .get("model.live")
+        .expect("the probe result is stored");
+    assert_eq!(*kind, StatusKind::Success, "{line}");
+    assert!(line.contains("connected"), "{line}");
+}
+
+/// Q5: model discovery is async too: the provider modal paints
+/// "Asking the provider…" while the request is in flight, dispatch returns
+/// immediately, and the picker opens after the frame poll.
+#[test]
+fn model_discovery_paints_busy_and_completes_on_poll() {
+    use crate::ui::settings::state::{ModelFormField, ModelRowField};
+    let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+    let _entered = runtime.enter();
+    let (port, hits) = mock_models_server_delayed(
+        r#"{"object":"list","data":[{"id":"slow-model"}]}"#,
+        std::time::Duration::from_millis(400),
+    );
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    fixture.dispatch_now(SettingsAction::NewModel);
+    fixture.dispatch_now(SettingsAction::ModelSetMode(1));
+    for action in [
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ProviderId,
+            value: "slow-fetchy".to_string(),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::BaseUrl,
+            value: format!("http://127.0.0.1:{port}/v1"),
+        },
+        SettingsAction::ModelFormText {
+            field: ModelFormField::ApiKey,
+            value: "sk-slow".to_string(),
+        },
+        SettingsAction::ModelRowDelete(0),
+    ] {
+        fixture.dispatch_now(action);
+    }
+    let started = std::time::Instant::now();
+    fixture.dispatch_now(SettingsAction::ModelFetchModels);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "discovery dispatch does not block on the provider: {:?}",
+        started.elapsed()
+    );
+    {
+        let state = fixture.state.borrow();
+        assert!(state.settings.busy, "the page reports busy");
+        let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+            panic!("form stays open");
+        };
+        assert!(form.busy, "the model form is locked while discovery runs");
+        assert!(form.fetch.is_none(), "no picker before the answer");
+    }
+    // The modal body scrolls inside its compact cap; scroll to the discovery
+    // button so the painted label is in view.
+    fixture
+        .state
+        .borrow_mut()
+        .settings
+        .sheet_scroll
+        .borrow_mut()
+        .restore_position(100_000.0, false);
+    let app = AppContext::default();
+    let actions = fixture.actions();
+    let state = fixture.state.borrow();
+    let mut modal = pages::render_model_modal(&app, &state.settings, &actions);
+    let commands = render_element(&mut modal, vec2f(900.0, 1800.0), &app);
+    let texts: Vec<String> = commands
+        .into_iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Asking the provider…"),
+        "the fetch button paints its busy label: {texts:?}"
+    );
+    drop(state);
+    fixture.settle_settings();
+    assert!(hits.load(Ordering::SeqCst) >= 1);
+    let state = fixture.state.borrow();
+    assert!(!state.settings.busy, "busy clears after the answer lands");
+    let Some(SettingsForm::Model(form)) = state.settings.form.as_ref() else {
+        panic!("form stays open");
+    };
+    assert!(!form.busy, "the form unlocks");
+    let fetch = form.fetch.as_ref().expect("the picker opens on completion");
+    assert_eq!(
+        fetch.candidates.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec!["slow-model"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// NA: Models/Environment accent action buttons — pills, live accent, contrast
+// ---------------------------------------------------------------------------
+
+/// Find the pill action button that owns `label`: the 30pt-tall, half-height
+/// radius fill containing the label's text origin.
+fn action_button_pill(
+    commands: &[goble_ui::render::RenderCommand],
+    label: &str,
+) -> (
+    goble_ui::geometry::RectF,
+    goble_ui::color::ColorU,
+    goble_ui::color::ColorU,
+    f32,
+) {
+    use goble_ui::render::RenderCommand;
+    let (origin, font_size, ink) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                font_size,
+                color,
+                ..
+            } if text == label => Some((*origin, *font_size, *color)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {label:?} action label is drawn: {commands:?}"));
+    let (rect, fill) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if (rect.height() - 30.0).abs() < 0.01
+                && (*corner_radius - 15.0).abs() < 0.01
+                && origin.x >= rect.min_x()
+                && origin.x <= rect.max_x()
+                && origin.y >= rect.min_y()
+                && origin.y <= rect.max_y() =>
+            {
+                Some((*rect, *color))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the {label:?} button is a 30pt pill: {commands:?}"));
+    (rect, fill, ink, font_size)
+}
+
+/// Assert the four Settings action buttons are full pills in the live accent
+/// with AA-readable ink and intact label typography.
+#[test]
+fn models_and_environment_action_buttons_use_live_accent_pills_with_readable_ink() {
+    use goble_ui::color::ColorU;
+    use goble_ui::theme::Theme;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let settings = fixture.state.borrow().settings.clone();
+    let actions = fixture.actions();
+
+    let mut state_tints: Vec<(String, String, ColorU, ColorU)> = Vec::new();
+
+    for base in [Theme::dark(), Theme::light()] {
+        for (accent_name, custom) in [
+            ("default", None),
+            ("amber", Some(0xf5c542)),
+            ("purple", Some(0x8b5cf6)),
+        ] {
+            let theme = match custom {
+                Some(hex) => {
+                    base.clone()
+                        .with_overrides(None, None, Some(ColorU::hex(hex)), None, None)
+                }
+                None => base.clone(),
+            };
+            let app = AppContext {
+                theme,
+                ..AppContext::default()
+            };
+            let accent = app.theme.live_accent();
+            let expected_ink = goble_ui::elements::contrast_ink(accent);
+
+            // Models header: "+ Add model".
+            let mut models = pages::render_models_section(&app, &settings, &actions);
+            let commands = render_element(&mut models, vec2f(900.0, 800.0), &app);
+            {
+                let label = "+ Add model";
+                let (_, fill, ink, font_size) = action_button_pill(&commands, label);
+                assert_eq!(
+                    fill, accent,
+                    "{}: {label:?} fill is the live accent ({accent_name})",
+                    app.theme.name
+                );
+                assert!(
+                    (font_size - 13.0).abs() < 0.01,
+                    "the {label:?} label keeps its 13pt size"
+                );
+                assert_eq!(
+                    ink, expected_ink,
+                    "{}: {label:?} uses the contrasting ink for {accent:?}",
+                    app.theme.name
+                );
+                assert!(
+                    ink.contrast_ratio(&fill) >= 4.5,
+                    "{}: {label:?} ink is readable: {:?} on {fill:?}",
+                    app.theme.name,
+                    ink
+                );
+            }
+
+            // Hover and pressed preserve the pill geometry and contrast while
+            // tinting the accent in a theme-aware direction.
+            let (rect, normal_fill, normal_ink, _) = action_button_pill(&commands, "+ Add model");
+            let center = vec2f(
+                rect.min_x() + rect.width() / 2.0,
+                rect.min_y() + rect.height() / 2.0,
+            );
+            let mut ctx = goble_ui::elements::EventContext::default();
+            let _ = models.dispatch_event(
+                &goble_ui::event::DispatchedEvent::MouseMove { position: center },
+                &mut ctx,
+                &app,
+            );
+            let hover_commands = render_element(&mut models, vec2f(900.0, 800.0), &app);
+            let (_, hover_fill, hover_ink, _) = action_button_pill(&hover_commands, "+ Add model");
+            assert_ne!(hover_fill, normal_fill, "hover tints the accent fill");
+            assert_eq!(hover_ink, normal_ink, "hover keeps the contrasting ink");
+            assert!(hover_ink.contrast_ratio(&hover_fill) >= 4.5);
+            let _ = models.dispatch_event(
+                &goble_ui::event::DispatchedEvent::MouseDown {
+                    position: center,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+            let pressed_commands = render_element(&mut models, vec2f(900.0, 800.0), &app);
+            let (_, pressed_fill, pressed_ink, _) =
+                action_button_pill(&pressed_commands, "+ Add model");
+            assert_ne!(pressed_fill, hover_fill, "pressed deepens the tint");
+            assert_eq!(pressed_ink, normal_ink);
+            assert!(pressed_ink.contrast_ratio(&pressed_fill) >= 4.5);
+            state_tints.push((
+                accent_name.to_string(),
+                app.theme.name.to_string(),
+                hover_fill,
+                pressed_fill,
+            ));
+
+            // Models -> Agent CLIs header: "Scan PATH".
+            let mut clis =
+                pages::render_agent_clis_section(&app, &settings, &actions, "Agent CLIs");
+            let cli_commands = render_element(&mut clis, vec2f(900.0, 800.0), &app);
+            let (_, fill, ink, font_size) = action_button_pill(&cli_commands, "Scan PATH");
+            assert_eq!(
+                fill, accent,
+                "{}: Scan PATH uses the live accent",
+                app.theme.name
+            );
+            assert!(ink.contrast_ratio(&fill) >= 4.5);
+            assert!((font_size - 13.0).abs() < 0.01);
+
+            // Environment header: "+ Add secret" and "+ Add variable".
+            let mut env = pages::environment::render_body(&app, &settings, &actions);
+            let env_commands = render_element(&mut env, vec2f(900.0, 800.0), &app);
+            for label in ["+ Add secret", "+ Add variable"] {
+                let (_, fill, ink, font_size) = action_button_pill(&env_commands, label);
+                assert_eq!(
+                    fill, accent,
+                    "{}: {label:?} uses the live accent",
+                    app.theme.name
+                );
+                assert_eq!(ink, expected_ink);
+                assert!(ink.contrast_ratio(&fill) >= 4.5);
+                assert!((font_size - 13.0).abs() < 0.01);
+            }
+        }
+    }
+
+    // The hover/pressed tints differ between dark and light for the same
+    // configured accent.
+    for accent_name in ["default", "amber", "purple"] {
+        let dark = state_tints
+            .iter()
+            .find(|(name, theme, _, _)| name == accent_name && theme == "dark")
+            .expect("dark state tints");
+        let light = state_tints
+            .iter()
+            .find(|(name, theme, _, _)| name == accent_name && theme == "light")
+            .expect("light state tints");
+        assert_ne!(
+            dark.2, light.2,
+            "{accent_name}: the hover tint follows the dark/light theme"
+        );
+        assert_ne!(
+            dark.3, light.3,
+            "{accent_name}: the pressed tint follows the dark/light theme"
+        );
+    }
+}
+
+/// Render the real root once so `apply_theme` writes the live theme into the
+/// shared context, then rebuild and paint with that settled theme.
+fn live_root_frame(
+    root: &mut crate::root_view::RootView,
+    app_context: &std::rc::Rc<std::cell::RefCell<AppContext>>,
+) -> Vec<goble_ui::render::RenderCommand> {
+    use goble_ui::elements::{LayoutContext, PaintContext, SizeConstraint};
+    use goble_ui::render::Renderer;
+    let size = vec2f(1440.0, 1100.0);
+    let before = app_context.borrow().clone();
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &before,
+    );
+    let app = app_context.borrow().clone();
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        &app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    root.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+    ctx.renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+/// Changing the accent in Settings → Appearance updates the Models and
+/// Environment action buttons on the very next frame: fill, ink and contrast
+/// follow the new accent without a restart.
+#[test]
+fn appearance_accent_change_updates_models_and_environment_action_buttons_immediately() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use goble_ui::color::ColorU;
+    use goble_ui::theme::Theme;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, SEEDED_CONFIG).expect("seed config");
+    let desktop = Arc::new(DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(dir.path()).expect("thread store"),
+    ));
+    desktop.set_config_path(config);
+
+    let app_context = Rc::new(RefCell::new(AppContext {
+        theme: Theme::dark(),
+        ..AppContext::default()
+    }));
+    let mut root = crate::root_view::RootView::new(&app_context.borrow(), &desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state = root.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        s.open_settings_tab(Some(&desktop));
+        s.settings_set_page(SettingsCategory::Providers);
+        s.settings.region = SettingsRegion::Rail;
+        s.refresh_settings_all(&desktop);
+    }
+    let actions = crate::actions::settings_actions::make_settings_actions(
+        Rc::clone(&state),
+        Some(Arc::clone(&desktop)),
+        Rc::new(RefCell::new(crate::media::MediaState::mock())),
+    );
+
+    // The unset Appearance accent is the page default blue, not the neutral
+    // built-in token.
+    let commands = live_root_frame(&mut root, &app_context);
+    let default_accent = ColorU::hex(0x2f71e3);
+    assert_eq!(app_context.borrow().theme.live_accent(), default_accent);
+    for label in ["+ Add model", "Scan PATH"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, default_accent, "{label:?} follows the default accent");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+
+    // Appearance writes a light custom accent; the same root frame repaints
+    // both Models actions with it and flips their ink to black.
+    (actions.dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::SetText {
+        path: "theme.accent".to_string(),
+        value: "#f5c542".to_string(),
+    });
+    let amber = ColorU::hex(0xf5c542);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add model", "Scan PATH"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, amber, "{label:?} updates to the Appearance accent");
+        assert_eq!(ink, ColorU::new(0, 0, 0, 255), "light accent gets dark ink");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+
+    // Environment's two actions follow the same live accent.
+    state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Secrets);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add secret", "+ Add variable"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, amber, "{label:?} uses the Appearance accent");
+        assert_eq!(ink, ColorU::new(0, 0, 0, 255), "light accent gets dark ink");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+
+    // A second accent change (dark violet, white ink) updates Environment and
+    // then Models again on the next frame.
+    (actions.dispatch.borrow_mut())(crate::ui::settings::state::SettingsAction::SetText {
+        path: "theme.accent".to_string(),
+        value: "#7d4bc6".to_string(),
+    });
+    let violet = ColorU::hex(0x7d4bc6);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add secret", "+ Add variable"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, violet, "{label:?} updates to the new accent");
+        assert_eq!(
+            ink,
+            ColorU::new(255, 255, 255, 255),
+            "dark accent keeps white ink"
+        );
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
+    state
+        .borrow_mut()
+        .settings_set_page(SettingsCategory::Providers);
+    let commands = live_root_frame(&mut root, &app_context);
+    for label in ["+ Add model", "Scan PATH"] {
+        let (_, fill, ink, _) = action_button_pill(&commands, label);
+        assert_eq!(fill, violet, "{label:?} updates to the new accent");
+        assert!(ink.contrast_ratio(&fill) >= 4.5);
+    }
 }

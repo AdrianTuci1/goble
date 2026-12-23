@@ -42,6 +42,14 @@ fn cleanup(path: &Path) {
     }
 }
 
+/// Wait for the app's off-thread image decode to land, deterministically.
+fn settle(app: &AppContext) {
+    assert!(
+        app.wait_for_image_decodes(std::time::Duration::from_secs(10)),
+        "the image decode worker answered"
+    );
+}
+
 fn approx(what: &str, got: f32, want: f32) {
     assert!((got - want).abs() < 0.51, "{what}: got {got}, want {want}");
 }
@@ -87,6 +95,8 @@ fn a_local_image_draws_at_the_capped_size_and_keeps_its_aspect() {
             path.to_string_lossy().into_owned(),
         )],
     ));
+    let _placeholder = render_element(&mut bubble, vec2f(600.0, 800.0), &app);
+    settle(&app);
     let commands = render_element(&mut bubble, vec2f(600.0, 800.0), &app);
     let (rect, width, height, source) = drawn_image(&commands);
 
@@ -163,6 +173,8 @@ fn a_tall_image_caps_its_height_and_keeps_its_aspect() {
         ChatRole::Assistant,
         vec![ChatFragment::image("", path.to_string_lossy().into_owned())],
     ));
+    let _placeholder = render_element(&mut bubble, vec2f(600.0, 900.0), &app);
+    settle(&app);
     let commands = render_element(&mut bubble, vec2f(600.0, 900.0), &app);
     let (rect, _, _, _) = drawn_image(&commands);
     approx("the tall image's capped height", rect.height(), 280.0);
@@ -238,6 +250,8 @@ fn clicking_a_local_image_emits_open_file() {
         )
         .with_on_action(move |action| sink.borrow_mut().push(action)),
     );
+    let _placeholder = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    settle(&app);
     let commands = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
     let (rect, ..) = drawn_image(&commands);
     let position = vec2f(
@@ -333,11 +347,32 @@ fn decoded_pixels_are_reused_across_per_frame_rebuilds() {
             })
             .expect("the image is drawn")
     };
+    let placeholder = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    assert_eq!(
+        command_counts(&placeholder).draw_image,
+        0,
+        "the first frame is the loading placeholder, not a synchronous decode"
+    );
+    let pending = app.image_cache_stats();
+    assert_eq!(pending.decodes_started, 1);
+    assert_eq!(pending.pending, 1);
+    settle(&app);
     let first = data(&render_element(&mut bubble, vec2f(600.0, 400.0), &app));
+    let started = app.image_cache_stats().decodes_started;
     let second = data(&render_element(&mut bubble, vec2f(600.0, 400.0), &app));
     assert!(
         Arc::ptr_eq(&first, &second),
         "the second frame reuses the decoded pixels instead of re-decoding"
+    );
+    let stats = app.image_cache_stats();
+    assert_eq!(
+        stats.decodes_started, started,
+        "a cached frame starts no decode"
+    );
+    assert!(stats.cache_hits >= 1, "the retained pixels were a cache hit");
+    assert!(
+        stats.worker_decodes >= 1,
+        "the decode actually ran on the worker thread"
     );
     cleanup(&path);
 }
@@ -350,6 +385,8 @@ fn a_rewritten_image_is_decoded_again() {
         ChatRole::Assistant,
         vec![ChatFragment::image("", path.to_string_lossy().into_owned())],
     ));
+    let _ = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    settle(&app);
     let first = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
     let (first_rect, ..) = drawn_image(&first);
     let first_data = first
@@ -366,6 +403,13 @@ fn a_rewritten_image_is_decoded_again() {
         ::image::Rgba([(x * 3) as u8, (y * 5) as u8, 128, 255])
     });
     rewritten.save(&path).expect("the rewritten PNG is saved");
+    let placeholder = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    assert_eq!(
+        command_counts(&placeholder).draw_image,
+        0,
+        "the rewritten file is decoded off-thread, so its first frame is a placeholder"
+    );
+    settle(&app);
     let second = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
     let (second_rect, second_width, second_height, _) = drawn_image(&second);
     let second_data = second
@@ -385,6 +429,224 @@ fn a_rewritten_image_is_decoded_again() {
     assert!(
         !Arc::ptr_eq(&first_data, &second_data),
         "a changed file is decoded again"
+    );
+    cleanup(&path);
+}
+
+#[test]
+fn a_local_image_draws_a_placeholder_then_the_decoded_image() {
+    let path = write_png("placeholder.png", 64, 32);
+    let app = AppContext::default();
+    let mut bubble: Box<dyn Element> = Box::new(ChatMessageBubble::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::image(
+            "A placeholder diagram",
+            path.to_string_lossy().into_owned(),
+        )],
+    ));
+
+    let first = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    assert_eq!(
+        command_counts(&first).draw_image,
+        0,
+        "the first frame draws no decoded pixels"
+    );
+    let loading = drawn_text(&first, crate::elements::chat_message_bubble::image::LOADING_IMAGE_TEXT);
+    let RenderCommand::DrawText { color, .. } = loading else {
+        unreachable!()
+    };
+    assert_eq!(*color, app.theme.color(ColorToken::Muted));
+    assert!(
+        first.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "A placeholder diagram"
+        )),
+        "the caption is drawn under the placeholder too"
+    );
+    let pending = app.image_cache_stats();
+    assert_eq!(pending.decodes_started, 1);
+    assert_eq!(pending.pending, 1);
+
+    settle(&app);
+    let second = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    let (rect, width, height, _) = drawn_image(&second);
+    assert_eq!((width, height), (64, 32));
+    approx("the placeholder width is replaced by the image's fitted width", rect.width(), 64.0);
+    assert!(
+        !second.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. }
+                if text == crate::elements::chat_message_bubble::image::LOADING_IMAGE_TEXT
+        )),
+        "the placeholder is gone once the pixels land"
+    );
+    let done = app.image_cache_stats();
+    assert_eq!(done.pending, 0);
+    assert_eq!(done.cached, 1);
+    assert!(done.worker_decodes >= 1, "the worker thread decoded the file");
+    cleanup(&path);
+}
+
+#[test]
+fn a_corrupt_local_image_shows_the_placeholder_then_the_alt_fallback() {
+    let path = fixture_dir().join("corrupt.png");
+    std::fs::write(&path, b"not a png at all").expect("corrupt fixture");
+    let app = AppContext::default();
+    let mut bubble: Box<dyn Element> = Box::new(ChatMessageBubble::new(
+        ChatRole::Assistant,
+        vec![ChatFragment::image(
+            "broken chart",
+            path.to_string_lossy().into_owned(),
+        )],
+    ));
+
+    let first = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    assert_eq!(command_counts(&first).draw_image, 0);
+    let _ = drawn_text(&first, crate::elements::chat_message_bubble::image::LOADING_IMAGE_TEXT);
+    assert!(
+        !first.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, color, .. }
+                if text == "broken chart" && *color == app.theme.color(ColorToken::Accent)
+        )),
+        "a corrupt file is not called failed before the worker answers"
+    );
+    settle(&app);
+    assert_eq!(app.image_cache_stats().failed, 1);
+    let second = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+    assert_eq!(command_counts(&second).draw_image, 0);
+    let fallback = drawn_text(&second, "broken chart");
+    let RenderCommand::DrawText { color, .. } = fallback else {
+        unreachable!()
+    };
+    assert_eq!(*color, app.theme.color(ColorToken::Accent));
+    cleanup(&path);
+}
+
+#[test]
+fn the_image_cache_evicts_the_least_recently_used_entry_not_the_whole_map() {
+    let app = AppContext::default();
+    let paths: Vec<PathBuf> = (0..17)
+        .map(|index| write_png(&format!("lru-{index}.png"), 2, 2))
+        .collect();
+    let request = |path: &Path| {
+        let mut bubble: Box<dyn Element> = Box::new(ChatMessageBubble::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::image("", path.to_string_lossy().into_owned())],
+        ));
+        let commands = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+        commands
+    };
+
+    for path in &paths[..16] {
+        let _ = request(path);
+        settle(&app);
+    }
+    let filled = app.image_cache_stats();
+    assert_eq!(filled.cached, 16, "the cache cap is preserved");
+    assert_eq!(filled.evictions, 0);
+    assert_eq!(filled.decodes_started, 16);
+
+    // Touch image 0 so image 1 becomes the least recently used entry.
+    let touched = request(&paths[0]);
+    drawn_image(&touched);
+    let hit = app.image_cache_stats();
+    assert_eq!(hit.decodes_started, 16, "the touched image was a cache hit");
+    assert!(hit.cache_hits >= 1);
+
+    let _ = request(&paths[16]);
+    settle(&app);
+    let evicted = app.image_cache_stats();
+    assert_eq!(evicted.cached, 16, "one entry was evicted, not all 16");
+    assert_eq!(evicted.evictions, 1);
+    assert_eq!(evicted.decodes_started, 17);
+
+    let kept = request(&paths[0]);
+    drawn_image(&kept);
+    let after_kept = app.image_cache_stats();
+    assert_eq!(
+        after_kept.decodes_started, 17,
+        "the recently used image survived the cap"
+    );
+    assert!(after_kept.cache_hits >= hit.cache_hits + 1);
+
+    let _ = request(&paths[1]);
+    let reloaded = app.image_cache_stats();
+    assert_eq!(
+        reloaded.decodes_started, 18,
+        "the least recently used image was the one evicted"
+    );
+    assert_eq!(reloaded.pending, 1);
+    settle(&app);
+
+    for path in &paths {
+        cleanup(path);
+    }
+}
+
+#[test]
+fn missing_and_remote_images_spawn_no_decode_worker_job() {
+    let app = AppContext::default();
+    let missing = fixture_dir().join("never-there.png");
+    for dest in [
+        missing.to_string_lossy().into_owned(),
+        "https://example.com/never-fetched.png".to_string(),
+    ] {
+        let mut bubble: Box<dyn Element> = Box::new(ChatMessageBubble::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::image("fallback", dest)],
+        ));
+        let commands = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+        assert_eq!(command_counts(&commands).draw_image, 0);
+        let _ = drawn_text(&commands, "fallback");
+    }
+    let stats = app.image_cache_stats();
+    assert_eq!(stats.decodes_started, 0);
+    assert_eq!(stats.pending, 0);
+    cleanup(&missing);
+}
+
+#[test]
+fn cache_hit_frames_stay_cheap_and_start_no_decode() {
+    let path = write_png("benchmark.png", 64, 64);
+    let app = AppContext::default();
+    let make = || -> Box<dyn Element> {
+        Box::new(ChatMessageBubble::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::image("", path.to_string_lossy().into_owned())],
+        ))
+    };
+    let mut warm = make();
+    let _ = render_element(&mut warm, vec2f(600.0, 400.0), &app);
+    settle(&app);
+    let warm_commands = render_element(&mut warm, vec2f(600.0, 400.0), &app);
+    drawn_image(&warm_commands);
+
+    let before = app.image_cache_stats();
+    let started = std::time::Instant::now();
+    for _ in 0..50 {
+        let mut bubble = make();
+        let commands = render_element(&mut bubble, vec2f(600.0, 400.0), &app);
+        drawn_image(&commands);
+    }
+    let elapsed = started.elapsed();
+    let after = app.image_cache_stats();
+    assert_eq!(
+        after.decodes_started, before.decodes_started,
+        "50 cached frames started no decode"
+    );
+    assert_eq!(
+        after.worker_decodes, before.worker_decodes,
+        "the worker thread did no new work"
+    );
+    assert!(
+        after.cache_hits >= before.cache_hits + 50,
+        "every frame hit the LRU"
+    );
+    eprintln!("benchmark: 50 cached image renders took {elapsed:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "cached rebuilds stay well inside the frame budget: {elapsed:?}"
     );
     cleanup(&path);
 }

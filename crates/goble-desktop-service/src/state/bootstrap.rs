@@ -154,6 +154,11 @@ impl DesktopState {
             }
             Err(e) => log::warn!("replay checkpoint store unavailable: {e}"),
         }
+        // Start the production idle reaper on the state's own runtime. It
+        // checks once immediately (so a sandbox left idle by a previous run is
+        // released at startup) and then periodically; the task holds a weak
+        // reference and stops when the state is dropped.
+        super::start_remote_reaper(&state);
         Ok(state)
     }
 
@@ -340,6 +345,7 @@ impl DesktopState {
             daemon,
             translator_spawned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_in_flight: Arc::new(Mutex::new(HashMap::new())),
+            skill_catalog: Mutex::new(None),
         })
     }
 

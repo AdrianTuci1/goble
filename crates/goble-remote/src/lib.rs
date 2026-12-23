@@ -42,7 +42,10 @@ mod provider;
 pub mod ssh;
 
 pub use cloud_run::CloudRunProvider;
-pub use command::{CommandOutput, CommandRunner, ProcessCommandRunner};
+pub use command::{
+    command_timeout, command_timeout_from_values, CommandOutput, CommandRunner,
+    ProcessCommandRunner, COMMAND_TIMEOUT_ENV, DEFAULT_COMMAND_TIMEOUT_SECS,
+};
 pub use daytona::DaytonaProvider;
 pub use docker::DockerProvider;
 pub use e2b::E2BProvider;

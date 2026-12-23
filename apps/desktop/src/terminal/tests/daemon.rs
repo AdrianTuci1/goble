@@ -557,3 +557,483 @@ fn a_no_project_pane_shell_starts_in_the_home_workspace() {
         session.snapshot(48).lines.join("\n")
     );
 }
+
+/// Closing the side panel's Terminal tab kills only its own reserved daemon
+/// session. The active chat pane's agent shell (the shell its conversation
+/// runs `!` commands in) must survive untouched.
+#[test]
+fn closing_the_side_terminal_tab_kills_only_the_terminal_not_the_agent_shell() {
+    use crate::state::SideTabKind;
+
+    let daemon = TestDaemon::start();
+    let cwd_dir = tempfile::tempdir().expect("create a shell cwd");
+    let cwd = cwd_dir.path().to_str().expect("a path");
+
+    let mut state = UiState::mock();
+    state
+        .terminal
+        .borrow_mut()
+        .use_socket(daemon.socket.clone());
+    state
+        .pane_sessions
+        .get_mut(&1)
+        .expect("pane 1 has a session")
+        .path = cwd.to_string();
+
+    state.terminal.borrow_mut().ensure_agent_session(1, cwd);
+    let agent_session_id = state
+        .terminal
+        .borrow()
+        .agent_sessions
+        .get(&1)
+        .and_then(|session| session.session_id().map(str::to_string))
+        .expect("the chat pane has an agent shell");
+
+    state.add_side_tab(SideTabKind::Terminal);
+    let side_pane = state.ensure_side_terminal();
+    assert_eq!(side_pane, crate::state::SIDE_TERMINAL_PANE_ID);
+    assert_ne!(
+        side_pane, state.active_pane_id,
+        "the side terminal has its own key, never the chat pane's id"
+    );
+    let side_session_id = state
+        .terminal
+        .borrow()
+        .sessions
+        .get(&side_pane)
+        .and_then(|session| session.session_id().map(str::to_string))
+        .expect("the side terminal attached to the daemon");
+    assert_ne!(side_session_id, agent_session_id);
+    assert_eq!(daemon.list().iter().filter(|s| s.alive).count(), 2);
+
+    let index = state
+        .side_tabs
+        .iter()
+        .position(|kind| *kind == SideTabKind::Terminal)
+        .expect("the Terminal tab is in the strip");
+    state.close_side_tab(index);
+
+    assert!(
+        !state.terminal.borrow().sessions.contains_key(&side_pane),
+        "closing the Terminal tab removes its terminal session"
+    );
+    assert!(
+        state.terminal.borrow().agent_sessions.contains_key(&1),
+        "the chat pane's agent shell is not touched"
+    );
+    assert!(
+        wait_for(|| daemon
+            .list()
+            .iter()
+            .all(|session| session.session_id != side_session_id)),
+        "the side terminal's daemon session was killed"
+    );
+    let remaining = daemon.list();
+    assert_eq!(
+        remaining
+            .iter()
+            .filter(|session| session.alive)
+            .map(|session| session.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![agent_session_id.as_str()],
+        "only the agent shell remains alive: {remaining:?}"
+    );
+    assert!(
+        state.pane_sessions.contains_key(&1),
+        "the chat pane itself stays in the layout state"
+    );
+}
+
+/// Adopting viewer shape for a remote-routed conversation kills every local
+/// shell the pane had — terminal and agent — instead of detaching them, and
+/// clears the persisted daemon id so a later launch cannot resurrect them.
+#[test]
+fn viewer_conversion_kills_detached_shell_sessions() {
+    use goble_core::protocol::WorkerMessage;
+    use goble_core::worker::WorkerId;
+    use crate::ui::WorkspaceRouting;
+
+    let daemon = TestDaemon::start();
+    let cwd_dir = tempfile::tempdir().expect("create a shell cwd");
+    let cwd = cwd_dir.path().to_str().expect("a path");
+    let store_dir = tempfile::tempdir().expect("create a thread store dir");
+    let desktop = DesktopState::new(
+        Store::open_in_memory().expect("open in-memory store"),
+        ThreadStore::new(store_dir.path()).expect("open thread store"),
+    );
+    let worker = WorkerId("vps".to_string());
+    desktop
+        .add_worker(
+            worker.clone(),
+            "vps".to_string(),
+            "ws://vps:8787/ws".to_string(),
+        )
+        .expect("register the worker");
+    desktop.handle_worker_message(&worker, WorkerMessage::Paired);
+
+    let mut state = UiState::mock();
+    state
+        .terminal
+        .borrow_mut()
+        .use_socket(daemon.socket.clone());
+    state
+        .pane_sessions
+        .get_mut(&1)
+        .expect("pane 1 has a session")
+        .path = cwd.to_string();
+    state.terminal.borrow_mut().ensure_session(1, cwd);
+    state.terminal.borrow_mut().ensure_agent_session(1, cwd);
+    let terminal_id = state
+        .terminal
+        .borrow()
+        .sessions
+        .get(&1)
+        .and_then(|session| session.session_id().map(str::to_string))
+        .expect("pane terminal session");
+    let agent_id = state
+        .terminal
+        .borrow()
+        .agent_sessions
+        .get(&1)
+        .and_then(|session| session.session_id().map(str::to_string))
+        .expect("pane agent session");
+    state
+        .terminal
+        .borrow_mut()
+        .session_ids
+        .insert(1, terminal_id.clone());
+    state
+        .pane_sessions
+        .get_mut(&1)
+        .expect("pane 1 has a session")
+        .daemon_session_id = terminal_id.clone();
+    assert_eq!(daemon.list().len(), 2);
+
+    state.adopt_routing(1, Some(WorkspaceRouting::Remote), &desktop);
+
+    assert!(state.pane_is_viewer(1), "the pane became a viewer");
+    assert!(!state.terminal.borrow().sessions.contains_key(&1));
+    assert!(!state.terminal.borrow().agent_sessions.contains_key(&1));
+    assert!(!state.terminal.borrow().session_ids.contains_key(&1));
+    assert_eq!(
+        state.pane_sessions[&1].daemon_session_id, "",
+        "the persisted daemon session id is cleared"
+    );
+    assert!(
+        wait_for(|| daemon.list().iter().all(|session| {
+            session.session_id != terminal_id && session.session_id != agent_id
+        })),
+        "both local shells were killed, not detached: {:?}",
+        daemon.list()
+    );
+}
+
+/// A leaked session still claiming a viewer pane's id is an orphan on the next
+/// launch: the sweep does not keep sessions for `Worker` leaves.
+#[test]
+fn orphan_sweep_does_not_keep_sessions_for_viewer_panes() {
+    use crate::ui::PaneKind;
+
+    let daemon = TestDaemon::start();
+    let cwd_dir = tempfile::tempdir().expect("create a shell cwd");
+    let cwd = cwd_dir.path().to_str().expect("a path");
+    let leaked = daemon.create(
+        "pane-1",
+        "/bin/bash",
+        Vec::new(),
+        Vec::new(),
+        cwd_dir.path(),
+    );
+    assert_eq!(daemon.list().len(), 1);
+
+    let mut state = UiState::mock();
+    state
+        .terminal
+        .borrow_mut()
+        .use_socket(daemon.socket.clone());
+    state.spaces[0]
+        .set_leaf_kind(1, PaneKind::Worker)
+        .then_some(())
+        .expect("pane 1 became a viewer leaf");
+    state
+        .pane_sessions
+        .get_mut(&1)
+        .expect("pane 1 has a session")
+        .daemon_session_id = leaked.session_id.clone();
+
+    state.prune_orphan_terminal_sessions();
+    assert!(
+        wait_for(|| daemon.list().is_empty()),
+        "the viewer pane's leaked session was swept: {:?}",
+        daemon.list()
+    );
+}
+
+/// Quit closes both terminal and agent shells, clears every per-pane entry,
+/// and does so even when sessions live under separate daemon connections.
+#[test]
+fn kill_all_closes_every_shell_and_clears_pane_state() {
+    let daemon = TestDaemon::start();
+    let cwd_dir = tempfile::tempdir().expect("create a shell cwd");
+    let cwd = cwd_dir.path().to_str().expect("a path");
+
+    let mut state = UiState::mock();
+    state
+        .terminal
+        .borrow_mut()
+        .use_socket(daemon.socket.clone());
+    state.pane_sessions.get_mut(&1).expect("pane 1").path = cwd.to_string();
+    state.terminal.borrow_mut().ensure_session(1, cwd);
+    state.terminal.borrow_mut().ensure_agent_session(1, cwd);
+    state
+        .terminal
+        .borrow_mut()
+        .ensure_session(crate::state::SIDE_TERMINAL_PANE_ID, cwd);
+    assert_eq!(daemon.list().len(), 3);
+
+    state.kill_terminal_sessions();
+    let terminal = state.terminal.borrow();
+    assert!(terminal.sessions.is_empty());
+    assert!(terminal.agent_sessions.is_empty());
+    assert!(terminal.session_ids.is_empty());
+    assert!(terminal.modes.is_empty());
+    assert!(terminal.input.is_empty());
+    assert!(terminal.ui.is_empty());
+    drop(terminal);
+    assert!(
+        wait_for(|| daemon.list().is_empty()),
+        "every shell was killed on quit: {:?}",
+        daemon.list()
+    );
+}
+
+/// A hello or attach refused on the reader connection after `create` must
+/// kill the just-created daemon session instead of leaving it detached.
+#[test]
+fn a_failed_reader_hello_or_attach_kills_the_created_session() {
+    use std::io::BufReader;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    use goble_pty::protocol::{
+        read_message, write_message, Request, ServerMessage, SessionInfo,
+    };
+
+    for mode in ["hello", "attach"] {
+        let dir = tempfile::tempdir().expect("create fake daemon dir");
+        let socket = dir.path().join("fake.sock");
+        let listener = UnixListener::bind(&socket).expect("bind fake daemon");
+        let killed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let killed_for_server = Arc::clone(&killed);
+        std::thread::spawn(move || {
+            for accepted in 0..2 {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let is_reader = accepted == 1;
+                let killed = Arc::clone(&killed_for_server);
+                std::thread::spawn(move || {
+                    let Ok(mut writer) = stream.try_clone() else {
+                        return;
+                    };
+                    let mut reader = BufReader::new(stream);
+                    loop {
+                        let Ok(Some(request)) = read_message::<_, Request>(&mut reader) else {
+                            break;
+                        };
+                        let id = request.id();
+                        let response = match request {
+                            Request::Hello { .. } if is_reader && mode == "hello" => {
+                                let _ = write_message(
+                                    &mut writer,
+                                    &ServerMessage::Error {
+                                        id: Some(id),
+                                        message: "reader hello refused".into(),
+                                    },
+                                );
+                                break;
+                            }
+                            Request::Hello { .. } => ServerMessage::Ok { id, session: None },
+                            Request::List { .. } => ServerMessage::Sessions {
+                                id,
+                                sessions: Vec::new(),
+                            },
+                            Request::Create {
+                                pane_id, cols, rows, ..
+                            } => ServerMessage::Ok {
+                                id,
+                                session: Some(SessionInfo {
+                                    session_id: "fake-created".into(),
+                                    pane_id,
+                                    alive: true,
+                                    cols,
+                                    rows,
+                                }),
+                            },
+                            Request::Attach { .. } if mode == "attach" => {
+                                let _ = write_message(
+                                    &mut writer,
+                                    &ServerMessage::Error {
+                                        id: Some(id),
+                                        message: "attach refused".into(),
+                                    },
+                                );
+                                break;
+                            }
+                            Request::Attach { .. } => ServerMessage::Error {
+                                id: Some(id),
+                                message: "unexpected attach".into(),
+                            },
+                            Request::Kill { session_id, .. } => {
+                                killed.lock().unwrap().push(session_id);
+                                let _ = write_message(
+                                    &mut writer,
+                                    &ServerMessage::Ok { id, session: None },
+                                );
+                                break;
+                            }
+                            _ => ServerMessage::Ok { id, session: None },
+                        };
+                        if write_message(&mut writer, &response).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let cwd = tempfile::tempdir().expect("create a shell cwd");
+        let result = TerminalSession::spawn_at(
+            &socket,
+            1,
+            cwd.path().to_str().expect("a path"),
+            None,
+        );
+        assert!(result.is_err(), "{mode}: spawn reports the failure");
+        assert!(
+            wait_for(|| {
+                killed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|session_id| session_id == "fake-created")
+            }),
+            "{mode}: the created session was killed: {:?}",
+            killed.lock().unwrap()
+        );
+    }
+}
+
+/// Quit cleanup bounds its wait per session and runs sessions concurrently:
+/// against a daemon that never answers `kill`, a handful of sessions must not
+/// serialize their timeouts into a multi-second quit stall.
+#[test]
+fn kill_all_bounds_and_parallelizes_a_silent_daemon() {
+    use std::io::BufReader;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use goble_pty::protocol::{
+        read_message, write_message, Request, ServerMessage, SessionInfo,
+    };
+
+    const SESSIONS: usize = 4;
+    let dir = tempfile::tempdir().expect("create fake daemon dir");
+    let socket = dir.path().join("fake.sock");
+    let listener = UnixListener::bind(&socket).expect("bind fake daemon");
+    let next_session = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        for _ in 0..(SESSIONS * 2) {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let next_session = Arc::clone(&next_session);
+            std::thread::spawn(move || {
+                let Ok(mut writer) = stream.try_clone() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                loop {
+                    let Ok(Some(request)) = read_message::<_, Request>(&mut reader) else {
+                        break;
+                    };
+                    let id = request.id();
+                    let mut break_after = false;
+                    let response = match request {
+                        Request::Hello { .. } => ServerMessage::Ok { id, session: None },
+                        Request::List { .. } => ServerMessage::Sessions {
+                            id,
+                            sessions: Vec::new(),
+                        },
+                        Request::Create {
+                            pane_id, cols, rows, ..
+                        } => {
+                            let n = next_session.fetch_add(1, Ordering::SeqCst);
+                            ServerMessage::Ok {
+                                id,
+                                session: Some(SessionInfo {
+                                    session_id: format!("fake-{n}"),
+                                    pane_id,
+                                    alive: true,
+                                    cols,
+                                    rows,
+                                }),
+                            }
+                        }
+                        Request::Attach { session_id, .. } => {
+                            break_after = true;
+                            ServerMessage::Ok {
+                                id,
+                                session: Some(SessionInfo {
+                                    session_id,
+                                    pane_id: "pane".into(),
+                                    alive: true,
+                                    cols: 80,
+                                    rows: 24,
+                                }),
+                            }
+                        }
+                        Request::Kill { .. } => {
+                            // Hold the connection open without answering, so
+                            // each kill must honor its own bounded timeout.
+                            std::thread::sleep(Duration::from_millis(1500));
+                            break;
+                        }
+                        _ => ServerMessage::Ok { id, session: None },
+                    };
+                    if write_message(&mut writer, &response).is_err() {
+                        break;
+                    }
+                    if break_after {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let cwd = tempfile::tempdir().expect("create a shell cwd");
+    let cwd = cwd.path().to_str().expect("a path");
+    let mut registry = TerminalRegistry::default();
+    registry.use_socket(socket);
+    for pane in 1..=(SESSIONS as u64) {
+        registry.ensure_session(pane, cwd);
+        assert!(
+            registry.sessions.contains_key(&pane),
+            "pane {pane} attached to the fake daemon"
+        );
+    }
+
+    let started = Instant::now();
+    registry.kill_all();
+    let elapsed = started.elapsed();
+    assert!(
+        registry.sessions.is_empty() && registry.agent_sessions.is_empty(),
+        "kill_all cleared every pane entry"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "kill_all should run the {SESSIONS} session kills concurrently under one bound, took {:?}",
+        elapsed
+    );
+}

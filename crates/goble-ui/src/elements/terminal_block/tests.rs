@@ -324,6 +324,40 @@ fn command_line_is_highlighted_as_shell() {
     );
 }
 
+/// A terminal command block is rebuilt with the transcript every frame; the
+/// same command must reuse the shared shell highlight instead of re-parsing,
+/// while drawing the exact same runs and colours.
+#[test]
+fn rebuilt_terminal_command_blocks_reuse_the_shared_highlight_memo() {
+    crate::syntax::clear_highlight_cache();
+    let command = "cargo test -p goble-ui -- --nocapture";
+    let first = TerminalData::for_command(command, "", TerminalStatus::Success);
+    let first_commands = paint_block(&first);
+    let first_stats = crate::syntax::highlight_cache_stats();
+    assert_eq!(
+        first_stats.misses, 1,
+        "the first block parses the command line once"
+    );
+
+    let second = TerminalData::for_command(command, "", TerminalStatus::Success);
+    let second_commands = paint_block(&second);
+    let second_stats = crate::syntax::highlight_cache_stats();
+    assert_eq!(
+        second_stats.misses, first_stats.misses,
+        "rebuilding the command block does not parse the command again"
+    );
+    assert_eq!(
+        second_stats.hits,
+        first_stats.hits + 1,
+        "rebuilding the command block reuses the shell highlight runs"
+    );
+    assert_eq!(
+        draw_runs(&first_commands),
+        draw_runs(&second_commands),
+        "the cached colouring paints the same runs and colours"
+    );
+}
+
 /// H4: an output blob that emitted ANSI colours keeps them in the transcript.
 #[test]
 fn ansi_output_keeps_its_colours() {

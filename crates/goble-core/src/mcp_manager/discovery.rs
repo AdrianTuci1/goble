@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::agent::{McpManifest, McpRuntime};
@@ -20,6 +20,51 @@ impl McpManager {
     /// For SSE/URL servers, a client is connected.
     pub fn refresh_from_store(&self, store: &Store) -> Result<Vec<ToolDefinition>> {
         let rows = store.list_mcp_servers()?;
+        // Which servers should still have a live client after this refresh?
+        // Removed, transport-changed, or auth-gated rows are not wanted, and
+        // their old children are killed below rather than left running.
+        let mut wanted_stdio = HashSet::new();
+        let mut wanted_sse = HashSet::new();
+        for (id, _name, source, _source_value, manifest_json, ..) in &rows {
+            let manifest: McpManifest =
+                serde_json::from_str(manifest_json).unwrap_or_else(|_| McpManifest {
+                    schema_version: "1".to_string(),
+                    entrypoint: "".to_string(),
+                    runtime: McpRuntime::V8Isolate,
+                    auth_schema: vec![],
+                    capabilities: vec![],
+                    config_schema: serde_json::json!({}),
+                });
+            let needs_auth = !manifest.auth_schema.is_empty();
+            match source.as_str() {
+                "stdio" | "npm" | "local" if !needs_auth => {
+                    wanted_stdio.insert(id.clone());
+                }
+                "sse" | "url" => {
+                    wanted_sse.insert(id.clone());
+                }
+                _ => {}
+            }
+        }
+        let stale_stdio: Vec<Arc<McpClient>> = {
+            let mut clients = self.stdio_clients.lock();
+            let stale_ids: Vec<String> = clients
+                .keys()
+                .filter(|id| !wanted_stdio.contains(*id))
+                .cloned()
+                .collect();
+            stale_ids
+                .into_iter()
+                .filter_map(|id| clients.remove(&id))
+                .collect()
+        };
+        for client in stale_stdio {
+            client.shutdown();
+        }
+        self.sse_clients
+            .lock()
+            .retain(|id, _| wanted_sse.contains(id));
+
         let mut tool_defs = Vec::new();
         let mut index = self.tool_index.lock();
         index.clear();

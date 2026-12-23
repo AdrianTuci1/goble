@@ -24,9 +24,28 @@ impl RootView {
         // eye can follow. The batch is drained per frame, so this is one
         // refresh per frame at most.
         let mut conversations_dirty = false;
+        // A burst of settings events in one drain (a write plus its watcher
+        // echo, or several external edits) re-reads the three files once, after
+        // the batch, instead of once per event.
+        let mut settings_dirty = false;
+        // `chat:updated` names the one conversation that changed; hold its id
+        // and refresh only that chat/pane after the batch instead of rebuilding
+        // the whole sidebar and every pane on each streamed delta.
+        let mut dirty_chats: Vec<String> = Vec::new();
         for (name, payload) in events {
             match name.as_str() {
-                "chats:updated" | "chat:updated" => conversations_dirty = true,
+                "chats:updated" => conversations_dirty = true,
+                "chat:updated" => {
+                    let chat_id = payload
+                        .get("chat_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    if chat_id.is_empty() {
+                        conversations_dirty = true;
+                    } else if !dirty_chats.iter().any(|id| id == chat_id) {
+                        dirty_chats.push(chat_id.to_string());
+                    }
+                }
                 "chat:turn_finished" => {
                     // The conversation names the pane that started the turn and
                     // is authoritative even after the focus moved. Only a
@@ -34,7 +53,8 @@ impl RootView {
                     // nothing to resolve and falls back to the active pane; one
                     // naming a conversation no pane owns is not attributed to
                     // whichever pane happens to be focused.
-                    let pane_id = match payload.get("chat_id").and_then(|v| v.as_str()) {
+                    let payload_chat_id = payload.get("chat_id").and_then(|v| v.as_str());
+                    let pane_id = match payload_chat_id {
                         Some(chat_id) => state.pane_for_chat_event(chat_id),
                         None => Some(state.active_pane_id),
                     };
@@ -42,6 +62,11 @@ impl RootView {
                         continue;
                     };
                     let conv = state.pane_conversation_id(pane_id);
+                    let refresh_chat = conv.clone().filter(|id| !id.is_empty()).or_else(|| {
+                        payload_chat_id
+                            .map(str::to_string)
+                            .filter(|id| !id.is_empty())
+                    });
                     let outcome = match payload.get("status").and_then(|v| v.as_str()) {
                         Some("success") => crate::state::TurnOutcome::Success,
                         Some("failed") => crate::state::TurnOutcome::Failed(None),
@@ -61,18 +86,16 @@ impl RootView {
                     // The turn ended: the card reads the finished reply (and
                     // the subject it names) now, before a queued prompt starts
                     // the next turn and makes the conversation live again.
-                    state.refresh_conversations(&desktop);
-                    log::warn!(
-                        "chat:turn_finished for {}: {}",
-                        payload
-                            .get("chat_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
-                        payload
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("unknown")
-                    );
+                    // Only this turn's conversation/pane is re-read; its
+                    // artifacts are refreshed here because a turn finish is
+                    // one of the artifact gates (writes, turn finish, load).
+                    if let Some(chat_id) = refresh_chat.as_deref() {
+                        state.refresh_conversation_event(chat_id, &desktop, true);
+                        dirty_chats.retain(|id| id != chat_id);
+                    } else {
+                        state.refresh_conversations(&desktop);
+                        dirty_chats.clear();
+                    }
                     // A prompt queued while the agent was running is submitted
                     // automatically now that the turn finished (warp-new model).
                     // The queue's head goes first; the rows behind it stay in
@@ -161,6 +184,11 @@ impl RootView {
                     state.sync_active_view();
                 }
                 "chat:ask_user" => {
+                    let chat_id = payload
+                        .get("chat_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
                     if let Some(question) = payload.get("question").and_then(|v| v.as_str()) {
                         let quick: Vec<String> = payload
                             .get("quick_replies")
@@ -171,14 +199,14 @@ impl RootView {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let chat_id = payload
-                            .get("chat_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string();
                         state.apply_ask_user(&chat_id, question, quick);
                     }
-                    state.refresh_messages(&desktop);
+                    if chat_id.is_empty() {
+                        state.refresh_messages(&desktop);
+                    } else {
+                        state.refresh_conversation_event(&chat_id, &desktop, false);
+                        dirty_chats.retain(|id| id != &chat_id);
+                    }
                 }
                 // The harness suspended before running a command and is waiting
                 // on the user's approval; hold the proposal on the pane so the
@@ -219,8 +247,16 @@ impl RootView {
                         // refusal, or Requires review) wants the user's
                         // decision. The view must not second-guess it with a
                         // mode of its own.
+                        let chat_id = proposal.chat_id.clone();
+                        if chat_id.is_empty() {
+                            state.refresh_messages(&desktop);
+                        } else {
+                            state.refresh_conversation_event(&chat_id, &desktop, false);
+                            dirty_chats.retain(|id| id != &chat_id);
+                        }
+                    } else {
+                        state.refresh_messages(&desktop);
                     }
-                    state.refresh_messages(&desktop);
                 }
                 // A live tool-call transition from the harness: hold a running
                 // call in the pane's in-flight map and clear it on finish/error.
@@ -376,11 +412,9 @@ impl RootView {
                 "vault:updated" => self.ai_state.borrow_mut().refresh_vault(&desktop),
                 // Settings files are the source of truth; an external edit (or
                 // another writer) is pulled into the page and the app's typed
-                // config here. The service already reloaded its own cache, so
-                // this is the one cheap read per change.
-                "settings:changed" | "settings:file-changed" => {
-                    state.refresh_settings_all(&desktop)
-                }
+                // config after the batch, coalesced with every other settings
+                // event in this drain.
+                "settings:changed" | "settings:file-changed" => settings_dirty = true,
                 "executions:updated" => {
                     self.projects_state.borrow_mut().refresh(&desktop);
                     // Sessions/projects come from the store; re-derive the tree
@@ -391,8 +425,19 @@ impl RootView {
                 _ => {}
             }
         }
+        if settings_dirty {
+            state.refresh_settings_all(&desktop);
+            #[cfg(test)]
+            {
+                self.settings_refreshes += 1;
+            }
+        }
         if conversations_dirty {
             state.refresh_conversations(&desktop);
+        } else {
+            for chat_id in dirty_chats {
+                state.refresh_conversation_event(&chat_id, &desktop, false);
+            }
         }
     }
 }

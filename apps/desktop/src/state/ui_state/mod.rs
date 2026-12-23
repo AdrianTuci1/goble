@@ -26,6 +26,8 @@ mod close;
 mod file_find;
 mod file_menu;
 mod file_spotlight;
+mod git_jobs;
+mod harness_titles;
 mod inbox;
 mod mock;
 mod onboarding;
@@ -39,6 +41,7 @@ mod reviewer;
 mod session;
 mod session_menu;
 mod settings;
+mod settings_tasks;
 mod ssh_window;
 mod spaces;
 mod title;
@@ -59,6 +62,7 @@ pub use preview::{
     PreviewTabSnapshot,
 };
 pub(crate) use recent::filter_recent_files;
+pub use recent::RecentScanWorker;
 pub use responsive::{
     pane_slot_min_width, Responsive, PANE_MIN_WIDTH, RESPONSIVE_HYSTERESIS,
     SECONDARY_PANEL_BREAKPOINT, SIDEBAR_AUTO_COLLAPSE,
@@ -96,6 +100,14 @@ pub const SIDE_FILE_PANE_ID: u64 = u64::MAX - 2;
 /// The reserved id the side panel's Subagent tab uses for the child view's
 /// pane-bound actions. It is not a leaf and never enters the pane tree.
 pub const SIDE_SUB_AGENT_PANE_ID: u64 = u64::MAX - 3;
+/// The reserved pane id the side panel's Terminal tab owns.
+///
+/// The side terminal is its own daemon session, never keyed by a workspace
+/// pane: closing the tab kills only this shell and can never touch the active
+/// chat pane's agent shell. Keeping it outside the pane tree also means
+/// converting the active pane to a remote viewer or closing it cannot take
+/// the side terminal with it.
+pub const SIDE_TERMINAL_PANE_ID: u64 = u64::MAX - 4;
 
 /// The subject a fresh side-panel agent conversation starts under. It is a
 /// placeholder like [`NEW_CONVERSATION_TITLE`], replaced by the first prompt's
@@ -387,6 +399,24 @@ impl SidePanelAnimation {
     }
 }
 
+/// Deterministic counters for refresh work, so tests and benchmarks can show
+/// what a streaming delta reads and redraws without timing flakiness.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefreshWorkCounters {
+    /// Calls to the full sidebar rebuild ([`UiState::refresh_conversations`]).
+    pub full_conversation_refreshes: usize,
+    /// Scoped refreshes of the one conversation a live event named.
+    pub scoped_conversation_refreshes: usize,
+    /// Calls to [`UiState::refresh_pane`] and its scoped variant.
+    pub pane_refreshes: usize,
+    /// Store reads of a pane's transcript page.
+    pub pane_page_reads: usize,
+    /// Store reads of a conversation's messages for its sidebar preview.
+    pub conversation_preview_reads: usize,
+    /// Calls to [`UiState::refresh_artifacts`].
+    pub artifact_refreshes: usize,
+}
+
 pub struct UiState {
     pub current_tab: AppTab,
     pub conversations: Vec<ConversationEntry>,
@@ -406,7 +436,7 @@ pub struct UiState {
     pub sidebar_search_caret: Rc<RefCell<usize>>,
     pub new_conversation_draft: String,
     pub create_focused: bool,
-    pub chat_messages: Vec<ChatMessage>,
+    pub chat_messages: SharedTranscript,
     /// A suspended agent question, rendered inline at the end of the transcript.
     /// Set from the `chat:ask_user` event and re-read from the store so it
     /// survives a refresh or app restart.
@@ -610,7 +640,7 @@ pub struct UiState {
     /// The settings tab's own state: the file projection, the keyboard's
     /// position, the field drafts and the dialogs. One field, not a field per
     /// row; the pages live in `ui::settings`.
-    pub settings: SettingsUiState,
+    pub settings: crate::ui::settings::SharedSettings,
     /// The update checker, when this build knows a release host. `None` keeps
     /// the Updates section written but inert: a build with nowhere to check
     /// opens no sockets and offers no install.
@@ -625,6 +655,10 @@ pub struct UiState {
     /// Whether closing a file pane with unsaved edits saves the buffer first.
     /// Persisted as `auto_save_on_close`; off asks the user at the close.
     pub auto_save_on_close: bool,
+    /// Whether code in the diff and standalone file views wraps long lines.
+    /// One app-wide choice shared by both surfaces and persisted as
+    /// `word_wrap`; on by default so diffs and file views open wrapped.
+    pub word_wrap: bool,
     /// Settings → Appearance → Chat Layout: the conversation column width.
     /// Persisted as `[app] conversation_width`.
     pub conversation_width: crate::ui::settings::state::ConversationWidth,
@@ -877,6 +911,9 @@ pub struct UiState {
     /// under the root is far too slow to run between two keystrokes. The field
     /// hands it the query and the frame collects the answer.
     pub global_search_worker: Rc<SearchWorker>,
+    /// The quiet-period gate in front of the search worker: typing records the
+    /// newest query and the frame loop starts its walk once typing rests.
+    pub global_search_debounce: SearchDebounce,
     /// Scroll offset of the sidebar's conversation list (owned here so it
     /// survives the per-frame element rebuild).
     pub sidebar_scroll: Rc<RefCell<ScrollState>>,
@@ -953,6 +990,14 @@ pub struct UiState {
     /// on and the point it hangs from. App-owned because the tree is rebuilt
     /// every frame.
     pub file_menu: Rc<RefCell<Option<FileMenu>>>,
+    /// In-flight desktop git jobs, with their pane/window cancellation flags.
+    pub(crate) git_jobs: Rc<RefCell<crate::git_process::GitJobRegistry>>,
+    /// Background git tasks whose results the frame loop folds in before the
+    /// snapshot reads pane paths and the open file menu.
+    pub(crate) git_tasks: git_jobs::GitTaskState,
+    /// Background Settings test/discovery probes; the frame loop folds their
+    /// answers into the page state.
+    pub(crate) settings_tasks: settings_tasks::SettingsTasks,
     /// Per-card interaction state (hover / delete menu), owned here so it
     /// survives the per-frame element rebuild. Keyed by conversation id.
     pub agent_cards: HashMap<String, Rc<RefCell<AgentCardUi>>>,
@@ -1000,6 +1045,9 @@ pub struct UiState {
     pub pane_sessions: HashMap<u64, PaneSession>,
     /// Runtime per-pane transcript/ask/queued/busy state (not persisted).
     pub pane_runtime: HashMap<u64, PaneRuntime>,
+    /// Deterministic counters for refresh work (tests/benchmarks). Zeroed by
+    /// [`Self::reset_refresh_work`] before a measured sequence.
+    pub refresh_work: RefreshWorkCounters,
     /// Per-pane viewer sessions, keyed by pane id: which worker the pane's
     /// conversation runs on and how that connection stands. An entry exists for
     /// a viewer pane (a [`crate::ui::PaneKind::Worker`] leaf) and for no other
@@ -1029,6 +1077,9 @@ pub struct UiState {
     /// named from that session once per run; the set keeps the store from being
     /// read again on every sidebar rebuild.
     pub harness_session_titles: std::collections::HashSet<String>,
+    /// SQLite-backed harness title/session lookups run on this worker so the
+    /// `sqlite3` helper never blocks the UI refresh path.
+    pub(crate) harness_title_worker: harness_titles::HarnessTitleWorker,
     /// The saved hosts read from `~/.goble/hosts.toml`, in file order. Filled
     /// when the host picker opens, never while the window draws.
     pub ssh_host_entries: Vec<HostEntry>,
@@ -1062,6 +1113,9 @@ pub struct UiState {
     /// The status-file channel shared with the launched remote window process
     /// (only set by the real launcher; tests/previews drive the state above).
     pub ssh_connect_status_file: Option<std::path::PathBuf>,
+    /// When the status file was last read, so the per-frame poll is throttled
+    /// instead of stat/open on every frame while a connection prepares.
+    pub ssh_connect_status_checked: Option<std::time::Instant>,
     /// The open state of the remote window's workspace selector popover.
     pub ssh_selector_menu_open: Rc<RefCell<bool>>,
     /// Every SSH-window launch the local window requested (recorded even when
@@ -1135,6 +1189,10 @@ pub struct UiState {
     /// same handle `WindowControl` holds (assigned in `RootView::new`), so a
     /// title or favicon update reaches this frame without a reopen.
     pub browser_meta: Rc<RefCell<goble_ui::platform::BrowserMeta>>,
+    /// Shared with `WindowControl`: set when the Browser tab closes so the
+    /// platform loop destroys the native WebView instead of keeping its
+    /// renderer/network processes alive for the app lifetime.
+    pub browser_close_requested: Rc<std::cell::Cell<bool>>,
     /// 534: the Review Files Changed rail width (per conversation). `0.0`
     /// means the rail has not been sized yet and uses its default 40% share;
     /// a drag or a double-click reset stores a real width.
@@ -1148,11 +1206,10 @@ pub struct UiState {
     /// The inner Terminals/Background Tasks rail is open in Terminal and Task
     /// Output. AF: the per-tab topbar toggles it.
     pub side_rail_open: bool,
-    /// The terminal pane the side panel's Terminal tab is attached to. Chosen
-    /// once from the existing session (or the active pane) and kept across
-    /// re-opens, so focusing Terminal never attaches a second shell. An
-    /// opened from the overview or the tab strip; the terminal lives only in
-    /// the side panel's Terminal tab now.
+    /// The terminal pane the side panel's Terminal tab is attached to. It is
+    /// always the reserved [`SIDE_TERMINAL_PANE_ID`], kept across re-opens so
+    /// focusing Terminal never attaches a second shell and never shares a key
+    /// with a workspace pane's shell.
     pub side_terminal_pane: Option<u64>,
     /// The background task whose output the panel's Background Task Output tab
     /// shows. `None` asks the tab for the newest run.
@@ -1192,6 +1249,9 @@ pub struct UiState {
     /// 848: whether a side-panel file tab draws the workspace tree beside its
     /// file. Every file opens with the tree shown; the tab's topbar toggles it.
     pub side_file_tree_open: bool,
+    /// Whether the standalone-file topbar's ellipsis menu is open. App-owned
+    /// because the element tree is rebuilt every frame.
+    pub file_topbar_menu_open: Rc<RefCell<bool>>,
     /// 848: the tree column's width in logical points, dragged from the divider
     /// between the tree and the file. Shared with the split element so a drag
     /// survives the per-frame tree rebuild.
@@ -1215,6 +1275,11 @@ pub struct UiState {
     /// 849: the workspace files the "Open File" spotlight lists, newest first.
     /// Read from the workspace when the spotlight opens, never per frame.
     pub recent_files: Vec<RecentFile>,
+    /// The recent-file walk runs on its own worker; this is true while the
+    /// spotlight's listing is still being read.
+    pub recent_files_loading: bool,
+    /// The worker behind that walk, keyed by the spotlight's open generation.
+    pub recent_scan_worker: RecentScanWorker,
     /// 849: the "Open File" spotlight's open flag and query. It overlays the
     /// shell and is dismissed by Escape or an outside press.
     pub file_spotlight_open: bool,
@@ -1303,6 +1368,9 @@ pub struct UiState {
     /// lines do not wrap, so the view scrolls sideways to the end of the
     /// longest one. Kept beside the vertical offset for the same reason.
     pub file_hscroll: HashMap<u64, Rc<RefCell<ScrollState>>>,
+    /// Paths the Refresh control asked to re-read on the next frame, even
+    /// while the file cache's stat throttle is still warm.
+    pub file_refresh_requests: HashSet<String>,
     /// The files each pane holds open as chips, in the order they were opened.
     /// A pane keeps one `PaneKind::File` path — the one it shows — and the
     /// list here names the files it can switch between without leaving the
@@ -1347,6 +1415,27 @@ pub struct UiState {
     pub announcements: Vec<AnnouncementEntry>,
     /// Monotonic id source for event-derived inbox items.
     pub next_inbox_id: u64,
+    /// Settings → Notifications: whether agent OS notifications are enabled
+    /// (`app.agent_notifications`, default true). Synced from config on every
+    /// settings refresh/write.
+    pub agent_notifications: bool,
+    /// Settings → Notifications: whether agent sounds play
+    /// (`app.agent_sounds`, default false).
+    pub agent_sounds: bool,
+    /// Settings → Notifications: sound output volume, 0–100
+    /// (`app.agent_sound_volume`, default 100).
+    pub agent_sound_volume: u8,
+    /// Whether the app window currently has OS focus. Shared with the
+    /// platform window handle so a focus change suppresses notifications for
+    /// the visible conversation without waiting for a frame.
+    pub window_focused: Rc<Cell<bool>>,
+    /// Real (or injected) OS notification/sound delivery backend.
+    pub notification_backend: Rc<RefCell<dyn crate::notifications::NotificationBackend>>,
+    /// Gating/dedupe/throttle policy for agent notifications.
+    pub notification_policy: crate::notifications::NotificationPolicy,
+    /// The last agent alert decision/result, kept for tests, previews and
+    /// honest diagnostics.
+    pub last_alert_outcome: Option<crate::notifications::AlertOutcome>,
     /// The agent-management panel (the topbar's dashboard): whether it is up,
     /// what narrows the roster, and its drafts.
     pub agent_dashboard: AgentDashboardState,
@@ -1389,6 +1478,16 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// A snapshot of the refresh work counters for deterministic assertions.
+    pub fn refresh_work(&self) -> RefreshWorkCounters {
+        self.refresh_work
+    }
+
+    /// Zero the refresh work counters before a measured refresh sequence.
+    pub fn reset_refresh_work(&mut self) {
+        self.refresh_work = RefreshWorkCounters::default();
+    }
+
     /// 902: any navigation leaves the full Automations surface first and
     /// restores the side-panel state the page hid. Call this at the start of
     /// every navigation handler so no two full surfaces can overlap.

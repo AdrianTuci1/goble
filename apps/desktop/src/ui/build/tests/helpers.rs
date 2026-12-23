@@ -41,7 +41,7 @@ pub(super) fn seed_fullscreen_panel(
     s.pane_runtime
         .entry(crate::state::SIDE_AGENT_PANE_ID)
         .or_default()
-        .messages = side_messages;
+        .messages = side_messages.into();
     let path = workspace.join("checkout.rs");
     s.open_file_side(path.to_string_lossy().to_string());
     // `open_file_side` adds/activates the Files tab and opens the panel;
@@ -1182,7 +1182,8 @@ pub(super) fn seed_side_question(
                 vec![ChatFragment::text(*body)],
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     source
 }
 

@@ -105,29 +105,25 @@ fn main() -> anyhow::Result<()> {
     // thread from the PTY daemon. A socket that cannot bind (another app
     // instance owns it) is logged, never fatal: the window still opens.
     #[cfg(unix)]
-    let (root, owns_control) = match goble_app::control::start_default() {
+    let root = match goble_app::control::start_default() {
         Ok(control) => {
             log::info!(
                 "control socket listening at {}",
                 control.socket_path().display()
             );
-            (root.with_control(control), true)
+            root.with_control(control)
         }
         Err(err) => {
             log::warn!("control socket is off for this run: {err}");
-            (root, false)
+            root
         }
     };
-    #[cfg(not(unix))]
-    let owns_control = true;
 
-    // The instance that owns the control socket is the one that may sweep the
-    // daemon: a second instance shares it and must leave the first one's
-    // shells alone. A run that was killed before it could close its panes
-    // leaves their sessions detached, and the daemon keeps those alive.
-    if owns_control && !is_ssh_window {
-        root.prune_orphan_terminal_sessions();
-    }
+    // Sweep detached daemon sessions no restored pane owns. The daemon itself
+    // only reaps sessions with no attached client, so every launch (including
+    // an SSH window or a second local window) can run this independently
+    // without touching another live window's shells.
+    root.prune_orphan_terminal_sessions();
     // The panes in the restored layout get their shells now, before the first
     // frame. Painting a pane must not start a process: a test that renders the
     // shell would otherwise leave a real shell running in the user's daemon.
@@ -144,12 +140,51 @@ fn main() -> anyhow::Result<()> {
     }
 
     let result = run_with_root(Box::new(root), app_context);
+    // Closing an SSH window or quitting the app returns from the event loop:
+    // stop the remote Goble server (same safe stop as Stop SSH Server, never
+    // sshd/host) and join its worker before the process exits.
+    ui_state.borrow().shutdown_ssh_window();
     ui_state.borrow().kill_terminal_sessions();
+    // Cancel every in-flight git/push/PR/diff child tied to this window.
+    ui_state.borrow().shutdown_git_jobs();
+    // Stop and join the update checker, health watch and installer threads so
+    // no worker outlives the cleanup path (including an update restart).
+    if let Some(service) = &updates {
+        service.shutdown();
+    }
+    drop(_runtime_guard);
+    // Release every live remote sandbox on app close, bounded so a slow
+    // provider cannot hold the exit open. The snapshot/pause rules are the
+    // same ones a conversation close or the idle reaper uses.
+    match runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            desktop.release_all_remote_agents(),
+        )
+        .await
+    }) {
+        Ok(Ok(released)) if !released.is_empty() => {
+            log::info!(
+                "released {} remote sandbox(es) on exit: {}",
+                released.len(),
+                released.join(", ")
+            );
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => log::warn!("remote sandbox release on exit failed: {error:#}"),
+        Err(_) => log::warn!("remote sandbox release on exit timed out"),
+    }
+    // Reap MCP stdio children before the process exits; per-turn harnesses
+    // share this manager, so this reaches every server the app started.
+    desktop.shutdown();
 
     if let Some(telemetry) = &telemetry {
         telemetry.app_exited(Some(if result.is_ok() { 0 } else { 1 }));
         telemetry.shutdown(SHUTDOWN_DRAIN);
     }
+    // The file sink writes on its own thread; drain every record it accepted
+    // before the process leaves, including the shutdown path's own lines.
+    log::logger().flush();
     result
 }
 

@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use goble_core::harness::ToolCallStatus;
 use goble_ui::elements::{
-    AppContext, ChatFragment, ChatMessageBubble, ChatRole, TerminalData, TerminalFilter,
-    TerminalStatus, ToolCall, terminal_block,
+    terminal_block, AppContext, ChatFragment, ChatMessageBubble, ChatRole, Element,
+    TerminalBlockPlumbing, TerminalData, TerminalFilter, TerminalStatus, ToolCall,
 };
 use goble_ui::geometry::vec2f;
 use goble_ui::render::RenderCommand;
@@ -250,5 +250,141 @@ fn the_executed_command_block_reports_when_its_command_started() {
     assert!(
         started >= before,
         "the start time is when the command ran, not the block's creation"
+    );
+}
+
+fn test_pane_view(terminal: Rc<RefCell<TerminalRegistry>>, pane_id: u64) -> TerminalView {
+    TerminalView::new(
+        terminal,
+        pane_id,
+        "/tmp".to_string(),
+        true,
+        BlockView::Terminal,
+        false,
+        None,
+        Rc::new(RefCell::new(|_: u64| {})),
+        Rc::new(RefCell::new(|_: u64, _: bool| {})),
+        Rc::new(RefCell::new(|_: u64, _: String| {})),
+        Rc::new(RefCell::new(|_: u64, _: String| {})),
+        Rc::new(RefCell::new(|_: String| {})),
+    )
+    .with_block_plumbing(TerminalBlockPlumbing::new(
+        Rc::new(RefCell::new(std::collections::HashMap::new())),
+        None,
+        None,
+    ))
+}
+
+/// Q6: a terminal frame whose blocks did not change rebuilds no derived
+/// `TerminalData` and clones no output text or output rows, while a changed
+/// block updates on the very next frame.
+#[test]
+fn terminal_render_reuses_sections_until_a_block_revision_changes() {
+    use goble_terminal::hooks::{encode_hook, BootstrappedValue, PreexecValue};
+    use goble_terminal::HookEvent;
+
+    let app = AppContext::default();
+    let mut emulator = Emulator::new(80, 24);
+    emulator.feed(&encode_hook(&HookEvent::Bootstrapped(
+        BootstrappedValue::default(),
+    )));
+    emulator.feed(&encode_hook(&HookEvent::Preexec(PreexecValue {
+        command: Some("echo hi".to_string()),
+    })));
+    emulator.feed(b"echo hi\r\nhi\r\n");
+    // Finish the command before rendering: its duration label then stays
+    // constant across the two unchanged frames, so "no change" really means
+    // the derived section and every drawn run are identical.
+    emulator.feed(&encode_hook(
+        &HookEvent::CommandFinished(Default::default()),
+    ));
+    let terminal = Rc::new(RefCell::new(TerminalRegistry::default()));
+    terminal
+        .borrow_mut()
+        .sessions
+        .insert(1, TerminalSession::with_emulator(emulator));
+
+    let render = |terminal: &Rc<RefCell<TerminalRegistry>>| {
+        let mut element: Box<dyn Element> = Box::new(test_pane_view(Rc::clone(terminal), 1));
+        render_element(&mut element, vec2f(800.0, 600.0), &app)
+    };
+
+    let first = render(&terminal);
+    let first_texts = text_runs(&first);
+    let first_stats = terminal.borrow().pane_section_cache_stats(1);
+    let first_materialization = terminal.borrow().pane_block_materialization_stats(1);
+    assert!(
+        first_stats.builds >= 1,
+        "the first frame builds the command section"
+    );
+    assert!(
+        first_materialization.output_lines_clones >= 1,
+        "the first frame reads the changed block's cells"
+    );
+    assert!(
+        first_texts.iter().any(|(text, _, _, _)| text == "hi"),
+        "the first frame draws the block's output: {first_texts:?}"
+    );
+
+    let second = render(&terminal);
+    let second_texts = text_runs(&second);
+    let second_stats = terminal.borrow().pane_section_cache_stats(1);
+    let second_materialization = terminal.borrow().pane_block_materialization_stats(1);
+    assert_eq!(
+        second_stats.builds, first_stats.builds,
+        "an unchanged frame rebuilds no TerminalData"
+    );
+    assert!(
+        second_stats.reuses > first_stats.reuses,
+        "the unchanged frame reuses the memoized sections"
+    );
+    assert_eq!(
+        second_materialization.output_text_clones, first_materialization.output_text_clones,
+        "an unchanged frame clones no block output text"
+    );
+    assert_eq!(
+        second_materialization.output_lines_clones, first_materialization.output_lines_clones,
+        "an unchanged frame clones no block output rows"
+    );
+    assert!(
+        second_materialization.revision_reads > first_materialization.revision_reads,
+        "the unchanged frame still checks the lightweight block revisions"
+    );
+    assert_eq!(
+        first_texts, second_texts,
+        "the cached frame draws the same runs"
+    );
+
+    // Starting the next command and writing output bumps its block's revision
+    // and is drawn at once.
+    {
+        let mut registry = terminal.borrow_mut();
+        let session = registry.sessions.get_mut(&1).expect("the pane's session");
+        session.feed_hook(HookEvent::Preexec(PreexecValue {
+            command: Some("echo more".to_string()),
+        }));
+        session.feed_output_for_test(b"echo more\r\nmore\r\n");
+    }
+    let third = render(&terminal);
+    let third_texts = text_runs(&third);
+    let third_stats = terminal.borrow().pane_section_cache_stats(1);
+    let third_materialization = terminal.borrow().pane_block_materialization_stats(1);
+    assert!(
+        third_stats.builds > second_stats.builds,
+        "the changed block rebuilds its section immediately"
+    );
+    assert!(
+        third_materialization.output_lines_clones > second_materialization.output_lines_clones,
+        "only the changed block's cells are read again"
+    );
+    assert_eq!(
+        third_materialization.output_text_clones, second_materialization.output_text_clones,
+        "the styled block path still never materializes plain output text"
+    );
+    assert!(
+        third_texts
+            .iter()
+            .any(|(text, _, _, _)| text.contains("more")),
+        "the changed output is drawn on the very next frame: {third_texts:?}"
     );
 }

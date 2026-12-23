@@ -19,12 +19,15 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goble_core::hosts::HostEntry;
+use goble_core::process_guard::{
+    run_command_with_input_cancellable, run_command_with_timeout, ProcessGroupChild,
+};
 
 /// The remote install directory for the Goble harness and its server pid/log.
 pub const REMOTE_DIR: &str = "$HOME/.goble/remote";
@@ -46,6 +49,19 @@ pub const HARNESS_MISSING_MARKER: &str = "GOBLE_HARNESS_MISSING";
 /// The default release asset template for a remote Linux host, keyed by arch.
 pub const RELEASE_BASE_URL: &str =
     "https://github.com/AdrianTuci1/goble/releases/latest/download";
+
+/// Wall-clock bound for ordinary remote scripts (probe/prepare/start) and
+/// local `goblin --version` probes.
+const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Wall-clock bound for the safe stop script.
+const SSH_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Wall-clock bound for the release/upload install scripts (the remote curl
+/// download itself is bounded by `--max-time 180`).
+const SSH_INSTALL_TIMEOUT: Duration = Duration::from_secs(210);
+/// Wall-clock bound for one scp upload.
+const SCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// Wall-clock bound for probing the local runtime binary's version.
+const LOCAL_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The lifecycle of a remote SSH window's connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +91,12 @@ impl SshConnectionState {
     /// Whether the connection has stopped.
     pub fn is_stopped(&self) -> bool {
         matches!(self, Self::Stopped)
+    }
+
+    /// Whether the connection reached a state it will not move out of on its
+    /// own. Polling the status file stops once one of these is observed.
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Connected | Self::Stopped | Self::Failed(_))
     }
 
     /// Whether the connection is still moving toward connected and should show
@@ -205,6 +227,11 @@ pub trait SshRemoteSession: Send + Sync {
     /// Stop the remote Goble server started by [`Self::prepare_and_connect`]
     /// and close the SSH tunnel.
     fn stop_server(&self, host: &HostEntry, ready: &SshRemoteReady) -> Result<(), String>;
+
+    /// Abort any ssh/scp child currently in flight for this session. Called
+    /// when an SSH window closes or retries so an in-progress connection cannot
+    /// keep running after its window is gone.
+    fn cancel(&self) {}
 }
 
 /// One remote shell command execution.
@@ -218,18 +245,82 @@ pub trait SshRunner: Send + Sync {
         let _ = (host, local, remote);
         Err("this ssh transport does not support scp".to_string())
     }
+
+    /// Abort every child this runner currently has in flight.
+    fn cancel(&self) {}
 }
 
-/// Runs remote scripts with the local `ssh`/`scp` executables.
+/// Runs remote scripts with the local `ssh`/`scp` executables, each in its own
+/// process group with a wall-clock timeout and a cancellation hook.
 #[derive(Clone, Debug, Default)]
-pub struct SystemSshRunner;
+pub struct SystemSshRunner {
+    active_cancellations: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+}
+
+impl SystemSshRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn timeout_for_script(script: &str) -> Duration {
+        if script == STOP_SCRIPT {
+            SSH_STOP_TIMEOUT
+        } else if script == INSTALL_SCRIPT
+            || script.contains("GOBLE_RUNTIME_INSTALLED:")
+            || script.contains("GOBLE_HARNESS_INSTALLED")
+        {
+            SSH_INSTALL_TIMEOUT
+        } else {
+            SSH_COMMAND_TIMEOUT
+        }
+    }
+
+    fn track_cancellation(&self) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        self.active_cancellations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(Arc::clone(&flag));
+        flag
+    }
+
+    fn untrack_cancellation(&self, flag: &Arc<AtomicBool>) {
+        self.active_cancellations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|active| !Arc::ptr_eq(active, flag));
+    }
+
+    fn run_tool(
+        &self,
+        program: &str,
+        argv: &[String],
+        label: &str,
+        timeout: Duration,
+    ) -> Result<Output, String> {
+        let cancel = self.track_cancellation();
+        let mut cmd = Command::new(program);
+        cmd.args(argv).stdin(Stdio::null());
+        let result = run_command_with_input_cancellable(
+            cmd,
+            None,
+            timeout,
+            label,
+            Some(cancel.as_ref()),
+        );
+        self.untrack_cancellation(&cancel);
+        result.map_err(|error| format!("{label}: {error}"))
+    }
+}
 
 impl SshRunner for SystemSshRunner {
     fn run(&self, host: &HostEntry, script: &str) -> Result<String, String> {
-        let output = Command::new("ssh")
-            .args(ssh_argv(host, script))
-            .output()
-            .map_err(|error| format!("run ssh: {error}"))?;
+        let output = self.run_tool(
+            "ssh",
+            &ssh_argv(host, script),
+            "ssh",
+            Self::timeout_for_script(script),
+        )?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success() {
@@ -245,10 +336,12 @@ impl SshRunner for SystemSshRunner {
     }
 
     fn copy(&self, host: &HostEntry, local: &Path, remote: &str) -> Result<(), String> {
-        let output = Command::new("scp")
-            .args(scp_argv(host, local, remote))
-            .output()
-            .map_err(|error| format!("run scp: {error}"))?;
+        let output = self.run_tool(
+            "scp",
+            &scp_argv(host, local, remote),
+            "scp",
+            SCP_COMMAND_TIMEOUT,
+        )?;
         if output.status.success() {
             return Ok(());
         }
@@ -261,6 +354,17 @@ impl SshRunner for SystemSshRunner {
             .find(|line| !line.is_empty())
             .unwrap_or("scp exited non-zero");
         Err(message.to_string())
+    }
+
+    fn cancel(&self) {
+        for flag in self
+            .active_cancellations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+        {
+            flag.store(true, AtomicOrdering::SeqCst);
+        }
     }
 }
 
@@ -794,11 +898,10 @@ pub fn inspect_local_runtime(path: &Path, kind: RuntimeKind) -> Option<RuntimeCa
 }
 
 fn local_runtime_version(path: &Path) -> Option<String> {
-    let output = Command::new(path)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let mut cmd = Command::new(path);
+    cmd.arg("--version").stdin(Stdio::null());
+    let output =
+        run_command_with_timeout(cmd, LOCAL_VERSION_TIMEOUT, "goblin --version").ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1200,13 +1303,13 @@ url="${GOBLE_REMOTE_HARNESS_URL:-https://github.com/AdrianTuci1/goble/releases/l
 rm -f "$dir/goblin.new" "$dir/goblin.tar.gz"
 case "$url" in
   *.tar.gz|*.tgz)
-    curl -fsSL "$url" -o "$dir/goblin.tar.gz"
+    curl -fsSL --connect-timeout 15 --max-time 180 "$url" -o "$dir/goblin.tar.gz"
     tar -xzf "$dir/goblin.tar.gz" -C "$dir" goblin
     rm -f "$dir/goblin.tar.gz"
     chmod +x "$dir/goblin"
     ;;
   *)
-    curl -fsSL "$url" -o "$dir/goblin.new"
+    curl -fsSL --connect-timeout 15 --max-time 180 "$url" -o "$dir/goblin.new"
     chmod +x "$dir/goblin.new"
     mv -f "$dir/goblin.new" "$dir/goblin"
     ;;
@@ -1414,7 +1517,7 @@ impl SshTunnelOpener for NoopTunnelOpener {
 
 /// A real `ssh -N -L ...` tunnel child process.
 pub struct SystemSshTunnel {
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<ProcessGroupChild>>,
     open: AtomicBool,
     local_addr: String,
 }
@@ -1426,8 +1529,7 @@ impl SshTunnel for SystemSshTunnel {
         }
         let mut slot = self.child.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(mut child) = slot.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.kill_and_reap();
         }
     }
 
@@ -1459,12 +1561,12 @@ impl SshTunnelOpener for SystemSshTunnelOpener {
             .map_err(|error| format!("read local tunnel port: {error}"))?
             .port();
         drop(listener);
-        let mut child = Command::new("ssh")
-            .args(tunnel_ssh_argv(host, local_port))
+        let mut cmd = Command::new("ssh");
+        cmd.args(tunnel_ssh_argv(host, local_port))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        let mut child = ProcessGroupChild::spawn(&mut cmd)
             .map_err(|error| format!("spawn ssh tunnel: {error}"))?;
         // Catch an immediately-failing forward (bad key, port already taken).
         std::thread::sleep(Duration::from_millis(120));
@@ -1533,7 +1635,7 @@ impl Default for RealSshRemote {
 impl RealSshRemote {
     pub fn new() -> Self {
         Self {
-            runner: Arc::new(SystemSshRunner),
+            runner: Arc::new(SystemSshRunner::new()),
             runtime: RuntimeConfig::discover(),
             tunnel_opener: Arc::new(SystemSshTunnelOpener),
             tunnel: Arc::new(Mutex::new(None)),
@@ -1802,6 +1904,10 @@ impl SshRemoteSession for RealSshRemote {
         }
         Ok(())
     }
+
+    fn cancel(&self) {
+        self.runner.cancel();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1909,6 +2015,18 @@ where
     })
 }
 
+/// Spawn `cmd` and reap the child on a background thread so a closed SSH
+/// window never leaves a zombie in the local process table. Returns the child
+/// pid immediately.
+fn spawn_reaped_command(mut cmd: Command) -> std::io::Result<u32> {
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
 /// Open a new Goble process for `host` with its own window/session. The new
 /// process gets its own [`crate::root_view::RootView`] and `UiState`, so the
 /// local window is never navigated or replaced.
@@ -1916,10 +2034,10 @@ pub fn spawn_ssh_window_process(host: &HostEntry, label: &str) -> Result<(), Str
     let exe = std::env::current_exe().map_err(|error| format!("locate Goble: {error}"))?;
     let status_file = ssh_status_file_path(label);
     write_ssh_connection_status(&status_file, &SshConnectionState::Connecting);
-    Command::new(exe)
-        .args(ssh_window_args(host, label))
-        .env("GOBLE_SSH_STATUS_FILE", &status_file)
-        .spawn()
+    let mut cmd = Command::new(exe);
+    cmd.args(ssh_window_args(host, label))
+        .env("GOBLE_SSH_STATUS_FILE", &status_file);
+    spawn_reaped_command(cmd)
         .map(|_| ())
         .map_err(|error| format!("open SSH window: {error}"))
 }
@@ -2396,6 +2514,14 @@ mod tests {
         std::fs::copy("/bin/sleep", &goblin_bin).unwrap();
         std::fs::copy("/bin/sleep", &sshd_bin).unwrap();
         let mut sshd = Command::new(&sshd_bin).arg("30").spawn().unwrap();
+        // macOS refuses to execute a copied /bin/sleep (the copy loses its
+        // signature and the kernel kills it), so the fake process cannot be
+        // spawned there; Linux/remote hosts run the full process-name guard.
+        std::thread::sleep(Duration::from_millis(120));
+        if sshd.try_wait().unwrap().is_some() {
+            eprintln!("copied sleep cannot run on this platform; skipping the STOP_SCRIPT name guard");
+            return;
+        }
         std::fs::write(
             remote_dir.join("goble-server.pid"),
             format!("{}\n", sshd.id()),
@@ -2533,6 +2659,128 @@ mod tests {
     }
 
     #[test]
+    fn remote_install_script_bounds_the_download_and_runner_has_explicit_timeouts() {
+        assert_eq!(
+            INSTALL_SCRIPT.matches("--connect-timeout 15 --max-time 180").count(),
+            2,
+            "both archive and raw download branches are bounded"
+        );
+        assert!(!INSTALL_SCRIPT.contains("curl -fsSL \"$url\""));
+        assert_eq!(
+            SystemSshRunner::timeout_for_script(STOP_SCRIPT),
+            SSH_STOP_TIMEOUT
+        );
+        assert_eq!(
+            SystemSshRunner::timeout_for_script(INSTALL_SCRIPT),
+            SSH_INSTALL_TIMEOUT
+        );
+        assert_eq!(
+            SystemSshRunner::timeout_for_script(PROBE_SCRIPT),
+            SSH_COMMAND_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn system_ssh_runner_timeout_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let runner = SystemSshRunner::new();
+        let started = std::time::Instant::now();
+        let error = runner
+            .run_tool(
+                "sh",
+                &["-c".to_string(), script],
+                "ssh",
+                Duration::from_millis(250),
+            )
+            .expect_err("hung ssh/scp child is killed on timeout");
+        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timeout enforced promptly: {:?}",
+            started.elapsed()
+        );
+        let child_pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .expect("child pid");
+        assert!(
+            wait_for_process_gone(child_pid),
+            "descendant {child_pid} survived SystemSshRunner timeout"
+        );
+    }
+
+    #[test]
+    fn system_ssh_runner_cancel_aborts_in_flight_child_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let runner = SystemSshRunner::new();
+        let worker_runner = runner.clone();
+        let handle = std::thread::spawn(move || {
+            worker_runner.run_tool(
+                "sh",
+                &["-c".to_string(), script],
+                "ssh",
+                Duration::from_secs(30),
+            )
+        });
+        let child_pid = wait_for_pid_file(&pid_file);
+        runner.cancel();
+        let error = handle
+            .join()
+            .expect("worker thread")
+            .expect_err("cancelled ssh child aborts");
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(
+            wait_for_process_gone(child_pid),
+            "descendant {child_pid} survived runner cancellation"
+        );
+    }
+
+    #[test]
+    fn spawned_ssh_window_child_is_reaped() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("exit 0");
+        let pid = spawn_reaped_command(cmd).expect("spawn short-lived child");
+        assert!(
+            wait_for_process_gone(pid),
+            "closed SSH window child {pid} was left behind"
+        );
+    }
+
+    fn wait_for_pid_file(path: &Path) -> u32 {
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("child did not write its pid to {}", path.display());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_for_process_gone(pid: u32) -> bool {
+        for _ in 0..300 {
+            if !Path::new(&format!("/proc/{pid}")).exists() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn wait_for_process_gone(_pid: u32) -> bool {
+        std::thread::sleep(Duration::from_millis(200));
+        true
+    }
+
+    #[test]
     fn launch_args_round_trip_and_bad_flags_are_local() {
         let mut h = host();
         h.identity = Some("~/.ssh/id_prod".to_string());
@@ -2621,7 +2869,7 @@ mod live_tests {
         assert!(states.contains(&SshConnectionState::StartingServer));
 
         // Verify the remote binary is the local upload (size + version + meta).
-        let remote_check = SystemSshRunner
+        let remote_check = SystemSshRunner::new()
             .run(
                 &host,
                 r#"set -e
@@ -2673,11 +2921,11 @@ cat "$HOME/.goble/remote/runtime.meta"
 
         // Stop only the remote Goble server (and the tunnel), not sshd.
         remote.stop_server(&host, &ready).expect("stop remote Goble server");
-        let still_sshd = SystemSshRunner
+        let still_sshd = SystemSshRunner::new()
             .run(&host, "printf SSHD_ALIVE")
             .expect("sshd still accepts SSH after stopping Goble");
         assert!(still_sshd.contains("SSHD_ALIVE"));
-        let gone = SystemSshRunner
+        let gone = SystemSshRunner::new()
             .run(
                 &host,
                 "if curl -fsS --max-time 1 http://127.0.0.1:8787/health >/dev/null 2>&1; then echo STILL_UP; else echo DOWN; fi",

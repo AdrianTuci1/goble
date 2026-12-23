@@ -573,3 +573,223 @@ fn a_finished_session_is_released() {
         other => panic!("attach should fail after exit: {other:?}"),
     }
 }
+
+/// A foreground daemon handed SIGTERM or SIGINT closes every session, removes
+/// its socket and pidfile, and exits cleanly instead of leaving detached shells
+/// and a stale record behind.
+#[test]
+fn sigterm_and_sigint_close_sessions_and_remove_the_socket() {
+    for signal in ["-TERM", "-INT"] {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("pty.sock");
+        let pidfile = pid_path_for(&socket);
+        let shell_dir = tempfile::tempdir().unwrap();
+        let marker = shell_dir.path().join("shell.pid");
+
+        let mut daemon = Command::new(env!("CARGO_BIN_EXE_goble-pty-daemon"))
+            .arg("--foreground")
+            .arg("--socket")
+            .arg(&socket)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the foreground daemon");
+        let deadline = Instant::now() + TIMEOUT;
+        while !socket.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(socket.exists(), "{signal}: daemon bound its socket");
+        let daemon_pid = read_pidfile(&pidfile).expect("daemon wrote its pidfile");
+        assert_eq!(daemon_pid, daemon.id());
+
+        let mut client = Client::connect(&socket).expect("connect to the daemon");
+        client.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let id = client.next_id();
+        assert_eq!(
+            client
+                .request(Request::Hello {
+                    id,
+                    client_id: "signal".into(),
+                })
+                .unwrap(),
+            ServerMessage::Ok { id, session: None }
+        );
+        let id = client.next_id();
+        let info = match client
+            .request(Request::Create {
+                id,
+                pane_id: "pane-signal".into(),
+                cwd: shell_dir.path().display().to_string(),
+                cols: 80,
+                rows: 24,
+                shell: Some("/bin/sh".into()),
+                args: vec![
+                    "-c".into(),
+                    format!("echo $$ > '{}'; exec sleep 60", marker.display()),
+                ],
+                env: Vec::new(),
+            })
+            .unwrap()
+        {
+            ServerMessage::Ok {
+                session: Some(info),
+                ..
+            } => info,
+            other => panic!("create failed: {other:?}"),
+        };
+        let deadline = Instant::now() + TIMEOUT;
+        let shell_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&marker) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    break pid;
+                }
+            }
+            assert!(Instant::now() < deadline, "{signal}: shell wrote its pid");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(pid_alive(shell_pid));
+
+        let killed = Command::new("kill")
+            .arg(signal)
+            .arg(daemon_pid.to_string())
+            .status()
+            .expect("send the signal");
+        assert!(killed.success(), "{signal}: kill sent");
+
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            match daemon.try_wait().unwrap() {
+                Some(status) => break status,
+                None => {
+                    assert!(Instant::now() < deadline, "{signal}: daemon exited");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        assert!(
+            status.success(),
+            "{signal}: graceful shutdown exits cleanly, got {status}"
+        );
+        assert!(!socket.exists(), "{signal}: socket removed");
+        assert!(!pidfile.exists(), "{signal}: pidfile removed");
+        let deadline = Instant::now() + TIMEOUT;
+        while pid_alive(shell_pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !pid_alive(shell_pid),
+            "{signal}: shell for session {} was killed, not left detached",
+            info.session_id
+        );
+    }
+}
+
+/// Sweep closes detached sessions not in the keep set while leaving both kept
+/// sessions and another client's attached session alone. This is what makes
+/// the orphan sweep safe independent of which window owns the control socket.
+#[test]
+fn sweep_reaps_only_detached_unkept_sessions() {
+    let server = TestServer::start();
+    let shell_cwd = tempfile::tempdir().unwrap();
+
+    let mut owner = server.connect("owner");
+    let kept = create(&mut owner, "pane-keep", shell_cwd.path());
+    let orphan = create(&mut owner, "pane-orphan", shell_cwd.path());
+
+    let mut other = server.connect("other");
+    let live = create(&mut other, "pane-live", shell_cwd.path());
+    attach(&mut other, &live.session_id, 0);
+
+    let id = owner.next_id();
+    let swept = owner
+        .request(Request::Sweep {
+            id,
+            keep: vec![(kept.pane_id.clone(), kept.session_id.clone())],
+        })
+        .unwrap();
+    assert_eq!(
+        swept,
+        ServerMessage::Ok { id, session: None },
+        "sweep succeeds"
+    );
+
+    let id = owner.next_id();
+    let remaining = match owner.request(Request::List { id }).unwrap() {
+        ServerMessage::Sessions { sessions, .. } => sessions,
+        other => panic!("list failed: {other:?}"),
+    };
+    let ids: Vec<&str> = remaining
+        .iter()
+        .map(|session| session.session_id.as_str())
+        .collect();
+    assert!(ids.contains(&kept.session_id.as_str()), "kept session stays");
+    assert!(
+        ids.contains(&live.session_id.as_str()),
+        "another client's attached session stays"
+    );
+    assert!(
+        !ids.contains(&orphan.session_id.as_str()),
+        "detached orphan is closed: {remaining:?}"
+    );
+
+    let id = owner.next_id();
+    let _ = owner.request(Request::Kill {
+        id,
+        session_id: kept.session_id.clone(),
+    });
+    let id = other.next_id();
+    let _ = other.request(Request::Kill {
+        id,
+        session_id: live.session_id.clone(),
+    });
+}
+
+/// If the auto-started daemon never binds its socket before the readiness
+/// timeout, the launcher kills the daemon it spawned and cleans its record
+/// instead of leaving an orphan process running forever.
+#[test]
+fn a_readiness_timeout_kills_the_spawned_daemon() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("pty.sock");
+    let pidfile = pid_path_for(&socket);
+    let marker = dir.path().join("child.pid");
+    let script = dir.path().join("fake-daemon.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nsleep 60 &\nchild=$!\nprintf '%s\\n' \"$child\" > '{}'\nprintf '%s\\n' \"$child\" > '{}'\nexit 0\n",
+            marker.display(),
+            pidfile.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let result = Client::connect_or_start_at_with_timeout(
+        &socket,
+        &script,
+        Duration::from_millis(250),
+    );
+    assert!(result.is_err(), "the socket never became ready");
+    let child_pid: u32 = std::fs::read_to_string(&marker)
+        .expect("the fake daemon reported its child pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let deadline = Instant::now() + TIMEOUT;
+    while pid_alive(child_pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if pid_alive(child_pid) {
+        let _ = Command::new("kill").arg("-KILL").arg(child_pid.to_string()).status();
+    }
+    assert!(
+        !pid_alive(child_pid),
+        "the unready daemon process was killed"
+    );
+    assert!(!pidfile.exists(), "its stale pidfile was cleaned up");
+    assert!(!socket.exists(), "it never left a socket behind");
+}

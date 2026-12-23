@@ -17,10 +17,6 @@ impl Element for RootView {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
-        // 901: instrument the frame's UI-thread work. A frame over one 60 Hz
-        // budget is logged with what the frame was doing; navigation must not
-        // sit in that path doing keychain/worker/config IO.
-        let frame_started = std::time::Instant::now();
         // Apply the live theme (base dark/light + custom primary/secondary/
         // accent from the color wheel) before the tree is rebuilt this frame.
         self.apply_theme();
@@ -44,15 +40,6 @@ impl Element for RootView {
         let size = self.element.layout(constraint, ctx, app);
         let _ = self.hover_chips.layout(constraint, ctx, app);
         self.size = Some(size);
-        let elapsed = frame_started.elapsed();
-        if elapsed > std::time::Duration::from_millis(16) {
-            log::debug!(
-                target: "goble::frame",
-                "frame layout took {elapsed:?} at {:.0}x{:.0}",
-                size.x,
-                size.y
-            );
-        }
         size
     }
 
@@ -138,6 +125,12 @@ impl Element for RootView {
         if self.redraw_requested {
             return true;
         }
+        // An image decode still running on the worker earns the frame that
+        // swaps its placeholder for the pixels; once it lands the count drops
+        // back to zero and the window idles again.
+        if self.image_pending.get() > 0 {
+            return true;
+        }
         // A flyout with a pending hover-grace swap/close needs the frame that
         // applies it, even if the pointer has come to rest.
         if goble_ui::elements::popup_menu::hover_grace_pending() {
@@ -150,9 +143,35 @@ impl Element for RootView {
             return true;
         }
         let state = self.state.borrow();
+        // A harness title/session lookup runs on its own thread; keep the
+        // clock alive until its answer reaches the sidebar card.
+        if state.harness_title_lookups_pending() {
+            return true;
+        }
         // A preview's background decode landing, or a playing video's next
         // frame, is only seen on a frame: keep the clock live until it settles.
         if state.previews_pending() {
+            return true;
+        }
+        // The composer's `@` listing is being read on its worker: keep the
+        // clock live so the rows reach the band as soon as it answers.
+        if self.mention.is_pending() {
+            return true;
+        }
+        // A debounced global search is waiting out its quiet period, or its
+        // answer is still on the worker: keep the clock live until it lands.
+        if state.global_search_pending() {
+            return true;
+        }
+        // The Open File spotlight is waiting for its background walk.
+        if state.recent_files_loading {
+            return true;
+        }
+        // A file save is running on its worker; keep the clock live so its
+        // result (and the pane's saved marker) lands as soon as it finishes.
+        if self.file_cache.borrow().saves_pending()
+            || self.diff_files.borrow().saves_pending()
+        {
             return true;
         }
         // The side panel's opening/closing transition is a short width
@@ -234,6 +253,9 @@ impl Element for RootView {
         ctx: &mut EventContext,
         app: &AppContext,
     ) -> bool {
+        if let DispatchedEvent::Focus { gained } = event {
+            self.state.borrow_mut().set_window_focused(*gained);
+        }
         // The chord modifier's own press and release decide whether the
         // sidebar's conversation cards and every workspace tab advertise their
         // shortcut numbers. Tracked before the shortcuts, so the frame this
@@ -658,23 +680,10 @@ impl Element for RootView {
                 // digit typed into a field still arrives as text.
                 if has_ctrl_cmd && !modifiers.shift && !modifiers.alt {
                     if let Some(slot) = conversation_digit(key) {
-                        let selected_medium =
-                            self.media_state.borrow().selected_medium_id().to_string();
-                        let target = {
-                            let state = self.state.borrow();
-                            let visible = crate::ui::sidebar::visible_conversation_ids(
-                                &state.conversations,
-                                |id| state.starred_conversations.contains(id),
-                                |section| state.collapsed_sections.contains(section),
-                                state.archived_filter(),
-                                *state.sidebar_recent_first.borrow(),
-                                *state.sidebar_flat_list.borrow(),
-                                state.conversations_expanded,
-                                &state.sidebar_session_order.borrow(),
-                                &selected_medium,
-                            );
-                            visible.get(slot).cloned()
-                        };
+                        // The cached model is the exact order the last frame's
+                        // sidebar drew, so the advertised digit selects that
+                        // card without re-filtering the list on the key event.
+                        let target = self.sidebar_cache.model.visible_ids.get(slot).cloned();
                         if let Some(id) = target {
                             (actions.on_select_conversation.borrow_mut())(id);
                         }

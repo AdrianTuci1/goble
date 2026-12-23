@@ -162,6 +162,14 @@ impl UiState {
         }
     }
 
+    /// Whether the update installer finished and the main loop should close
+    /// the window so normal cleanup runs before the process exits.
+    pub fn take_update_restart_request(&mut self) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(|service| service.take_restart_requested())
+    }
+
     pub fn check_for_updates(&mut self) {
         if let Some(service) = &self.update {
             service.check_now();
@@ -210,9 +218,7 @@ impl UiState {
     /// for a test that does not exercise settings) the page shows what it has and
     /// says nothing was loaded.
     pub fn refresh_settings(&mut self, desktop: &DesktopState) {
-        let profile = std::time::Instant::now();
         self.refresh_settings_theme(desktop);
-        let theme_done = profile.elapsed();
         self.refresh_settings_files(desktop);
         self.send_immediately =
             crate::ui::settings::fields::app_bool(&self.settings, "send_immediately", false);
@@ -237,6 +243,18 @@ impl UiState {
         ));
         self.reduce_motion =
             crate::ui::settings::fields::app_bool(&self.settings, "reduce_motion", false);
+        // Settings → Notifications preferences drive the OS notification/sound
+        // backend; keep the app-wide copy in step with every write/reload.
+        self.agent_notifications =
+            crate::ui::settings::fields::app_bool(&self.settings, "agent_notifications", true);
+        self.agent_sounds =
+            crate::ui::settings::fields::app_bool(&self.settings, "agent_sounds", false);
+        self.agent_sound_volume = crate::ui::settings::fields::app_i64(
+            &self.settings,
+            "agent_sound_volume",
+            100,
+        )
+        .clamp(0, 100) as u8;
         // The Providers page's Accounts and Agent CLIs sections read the
         // catalog's PATH detection (a stat/resolve pass, no --version probe) so
         // a page opened from a restored layout is already populated. Only on
@@ -268,7 +286,6 @@ impl UiState {
                 .collect();
         }
         self.settings.update_view = self.update_view.clone();
-        let heavy_done = profile.elapsed();
         if self.settings.shortcuts.is_empty() {
             if let Some(json) = desktop.get_ui_shortcuts() {
                 if let Ok(map) =
@@ -287,6 +304,11 @@ impl UiState {
         }
         self.vim_mode = desktop.get_vim_mode();
         self.auto_save_on_close = desktop.get_auto_save_on_close();
+        self.word_wrap = desktop.get_word_wrap();
+        let word_wrap = self.word_wrap;
+        for review in self.diff_reviews.borrow_mut().values_mut() {
+            review.wrap = word_wrap;
+        }
         // 1031: the model/integration and remote views are a separate pass. The
         // open path reads cached state; this light function stays file/theme
         // reads only. `refresh_settings_all` is for startup and explicit
@@ -304,12 +326,6 @@ impl UiState {
         if count > 0 {
             self.settings.row_index = self.settings.row_index.min(count - 1);
         }
-        eprintln!(
-            "[settings-profile] total={:?} theme={:?} heavy={:?}",
-            profile.elapsed(),
-            theme_done,
-            heavy_done
-        );
     }
 
     /// Everything [`refresh_settings`] covers plus the model/integration and
@@ -654,7 +670,6 @@ mod overlay_page_tests {
         let started = std::time::Instant::now();
         state.open_settings_tab(Some(&desktop));
         let elapsed = started.elapsed();
-        eprintln!("[settings-profile] open={elapsed:?}");
         assert!(
             state.settings_overlay_open,
             "the overlay is open after the action"

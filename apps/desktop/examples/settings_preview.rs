@@ -28,7 +28,7 @@ use goble_core::config::{ConfigFile, ConfigOp, ConfigValue};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
-use goble_ui::geometry::Vector2F;
+use goble_ui::geometry::{rectf, Vector2F};
 use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::vec2f;
 
@@ -143,6 +143,16 @@ fn main() -> anyhow::Result<()> {
     ));
     desktop.set_config_path(config);
     let size = vec2f(1440.0, 900.0);
+
+    // Focus the run on one scene family (e.g. `notifications`) when iterating;
+    // unset renders the full settings preview suite.
+    if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
+        let only = only.to_string_lossy().to_lowercase();
+        if only.split(',').any(|scene| scene.trim() == "notifications") {
+            render_notifications_previews(&assets, &desktop, size)?;
+            return Ok(());
+        }
+    }
 
     for page in SettingsCategory::ALL {
         // A fresh AppContext per page: the root writes the live theme into it
@@ -302,6 +312,309 @@ fn main() -> anyhow::Result<()> {
         s.settings.region = SettingsRegion::Sheet;
     })?;
     render_appearance_previews(&assets, &desktop, size)?;
+    render_theme_icon_previews(&assets, &desktop)?;
+    render_notifications_previews(&assets, &desktop, size)?;
+    Ok(())
+}
+
+/// Settings → Notifications (TODO 2474-2480): the full reference page in dark
+/// and light, plus the same page with a custom Appearance accent, and tight
+/// close-ups of the Sound card with the slider, knob and `100%` readout. The
+/// close-up is cropped from the real painted root commands around the Sound
+/// card's border and heading.
+fn render_notifications_previews(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    size: Vector2F,
+) -> anyhow::Result<()> {
+    apply_notification_prefs_preview(desktop, true, false, 100)?;
+    for (case, dark, accent) in [
+        ("dark", true, None),
+        ("light", false, None),
+        ("custom-accent-dark", true, Some("#e0552f")),
+        ("custom-accent-light", false, Some("#e0552f")),
+    ] {
+        apply_theme_mode_preview(desktop, dark, accent)?;
+        render_notifications_case(assets, desktop, size, case)?;
+    }
+    // TODO 2487-2489: the wired backend state — sounds ON with a non-default
+    // 42% volume — in dark and light, proving the toggle/slider/readout draw
+    // their persisted values.
+    apply_notification_prefs_preview(desktop, true, true, 42)?;
+    for (case, dark) in [("configured-dark", true), ("configured-light", false)] {
+        apply_theme_mode_preview(desktop, dark, None)?;
+        render_notifications_case(assets, desktop, size, case)?;
+    }
+    apply_notification_prefs_preview(desktop, true, false, 100)?;
+    Ok(())
+}
+
+fn apply_notification_prefs_preview(
+    desktop: &Arc<DesktopState>,
+    notifications: bool,
+    sounds: bool,
+    volume: i64,
+) -> anyhow::Result<()> {
+    let ops = vec![
+        ConfigOp::set(
+            &["app", "agent_notifications"],
+            ConfigValue::Bool(notifications),
+        ),
+        ConfigOp::set(&["app", "agent_sounds"], ConfigValue::Bool(sounds)),
+        ConfigOp::set(&["app", "agent_sound_volume"], ConfigValue::Int(volume)),
+    ];
+    apply_appearance_ops(desktop, &ops)
+}
+
+fn render_notifications_case(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    window: Vector2F,
+    case: &str,
+) -> anyhow::Result<()> {
+    let app_context = Rc::new(RefCell::new(AppContext::default()));
+    let view = RootView::new(&app_context.borrow(), desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state: Rc<RefCell<UiState>> = view.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        s.open_settings_tab(Some(desktop));
+        s.settings_set_page(SettingsCategory::Updates);
+        s.settings_overlay_wide = window.x >= 900.0;
+        s.settings.region = SettingsRegion::Rail;
+        s.refresh_settings_all(desktop);
+    }
+    let mut root: Box<dyn Element> = Box::new(view);
+    let app = prepare(&mut root, &app_context, window);
+    let _ = paint_frame(&app, &mut root, window);
+    let commands = paint_frame(&app, &mut root, window);
+
+    let full = Path::new(OUT_DIR).join(format!("settings-notifications-{case}.png"));
+    raster::render_element_to_png(
+        assets,
+        &app,
+        &mut root,
+        window.x,
+        window.y,
+        SCALE,
+        None,
+        &full,
+    )?;
+    println!("notifications {case} · {}", full.display());
+
+    // The Sound card is the second of the three section cards (General, Sound,
+    // Notifications). Find it by its 12pt rounded border below the Sound
+    // heading, then include the heading and a small margin in the close-up.
+    let sound_heading = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "Sound" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Sound heading is painted");
+    let mut cards: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 12.0).abs() < 0.01
+                && rect.width() > 500.0
+                && rect.width() < 1100.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    cards.sort_by(|a, b| a.min_y().partial_cmp(&b.min_y()).unwrap());
+    assert!(
+        cards.len() >= 3,
+        "the three Notifications section cards are painted: {cards:?}"
+    );
+    let sound_card = cards[1];
+    let crop = rectf(
+        (sound_card.min_x() - 12.0).max(0.0),
+        (sound_heading.y - 12.0).max(0.0),
+        sound_card.width() + 24.0,
+        (sound_card.max_y() + 12.0 - (sound_heading.y - 12.0)).max(60.0),
+    );
+    let closeup = Path::new(OUT_DIR).join(format!("settings-notifications-sound-{case}.png"));
+    raster::render_element_region_to_png(
+        assets,
+        &app,
+        &mut root,
+        window.x,
+        window.y,
+        SCALE * 1.5,
+        None,
+        crop,
+        None,
+        &closeup,
+    )?;
+    println!("notifications sound {case} · {}", closeup.display());
+    Ok(())
+}
+
+/// NC (TODOs 2461-2462): the Appearance theme triple's Lucide monitor/sun/moon
+/// glyphs in dark and light, with the default and a custom appearance accent,
+/// at the normal wide sheet and the narrow sheet, plus tight high-scale
+/// close-ups (including a hovered unselected disc). Every close-up is cropped
+/// from the real painted root commands around the three icons.
+fn render_theme_icon_previews(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+) -> anyhow::Result<()> {
+    let wide = vec2f(1440.0, 900.0);
+    let narrow = vec2f(760.0, 640.0);
+    for (case, dark, accent, window, hover_index) in [
+        ("dark", true, None, wide, None),
+        ("light", false, None, wide, None),
+        ("custom-accent-dark", true, Some("#e0552f"), wide, None),
+        ("custom-accent-light", false, Some("#e0552f"), wide, None),
+        ("narrow-dark", true, None, narrow, None),
+        ("narrow-light", false, None, narrow, None),
+        ("hover-dark", true, None, wide, Some(0)),
+        ("hover-light", false, None, wide, Some(0)),
+    ] {
+        apply_theme_mode_preview(desktop, dark, accent)?;
+        let full = (!case.starts_with("hover-"))
+            .then(|| format!("settings-theme-icons-{case}"));
+        render_theme_icon_case(
+            assets,
+            desktop,
+            window,
+            full.as_deref(),
+            &format!("settings-theme-icons-closeup-{case}"),
+            hover_index,
+        )?;
+    }
+    Ok(())
+}
+
+fn apply_theme_mode_preview(
+    desktop: &Arc<DesktopState>,
+    dark: bool,
+    accent: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut ops = vec![
+        ConfigOp::unset(&["theme", "preset"]),
+        ConfigOp::unset(&["theme", "accent"]),
+        ConfigOp::unset(&["theme", "primary"]),
+        ConfigOp::unset(&["theme", "secondary"]),
+        ConfigOp::unset(&["theme", "bg"]),
+        ConfigOp::unset(&["theme", "surface"]),
+        ConfigOp::set(
+            &["theme", "mode"],
+            ConfigValue::Str(if dark { "dark" } else { "light" }.to_string()),
+        ),
+        ConfigOp::set(&["theme", "dark"], ConfigValue::Bool(dark)),
+        ConfigOp::set(
+            &["theme", "contrast"],
+            ConfigValue::Str("default".to_string()),
+        ),
+    ];
+    if let Some(accent) = accent {
+        ops.push(ConfigOp::set(
+            &["theme", "accent"],
+            ConfigValue::Str(accent.to_string()),
+        ));
+    }
+    apply_appearance_ops(desktop, &ops)
+}
+
+fn render_theme_icon_case(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    window: Vector2F,
+    full_name: Option<&str>,
+    closeup_name: &str,
+    hover_index: Option<usize>,
+) -> anyhow::Result<()> {
+    let app_context = Rc::new(RefCell::new(AppContext::default()));
+    let view = RootView::new(&app_context.borrow(), desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state: Rc<RefCell<UiState>> = view.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        s.open_settings_tab(Some(desktop));
+        s.settings_set_page(SettingsCategory::Appearance);
+        s.settings_overlay_wide = window.x >= 900.0;
+        s.refresh_settings_all(desktop);
+    }
+    let mut root: Box<dyn Element> = Box::new(view);
+    let app = prepare(&mut root, &app_context, window);
+    let _ = paint_frame(&app, &mut root, window);
+    let commands = paint_frame(&app, &mut root, window);
+
+    let icons: Vec<Vector2F> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { name, origin, .. }
+                if matches!(name.as_str(), "monitor" | "sun" | "moon") =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        icons.len(),
+        3,
+        "the Appearance theme triple paints monitor, sun and moon: {icons:?}"
+    );
+    // The 36pt pill starts 10pt left/above the first 16pt icon and is 104pt
+    // wide; crop 4pt outside it for a tight close-up.
+    let crop = rectf(
+        icons[0].x - 14.0,
+        icons[0].y - 14.0,
+        (icons[2].x + 30.0) - (icons[0].x - 14.0),
+        44.0,
+    );
+
+    if let Some(name) = full_name {
+        let out = Path::new(OUT_DIR).join(format!("{name}.png"));
+        raster::render_element_to_png(
+            assets,
+            &app,
+            &mut root,
+            window.x,
+            window.y,
+            SCALE,
+            None,
+            &out,
+        )?;
+        println!("theme icons {name} · {}", out.display());
+    }
+    let cursor = hover_index.map(|index| {
+        let icon = icons[index];
+        vec2f(icon.x + 8.0, icon.y + 8.0)
+    });
+    let closeup = Path::new(OUT_DIR).join(format!("{closeup_name}.png"));
+    raster::render_element_region_to_png(
+        assets,
+        &app,
+        &mut root,
+        window.x,
+        window.y,
+        8.0,
+        cursor,
+        crop,
+        None,
+        &closeup,
+    )?;
+    println!("theme icons {closeup_name} · {}", closeup.display());
     Ok(())
 }
 

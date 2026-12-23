@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -14,22 +13,6 @@ use goble_core::harness::ToolCallStatus;
 /// what the file holds: without a cap a five-thousand-line read is five
 /// thousand bands laid out, and the whole file tokenised, on each frame.
 pub(super) const EXPANDED_LINE_CAP: usize = 200;
-
-/// The blocks this thread's highlight memo keeps, and the largest block it
-/// keeps. A drawn block is at most [`EXPANDED_LINE_CAP`] lines and
-/// [`MAX_BODY_BYTES`] bytes, so the memo holds drawn excerpts and never a whole
-/// file.
-const MEMO_ENTRIES: usize = 4;
-
-const MEMO_MAX_BYTES: usize = 64 * 1024;
-
-thread_local! {
-    /// The last few blocks highlighted on this thread, keyed by language and
-    /// text. The runs are shared, so a frame that rebuilds the same excerpt
-    /// reuses its colouring instead of tokenising it again.
-    static MEMO: RefCell<Vec<((String, String), Rc<Vec<HighlightedLine>>)>> =
-        RefCell::new(Vec::new());
-}
 
 /// The lines a read result is addressable as: the absolute number its first
 /// line carries and the content lines themselves, borrowed from the result so
@@ -212,32 +195,12 @@ pub(super) fn drawn_lines(excerpt: &ReadExcerpt<'_>, mode: ToolDisplayMode) -> D
 /// The runs for one drawn block, or `None` when the block's language does not
 /// resolve and the block is drawn plain mono.
 ///
-/// The memo is what keeps a still transcript cheap: the tree is rebuilt every
-/// frame, so the same block would otherwise be tokenised again on each one. It
-/// is per-thread state on the render path — no lock and no worker. A block past
-/// [`MEMO_MAX_BYTES`] is coloured without being kept.
-fn highlight_block(text: &str, path: &str) -> Option<Rc<Vec<HighlightedLine>>> {
-    if text.len() > MEMO_MAX_BYTES {
-        return crate::syntax::highlight(text, path).map(Rc::new);
-    }
-    let hit = MEMO.with(|memo| {
-        memo.borrow()
-            .iter()
-            .find(|((language, body), _)| language == path && body == text)
-            .map(|(_, runs)| Rc::clone(runs))
-    });
-    if hit.is_some() {
-        return hit;
-    }
-    let runs = Rc::new(crate::syntax::highlight(text, path)?);
-    MEMO.with(|memo| {
-        let mut memo = memo.borrow_mut();
-        if memo.len() >= MEMO_ENTRIES {
-            memo.remove(0);
-        }
-        memo.push(((path.to_string(), text.to_string()), Rc::clone(&runs)));
-    });
-    Some(runs)
+/// The shared per-thread highlighter memo keeps a still transcript cheap: the
+/// tree is rebuilt every frame, so the same block would otherwise be tokenised
+/// again on each one. It is bounded on the render path — no lock and no worker
+/// — and a block past the memo's size cap is coloured without being kept.
+pub(super) fn highlight_block(text: &str, path: &str) -> Option<Rc<Vec<HighlightedLine>>> {
+    crate::syntax::highlight_shared(text, path)
 }
 
 /// The read drawn as an editor excerpt: a column of lines, each a right-aligned

@@ -40,6 +40,15 @@ impl McpManager {
                 .collect::<Vec<_>>(),
         )?;
         let enabled_tools_json = "[]";
+        let previous = store
+            .list_mcp_servers()?
+            .into_iter()
+            .find(|row| row.0 == id);
+        let config_changed = previous.map_or(true, |row| {
+            row.2 != source
+                || row.3.as_deref() != source_value_str.as_deref()
+                || row.4 != manifest_json
+        });
         store.insert_mcp_server(
             &server.id,
             &server.name,
@@ -52,6 +61,11 @@ impl McpManager {
             &now,
             &now,
         )?;
+        if config_changed {
+            // An install can replace an existing server's command/args: stop
+            // the client running the old configuration.
+            self.stop_client(id);
+        }
 
         // If a local installer is configured, download/cache the package.
         if let Some(cache_dir) = self.cache_dir() {
@@ -116,6 +130,9 @@ impl McpManager {
             &row.8,
             &server.updated_at.to_rfc3339(),
         )?;
+        // The declaration changed: evict any live client so the next refresh
+        // starts the new command/args instead of reusing the old process.
+        self.stop_client(id);
 
         if let Some(cache_dir) = self.cache_dir() {
             let installer = McpInstaller::new(cache_dir);
@@ -195,14 +212,20 @@ impl McpManager {
         store.list_mcp_servers()?;
         store.delete_mcp_server(id)?;
         self.stop_client(id);
-        let mut index = self.tool_index.lock();
-        let prefix = format!("mcp_{}_", id.replace('-', "_"));
-        index.retain(|k, _| !k.starts_with(&prefix));
         Ok(format!("mcp server {id} deleted"))
     }
 
-    fn stop_client(&self, id: &str) {
-        self.stdio_clients.lock().remove(id);
-        self.sse_clients.lock().remove(id);
+    /// Evict one server's live clients (killing stdio children) and remove its
+    /// tool mappings. Shared by delete/update/disable/refresh eviction.
+    pub(super) fn stop_client(&self, id: &str) {
+        let client = self.stdio_clients.lock().remove(id);
+        let _sse = self.sse_clients.lock().remove(id);
+        let mut index = self.tool_index.lock();
+        let prefix = format!("mcp_{}_", id.replace('-', "_"));
+        index.retain(|k, _| !k.starts_with(&prefix));
+        drop(index);
+        if let Some(client) = client {
+            client.shutdown();
+        }
     }
 }

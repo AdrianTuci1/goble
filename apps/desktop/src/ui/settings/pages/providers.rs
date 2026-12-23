@@ -188,7 +188,10 @@ fn model_list_detail(settings: &SettingsUiState, model: &ModelView) -> String {
     if model.is_default {
         detail.push_str(" · default");
     }
-    if let Some((_, text)) = settings.test_results.get(&format!("model.{}", model.slug)) {
+    let key = format!("model.{}", model.slug);
+    if settings.busy_tests.contains(&key) {
+        detail.push_str(" · testing…");
+    } else if let Some((_, text)) = settings.test_results.get(&key) {
         detail.push_str(" · ");
         detail.push_str(text);
     }
@@ -340,6 +343,13 @@ fn model_row_env(
 // Agent CLIs (clickable list like Models)
 // ---------------------------------------------------------------------------
 
+/// The Agent CLIs list shows at most this many rows on first view. When more
+/// rows exist, a `Load more` row at the bottom of the card reveals **all**
+/// remaining rows in one click (not another four-row page); the control then
+/// disappears and the expanded flag lives in [`SettingsUiState`] so the full
+/// catalog stays visible across per-frame rebuilds and fold changes.
+pub const AGENT_CLI_INITIAL_ROWS: usize = 4;
+
 /// One row in the Agent CLIs list, projected from either the live detection
 /// status or (before a scan) the `[harness.*]` override tables in the file.
 struct AgentCliRow {
@@ -393,10 +403,10 @@ fn agent_cli_rows(state: &SettingsUiState) -> Vec<AgentCliRow> {
                     detail.push_str(" · ");
                     detail.push_str(&integration_detail(integration));
                 }
-                if let Some((_, text)) = state
-                    .test_results
-                    .get(&format!("harness.{}", harness.id))
-                {
+                let key = format!("harness.{}", harness.id);
+                if state.busy_tests.contains(&key) {
+                    detail.push_str(" · testing…");
+                } else if let Some((_, text)) = state.test_results.get(&key) {
                     detail.push_str(" · ");
                     detail.push_str(text);
                 }
@@ -477,8 +487,9 @@ fn harness_state_label(harness: &HarnessStatus) -> &'static str {
 
 fn agent_cli_list_section(state: &SettingsUiState) -> SectionModel {
     let rows = agent_cli_rows(state);
+    let visible_count = agent_cli_visible_count(rows.len(), state.agent_clis_expanded);
     let mut model_rows: Vec<RowModel> = Vec::new();
-    for row in &rows {
+    for row in rows.iter().take(visible_count) {
         let mut entry = RowModel::new(
             format!("harness.{}", row.id),
             row.name.clone(),
@@ -509,6 +520,23 @@ fn agent_cli_list_section(state: &SettingsUiState) -> SectionModel {
         .with_rows(model_rows)
 }
 
+/// How many Agent CLI rows are visible in the current expanded state. The
+/// catalog order is already resolved by [`agent_cli_rows`]; this only decides
+/// whether the initial four-row slice is used.
+fn agent_cli_visible_count(total: usize, expanded: bool) -> usize {
+    if expanded {
+        total
+    } else {
+        total.min(AGENT_CLI_INITIAL_ROWS)
+    }
+}
+
+/// Whether the card ends with the `Load more` row: only when the full list
+/// outgrows the initial view and the user has not expanded it yet.
+fn agent_cli_shows_load_more(total: usize, expanded: bool) -> bool {
+    !expanded && total > AGENT_CLI_INITIAL_ROWS
+}
+
 /// Render the Agent CLIs list with the Environment/Models list primitives: a
 /// 16pt heading with count badge and blue action, a muted explanation and one
 /// radius-14 card. Rows carry the CLI icon and copy only; clicking a row opens
@@ -520,6 +548,9 @@ pub fn render_agent_clis_section(
     title: &str,
 ) -> Box<dyn Element> {
     let rows = agent_cli_rows(settings);
+    let total = rows.len();
+    let visible_count = agent_cli_visible_count(total, settings.agent_clis_expanded);
+    let show_load_more = agent_cli_shows_load_more(total, settings.agent_clis_expanded);
     let action = action_button(
         app,
         "Scan PATH",
@@ -527,7 +558,9 @@ pub fn render_agent_clis_section(
         actions,
     );
     let mut children: Vec<Box<dyn Element>> = vec![
-        section_header(app, title, rows.len(), action),
+        // The badge always counts the whole catalog, never only the visible
+        // four-row slice.
+        section_header(app, title, total, action),
         gap(8.0),
         muted_line(app, "Catalogued agent CLIs and their overrides."),
         gap(12.0),
@@ -539,17 +572,56 @@ pub fn render_agent_clis_section(
         )));
     } else {
         let mut list: Vec<Box<dyn Element>> = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, row) in rows.iter().take(visible_count).enumerate() {
             if index > 0 {
                 list.push(Divider::horizontal().finish());
             }
             list.push(agent_cli_row_env(app, row, actions));
+        }
+        if show_load_more {
+            if visible_count > 0 {
+                list.push(Divider::horizontal().finish());
+            }
+            list.push(agent_cli_load_more_env(app, actions));
         }
         children.push(super::environment::full_width(card(app, list)));
     }
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_children(children)
+        .finish()
+}
+
+/// The trailing row that reveals every remaining catalog CLI in one click. It
+/// lives inside the list card with the same full-width hit target and 12pt
+/// inset as a CLI row, so its spacing and hover band match the list around it.
+fn agent_cli_load_more_env(
+    app: &goble_ui::elements::AppContext,
+    actions: &super::super::state::SettingsActions,
+) -> Box<dyn Element> {
+    let label = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(
+            Text::new("Load more")
+                .with_font_size(13.0)
+                .with_weight(FontWeight::Medium)
+                .with_color(app.theme.color(ColorToken::Accent))
+                .finish(),
+        )
+        .finish();
+    let dispatch = actions.dispatch.clone();
+    HoverRow::new(label)
+        .with_padding(EdgeInsets::new(
+            SETTINGS_LIST_INSET,
+            SETTINGS_LIST_INSET,
+            SETTINGS_LIST_INSET,
+            SETTINGS_LIST_INSET,
+        ))
+        .with_corner_radius(12.0)
+        .with_fill_width()
+        .with_on_click(move || (dispatch.borrow_mut())(SettingsAction::LoadMoreAgentClis))
         .finish()
 }
 

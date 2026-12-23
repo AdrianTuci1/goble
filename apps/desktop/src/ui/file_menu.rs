@@ -67,6 +67,18 @@ pub(crate) fn show_in_file_manager_label() -> &'static str {
     }
 }
 
+/// The standalone-file menu's reveal row: DSH names Finder on macOS and the
+/// platform's own file manager elsewhere.
+pub(crate) fn file_actions_reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Reveal in Explorer"
+    } else {
+        "Show in folder"
+    }
+}
+
 /// The rows the menu draws, in order, as `(label, action)`. The list is one
 /// value so a row and the action choosing it cannot drift apart, and the
 /// Revert row exists only for a real backend.

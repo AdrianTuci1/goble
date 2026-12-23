@@ -5,7 +5,7 @@
 //! event to each subscriber; `detach` only removes a subscription. The child is
 //! killed on `kill` (or when the server drops), never on a disconnect.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
 use portable_pty::{
     native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize,
 };
@@ -38,6 +39,30 @@ const CLIENT_QUEUE: usize = 4096;
 /// How often the accept loop polls for shutdown (it uses a nonblocking
 /// listener so `Drop` never hangs joining the thread).
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
+
+/// Set asynchronously by the SIGTERM/SIGINT handler; the foreground daemon
+/// watches it in [`Server::wait`] so it can close every session and remove its
+/// socket/pidfile before exiting.
+static SHUTDOWN_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn note_shutdown_signal(_signal: i32) {
+    SHUTDOWN_SIGNAL.store(true, Ordering::SeqCst);
+}
+
+fn install_shutdown_handlers() -> Result<()> {
+    let action = SigAction::new(
+        SigHandler::Handler(note_shutdown_signal),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: `note_shutdown_signal` only performs an atomic store, which is
+    // safe to do from a signal handler.
+    unsafe {
+        sigaction(Signal::SIGTERM, &action).context("install the SIGTERM handler")?;
+        sigaction(Signal::SIGINT, &action).context("install the SIGINT handler")?;
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Inner {
@@ -139,11 +164,21 @@ impl Server {
         &self.pid_path
     }
 
-    /// Block until the accept loop stops. In the foreground daemon this is the
-    /// whole lifetime of the process.
-    pub fn wait(mut self) -> Result<()> {
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
+    /// Block until shutdown is requested (SIGTERM/SIGINT in the foreground
+    /// daemon) or the accept loop stops. In the foreground daemon this is the
+    /// whole lifetime of the process; dropping the server closes every session
+    /// and removes the socket/pidfile.
+    pub fn wait(self) -> Result<()> {
+        loop {
+            if SHUTDOWN_SIGNAL.load(Ordering::SeqCst) {
+                break;
+            }
+            match self.accept.as_ref() {
+                Some(accept) if !accept.is_finished() => {
+                    thread::sleep(ACCEPT_POLL);
+                }
+                _ => break,
+            }
         }
         Ok(())
     }
@@ -171,8 +206,10 @@ impl Drop for Server {
     }
 }
 
-/// Run the daemon in the foreground until it is killed.
+/// Run the daemon in the foreground until SIGTERM/SIGINT asks it to stop.
 pub fn run_foreground(socket: impl AsRef<Path>) -> Result<()> {
+    SHUTDOWN_SIGNAL.store(false, Ordering::SeqCst);
+    install_shutdown_handlers()?;
     Server::start(socket)?.wait()
 }
 
@@ -354,6 +391,7 @@ fn dispatch(
             sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
             ServerMessage::Sessions { id, sessions }
         }
+        Request::Sweep { keep, .. } => sweep(state, id, &keep),
         Request::Create {
             pane_id,
             cwd,
@@ -488,6 +526,7 @@ fn create_session(state: &SharedState, request: NewSession) -> Result<SessionInf
         Ok(reader) => reader,
         Err(e) => {
             let _ = child.kill();
+            let _ = child.wait();
             return Err(e).context("clone the pty reader");
         }
     };
@@ -495,6 +534,7 @@ fn create_session(state: &SharedState, request: NewSession) -> Result<SessionInf
         Ok(writer) => writer,
         Err(e) => {
             let _ = child.kill();
+            let _ = child.wait();
             return Err(e).context("take the pty writer");
         }
     };
@@ -545,6 +585,40 @@ fn spawn_session_io(
         let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
         finish_session(&state, &session_id, code);
     });
+}
+
+/// Close detached sessions that are not in `keep`. A session with any
+/// subscriber belongs to a live window and is left alone: this sweep is run by
+/// every launch independently, so a second window (or an SSH window) must
+/// never tear down the first window's shells.
+fn sweep(state: &SharedState, id: u64, keep: &[(String, String)]) -> ServerMessage {
+    let keep: HashSet<(&str, &str)> = keep
+        .iter()
+        .map(|(pane, session)| (pane.as_str(), session.as_str()))
+        .collect();
+    let removed: Vec<Session> = {
+        let mut inner = lock(state);
+        let orphans: Vec<String> = inner
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.subscribers.is_empty()
+                    && !keep.contains(&(
+                        session.info.pane_id.as_str(),
+                        session.info.session_id.as_str(),
+                    ))
+            })
+            .map(|(session_id, _)| session_id.clone())
+            .collect();
+        orphans
+            .iter()
+            .filter_map(|session_id| inner.sessions.remove(session_id))
+            .collect()
+    };
+    for mut session in removed {
+        let _ = session.killer.kill();
+    }
+    ok(id, None)
 }
 
 fn deliver_output(state: &SharedState, session_id: &str, bytes: &[u8]) {

@@ -126,7 +126,7 @@ pub(crate) fn build_sub_agent_child_view(
         // The child's own rows, read from the store by its conversation id on
         // the app side — the same message shape the parent's transcript arrives
         // as, drawn by the same renderer.
-        .with_messages(child.messages.clone())
+        .with_shared_messages(child.messages.clone())
         .with_empty_state(
             "The child has not written anything yet",
             "its turns land here as it works",

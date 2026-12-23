@@ -1,5 +1,5 @@
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -7,8 +7,8 @@ use chrono::Utc;
 use futures::{Stream, StreamExt};
 
 use crate::harness::{
-    run_approved_command, ChatToolCall, CommandDecision, HarnessEvent, ToolCallStatus,
-    WebSearchConfig,
+    run_approved_command, run_until_cancelled, ChatToolCall, CommandDecision, HarnessEvent,
+    ToolCallStatus, WebSearchConfig,
 };
 use crate::llm::LlmProvider;
 use crate::mcp_manager::McpManager;
@@ -213,7 +213,18 @@ pub(crate) fn resume_command_turn(
                 Err(anyhow::anyhow!(message))
             }
             CommandDecision::Approve(text) | CommandDecision::Edit(text) => {
-                run_approved_command(&store, &*runner, &text).await
+                match run_until_cancelled(
+                    run_approved_command(&store, &*runner, &text),
+                    || cancel.load(Ordering::Relaxed),
+                )
+                .await
+                {
+                    Some(outcome) => outcome,
+                    None => {
+                        yield HarnessEvent::Error("cancelled".to_string());
+                        return;
+                    }
+                }
             }
         };
 

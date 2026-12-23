@@ -348,6 +348,17 @@ pub struct AppConfig {
     /// Whether the in-app turn-finished announcement is shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_app_notifications: Option<bool>,
+    /// Whether agent notifications are enabled (Settings → Notifications).
+    /// Absent means the product default, on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_notifications: Option<bool>,
+    /// Whether agent sounds are played when action is needed or a turn ends
+    /// (Settings → Notifications). Absent means the product default, off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_sounds: Option<bool>,
+    /// Volume of agent sounds, 0..=100. Absent means the product default, 100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_sound_volume: Option<i64>,
     /// Natural scrolling for the wheel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invert_scroll: Option<bool>,

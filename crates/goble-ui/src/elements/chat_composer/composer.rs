@@ -299,7 +299,7 @@ pub struct ChatComposer {
     /// host offers one at all, so a query that matches nothing still shows the
     /// menu (with its own empty state) instead of silently closing it.
     slash_enabled: bool,
-    slash_items: Vec<SlashMenuItem>,
+    slash_items: Rc<Vec<SlashMenuItem>>,
     slash_index: Rc<RefCell<usize>>,
     /// Whether Escape has put the menu away for the draft as it stands. Shared
     /// with the host so the dismissal survives the per-frame rebuild.
@@ -567,7 +567,7 @@ impl ChatComposer {
             hints: Vec::new(),
             hints_enabled: false,
             slash_enabled: false,
-            slash_items: Vec::new(),
+            slash_items: Rc::new(Vec::new()),
             slash_index: Rc::new(RefCell::new(0)),
             slash_dismissed: Rc::new(RefCell::new(false)),
             on_slash_move: None,
@@ -840,12 +840,12 @@ impl ChatComposer {
     /// the host's: move the selection, run it, put the menu away.
     pub fn with_slash_menu(
         mut self,
-        items: Vec<SlashMenuItem>,
+        items: impl Into<Rc<Vec<SlashMenuItem>>>,
         index: Rc<RefCell<usize>>,
         dismissed: Rc<RefCell<bool>>,
     ) -> Self {
         self.slash_enabled = true;
-        self.slash_items = items;
+        self.slash_items = items.into();
         self.slash_index = index;
         self.slash_dismissed = dismissed;
         self

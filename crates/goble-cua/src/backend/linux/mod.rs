@@ -1803,8 +1803,10 @@ impl CuaBackend for LinuxBackend {
         // becomes usable without requiring a second getApp call.
         let started = Instant::now();
         let mut pid = entry.pid;
+        let mut child_reaped = false;
         while started.elapsed() < Duration::from_millis(1500) {
             if let Ok(Some(status)) = child.try_wait() {
+                child_reaped = true;
                 if !status.success() {
                     return Err(CuaError::new(
                         "LAUNCH_FAILED",
@@ -1837,6 +1839,16 @@ impl CuaBackend for LinuxBackend {
                 break;
             }
             thread::sleep(Duration::from_millis(50));
+        }
+        if !child_reaped {
+            // The launched application is expected to outlive this call; a
+            // detached reaper waits for it so the helper never accumulates
+            // zombie children.
+            let _ = thread::Builder::new()
+                .name("goble-cua-launched-app".to_string())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
         }
         if let Some(entry) = self.handles.get_mut(app_handle) {
             entry.pid = pid;

@@ -441,18 +441,28 @@ impl UploadWorker {
         receiver.recv_timeout(timeout).ok()
     }
 
-    /// Drain one last time and stop the thread.
+    /// Drain one last time and stop the thread. Waits at most `timeout`; if
+    /// the worker is mid-request past that deadline, the join is skipped so
+    /// quitting is never blocked past the drain budget. The worker still sees
+    /// the queued shutdown and exits as soon as its current request returns.
     pub fn shutdown(mut self, timeout: Duration) -> Option<UploadOutcome> {
-        let outcome = {
-            let (reply, receiver) = mpsc::channel();
-            match self.requests.send(WorkerRequest::Shutdown(reply)) {
-                Ok(()) => receiver.recv_timeout(timeout).ok(),
-                Err(_) => None,
-            }
+        let (reply, receiver) = mpsc::channel();
+        let outcome = match self.requests.send(WorkerRequest::Shutdown(reply)) {
+            Ok(()) => match receiver.recv_timeout(timeout) {
+                Ok(outcome) => Some(outcome),
+                Err(RecvTimeoutError::Timeout) => {
+                    // Detach: dropping the handle lets this return now while
+                    // the worker finishes and exits on its own.
+                    self.handle.take();
+                    return None;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            },
+            Err(_) => None,
         };
         if let Some(handle) = self.handle.take() {
             // The worker breaks out of its loop right after replying, so this
-            // returns immediately; a detached join would leak the thread name.
+            // returns immediately.
             let _ = handle.join();
         }
         outcome
@@ -617,7 +627,9 @@ mod tests {
     #[test]
     fn a_queue_that_waited_long_enough_drains_anyway() {
         let dir = tempfile::tempdir().unwrap();
-        let queue = queue(dir.path());
+        // The item is two hours old, so the queue's age bound must not prune it
+        // before the drain policy sees that it waited past `max_wait`.
+        let queue = CrashQueue::new(dir.path(), 50, Duration::from_secs(24 * 60 * 60));
         let mut entry = QueueEntry::new(event());
         entry.queued_at = Utc::now() - chrono::Duration::hours(2);
         queue.enqueue_entry(entry).unwrap();
@@ -801,6 +813,80 @@ mod tests {
         let final_outcome = worker.shutdown(Duration::from_secs(5)).expect("the worker stopped");
         assert_eq!(final_outcome.uploaded, 0);
         assert_eq!(final_outcome.remaining, 0);
+    }
+
+    /// A collector stuck mid-request past the shutdown budget must not hold
+    /// the app quit open: shutdown returns at the deadline and detaches the
+    /// worker, which still stops once the request finishes.
+    #[test]
+    fn shutdown_is_bounded_when_the_uploader_is_stuck() {
+        #[derive(Debug)]
+        struct Gate {
+            started: bool,
+            release: bool,
+            finished: bool,
+        }
+        #[derive(Debug)]
+        struct BlockingUploader {
+            gate: Mutex<Gate>,
+            wake: std::sync::Condvar,
+        }
+        impl Uploader for BlockingUploader {
+            fn upload(&self, _base: &str, _item: &QueuedItem) -> Result<(), UploadError> {
+                let mut gate = self.gate.lock().unwrap();
+                gate.started = true;
+                self.wake.notify_all();
+                while !gate.release {
+                    gate = self.wake.wait(gate).unwrap();
+                }
+                gate.finished = true;
+                self.wake.notify_all();
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let queue = Arc::new(queue(dir.path()));
+        queue.enqueue(crash("stuck upload")).unwrap();
+        let uploader = Arc::new(BlockingUploader {
+            gate: Mutex::new(Gate {
+                started: false,
+                release: false,
+                finished: false,
+            }),
+            wake: std::sync::Condvar::new(),
+        });
+        let worker = UploadWorker::spawn(
+            queue.clone(),
+            uploader.clone(),
+            UploadConfig { interval: Duration::from_millis(10), ..config() },
+        );
+        {
+            let gate = uploader.gate.lock().unwrap();
+            let (gate, _) = uploader
+                .wake
+                .wait_timeout_while(gate, Duration::from_secs(2), |gate| !gate.started)
+                .unwrap();
+            assert!(gate.started, "the worker started an upload");
+        }
+        let started = std::time::Instant::now();
+        let outcome = worker.shutdown(Duration::from_millis(50));
+        assert!(outcome.is_none(), "the timed-out drain reports no answer");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "shutdown returns at the drain deadline, not after the HTTP timeout"
+        );
+
+        {
+            let mut gate = uploader.gate.lock().unwrap();
+            gate.release = true;
+            uploader.wake.notify_all();
+            let (gate, _) = uploader
+                .wake
+                .wait_timeout_while(gate, Duration::from_secs(2), |gate| !gate.finished)
+                .unwrap();
+            assert!(gate.finished, "the detached worker finishes its request and exits");
+        }
     }
 
     #[test]

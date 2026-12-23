@@ -1563,7 +1563,12 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if name == "search" && origin.y >= 44.0 && origin.y <= 82.0 && origin.x > 500.0 =>
+                if matches!(
+                    name.as_str(),
+                    "dots-vertical" | "wrap-text" | "refresh" | "list"
+                ) && origin.y >= 44.0
+                    && origin.y <= 82.0
+                    && origin.x > 500.0 =>
             {
                 Some(origin.x)
             }
@@ -1572,7 +1577,7 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         .fold(f32::INFINITY, f32::min);
     assert!(
         controls.is_finite(),
-        "the File topbar draws its find control"
+        "the File topbar draws its four trailing controls"
     );
     assert!(
         origin.x + run_width <= controls - 1.0,
@@ -1881,13 +1886,13 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         s.side_rail_open = true;
         s.side_tabs = vec![SideTabKind::Overview];
         s.active_side_tab = 0;
-        // The one terminal the conversation already has. A second registry
-        // session outside the pane tree must not become a rail row.
-        let pane = s.active_pane_id;
-        s.terminal
-            .borrow_mut()
-            .sessions
-            .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+        // The side panel's one terminal lives under its reserved pane id. A
+        // second registry session outside the pane tree must not become a rail
+        // row.
+        s.terminal.borrow_mut().sessions.insert(
+            crate::state::SIDE_TERMINAL_PANE_ID,
+            crate::terminal::TerminalSession::preview_screen("$ "),
+        );
         s.terminal.borrow_mut().sessions.insert(
             9_999,
             crate::terminal::TerminalSession::preview_screen("$ orphan"),
@@ -1898,8 +1903,9 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         s.add_side_tab(SideTabKind::Terminal);
         let attached = s.ensure_side_terminal();
         assert_eq!(
-            attached, s.active_pane_id,
-            "the panel attaches to the existing session"
+            attached,
+            crate::state::SIDE_TERMINAL_PANE_ID,
+            "the panel attaches to its own reserved session"
         );
     }
     {
@@ -1918,7 +1924,7 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         );
         assert_eq!(
             s.side_terminal_ids(),
-            vec![s.active_pane_id],
+            vec![crate::state::SIDE_TERMINAL_PANE_ID],
             "the rail lists the panel's one terminal, not an orphan session"
         );
     }
@@ -1974,12 +1980,10 @@ fn closing_the_terminal_tab_with_one_terminal_kills_it_and_selects_the_neighbour
             s.side_tabs = vec![SideTabKind::Agent, SideTabKind::Terminal];
             s.active_side_tab = 1;
             s.side_terminal_pane = None;
-            let pane = s.active_pane_id;
-            s.pane_sessions.entry(pane).or_default();
-            s.terminal
-                .borrow_mut()
-                .sessions
-                .insert(pane, crate::terminal::TerminalSession::preview_screen("$ "));
+            s.terminal.borrow_mut().sessions.insert(
+                crate::state::SIDE_TERMINAL_PANE_ID,
+                crate::terminal::TerminalSession::preview_screen("$ "),
+            );
             s.ensure_side_terminal();
         }
         let size = vec2f(1200.0, 1400.0);

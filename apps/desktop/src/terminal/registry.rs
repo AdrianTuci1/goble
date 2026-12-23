@@ -3,20 +3,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(unix)]
-use goble_pty::protocol::{Request, ServerMessage};
+use goble_pty::protocol::Request;
 #[cfg(unix)]
 use goble_pty::Client;
 
 use goble_core::harness::{detect_harness, HarnessSpec, PaneSession};
 use goble_core::ssh_command::SshSession;
 use goble_terminal::blocks::BlockView;
-use goble_terminal::BlockId;
+use goble_terminal::{BlockId, Palette};
 
 use crate::emulator::VisibleBlock;
 
 use super::agents::{self, TerminalMode, TuiAgent};
 use super::claim::PaneCommandRunner;
-use super::session::TerminalSession;
+use super::session::{CachedBlockSection, TerminalSectionCacheStats, TerminalSession};
 
 /// How a prompt and the Enter after it reach a CLI agent's stdin. The split
 /// mirrors warp-new's rich input: agents whose paste-burst heuristics swallow a
@@ -388,6 +388,11 @@ impl TerminalRegistry {
         if let Some(mut session) = self.agent_sessions.remove(&pane_id) {
             session.kill();
         }
+        self.clear_pane_state(pane_id);
+    }
+
+    fn clear_pane_state(&mut self, pane_id: u64) {
+        self.failed.remove(&pane_id);
         self.failed_agents.remove(&pane_id);
         self.pending_agent_commands.remove(&pane_id);
         self.session_ids.remove(&pane_id);
@@ -400,26 +405,50 @@ impl TerminalRegistry {
     /// Close every pane's shell for good. The window calls this once it has
     /// left the event loop: dropping a session only detaches, so without this
     /// the daemon keeps every pane's shell alive with no app to reattach it.
+    ///
+    /// Kills run concurrently with a short per-session timeout, bounding the
+    /// whole quit even when the daemon is slow or no longer answering.
     pub fn kill_all(&mut self) {
-        let pane_ids: Vec<u64> = self
+        let mut pane_ids: HashSet<u64> = HashSet::new();
+        pane_ids.extend(self.sessions.keys().copied());
+        pane_ids.extend(self.agent_sessions.keys().copied());
+        pane_ids.extend(self.failed.iter().copied());
+        pane_ids.extend(self.failed_agents.iter().copied());
+        pane_ids.extend(self.pending_agent_commands.keys().copied());
+        pane_ids.extend(self.session_ids.keys().copied());
+        pane_ids.extend(self.input.keys().copied());
+        pane_ids.extend(self.modes.keys().copied());
+        pane_ids.extend(self.ssh_sessions.keys().copied());
+        pane_ids.extend(self.ui.keys().copied());
+        let mut sessions: Vec<TerminalSession> = self
             .sessions
-            .keys()
-            .chain(self.agent_sessions.keys())
-            .copied()
+            .drain()
+            .map(|(_, session)| session)
             .collect();
+        sessions.extend(
+            self.agent_sessions
+                .drain()
+                .map(|(_, session)| session),
+        );
         for pane_id in pane_ids {
-            self.kill_pane(pane_id);
+            self.clear_pane_state(pane_id);
         }
+        let timeout = std::time::Duration::from_millis(750);
+        std::thread::scope(|scope| {
+            for mut session in sessions {
+                scope.spawn(move || session.kill_with_timeout(timeout));
+            }
+        });
     }
 
-    /// Close the daemon sessions the layout does not name.
+    /// Close detached daemon sessions the layout does not name.
     ///
     /// `keep` holds the `(pane id, session id)` the restored layout persisted,
     /// so a pane that is gone, and a second session that claims the same pane,
     /// are both closed. A crashed or force-quit run leaves its shells detached
-    /// and the daemon keeps a detached session by design; the window that owns
-    /// the control socket calls this at launch, before it starts the restored
-    /// panes, so such a run does not accumulate them.
+    /// and the daemon keeps a detached session by design; every launch runs
+    /// this independently, and the daemon itself leaves any session with an
+    /// attached client alone so another live window's shells are never hit.
     #[cfg(unix)]
     pub fn kill_orphan_sessions(&mut self, keep: &HashSet<(String, String)>) {
         let Some(socket) = self.socket.clone() else {
@@ -428,21 +457,11 @@ impl TerminalRegistry {
         let Ok(mut client) = Client::connect(socket) else {
             return;
         };
+        let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let _ = client.set_write_timeout(Some(std::time::Duration::from_secs(2)));
         let id = client.next_id();
-        let Ok(ServerMessage::Sessions { sessions, .. }) = client.request(Request::List { id })
-        else {
-            return;
-        };
-        for session in sessions {
-            if keep.contains(&(session.pane_id.clone(), session.session_id.clone())) {
-                continue;
-            }
-            let id = client.next_id();
-            let _ = client.request(Request::Kill {
-                id,
-                session_id: session.session_id,
-            });
-        }
+        let keep: Vec<(String, String)> = keep.iter().cloned().collect();
+        let _ = client.request(Request::Sweep { id, keep });
     }
 
     #[cfg(not(unix))]
@@ -550,6 +569,54 @@ impl TerminalRegistry {
             .get(&pane_id)
             .map(|session| session.has_running_command())
             .unwrap_or(false)
+    }
+
+    /// The memoized drawable sections of the blocks `view` draws in `pane_id`,
+    /// oldest first. One call replaces the three per-frame block/cell/cursor
+    /// snapshots, reading the block list once and rebuilding a section only
+    /// when its block revision or the palette changed.
+    pub fn pane_sections(
+        &self,
+        pane_id: u64,
+        view: &BlockView,
+        palette: Palette,
+    ) -> Vec<CachedBlockSection> {
+        self.sessions
+            .get(&pane_id)
+            .map(|session| session.cached_sections(view, palette))
+            .unwrap_or_default()
+    }
+
+    /// The memoized plain-text sections of the agent shell's blocks for a
+    /// conversation, used by its transcript command rows.
+    pub(crate) fn agent_plain_sections(
+        &self,
+        pane_id: u64,
+        view: &BlockView,
+    ) -> Vec<CachedBlockSection> {
+        self.agent_sessions
+            .get(&pane_id)
+            .map(|session| session.cached_plain_sections(view, session.palette()))
+            .unwrap_or_default()
+    }
+
+    /// A pane session's derived-section memo counters.
+    pub fn pane_section_cache_stats(&self, pane_id: u64) -> TerminalSectionCacheStats {
+        self.sessions
+            .get(&pane_id)
+            .map(|session| session.section_cache_stats())
+            .unwrap_or_default()
+    }
+
+    /// A pane session's emulator block materialization counters.
+    pub fn pane_block_materialization_stats(
+        &self,
+        pane_id: u64,
+    ) -> crate::emulator::BlockMaterializationStats {
+        self.sessions
+            .get(&pane_id)
+            .map(|session| session.block_materialization_stats())
+            .unwrap_or_default()
     }
 
     /// The blocks a view draws in `pane_id`, oldest first. A pane with no

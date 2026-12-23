@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 use crate::harness::*;
 
@@ -357,4 +359,223 @@ fn a_tool_output_past_its_cap_keeps_its_head_and_tail() {
     // Under the cap an output is untouched.
     let small = ToolOutcome::text("a small result");
     assert_eq!(small.capped().output, "a small result");
+}
+
+/// Whether `pid` is still present (including as a zombie). Unix only.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Parse a pid file once the shell has written it.
+#[cfg(unix)]
+fn read_pid(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+}
+
+/// Wait for a command script to write both its own pid and its child's pid.
+#[cfg(unix)]
+async fn wait_for_pid_files(
+    parent_file: &std::path::Path,
+    child_file: &std::path::Path,
+) -> (u32, u32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let (Some(parent), Some(child)) = (read_pid(parent_file), read_pid(child_file)) {
+            return (parent, child);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the shell did not write its pid files in time"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Assert a process is gone, polling briefly so reaping can finish.
+#[cfg(unix)]
+async fn assert_pid_gone(pid: u32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while process_alive(pid) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "process {pid} outlived the killed command"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+fn pid_script(parent_file: &std::path::Path, child_file: &std::path::Path) -> String {
+    format!(
+        "sleep 300 & echo $! > '{}'; echo $$ > '{}'; wait",
+        child_file.display(),
+        parent_file.display()
+    )
+}
+
+/// H1: a shell command that times out kills its descendants too, and the error
+/// says the process group was cleaned up.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_timeout_kills_the_shell_and_its_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_file = dir.path().join("parent.pid");
+    let child_file = dir.path().join("child.pid");
+    let script = pid_script(&parent_file, &child_file);
+    let runner = SandboxedCommandRunner::new(["sh"], 60, dir.path().to_path_buf())
+        .with_shell_limits(ShellLimits {
+            command_timeout_ms: 1200,
+            output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+        });
+
+    let error = runner
+        .run("sh", &["-c".to_string(), script])
+        .await
+        .expect_err("the command is terminated at the bound")
+        .to_string();
+    assert!(
+        error.contains("timed out after 1200 ms"),
+        "the error names the configured bound: {error}"
+    );
+    assert!(
+        error.contains("process group"),
+        "the timeout message says the process group was cleaned up: {error}"
+    );
+
+    let parent = read_pid(&parent_file).expect("the shell wrote its pid");
+    let child = read_pid(&child_file).expect("the shell wrote its child pid");
+    assert_pid_gone(parent).await;
+    assert_pid_gone(child).await;
+}
+
+/// H1: the sandbox-guard async path runs the same whole-group timeout cleanup.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_timeout_through_the_sandbox_guard_kills_the_shell_and_its_child() {
+    use goble_sandbox::{NoopSandbox, SandboxProfile};
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent_file = dir.path().join("parent.pid");
+    let child_file = dir.path().join("child.pid");
+    let script = pid_script(&parent_file, &child_file);
+    let sandbox = Box::new(NoopSandbox::new(SandboxProfile::none("free")));
+    let runner = SandboxedCommandRunner::new(["sh"], 60, dir.path().to_path_buf())
+        .with_sandbox(Some(sandbox))
+        .with_shell_limits(ShellLimits {
+            command_timeout_ms: 1200,
+            output_cap_bytes: DEFAULT_SHELL_OUTPUT_CAP_BYTES,
+        });
+
+    let error = runner
+        .run("sh", &["-c".to_string(), script])
+        .await
+        .expect_err("the sandboxed command is terminated at the bound")
+        .to_string();
+    assert!(error.contains("timed out after 1200 ms"), "{error}");
+    assert!(error.contains("process group"), "{error}");
+
+    let parent = read_pid(&parent_file).expect("the shell wrote its pid");
+    let child = read_pid(&child_file).expect("the shell wrote its child pid");
+    assert_pid_gone(parent).await;
+    assert_pid_gone(child).await;
+}
+
+/// H1: dropping an in-flight command (a cancelled turn) kills the whole process
+/// group, not just the direct child.
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_running_command_kills_the_shell_and_its_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_file = dir.path().join("parent.pid");
+    let child_file = dir.path().join("child.pid");
+    let script = pid_script(&parent_file, &child_file);
+    let runner = Arc::new(SandboxedCommandRunner::new(
+        ["sh"],
+        60,
+        dir.path().to_path_buf(),
+    ));
+    let task = {
+        let runner = Arc::clone(&runner);
+        tokio::spawn(async move {
+            runner
+                .run("sh", &["-c".to_string(), script])
+                .await
+                .expect_err("the cancelled command does not complete")
+        })
+    };
+
+    let (parent, child) = wait_for_pid_files(&parent_file, &child_file).await;
+    task.abort();
+    let _ = task.await;
+    assert_pid_gone(parent).await;
+    assert_pid_gone(child).await;
+}
+
+/// H1: `Harness::cancel` propagates into an active shell command, killing the
+/// shell and its child instead of waiting for the 60 s command timeout.
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_turn_kills_its_running_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_file = dir.path().join("parent.pid");
+    let child_file = dir.path().join("child.pid");
+    let script = pid_script(&parent_file, &child_file);
+    let store = Store::open_in_memory().unwrap();
+    let chat_id = chat(&store);
+    let llm = Arc::new(MockProvider::new(
+        "mock",
+        CompletionResponse {
+            content: String::new(),
+            tool_calls: vec![LlmToolCall {
+                id: "tc-cancel".to_string(),
+                name: "run_command".to_string(),
+                arguments: serde_json::json!({
+                    "command": "sh",
+                    "args": ["-c", script],
+                }),
+            }],
+            usage: None,
+        },
+    ));
+    let runner = Arc::new(SandboxedCommandRunner::new(
+        ["sh"],
+        60,
+        dir.path().to_path_buf(),
+    ));
+    let harness = Harness::new(store)
+        .with_llm(llm)
+        .with_runner(runner)
+        .with_auto_approve(true);
+    let mut stream = harness.run_turn(&chat_id, "run it", "mock", "mock");
+    let task = tokio::spawn(async move {
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event);
+        }
+        events
+    });
+
+    let (parent, child) = wait_for_pid_files(&parent_file, &child_file).await;
+    harness.cancel();
+    let events = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the cancelled turn settles promptly")
+        .expect("the turn task joins");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::Error(message) if message == "cancelled")),
+        "the turn reports cancellation: {events:?}"
+    );
+    assert_pid_gone(parent).await;
+    assert_pid_gone(child).await;
 }

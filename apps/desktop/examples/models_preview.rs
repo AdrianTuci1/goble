@@ -727,7 +727,8 @@ fn main() -> anyhow::Result<()> {
             |_| {},
         )?;
         // Agent CLIs: the same clickable card list as Models, with icons and
-        // running/configured state, scrolled into view.
+        // running/configured state, scrolled into view. The first view shows
+        // at most four rows plus the Load more row (TODO 2457-2458).
         render_scene(
             &assets,
             &desktop,
@@ -737,6 +738,24 @@ fn main() -> anyhow::Result<()> {
             dark,
             |s| {
                 seed_agent_clis(s);
+                s.settings
+                    .scroll
+                    .borrow_mut()
+                    .restore_position(430.0, false);
+            },
+        )?;
+        // After Load more: every remaining catalog CLI is revealed in one
+        // click, the Load more row disappears and the badge still reports 11.
+        render_scene(
+            &assets,
+            &desktop,
+            &preview_dir,
+            size,
+            "agent-clis-expanded",
+            dark,
+            |s| {
+                seed_agent_clis(s);
+                s.settings.agent_clis_expanded = true;
                 s.settings
                     .scroll
                     .borrow_mut()
@@ -790,8 +809,8 @@ fn main() -> anyhow::Result<()> {
                 s.settings.region = goble_app::ui::settings::SettingsRegion::Page;
             },
         )?;
-        // The lower half of the Agent CLIs list: remaining provider rows and
-        // their integration health/auth/model summaries.
+        // The lower half of the expanded Agent CLIs list: remaining provider
+        // rows and their integration health/auth/model summaries.
         render_scene(
             &assets,
             &desktop,
@@ -801,6 +820,7 @@ fn main() -> anyhow::Result<()> {
             dark,
             |s| {
                 seed_agent_clis(s);
+                s.settings.agent_clis_expanded = true;
                 s.settings
                     .scroll
                     .borrow_mut()

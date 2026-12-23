@@ -28,6 +28,7 @@ pub mod mcp_installer;
 pub mod mcp_manager;
 pub mod mcp_registry;
 pub mod principal;
+pub mod process_guard;
 pub mod protocol;
 pub mod provision;
 pub mod reasoning;

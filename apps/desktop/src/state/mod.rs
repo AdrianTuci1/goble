@@ -30,7 +30,7 @@ use goble_terminal::blocks::{BlockId, BlockView};
 
 use crate::emulator::VisibleBlock;
 use crate::terminal::TerminalRegistry;
-use crate::ui::global_search::SearchWorker;
+use crate::ui::global_search::{SearchDebounce, SearchWorker};
 use crate::ui::{
     AgentDashboardState, AppTab, CostEntry, CronEntry, ExecutionEntry, FloatingDrag, HarnessEntry,
     LayoutKind, LlmFormField, Pane, PaneChatSnapshot, PaneDropTarget, RemoteAgentEntry,

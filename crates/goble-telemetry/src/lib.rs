@@ -66,6 +66,7 @@ mod config;
 mod features;
 mod panic;
 mod queue;
+mod queue_writer;
 mod redact;
 mod report;
 mod upload;
@@ -85,6 +86,7 @@ pub use config::{
 pub use features::{Feature, Outcome};
 pub use panic::install_panic_hook;
 pub use queue::{CrashQueue, QueueEntry};
+pub use queue_writer::QueueWriterStats;
 pub use redact::{Redactor, REDACTED};
 pub use report::{
     ClientContext, CrashKind, CrashReport, EventEnvelope, LegacyEventV1, QueuedItem, ReportArchive,
@@ -197,6 +199,9 @@ pub struct Telemetry {
     breadcrumbs: Arc<Breadcrumbs>,
     archive: ReportArchive,
     queue: Arc<CrashQueue>,
+    /// Coalesces event queue writes on a dedicated thread; crashes still wait
+    /// for their own write so local capture is durable first.
+    queue_writer: Mutex<Option<queue_writer::QueueWriter>>,
     worker: Mutex<Option<UploadWorker>>,
     started_at: Instant,
 }
@@ -252,6 +257,7 @@ impl Telemetry {
             config.max_queued,
             config.max_age,
         ));
+        let queue_writer = Mutex::new(Some(queue_writer::QueueWriter::spawn(Arc::clone(&queue))));
 
         let consent = config.consent;
         let worker = if consent.upload {
@@ -270,6 +276,7 @@ impl Telemetry {
             breadcrumbs: Arc::new(Breadcrumbs::new(BREADCRUMB_LIMIT)),
             archive,
             queue,
+            queue_writer,
             worker: Mutex::new(worker),
             started_at: Instant::now(),
         }))
@@ -480,12 +487,25 @@ impl Telemetry {
             if !self.consent().upload {
                 return;
             }
-            if let Err(err) = self.queue.enqueue(QueuedItem::crash(report.clone())) {
-                if in_panic {
-                    eprintln!("goble: could not queue a crash report: {err}");
-                } else {
-                    log::warn!("telemetry: could not queue a crash report: {err}");
+            let item = QueuedItem::crash(report.clone());
+            let result: Result<(), ()> = if in_panic {
+                // During a panic the logger's lock may be the reason it
+                // happened, so write directly and never log through it.
+                self.queue.enqueue(item).map(|_| ()).map_err(|_| ())
+            } else {
+                match self.enqueue_item(item, true) {
+                    Ok(()) => Ok(()),
+                    Err(item) => match self.queue.enqueue(item) {
+                        Ok(_) => Ok(()),
+                        Err(err) => {
+                            log::warn!("telemetry: could not queue a crash report: {err}");
+                            Err(())
+                        }
+                    },
                 }
+            };
+            if in_panic && result.is_err() {
+                eprintln!("goble: could not queue a crash report");
             }
             // The crash counts as a feature too, so "which crashes hurt most"
             // and "how many turns ended in a crash" come from one table.
@@ -519,8 +539,65 @@ impl Telemetry {
     }
 
     fn enqueue_event(&self, envelope: EventEnvelope) {
-        if let Err(err) = self.queue.enqueue(QueuedItem::event(envelope)) {
-            log::warn!("telemetry: could not queue an event: {err}");
+        match self.enqueue_item(QueuedItem::event(envelope), false) {
+            Ok(()) => {}
+            Err(item) => {
+                if let Err(err) = self.queue.enqueue(item) {
+                    log::warn!("telemetry: could not queue an event: {err}");
+                }
+            }
+        }
+    }
+
+    /// Hand one item to the background writer, falling back to the item so the
+    /// caller can enqueue it directly if the writer is gone.
+    fn enqueue_item(&self, item: QueuedItem, durable: bool) -> Result<(), QueuedItem> {
+        let writer = match self.queue_writer.lock() {
+            Ok(writer) => writer,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match writer.as_ref() {
+            Some(writer) if durable => writer.enqueue_durable(item),
+            Some(writer) => writer.enqueue(item),
+            None => Err(item),
+        }
+    }
+
+    /// Counters for the background queue writer.
+    pub fn queue_writer_stats(&self) -> QueueWriterStats {
+        let writer = match self.queue_writer.lock() {
+            Ok(writer) => writer,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        writer.as_ref().map(|writer| writer.stats()).unwrap_or_default()
+    }
+
+    /// Wait until every event recorded so far is durable on disk. Unlike
+    /// [`Self::flush`] this does not need an uploader; `false` means the writer
+    /// did not answer within `timeout`.
+    pub fn flush_queue(&self, timeout: Duration) -> bool {
+        let writer = match self.queue_writer.lock() {
+            Ok(writer) => writer,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match writer.as_ref() {
+            Some(writer) => writer.flush(timeout),
+            // Already stopped by shutdown: its queue was flushed then.
+            None => true,
+        }
+    }
+
+    fn shutdown_queue_writer(&self, timeout: Duration) -> bool {
+        let writer = {
+            let mut writer = match self.queue_writer.lock() {
+                Ok(writer) => writer,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            writer.take()
+        };
+        match writer {
+            Some(writer) => writer.shutdown(timeout),
+            None => true,
         }
     }
 
@@ -604,18 +681,22 @@ impl Telemetry {
         (draw as f64 / u64::MAX as f64) < rate
     }
 
-    /// Ask the uploader to drain the queue now, waiting up to `timeout`.
+    /// Flush any queued queue-writer events, then ask the uploader to drain
+    /// the queue now, waiting up to `timeout`.
     ///
     /// `None` means uploading is off, or the worker did not answer in time.
     /// Either way the items stay on disk.
     pub fn flush(&self, timeout: Duration) -> Option<UploadOutcome> {
+        let _ = self.flush_queue(timeout);
         let worker = self.worker.lock().ok()?;
         worker.as_ref()?.flush(timeout)
     }
 
-    /// Drain one last time and stop the upload thread.
+    /// Flush every pending event to disk, drain one last time and stop the
+    /// upload and queue-writer threads.
     pub fn shutdown(&self, timeout: Duration) -> Option<UploadOutcome> {
-        let worker = { self.worker.lock().ok()?.take() };
+        let _ = self.shutdown_queue_writer(timeout);
+        let worker = { self.worker.lock().ok().and_then(|mut worker| worker.take()) };
         worker?.shutdown(timeout)
     }
 }
@@ -761,6 +842,10 @@ mod tests {
     }
 
     fn queued_events(telemetry: &Telemetry) -> Vec<EventEnvelope> {
+        assert!(
+            telemetry.flush_queue(Duration::from_secs(5)),
+            "the queue writer answered the flush"
+        );
         telemetry
             .queue()
             .entries()
@@ -933,6 +1018,10 @@ mod tests {
 
         let telemetry = Telemetry::start(with_upload).unwrap();
         telemetry.app_started(None);
+        assert!(
+            telemetry.flush_queue(Duration::from_secs(5)),
+            "the background writer lands the event"
+        );
         assert_eq!(telemetry.queue().len(), 1, "an allowed event waits on disk");
         assert!(telemetry.local_reports().is_empty());
 
@@ -967,4 +1056,52 @@ mod tests {
         assert!(!report.contains("s3cr3t-value"), "{report}");
         assert!(report.contains(REDACTED), "{report}");
     }
+    #[test]
+    fn event_writes_are_backgrounded_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = Telemetry::start(uploading(dir.path())).unwrap();
+
+        telemetry.app_started(Some("en-GB".into()));
+        telemetry.feature(Feature::TerminalCommandRun, Outcome::Success, None);
+        telemetry.app_exited(Some(0));
+
+        let queued = telemetry.queue_writer_stats();
+        // app_started, the feature, app_exited and its SessionSummary feature.
+        assert_eq!(queued.queued, 4, "every event was handed to the writer");
+        assert!(
+            telemetry.flush_queue(Duration::from_secs(5)),
+            "the queue writer answered"
+        );
+        let written = telemetry.queue_writer_stats();
+        assert_eq!(written.written, 4);
+        assert!(written.batches >= 1 && written.batches <= 4);
+        assert_eq!(queued_events(&telemetry).len(), 4);
+    }
+
+    #[test]
+    fn shutdown_flushes_the_last_events_before_draining_the_uploader() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = uploading(dir.path());
+        config.request_timeout = Duration::from_millis(50);
+        let telemetry = Telemetry::start(config).unwrap();
+
+        telemetry.app_started(None);
+        telemetry.app_exited(Some(7));
+        let outcome = telemetry
+            .shutdown(Duration::from_secs(5))
+            .expect("the upload worker answered");
+        assert_eq!(outcome.uploaded, 0, "the collector is unreachable");
+        assert!(outcome.remaining >= 2);
+
+        let entries = telemetry.queue().entries();
+        let exited = entries.iter().any(|(_, entry)| match &entry.item {
+            QueuedItem::Event(envelope) => matches!(
+                &envelope.event,
+                TelemetryEvent::AppExited { exit_code: Some(7), .. }
+            ),
+            QueuedItem::Crash(_) => false,
+        });
+        assert!(exited, "the shutdown event reached disk before the drain: {entries:?}");
+    }
+
 }

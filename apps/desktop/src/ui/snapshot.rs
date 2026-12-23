@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use goble_harness_types::MediumKind;
@@ -42,7 +42,7 @@ pub struct SubAgentViewSnapshot {
     /// time. `None` when the child has no record in this pane anymore, which
     /// leaves the conversation itself on screen.
     pub row: Option<goble_ui::SubAgentRow>,
-    pub messages: Vec<UiChatMessage>,
+    pub messages: Rc<Vec<UiChatMessage>>,
     /// The message typed into the child view, and its caret: the app owns both
     /// so the composer survives the per-frame rebuild.
     pub draft: std::rc::Rc<std::cell::RefCell<String>>,
@@ -114,7 +114,7 @@ impl WorkerPaneSnapshot {
 #[derive(Clone, Debug)]
 pub struct PaneChatSnapshot {
     pub conversation_id: String,
-    pub messages: Vec<UiChatMessage>,
+    pub messages: Rc<Vec<UiChatMessage>>,
     /// Whether the store has older rows beyond the loaded page. The transcript
     /// draws its top-edge sentinel while this is true (or while loading/errored).
     pub history_has_more: bool,
@@ -322,7 +322,7 @@ pub struct UiSnapshot {
     pub sidebar_search_caret: Rc<RefCell<usize>>,
     pub new_conversation_draft: String,
     pub create_focused: bool,
-    pub chat_messages: Vec<UiChatMessage>,
+    pub chat_messages: Rc<Vec<UiChatMessage>>,
     /// App-owned fold per completed turn, keyed by its first message id.
     pub turn_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
     /// App-owned per-message element cache, so a streaming turn rebuilds only
@@ -403,9 +403,8 @@ pub struct UiSnapshot {
     /// Unlike [`Self::pane_live_work`], this keeps completed runs and their
     /// output so the panel can show history, not only work in flight.
     pub pane_background_tasks: HashMap<u64, Vec<BackgroundTaskRecord>>,
-    /// The terminal pane the side panel's Terminal tab shows. Chosen once from
-    /// an existing session and kept across re-opens, so focusing the tab never
-    /// attaches a second shell.
+    /// The terminal pane the side panel's Terminal tab shows: its reserved
+    /// side-terminal pane id, independent of every workspace pane.
     pub side_terminal_pane: u64,
     /// Every terminal the panel's rail lists: its own attached terminal, then
     /// the terminal panes the active space explicitly holds. Normally one.
@@ -533,7 +532,7 @@ pub struct UiSnapshot {
     pub settings_workers: Vec<(String, String, String, bool)>,
     /// The settings tab's whole state: the file projection and the tab's
     /// interaction state. One field rather than one per row.
-    pub settings: SettingsUiState,
+    pub settings: Rc<SettingsUiState>,
     /// The page the settings tab shows, read off its leaf.
     /// The settings tab's two-region keyboard focus, and the pane control it is
     /// on.
@@ -563,6 +562,8 @@ pub struct UiSnapshot {
     /// Whether closing a file pane with unsaved edits saves it first instead
     /// of asking.
     pub auto_save_on_close: bool,
+    /// Whether code in the diff and standalone file views wraps long lines.
+    pub word_wrap: bool,
     /// The pane a close is waiting on, or `None` when no dialog is up.
     pub pending_close_pane: Option<u64>,
     /// The one file chip a close is waiting on, as `(pane, path)`.
@@ -653,10 +654,17 @@ pub struct UiSnapshot {
     pub conversations_expanded: bool,
     /// Which of the sidebar's views is showing.
     pub sidebar_view: SidebarView,
+    /// The sidebar's cached visible conversation order (also used by the
+    /// root's Cmd/Ctrl+1..9 shortcut), shared from the frame's sidebar model.
+    pub sidebar_visible_ids: Rc<Vec<String>>,
+    /// Conversation id -> Command-digit chip (1..9) in the visible order.
+    pub sidebar_shortcut_digits: Rc<HashMap<String, u8>>,
+    /// Conversation id -> hover-card directory, resolved once per model build.
+    pub card_directories: Rc<HashMap<String, String>>,
     /// The starred conversations, by id: the sidebar's Starred section.
-    pub starred: Vec<String>,
+    pub starred: Rc<HashSet<String>>,
     /// The sidebar sections the user collapsed, by key.
-    pub collapsed_sections: Vec<String>,
+    pub collapsed_sections: Rc<HashSet<String>>,
     /// The project explorer: which directory the tree shows (the active pane's
     /// working directory) and its rows, flattened to what is on screen.
     pub explorer_root: String,
@@ -727,6 +735,8 @@ pub struct UiSnapshot {
     pub side_files_show_explorer: bool,
     /// 848: the side file tab's tree column.
     pub side_file_tree_open: bool,
+    /// Whether the standalone-file topbar's ellipsis menu is open.
+    pub file_topbar_menu_open: std::rc::Rc<std::cell::RefCell<bool>>,
     pub side_file_tree_width: std::rc::Rc<std::cell::RefCell<f32>>,
     pub side_file_tree_resizing: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 1299/1300: the side file tab's Find bar.
@@ -743,6 +753,7 @@ pub struct UiSnapshot {
     pub file_find_scroll_pending: std::rc::Rc<std::cell::RefCell<bool>>,
     /// 849: the "Open File" spotlight's real recent files and its controls.
     pub recent_files: Vec<crate::state::RecentFile>,
+    pub recent_files_loading: bool,
     pub file_spotlight_open: bool,
     pub file_spotlight_query: String,
     pub file_spotlight_expanded: bool,
@@ -893,6 +904,8 @@ pub struct UiSnapshot {
     /// Per-pane rich-input controls (auto-approve, model, branch, harness mode,
     /// dropdown open flags), keyed by pane id.
     pub pane_controls: HashMap<u64, PaneControls>,
+    /// Shared cache of the composer's slash/skill/mention menus.
+    pub slash_cache: Rc<RefCell<crate::ui::palette::SlashCommandCache>>,
     /// Live terminal sessions + input mirrors, shared with the terminal pane
     /// elements so they can spawn/read/write a PTY without blocking the UI
     /// thread. Cloned by `Rc` each frame (never the sessions themselves).

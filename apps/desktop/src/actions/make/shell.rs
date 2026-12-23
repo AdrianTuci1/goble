@@ -1,6 +1,7 @@
 //! Shell action bindings: one field of [`UiActions`] per
 //! callback this surface owns. Moved verbatim from the former `make_actions`.
 
+use super::asks::*;
 use super::setup::*;
 use super::*;
 
@@ -263,14 +264,12 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
             state.open_settings_tab(None);
         })),
         on_open_models_settings: Rc::new(RefCell::new(move || {
-            let started = std::time::Instant::now();
             let mut state = on_open_models_settings.borrow_mut();
             state.leave_content_pages();
             state.settings.page = crate::ui::SettingsCategory::Providers;
             state.settings_overlay_open = true;
             state.settings.region = crate::ui::settings::SettingsRegion::Rail;
             state.settings.focused_field = None;
-            eprintln!("[settings-profile] open={:?} (models)", started.elapsed());
         })),
         on_add_model: Rc::new(RefCell::new(move || {
             let mut state = on_add_model.borrow_mut();
@@ -347,7 +346,25 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                     }
                 }
                 SideTabAction::DeleteSideQuestion => {
-                    state.delete_side_question(desktop_side_tab.as_deref());
+                    let conversation = state
+                        .pane_sessions
+                        .get(&crate::state::SIDE_AGENT_PANE_ID)
+                        .map(|session| session.conversation_id.clone())
+                        .filter(|conversation| !conversation.trim().is_empty());
+                    let remote_project = conversation
+                        .as_deref()
+                        .and_then(|conversation| {
+                            desktop_side_tab
+                                .as_ref()
+                                .and_then(|desktop| desktop.remote_project_for_chat(conversation))
+                        });
+                    if state.delete_side_question(desktop_side_tab.as_deref()) {
+                        if let (Some(desktop), Some(project)) =
+                            (desktop_side_tab.as_ref(), remote_project)
+                        {
+                            spawn_remote_release(Arc::clone(desktop), project);
+                        }
+                    }
                 }
                 SideTabAction::ShowSideQuestionOrigin => {
                     state.show_side_question_origin(desktop_side_tab.as_deref());

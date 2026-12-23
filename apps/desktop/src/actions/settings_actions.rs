@@ -38,7 +38,7 @@ use crate::ui::settings::pages;
 use crate::ui::settings::state::{
     BrowserRulesForm, CatalogProvider, ConnectorForm, EnvironmentField, EnvironmentModal,
     EnvironmentVariableForm, GithubConnectForm, HarnessForm, HarnessFormField, HostForm,
-    InterfaceLayout, ModelAddMode, ModelCandidate, ModelFetchState, ModelForm, ModelFormField,
+    InterfaceLayout, ModelAddMode, ModelForm, ModelFormField,
     ModelFormToggle, ModelProtocol, ModelRowDraft, ModelRowField, NetworkSecretForm,
     SettingsAction, SettingsActions, SettingsForm, SettingsUiState, StatusKind,
 };
@@ -310,13 +310,18 @@ fn handle(
                 return;
             };
             match std::process::Command::new(path).arg("login").spawn() {
-                Ok(_) => state.settings.set_status(
-                    StatusKind::Info,
-                    format!(
-                        "Started {} login. Finish in the browser, then refresh.",
-                        snapshot.name
-                    ),
-                ),
+                Ok(child) => {
+                    // The integration login helper may wait for the browser;
+                    // reap it in the background instead of leaving a zombie.
+                    goble_ui::platform::reap_child(child);
+                    state.settings.set_status(
+                        StatusKind::Info,
+                        format!(
+                            "Started {} login. Finish in the browser, then refresh.",
+                            snapshot.name
+                        ),
+                    )
+                }
                 Err(error) => state.settings.set_status(
                     StatusKind::Error,
                     format!("Could not start {} login: {error}", snapshot.name),
@@ -365,6 +370,9 @@ fn handle(
             }
         }
         SettingsAction::RefreshHarnesses => load_harnesses(state, desktop),
+        SettingsAction::LoadMoreAgentClis => {
+            state.settings.agent_clis_expanded = true;
+        }
         SettingsAction::ToggleThemeSelect(open) => {
             state.settings.theme_select_open = open;
         }
@@ -911,55 +919,14 @@ fn handle(
                 no_service(state);
                 return;
             };
-            state.settings.busy = true;
-            let result = desktop.test_model_connection(&slug);
-            state.settings.busy = false;
-            let (kind, text) = match result {
-                Ok(report) => (
-                    if report.ok {
-                        StatusKind::Success
-                    } else {
-                        StatusKind::Error
-                    },
-                    report.line(),
-                ),
-                Err(error) => (StatusKind::Error, error),
-            };
-            state
-                .settings
-                .test_results
-                .insert(format!("model.{slug}"), (kind, text.clone()));
-            state.settings.set_status(kind, text);
+            state.begin_test_model(Arc::clone(desktop), slug);
         }
         SettingsAction::TestHarness(id) => {
             let Some(desktop) = desktop else {
                 no_service(state);
                 return;
             };
-            let result = desktop.test_harness(&id);
-            let (kind, text) = match result {
-                Ok(status) => (
-                    StatusKind::Success,
-                    format!(
-                        "{} · {}{}",
-                        status.name,
-                        status
-                            .version
-                            .clone()
-                            .unwrap_or_else(|| "no version reported".to_string()),
-                        match status.path.clone() {
-                            Some(path) if !path.is_empty() => format!(" · {path}"),
-                            _ => String::new(),
-                        }
-                    ),
-                ),
-                Err(error) => (StatusKind::Error, error),
-            };
-            state
-                .settings
-                .test_results
-                .insert(format!("harness.{id}"), (kind, text.clone()));
-            state.settings.set_status(kind, text);
+            state.begin_test_harness(Arc::clone(desktop), id);
         }
         SettingsAction::SetDefaultModel(slug) => {
             let Some(desktop) = desktop else {
@@ -1202,19 +1169,7 @@ fn handle(
                 no_service(state);
                 return;
             };
-            let result = desktop.test_mcp_config(&name);
-            let (kind, text) = match result {
-                Ok(tools) => (
-                    StatusKind::Success,
-                    format!("connected · {} tool(s)", tools.len()),
-                ),
-                Err(error) => (StatusKind::Error, error),
-            };
-            state
-                .settings
-                .test_results
-                .insert(format!("mcp.{name}"), (kind, text.clone()));
-            state.settings.set_status(kind, text);
+            state.begin_test_connector(Arc::clone(desktop), name);
         }
         SettingsAction::ConnectorFormText { field, value } => {
             let id = connector_form_id(field).to_string();
@@ -1294,16 +1249,7 @@ fn handle(
                 no_service(state);
                 return;
             };
-            let result = desktop.test_host(&name);
-            let (kind, text) = match result {
-                Ok(line) => (StatusKind::Success, line),
-                Err(error) => (StatusKind::Error, error),
-            };
-            state
-                .settings
-                .test_results
-                .insert(format!("host.{name}"), (kind, text.clone()));
-            state.settings.set_status(kind, text);
+            state.begin_test_host(Arc::clone(desktop), name);
         }
         SettingsAction::HostFormText { field, value } => {
             let id = host_form_id(field).to_string();
@@ -2891,7 +2837,8 @@ fn probe_draft(form: &ModelForm) -> ModelProbeDraft {
 }
 
 /// Fetch available models against the endpoint the form shows. Nothing is
-/// saved: a successful reply only opens the searchable picker.
+/// saved: the request runs on a worker thread and a successful reply opens the
+/// searchable picker when it lands; the button and fields show busy meanwhile.
 fn discover_models(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
     let Some(desktop) = desktop else {
         no_service(state);
@@ -2933,77 +2880,7 @@ fn discover_models(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
         form.status = None;
         form.errors.clear();
     }
-    let result = desktop.probe_model_draft(&draft);
-    if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
-        form.busy = false;
-    }
-    match result {
-        Ok(report) if report.ok => {
-            let mut seen = std::collections::BTreeSet::new();
-            let candidates: Vec<ModelCandidate> = if report.details.is_empty() {
-                report
-                    .models
-                    .into_iter()
-                    .filter(|id| seen.insert(id.clone()))
-                    .map(|id| ModelCandidate {
-                        id,
-                        input_types: vec!["text".to_string()],
-                        ..ModelCandidate::default()
-                    })
-                    .collect()
-            } else {
-                report
-                    .details
-                    .into_iter()
-                    .filter(|model| seen.insert(model.id.clone()))
-                    .map(ModelCandidate::from)
-                    .collect()
-            };
-            if candidates.is_empty() {
-                if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
-                    form.status = Some((
-                        StatusKind::Warning,
-                        "The provider listed no models. Add them by hand.".to_string(),
-                    ));
-                }
-                return;
-            }
-            let configured: std::collections::BTreeSet<String> = form
-                .models
-                .iter()
-                .map(|row| row.id.trim().to_string())
-                .filter(|id| !id.is_empty())
-                .collect();
-            let picked = if configured.is_empty() {
-                candidates.iter().map(|model| model.id.clone()).collect()
-            } else {
-                candidates
-                    .iter()
-                    .filter(|model| configured.contains(&model.id))
-                    .map(|model| model.id.clone())
-                    .collect()
-            };
-            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
-                form.fetch = Some(ModelFetchState {
-                    candidates,
-                    picked,
-                    search: String::new(),
-                    picker_open: true,
-                });
-                form.status = None;
-            }
-        }
-        Ok(report) => {
-            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
-                form.status = Some((StatusKind::Error, report.note));
-            }
-        }
-        Err(error) => {
-            if let Some(SettingsForm::Model(form)) = state.settings.form.as_mut() {
-                form.status = Some((StatusKind::Error, error));
-            }
-        }
-    }
+    state.begin_model_discovery(Arc::clone(desktop), draft);
 }
 
 /// Apply the picker's checked candidates to the editable rows. Checked

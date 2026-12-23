@@ -16,7 +16,7 @@ pub use state::{
     ThreadMessageSummary, ThreadReactionSummary, ThreadSummary, ContextUsageEvent, TokenUsageEvent, ToolCallEvent,
     VaultSecretInfo,
     WorkerConnection, WorkerInvite, WorkflowInfo, WorkflowRunInfo, WorkflowRunStep,
-    start_workflow_scheduler,
+    start_remote_reaper, start_workflow_scheduler,
 };
 pub use thread_store::ThreadStore;
 pub use worker_manager::WorkerClient;

@@ -30,6 +30,7 @@ impl UiState {
             .get(self.active_side_tab)
             .copied()
             .unwrap_or(super::SideTabKind::Overview);
+        let had_browser = self.side_tabs.contains(&super::SideTabKind::Browser);
         let mut seen: Vec<super::SideTabKind> = Vec::new();
         self.side_tabs.retain(|kind| {
             if seen.contains(kind) {
@@ -39,6 +40,9 @@ impl UiState {
                 true
             }
         });
+        if had_browser && !self.side_tabs.contains(&super::SideTabKind::Browser) {
+            self.browser_close_requested.set(true);
+        }
         if self.side_tabs.is_empty() {
             self.side_tabs.push(super::SideTabKind::Overview);
         }
@@ -92,26 +96,11 @@ impl UiState {
 
     /// The pane id the side panel's Terminal tab is attached to.
     ///
-    /// The panel attaches to a terminal session that already exists instead of
-    /// spawning one per visit: the remembered pane while its session is live,
-    /// then the active pane's session, then any live session. Only when none
-    /// exists does it fall back to the active pane, which
-    /// [`Self::ensure_side_terminal`] starts. The terminal has no workspace
-    /// pane of its own any more — it lives only in the side panel, attached to
-    /// a session id that may be the active chat pane's id — so no leaf kind is
-    /// consulted here.
+    /// The side terminal owns a reserved id outside the workspace pane tree,
+    /// so it never shares a session key with a chat pane or its agent shell.
+    /// It is the only interactive terminal surface.
     pub fn side_terminal_pane_id(&self) -> u64 {
-        let sessions = self.terminal.borrow();
-        let has = |id: u64| sessions.sessions.contains_key(&id);
-        if let Some(id) = self.side_terminal_pane.filter(|id| has(*id)) {
-            return id;
-        }
-        if has(self.active_pane_id) {
-            return self.active_pane_id;
-        }
-        let mut ids: Vec<u64> = sessions.sessions.keys().copied().collect();
-        ids.sort_unstable();
-        ids.first().copied().unwrap_or(self.active_pane_id)
+        super::SIDE_TERMINAL_PANE_ID
     }
 
     /// Attach the side panel's Terminal tab to its one terminal, starting one
@@ -120,11 +109,20 @@ impl UiState {
     pub fn ensure_side_terminal(&mut self) -> u64 {
         let pane_id = self.side_terminal_pane_id();
         self.side_terminal_pane = Some(pane_id);
+        // The side terminal follows the active pane's directory as its start
+        // cwd, but owns no workspace pane session state of its own.
+        let active = self.active_pane_id;
         let cwd = self
             .pane_sessions
             .get(&pane_id)
             .map(|session| session.path.clone())
             .filter(|path| !path.trim().is_empty())
+            .or_else(|| {
+                self.pane_sessions
+                    .get(&active)
+                    .map(|session| session.path.clone())
+                    .filter(|path| !path.trim().is_empty())
+            })
             .unwrap_or_else(|| self.composer_path.clone());
         self.terminal.borrow_mut().ensure_session(pane_id, &cwd);
         pane_id
@@ -138,11 +136,11 @@ impl UiState {
         vec![self.side_terminal_pane_id()]
     }
 
-    /// Point the Terminal tab at one of the rail's terminals without moving
-    /// the pane tree. The attached id is remembered, so the next frame and
-    /// every later re-open keep showing that same shell.
-    pub fn select_side_terminal(&mut self, pane_id: u64) {
-        self.side_terminal_pane = Some(pane_id);
+    /// Point the Terminal tab at its one terminal without moving the pane
+    /// tree. The side terminal always keeps its reserved id, so selecting it
+    /// never attaches to (or kills) a workspace pane's shell.
+    pub fn select_side_terminal(&mut self, _pane_id: u64) {
+        self.side_terminal_pane = Some(self.side_terminal_pane_id());
         self.ensure_side_terminal();
     }
 
@@ -521,10 +519,10 @@ impl UiState {
         }
     }
 
-    /// Terminate the terminal the side panel's Terminal tab shows. The shell
-    /// session is killed in place; the pane id it was attached to (usually the
-    /// active chat pane's) is untouched, because the terminal is only a
-    /// side-panel surface now. Returns the session id that was closed.
+    /// Terminate the terminal the side panel's Terminal tab shows. Only the
+    /// side terminal's own reserved session is killed: the active chat pane's
+    /// agent shell (and every workspace pane) is untouched. Returns the pane
+    /// id of the side terminal that was closed.
     fn close_side_terminal_pane(&mut self) -> u64 {
         let pane_id = self.side_terminal_pane_id();
         self.terminal.borrow_mut().kill_pane(pane_id);
@@ -559,6 +557,11 @@ impl UiState {
         let removed = self.side_tabs.remove(index);
         if removed == super::SideTabKind::SubAgent {
             self.side_sub_agent_view = None;
+        }
+        if removed == super::SideTabKind::Browser {
+            // Closing the Browser tab must actually destroy the native WebView,
+            // not only hide it behind the next surface.
+            self.browser_close_requested.set(true);
         }
         if self.side_tabs.is_empty() {
             self.active_side_tab = 0;
@@ -602,12 +605,36 @@ impl UiState {
     /// query. Called once per frame, so a result appears as soon as the walk
     /// behind it lands — whichever pane's directory the user has moved to.
     pub fn take_global_search_result(&mut self) {
+        self.take_global_search_result_at(std::time::Instant::now());
+    }
+
+    /// Take the search answer for the newest query, after letting a query that
+    /// has rested past its debounce start its walk. The frame loop calls the
+    /// clock-driven form every frame; tests drive it with an explicit time.
+    pub fn take_global_search_result_at(&mut self, now: std::time::Instant) {
+        self.advance_global_search_at(now);
         let Some(outcome) = self.global_search_worker.take() else {
             return;
         };
         self.global_search_rows = outcome.rows;
         self.global_search_error = outcome.error;
         self.global_search_searched = true;
+    }
+
+    /// Start the pending query's walk once its quiet period has passed.
+    pub fn advance_global_search_at(&mut self, now: std::time::Instant) {
+        let Some((root, query)) = self.global_search_debounce.take_due(now) else {
+            return;
+        };
+        if self.global_search_query == query && !query.trim().is_empty() {
+            self.global_search_worker.search(&root, &query);
+        }
+    }
+
+    /// Whether the global search debounce or the worker still has work in
+    /// flight, so the frame clock keeps running until its answer lands.
+    pub fn global_search_pending(&self) -> bool {
+        self.global_search_debounce.is_pending()
     }
 
     /// Start from real backend data. Falls back to an empty state when the
@@ -631,7 +658,7 @@ impl UiState {
             sidebar_search_caret: Rc::new(RefCell::new(0)),
             new_conversation_draft: String::new(),
             create_focused: false,
-            chat_messages: Vec::new(),
+            chat_messages: SharedTranscript::default(),
             pending_ask: None,
             queued_messages_collapsed: HashMap::new(),
             side_question_origin: None,
@@ -708,11 +735,12 @@ impl UiState {
             settings_llm_base_url: String::new(),
             settings_llm_temperature: "0.7".to_string(),
             settings_workers: Vec::new(),
-            settings: crate::ui::settings::SettingsUiState::default(),
+            settings: crate::ui::settings::SharedSettings::default(),
             update: None,
             update_view: crate::update::UpdateView::default(),
             vim_mode: false,
             auto_save_on_close: false,
+            word_wrap: true,
             conversation_width: crate::ui::settings::state::ConversationWidth::default(),
             context_quota_indicator: false,
             screen_reader_mode: false,
@@ -782,6 +810,7 @@ impl UiState {
             global_search_focused: false,
             global_search_caret: Rc::new(RefCell::new(0)),
             global_search_worker: Rc::new(SearchWorker::new()),
+            global_search_debounce: SearchDebounce::default(),
             sidebar_scroll: Rc::new(RefCell::new(ScrollState::default())),
             explorer_hover: Rc::new(RefCell::new(None)),
             review_hover: Rc::new(RefCell::new(None)),
@@ -817,6 +846,9 @@ impl UiState {
             space_rename_focused: false,
             space_menu: Rc::new(RefCell::new(None)),
             file_menu: Rc::new(RefCell::new(None)),
+            git_jobs: Rc::new(RefCell::new(crate::git_process::GitJobRegistry::new())),
+            git_tasks: Default::default(),
+            settings_tasks: Default::default(),
             agent_cards: HashMap::new(),
             new_agent_hover: Rc::new(RefCell::new(false)),
             spaces: default_spaces(),
@@ -842,11 +874,13 @@ impl UiState {
                 },
             )]),
             pane_runtime: HashMap::new(),
+            refresh_work: RefreshWorkCounters::default(),
             pane_workers: HashMap::new(),
             pane_ssh: HashMap::new(),
             harness_chats: HashMap::new(),
             harness_title_attempts: HashMap::new(),
             harness_session_titles: std::collections::HashSet::new(),
+            harness_title_worker: super::harness_titles::HarnessTitleWorker::new(),
             ssh_host_entries: Vec::new(),
             ssh_host_picker_open: false,
             ssh_host_picker_index: 0,
@@ -861,6 +895,7 @@ impl UiState {
             ssh_window: None,
             ssh_connect_progress: None,
             ssh_connect_status_file: None,
+            ssh_connect_status_checked: None,
             ssh_selector_menu_open: Rc::new(RefCell::new(false)),
             ssh_window_launch_requests: Vec::new(),
             ssh_window_launcher: None,
@@ -893,6 +928,7 @@ impl UiState {
             browser_url_scroll: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             browser_url_select_all: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
+            browser_close_requested: std::rc::Rc::new(std::cell::Cell::new(false)),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             review_rail_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
@@ -910,6 +946,7 @@ impl UiState {
             last_opened_file: None,
             side_files_show_explorer: false,
             side_file_tree_open: true,
+            file_topbar_menu_open: Rc::new(RefCell::new(false)),
             side_file_tree_width: std::rc::Rc::new(std::cell::RefCell::new(240.0)),
             side_file_tree_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             file_find_open: false,
@@ -924,6 +961,8 @@ impl UiState {
             file_find_total: std::rc::Rc::new(std::cell::RefCell::new(0)),
             file_find_scroll_pending: std::rc::Rc::new(std::cell::RefCell::new(false)),
             recent_files: Vec::new(),
+            recent_files_loading: false,
+            recent_scan_worker: RecentScanWorker::new(),
             file_spotlight_open: false,
             file_spotlight_query: String::new(),
             file_spotlight_expanded: false,
@@ -956,6 +995,7 @@ impl UiState {
             pane_terminal_scroll: HashMap::new(),
             file_scroll: HashMap::new(),
             file_hscroll: HashMap::new(),
+            file_refresh_requests: HashSet::new(),
             pane_open_files: HashMap::new(),
             file_buffers: HashMap::new(),
             terminal: Rc::new(RefCell::new(TerminalRegistry::for_app())),
@@ -970,6 +1010,13 @@ impl UiState {
             inbox_anchor: Rc::new(RefCell::new(None)),
             announcements: Vec::new(),
             next_inbox_id: 1,
+            agent_notifications: true,
+            agent_sounds: false,
+            agent_sound_volume: 100,
+            window_focused: Rc::new(Cell::new(true)),
+            notification_backend: crate::notifications::platform_backend(),
+            notification_policy: crate::notifications::NotificationPolicy::new(),
+            last_alert_outcome: None,
             agent_dashboard: AgentDashboardState::default(),
             show_onboarding_tip: false,
             add_space_menu_open: Rc::new(RefCell::new(false)),
@@ -1290,9 +1337,20 @@ impl UiState {
         conversation_id: &str,
         has_agent_reply: bool,
     ) -> ConversationStatus {
-        let runtime = self
-            .pane_id_for_conversation(conversation_id)
-            .and_then(|pane_id| self.pane_runtime.get(&pane_id));
+        let pane_id = self.pane_id_for_conversation(conversation_id);
+        self.conversation_status_for(conversation_id, has_agent_reply, pane_id)
+    }
+
+    /// [`Self::conversation_status`] with the pane lookup already resolved, so
+    /// the per-frame pass resolves every conversation's owning pane once
+    /// instead of scanning the sessions for each card.
+    fn conversation_status_for(
+        &self,
+        conversation_id: &str,
+        has_agent_reply: bool,
+        pane_id: Option<u64>,
+    ) -> ConversationStatus {
+        let runtime = pane_id.and_then(|pane_id| self.pane_runtime.get(&pane_id));
         if let Some(rt) = runtime {
             // DSH separates "running" (the spinner ring) from "stopped on the
             // user" (the amber dot): a pending approval/question is the latter,
@@ -1363,11 +1421,36 @@ impl UiState {
     /// writing anything to the store, so the statuses are re-read each frame
     /// rather than only when a conversation changes.
     pub fn refresh_conversation_statuses(&mut self) {
-        for index in 0..self.conversations.len() {
-            let entry = &self.conversations[index];
-            let status = self.conversation_status(&entry.id, entry.has_agent_reply);
-            self.conversations[index].status = status;
+        let _ = self.refresh_conversation_statuses_counted();
+    }
+
+    /// Re-derive the card statuses, writing only the entries that changed and
+    /// resolving the pane owners in one pass. Returns how many statuses were
+    /// written, which is zero on a frame where nothing moved.
+    pub fn refresh_conversation_statuses_counted(&mut self) -> usize {
+        let statuses: Vec<ConversationStatus> = {
+            let mut owners: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+            for (pane_id, session) in &self.pane_sessions {
+                if !session.conversation_id.is_empty() {
+                    owners.entry(session.conversation_id.as_str()).or_insert(*pane_id);
+                }
+            }
+            self.conversations
+                .iter()
+                .map(|entry| {
+                    let pane_id = owners.get(entry.id.as_str()).copied();
+                    self.conversation_status_for(&entry.id, entry.has_agent_reply, pane_id)
+                })
+                .collect()
+        };
+        let mut changed = 0;
+        for (entry, status) in self.conversations.iter_mut().zip(statuses) {
+            if entry.status != status {
+                entry.status = status;
+                changed += 1;
+            }
         }
+        changed
     }
 
     /// The directory a harness conversation ran in.
@@ -1442,6 +1525,12 @@ impl UiState {
             .unwrap_or_default()
     }
 
+    /// Whether `harness` keeps its sessions in SQLite, whose reads go through
+    /// the bounded `sqlite3` helper and therefore run on the title worker.
+    fn harness_title_uses_sqlite(harness_id: &str) -> bool {
+        matches!(harness_id, "antigravity" | "hermes")
+    }
+
     /// Name the harness conversations that are still named for their harness,
     /// from the title the harness recorded for the session each one owns.
     ///
@@ -1466,13 +1555,15 @@ impl UiState {
         desktop: &DesktopState,
         chats: &[goble_desktop_service::Chat],
     ) -> HashMap<String, String> {
-        // Which session each conversation owns is settled first: the titles
-        // below are read from those sessions, and a directory holding several
-        // conversations would otherwise name them all from the newest one.
+        // Fold any finished background SQLite lookup first: its answers name
+        // cards and settle session claims before this pass builds the rows.
+        let mut retitled = self.apply_harness_lookup_results(desktop);
+        // Which session each non-SQLite conversation owns is still settled
+        // synchronously (those stores are plain files). SQLite-backed stores
+        // are read on the worker thread instead.
         self.claim_harness_sessions(desktop, chats);
-        let chats = desktop.list_chats();
-        let mut retitled = HashMap::new();
-        for chat in &chats {
+        let all_chats = desktop.list_chats();
+        for chat in &all_chats {
             // Only a conversation the store records a CLI harness for: a model
             // provider's own chats are named from their transcript, and an
             // empty provider is the native harness.
@@ -1484,6 +1575,9 @@ impl UiState {
             else {
                 continue;
             };
+            if Self::harness_title_uses_sqlite(harness.id) {
+                continue;
+            }
             let session = chat
                 .agent_id
                 .as_deref()
@@ -1492,7 +1586,7 @@ impl UiState {
             // The title the card carries now, when the app wrote it: a name the
             // user typed is theirs and is left alone.
             let ours = self.harness_title_attempts.get(&chat.id) == Some(&chat.title);
-            let directory = self.harness_directory(chat, harness, &chats);
+            let directory = self.harness_directory(chat, harness, &all_chats);
             if session.is_some() && self.harness_session_titles.contains(&chat.id) {
                 continue;
             }
@@ -1535,24 +1629,227 @@ impl UiState {
                 }
                 None => None,
             };
-            if session.is_some() && title.is_some() {
-                self.harness_session_titles.insert(chat.id.clone());
-            }
-            self.harness_title_attempts
-                .insert(chat.id.clone(), title.clone().unwrap_or_default());
             let Some(title) = title else {
+                self.harness_title_attempts
+                    .insert(chat.id.clone(), String::new());
                 continue;
             };
-            if self.retitle_unnamed_harness_conversation(
+            let renamed = self.retitle_unnamed_harness_conversation(
                 &chat.id,
                 harness,
                 Some(title.clone()),
                 desktop,
-            ) {
+            );
+            if session.is_some() {
+                self.harness_session_titles.insert(chat.id.clone());
+            }
+            self.harness_title_attempts
+                .insert(chat.id.clone(), title.clone());
+            if renamed {
                 retitled.insert(chat.id.clone(), title);
             }
         }
+        // SQLite-backed harnesses go to the background worker: a locked store
+        // must never block this refresh.
+        self.schedule_harness_lookups(desktop, &all_chats);
         retitled
+    }
+
+    /// Apply any finished background SQLite harness lookups to the store and
+    /// return the conversation titles that were written.
+    fn apply_harness_lookup_results(&mut self, desktop: &DesktopState) -> HashMap<String, String> {
+        let results = self.harness_title_worker.drain();
+        let mut retitled = HashMap::new();
+        for result in results {
+            for (chat_id, signature) in result.completed {
+                self.harness_title_worker.clear_pending(&chat_id, &signature);
+            }
+            for (chat_id, session) in result.claims {
+                let chats = desktop.list_chats();
+                let Some(chat) = chats.iter().find(|chat| chat.id == chat_id) else {
+                    continue;
+                };
+                if chat
+                    .agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|id| !id.is_empty())
+                {
+                    continue;
+                }
+                if chats
+                    .iter()
+                    .any(|other| other.id != chat_id && other.agent_id.as_deref() == Some(session.as_str()))
+                {
+                    continue;
+                }
+                if let Err(error) = desktop.set_chat_agent_id(&chat_id, Some(&session)) {
+                    log::warn!("set_chat_agent_id for {chat_id} failed: {error}");
+                }
+            }
+            for outcome in result.titles {
+                let chats = desktop.list_chats();
+                let Some(chat) = chats.iter().find(|chat| chat.id == outcome.chat_id).cloned() else {
+                    continue;
+                };
+                let Some(harness) = chat
+                    .provider
+                    .as_deref()
+                    .and_then(goble_core::harness::harness_by_id)
+                    .filter(|spec| spec.tui)
+                else {
+                    continue;
+                };
+                let directory = self.harness_directory(&chat, harness, &chats);
+                let directory = crate::state::expand_path(&directory);
+                let ours = self.harness_title_attempts.get(&chat.id) == Some(&chat.title);
+                let unnamed = is_unnamed_harness_title(&chat.title, harness, &directory);
+                match outcome.title {
+                    Some(title) => {
+                        if !(ours || unnamed || chat.title == title) {
+                            // The user renamed the conversation while the
+                            // lookup was in flight: their name stands.
+                            continue;
+                        }
+                        let renamed = self.retitle_unnamed_harness_conversation(
+                            &chat.id,
+                            harness,
+                            Some(title.clone()),
+                            desktop,
+                        );
+                        if outcome.session.is_some() {
+                            self.harness_session_titles.insert(chat.id.clone());
+                        }
+                        self.harness_title_attempts
+                            .insert(chat.id.clone(), title.clone());
+                        self.harness_title_worker.clear_negative(&chat.id);
+                        if renamed {
+                            retitled.insert(chat.id.clone(), title);
+                        }
+                    }
+                    None => {
+                        if !(ours || unnamed) {
+                            continue;
+                        }
+                        let signature = super::harness_titles::lookup_signature(
+                            &chat,
+                            harness.id,
+                            &directory,
+                            outcome.session.as_deref(),
+                        );
+                        if signature == outcome.signature {
+                            self.harness_title_attempts
+                                .insert(chat.id.clone(), String::new());
+                            self.harness_title_worker
+                                .mark_negative(chat.id.clone(), outcome.signature);
+                        }
+                    }
+                }
+            }
+        }
+        retitled
+    }
+
+    /// Drain finished background harness lookups on the frame path. Called
+    /// beside the other background collectors so a landed title paints even if
+    /// no store event follows.
+    pub fn poll_harness_title_results(&mut self, desktop: &DesktopState) {
+        let _ = self.apply_harness_lookup_results(desktop);
+    }
+
+    /// Whether a background harness title/session lookup is still in flight.
+    pub fn harness_title_lookups_pending(&self) -> bool {
+        self.harness_title_worker.has_work()
+    }
+
+    /// Hand every unresolved SQLite-backed harness conversation to the title
+    /// worker. The helper processes run off this thread with their own timeout,
+    /// so a locked database never freezes the refresh pass.
+    fn schedule_harness_lookups(
+        &mut self,
+        desktop: &DesktopState,
+        chats: &[goble_desktop_service::Chat],
+    ) {
+        let mut job_chats = Vec::new();
+        let mut pending = Vec::new();
+        let mut recovered = Vec::new();
+        for chat in chats {
+            let Some(harness) = chat
+                .provider
+                .as_deref()
+                .and_then(goble_core::harness::harness_by_id)
+                .filter(|spec| spec.tui)
+            else {
+                continue;
+            };
+            if !Self::harness_title_uses_sqlite(harness.id) {
+                continue;
+            }
+            if self.harness_title_worker.is_pending(&chat.id) {
+                continue;
+            }
+            let session = chat
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
+            let directory = self.harness_directory(chat, harness, chats);
+            if directory.trim().is_empty() {
+                continue;
+            }
+            if chat
+                .working_dir
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                recovered.push((
+                    chat.id.clone(),
+                    crate::state::display_path(&directory),
+                ));
+            }
+            let expanded = crate::state::expand_path(&directory);
+            let ours = self.harness_title_attempts.get(&chat.id) == Some(&chat.title);
+            let mut lookup_title = !(session.is_some()
+                && self.harness_session_titles.contains(&chat.id))
+                && !(session.is_none() && ours)
+                && (ours || is_unnamed_harness_title(&chat.title, harness, &directory));
+            let signature =
+                super::harness_titles::lookup_signature(chat, harness.id, &expanded, session);
+            if lookup_title && self.harness_title_worker.is_negative(&chat.id, &signature) {
+                lookup_title = false;
+            }
+            let needs_claim = session.is_none();
+            if !needs_claim && !lookup_title {
+                continue;
+            }
+            self.harness_title_worker
+                .mark_pending(chat.id.clone(), signature.clone());
+            pending.push((chat.id.clone(), signature.clone()));
+            job_chats.push(super::harness_titles::HarnessTitleJobChat {
+                chat: chat.clone(),
+                harness_id: harness.id.to_string(),
+                directory: expanded,
+                signature,
+                needs_claim,
+                lookup_title,
+            });
+        }
+        for (chat_id, directory) in recovered {
+            if let Err(error) = desktop.set_chat_working_dir(&chat_id, &directory) {
+                log::warn!("set_chat_working_dir for {chat_id} failed: {error}");
+            }
+        }
+        if job_chats.is_empty() {
+            return;
+        }
+        let job = super::harness_titles::HarnessTitleJob { chats: job_chats };
+        if !self.harness_title_worker.enqueue(job) {
+            for (chat_id, signature) in pending {
+                self.harness_title_worker.clear_pending(&chat_id, &signature);
+            }
+        }
     }
 
     /// Give every harness conversation of a directory the session its own
@@ -1592,6 +1889,9 @@ impl UiState {
             else {
                 continue;
             };
+            if Self::harness_title_uses_sqlite(harness.id) {
+                continue;
+            }
             let directory = self.harness_directory(chat, harness, chats);
             if directory.trim().is_empty() {
                 continue;
@@ -1718,35 +2018,8 @@ impl UiState {
     /// a list that flickers while the harness works. The settled refresh after
     /// the turn ends picks the finished text up once.
     pub fn refresh_conversations(&mut self, desktop: &DesktopState) {
-        let mut chats = desktop.list_chats();
-        if self.ssh_window.is_some() {
-            // Remote window: never pull the local window's conversations (and
-            // therefore its implied project folders) into the remote sidebar.
-            // Only conversations living under one of this remote window's own
-            // project folders belong here — exactly like local projects, just
-            // isolated from the local store.
-            let remote_folders: Vec<String> = self
-                .sidebar_workspaces
-                .iter()
-                .flat_map(SidebarWorkspace::project_folders)
-                .collect();
-            chats.retain(|chat| {
-                chat.working_dir
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|dir| !dir.is_empty())
-                    .is_some_and(|dir| {
-                        remote_folders.iter().any(|folder| {
-                            let folder = folder.trim_end_matches('/');
-                            !folder.is_empty()
-                                && (dir == folder
-                                    || dir
-                                        .strip_prefix(folder)
-                                        .is_some_and(|rest| rest.starts_with('/')))
-                        })
-                    })
-            });
-        }
+        self.refresh_work.full_conversation_refreshes += 1;
+        let chats = self.window_chats(desktop);
         // The session menu's two durable flags live beside the title in the
         // store: the archived filter reads one set, the Starred block the
         // other, and both are loaded once here rather than per row.
@@ -1777,87 +2050,25 @@ impl UiState {
         // titles are read before the list is built: the rows below carry the
         // names this pass wrote.
         let retitled = self.retitle_harness_conversations(desktop, &chats);
-        self.conversations = chats
-            .iter()
-            .map(|c| {
-                let live = self.conversation_is_live(&c.id);
-                let previous = settled.get(&c.id);
-                let title = retitled
-                    .get(&c.id)
-                    .cloned()
-                    .unwrap_or_else(|| c.title.clone());
-                let (last, has_agent_reply) = match previous {
-                    Some((last, has_agent_reply)) if live => (last.clone(), *has_agent_reply),
-                    _ => {
-                        // One read of the conversation's messages answers what
-                        // its card previews, whether the agent has said
-                        // anything in it, and what it is about.
-                        let messages = desktop.list_chat_messages(&c.id).unwrap_or_default();
-                        let last = messages
-                            .last()
-                            .map(|m| m.content.clone())
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or_else(|| "New conversation".to_string());
-                        // An assistant delta is written the moment the model
-                        // starts answering and a tool result the moment one
-                        // runs, so this turns true as soon as the conversation
-                        // stops being a place the user typed into and becomes
-                        // one the agent answered. The roles are the store's own
-                        // strings; `system` is neither.
-                        let has_agent_reply = messages
-                            .iter()
-                            .any(|m| m.role == "assistant" || m.role == "tool");
-                        (last, has_agent_reply)
-                    }
-                };
-                ConversationEntry::new(c.id.clone(), title, last, time_ago(&c.updated_at))
-                    // The Workspaces group the row is listed under: the last
-                    // segment of the directory it works in, so conversations
-                    // sit under the same "workspace" the DSH sidebar shows.
-                    .with_folder(conversation_group(c.working_dir.as_deref()))
-                    // The raw stamp the row formats itself (the compact
-                    // relative time); the preformatted `timestamp` above stays
-                    // for the dashboard and the older card.
-                    .with_updated_at(c.updated_at.clone())
-                    .with_workspace_routing(
-                        c.workspace_routing
-                            .clone()
-                            .unwrap_or_else(|| "local".to_string()),
-                    )
-                    // The directory the conversation works in, drawn on its
-                    // card under the subject.
-                    .with_directory(c.working_dir.clone().unwrap_or_default())
-                    // A CLI harness writes its turns into its own terminal, so
-                    // its conversation has no assistant row in the store — and
-                    // a card with no reply is not listed. The pane running the
-                    // harness is the proof the conversation is live, so it is
-                    // what keeps that card in the sidebar.
-                    .with_has_agent_reply(
-                        has_agent_reply
-                            || self.conversation_runs_a_harness(&c.id)
-                            // A conversation opened for a CLI harness records
-                            // that harness as its provider; it stays listed
-                            // after the CLI exits, because its thread lives in
-                            // the terminal's scrollback, not in the store.
-                            || c.provider.as_deref().is_some_and(|provider| {
-                                goble_core::harness::harness_by_id(provider).is_some()
-                            }),
-                    )
-                    // What the badge on the card's harness mark reports, from
-                    // the pane that is running the conversation right now.
-                    .with_status(self.conversation_status(&c.id, has_agent_reply))
-                    // Which harness's mark the card leads with. The pane that
-                    // holds the conversation knows the CLI agent running in it;
-                    // a chat with no live pane falls back to its model provider
-                    // (the only harness identity the store records), and a chat
-                    // with neither runs the native harness.
-                    .with_harness(self.conversation_harness(&c.id, c.provider.as_deref()))
-                    // The row's archived styling/behaviour and the persisted
-                    // pin, both read from the store this pass.
-                    .with_archived(archived.contains(&c.id))
-                    .with_starred(starred.contains(&c.id))
-            })
-            .collect();
+        let mut entries = Vec::with_capacity(chats.len());
+        for c in &chats {
+            let title = retitled
+                .get(&c.id)
+                .cloned()
+                .unwrap_or_else(|| c.title.clone());
+            let previous = settled
+                .get(&c.id)
+                .map(|(last, has_agent_reply)| (last.as_str(), *has_agent_reply));
+            entries.push(self.build_conversation_entry(
+                c,
+                desktop,
+                title,
+                previous,
+                archived.contains(&c.id),
+                starred.contains(&c.id),
+            ));
+        }
+        self.conversations = entries;
         // The Starred block is the persisted pin: keep the UI set in step with
         // the store so a restart restores it and a menu toggle (which writes
         // through the service) is reflected on the next refresh.
@@ -1866,6 +2077,140 @@ impl UiState {
         // delete menu survive across frames; drop entries for removed chats.
         let ids: std::collections::HashSet<String> =
             self.conversations.iter().map(|c| c.id.clone()).collect();
+        self.agent_cards.retain(|id, _| ids.contains(id));
+        self.harness_title_attempts.retain(|id, _| ids.contains(id));
+        self.harness_session_titles.retain(|id| ids.contains(id));
+        self.harness_title_worker.retain(&ids);
+        for c in &self.conversations {
+            self.agent_cards
+                .entry(c.id.clone())
+                .or_insert_with(|| Rc::new(RefCell::new(AgentCardUi::default())));
+        }
+        if let Some(selected) = &self.selected_id {
+            if !chats.iter().any(|c| &c.id == selected) {
+                self.selected_id = chats.first().map(|c| c.id.clone());
+            }
+        } else {
+            self.selected_id = chats.first().map(|c| c.id.clone());
+        }
+        self.refresh_messages(desktop);
+    }
+
+    /// Refresh only the one conversation a live `chat:updated` event named.
+    ///
+    /// A streamed delta is one chat's transcript growing: rebuilding every
+    /// card, every pane's page, and every workspace artifact scan for it was
+    /// the streaming hot path. This pass updates that conversation's own
+    /// sidebar card (keeping the settled preview while its turn is live),
+    /// re-derives its place in the authoritative recency order, and reloads
+    /// only the pane(s) and child view(s) bound to it. Artifact scans are
+    /// opt-in: writes record their own document, turn finish and loads pass
+    /// `true`, streaming deltas pass `false`.
+    pub fn refresh_conversation_event(
+        &mut self,
+        conversation_id: &str,
+        desktop: &DesktopState,
+        refresh_artifacts: bool,
+    ) {
+        if conversation_id.trim().is_empty() {
+            self.refresh_conversations(desktop);
+            return;
+        }
+        self.refresh_work.scoped_conversation_refreshes += 1;
+        let chats = self.window_chats(desktop);
+        // A CLI harness conversation takes its name from the harness's own
+        // session store, not from streamed messages. Only that rare case pays
+        // for the harness pass here; native streaming never touches it.
+        let target_is_harness = chats
+            .iter()
+            .find(|chat| chat.id == conversation_id)
+            .and_then(|chat| chat.provider.as_deref())
+            .and_then(goble_core::harness::harness_by_id)
+            .is_some_and(|harness| harness.tui);
+        let retitled = if target_is_harness {
+            self.retitle_harness_conversations(desktop, &chats)
+        } else {
+            HashMap::new()
+        };
+        let known: std::collections::HashSet<&str> = self
+            .conversations
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        let has_missing = chats.iter().any(|chat| !known.contains(chat.id.as_str()));
+        let (archived, starred) = if has_missing {
+            (
+                desktop
+                    .archived_chat_ids()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>(),
+                desktop
+                    .starred_chat_ids()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>(),
+            )
+        } else {
+            (
+                std::collections::HashSet::new(),
+                std::collections::HashSet::new(),
+            )
+        };
+        let mut existing: std::collections::HashMap<String, ConversationEntry> = self
+            .conversations
+            .drain(..)
+            .map(|entry| (entry.id.clone(), entry))
+            .collect();
+        let target_previous = existing.get(conversation_id).map(|entry| {
+            (
+                entry.last_response.clone(),
+                entry.has_agent_reply,
+                entry.archived,
+                entry.starred,
+            )
+        });
+        let mut rebuilt = Vec::with_capacity(chats.len());
+        for chat in &chats {
+            if chat.id == conversation_id {
+                let previous = target_previous
+                    .as_ref()
+                    .map(|(last, has_agent_reply, _, _)| (last.as_str(), *has_agent_reply));
+                let (archived_flag, starred_flag) = match target_previous.as_ref() {
+                    Some((_, _, archived, starred)) => (*archived, *starred),
+                    None => (archived.contains(&chat.id), starred.contains(&chat.id)),
+                };
+                let title = retitled
+                    .get(&chat.id)
+                    .cloned()
+                    .unwrap_or_else(|| chat.title.clone());
+                rebuilt.push(self.build_conversation_entry(
+                    chat,
+                    desktop,
+                    title,
+                    previous,
+                    archived_flag,
+                    starred_flag,
+                ));
+            } else if let Some(entry) = existing.remove(&chat.id) {
+                rebuilt.push(entry);
+            } else {
+                rebuilt.push(self.build_conversation_entry(
+                    chat,
+                    desktop,
+                    chat.title.clone(),
+                    None,
+                    archived.contains(&chat.id),
+                    starred.contains(&chat.id),
+                ));
+            }
+        }
+        self.conversations = rebuilt;
+        if has_missing {
+            self.starred_conversations = starred;
+        }
+        let ids: std::collections::HashSet<String> =
+            chats.iter().map(|chat| chat.id.clone()).collect();
         self.agent_cards.retain(|id, _| ids.contains(id));
         self.harness_title_attempts.retain(|id, _| ids.contains(id));
         self.harness_session_titles.retain(|id| ids.contains(id));
@@ -1881,7 +2226,163 @@ impl UiState {
         } else {
             self.selected_id = chats.first().map(|c| c.id.clone());
         }
-        self.refresh_messages(desktop);
+        let mut pane_ids: Vec<u64> = self
+            .pane_sessions
+            .keys()
+            .copied()
+            .filter(|pane_id| {
+                self.pane_conversation_id(*pane_id).as_deref() == Some(conversation_id)
+            })
+            .collect();
+        pane_ids.sort_unstable();
+        let mut active_refreshed = false;
+        for pane_id in pane_ids {
+            self.refresh_pane_scoped(pane_id, conversation_id, desktop, refresh_artifacts);
+            if pane_id == self.active_pane_id {
+                active_refreshed = true;
+            }
+        }
+        let child_panes: Vec<u64> = self
+            .sub_agent_views
+            .iter()
+            .filter_map(|(pane_id, view)| (view.child_id == conversation_id).then_some(*pane_id))
+            .collect();
+        for pane_id in child_panes {
+            let row = self.live_sub_agent_row(pane_id, conversation_id);
+            if let Some(view) = self.sub_agent_views.get_mut(&pane_id) {
+                view.refresh(row, desktop);
+            }
+        }
+        if self
+            .side_sub_agent_view
+            .as_ref()
+            .is_some_and(|view| view.child_id == conversation_id)
+        {
+            self.refresh_side_sub_agent_view(desktop);
+        }
+        if active_refreshed {
+            self.sync_active_view();
+        }
+    }
+
+    /// The top-level chats this window lists, newest first, already scoped to
+    /// a remote window's own project folders when one is open.
+    fn window_chats(&self, desktop: &DesktopState) -> Vec<goble_desktop_service::Chat> {
+        let mut chats = desktop.list_chats();
+        if self.ssh_window.is_some() {
+            // Remote window: never pull the local window's conversations (and
+            // therefore its implied project folders) into the remote sidebar.
+            // Only conversations living under one of this remote window's own
+            // project folders belong here — exactly like local projects, just
+            // isolated from the local store.
+            let remote_folders: Vec<String> = self
+                .sidebar_workspaces
+                .iter()
+                .flat_map(SidebarWorkspace::project_folders)
+                .collect();
+            chats.retain(|chat| {
+                chat.working_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .is_some_and(|dir| {
+                        remote_folders.iter().any(|folder| {
+                            let folder = folder.trim_end_matches('/');
+                            !folder.is_empty()
+                                && (dir == folder
+                                    || dir
+                                        .strip_prefix(folder)
+                                        .is_some_and(|rest| rest.starts_with('/')))
+                        })
+                    })
+            });
+        }
+        chats
+    }
+
+    /// Build one sidebar card from a store chat row, keeping the settled
+    /// preview for a live turn and reading the transcript only for the card
+    /// this pass is actually rebuilding.
+    fn build_conversation_entry(
+        &mut self,
+        c: &goble_desktop_service::Chat,
+        desktop: &DesktopState,
+        title: String,
+        previous: Option<(&str, bool)>,
+        archived: bool,
+        starred: bool,
+    ) -> ConversationEntry {
+        let live = self.conversation_is_live(&c.id);
+        let (last, has_agent_reply) = match previous {
+            Some((last, has_agent_reply)) if live => (last.to_string(), has_agent_reply),
+            _ => {
+                // One read of the conversation's messages answers what its
+                // card previews, whether the agent has said anything in it,
+                // and what it is about.
+                self.refresh_work.conversation_preview_reads += 1;
+                let messages = desktop.list_chat_messages(&c.id).unwrap_or_default();
+                let last = messages
+                    .last()
+                    .map(|m| m.content.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "New conversation".to_string());
+                // An assistant delta is written the moment the model starts
+                // answering and a tool result the moment one runs, so this
+                // turns true as soon as the conversation stops being a place
+                // the user typed into and becomes one the agent answered. The
+                // roles are the store's own strings; `system` is neither.
+                let has_agent_reply = messages
+                    .iter()
+                    .any(|m| m.role == "assistant" || m.role == "tool");
+                (last, has_agent_reply)
+            }
+        };
+        ConversationEntry::new(c.id.clone(), title, last, time_ago(&c.updated_at))
+            // The Workspaces group the row is listed under: the last segment
+            // of the directory it works in, so conversations sit under the
+            // same "workspace" the DSH sidebar shows.
+            .with_folder(conversation_group(c.working_dir.as_deref()))
+            // The raw stamp the row formats itself (the compact relative
+            // time); the preformatted `timestamp` above stays for the
+            // dashboard and the older card.
+            .with_updated_at(c.updated_at.clone())
+            .with_workspace_routing(
+                c.workspace_routing
+                    .clone()
+                    .unwrap_or_else(|| "local".to_string()),
+            )
+            // The directory the conversation works in, drawn on its card under
+            // the subject.
+            .with_directory(c.working_dir.clone().unwrap_or_default())
+            // A CLI harness writes its turns into its own terminal, so its
+            // conversation has no assistant row in the store — and a card with
+            // no reply is not listed. The pane running the harness is the proof
+            // the conversation is live, so it is what keeps that card in the
+            // sidebar.
+            .with_has_agent_reply(
+                has_agent_reply
+                    || self.conversation_runs_a_harness(&c.id)
+                    // A conversation opened for a CLI harness records that
+                    // harness as its provider; it stays listed after the CLI
+                    // exits, because its thread lives in the terminal's
+                    // scrollback, not in the store.
+                    || c.provider.as_deref().is_some_and(|provider| {
+                        goble_core::harness::harness_by_id(provider).is_some()
+                    }),
+            )
+            // What the badge on the card's harness mark reports, from the pane
+            // that is running the conversation right now.
+            .with_status(self.conversation_status(&c.id, has_agent_reply))
+            // Which harness's mark the card leads with. The pane that holds
+            // the conversation knows the CLI agent running in it; a chat with
+            // no live pane falls back to its model provider (the only harness
+            // identity the store records), and a chat with neither runs the
+            // native harness.
+            .with_harness(self.conversation_harness(&c.id, c.provider.as_deref()))
+            // The row's archived styling/behaviour and the persisted pin, both
+            // read from the store this pass.
+            .with_archived(archived)
+            .with_starred(starred)
     }
 
     /// Reload every chat pane's transcript from its own conversation, then
@@ -1922,7 +2423,7 @@ impl UiState {
 /// Pairs are taken nearest first, and neither side is paired twice, so the
 /// conversation whose timestamp sits on a session gets it, and a conversation
 /// that sits on nothing is left without one.
-fn sessions_for_chats(
+pub(super) fn sessions_for_chats(
     chats: &[&goble_desktop_service::Chat],
     sessions: &[(String, std::time::SystemTime)],
 ) -> Vec<(String, String)> {
@@ -2190,6 +2691,50 @@ mod tests {
         state.finish_turn(1, TurnOutcome::Success);
         state.refresh_conversation_statuses();
         assert_eq!(card(&state, "c1"), Some(ConversationStatus::Default));
+    }
+
+    /// The per-frame status pass writes only changed cards, and resolves each
+    /// conversation's pane once; a settled frame writes nothing.
+    #[test]
+    fn refreshing_statuses_writes_only_the_cards_that_changed() {
+        let mut state = UiState::mock();
+        let _ = state.refresh_conversation_statuses_counted();
+        assert_eq!(
+            state.refresh_conversation_statuses_counted(),
+            0,
+            "a frame where nothing moved writes no status"
+        );
+        state.begin_turn(1);
+        assert!(
+            state.refresh_conversation_statuses_counted() >= 1,
+            "starting a turn changes its card and writes it once"
+        );
+        assert_eq!(
+            state.refresh_conversation_statuses_counted(),
+            0,
+            "a busy card already showing Running is not rewritten"
+        );
+        state.finish_turn(1, TurnOutcome::Success);
+        assert!(state.refresh_conversation_statuses_counted() >= 1);
+        assert_eq!(state.refresh_conversation_statuses_counted(), 0);
+    }
+
+    /// The per-frame tab-label pass skips tabs whose derived label did not
+    /// change and rewrites one when its pane moves.
+    #[test]
+    fn refreshing_space_labels_writes_only_the_tabs_that_changed() {
+        let mut state = UiState::mock();
+        let _ = state.refresh_space_labels_counted();
+        assert_eq!(state.refresh_space_labels_counted(), 0);
+        let old_label = state.spaces[state.active_space].name.clone();
+        state.conversations[0].name = "Q4 renamed subject".to_string();
+        assert!(state.refresh_space_labels_counted() >= 1);
+        assert_eq!(
+            state.spaces[state.active_space].name, "Q4 renamed subject",
+            "the renamed conversation's tab label follows it"
+        );
+        assert_ne!(old_label, state.spaces[state.active_space].name);
+        assert_eq!(state.refresh_space_labels_counted(), 0);
     }
 
     /// A live turn's card keeps the preview it already shows. The harness
@@ -2688,4 +3233,22 @@ mod animation_tests {
             "the duration stays inside the owner's 180–240 ms window"
         );
     }
+    #[test]
+    fn closing_the_browser_tab_requests_native_webview_destroy() {
+        let mut state = UiState::mock();
+        state.side_tabs = vec![SideTabKind::Overview, SideTabKind::Browser];
+        state.active_side_tab = 1;
+        assert!(!state.browser_close_requested.get());
+
+        // Switching to another tab hides the WebView; it does not destroy it.
+        state.select_side_tab(0);
+        assert!(!state.browser_close_requested.get());
+
+        state.close_side_tab(1);
+        assert!(
+            state.browser_close_requested.get(),
+            "closing the Browser tab destroys the native WebView"
+        );
+    }
+
 }

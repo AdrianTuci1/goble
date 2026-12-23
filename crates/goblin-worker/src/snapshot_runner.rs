@@ -66,8 +66,23 @@ impl SnapshotRunner {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(self.interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut shutdown = self.state.shutdown_receiver();
             loop {
-                interval.tick().await;
+                if *shutdown.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {}
+                }
+                if *shutdown.borrow() {
+                    break;
+                }
                 if let Err(e) = self.upload_once() {
                     tracing::warn!("snapshot upload failed: {}", e);
                 }

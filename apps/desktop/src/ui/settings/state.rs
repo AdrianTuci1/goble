@@ -1763,6 +1763,10 @@ pub struct SettingsUiState {
     /// (`PATH` resolution, no `--version` probe). The Providers page's Accounts
     /// and Agent CLIs sections render this.
     pub harnesses: Vec<goble_core::harness::HarnessStatus>,
+    /// Whether the Agent CLIs list has been expanded past its initial four-row
+    /// view by `Load more`. App-owned so the expansion survives the per-frame
+    /// element rebuild and any fold/scroll rebuild.
+    pub agent_clis_expanded: bool,
     /// T3-style integration snapshots: installed/auth/models/config.
     pub integrations: Vec<goble_core::integration::IntegrationSnapshot>,
     /// Whether the Appearance page's theme-preset list is open.
@@ -1822,6 +1826,10 @@ pub struct SettingsUiState {
     /// The last probe/test line, by row id (a model slug, a connector name, a
     /// host name).
     pub test_results: BTreeMap<String, (StatusKind, String)>,
+    /// The test rows whose async probe is still in flight, by the same row id
+    /// as `test_results`. The row draws its busy line and disables its Test
+    /// action while the key is present.
+    pub busy_tests: BTreeSet<String>,
     /// The update checker's view (the Updates page).
     pub update_view: crate::update::UpdateView,
     /// The file diagnostics the Advanced page shows.
@@ -1851,6 +1859,85 @@ impl std::fmt::Debug for SettingsUiState {
             .field("busy", &self.busy)
             .field("load_error", &self.load_error)
             .finish_non_exhaustive()
+    }
+}
+
+/// Copy-on-write handle around a [`SettingsUiState`]: app state owns one, and
+/// every per-frame snapshot shares the same allocation through `Rc` instead of
+/// deep-cloning the whole settings projection each frame. A mutation only
+/// clones the state if an older frame still holds it.
+#[derive(Clone)]
+pub struct SharedSettings(Rc<SettingsUiState>);
+
+#[cfg(test)]
+thread_local! {
+    static SETTINGS_DEEP_CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl SharedSettings {
+    pub fn new(state: SettingsUiState) -> Self {
+        Self(Rc::new(state))
+    }
+
+    /// The shared handle a frame snapshot carries.
+    pub fn shared(&self) -> Rc<SettingsUiState> {
+        Rc::clone(&self.0)
+    }
+
+    /// The pointer behind the shared handle; tests compare it across frames to
+    /// prove no per-frame rebuild clones the settings state.
+    pub fn ptr_addr(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    /// How many copy-on-write deep clones a thread has paid for. Tests reset
+    /// this and check a frame leaves it untouched.
+    #[cfg(test)]
+    pub fn deep_clone_count() -> u64 {
+        SETTINGS_DEEP_CLONES.with(|count| count.get())
+    }
+
+    /// Reset the thread-local deep clone counter.
+    #[cfg(test)]
+    pub fn reset_deep_clone_count() {
+        SETTINGS_DEEP_CLONES.with(|count| count.set(0));
+    }
+}
+
+impl Default for SharedSettings {
+    fn default() -> Self {
+        Self::new(SettingsUiState::default())
+    }
+}
+
+impl From<SettingsUiState> for SharedSettings {
+    fn from(state: SettingsUiState) -> Self {
+        Self::new(state)
+    }
+}
+
+impl std::ops::Deref for SharedSettings {
+    type Target = SettingsUiState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedSettings {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        if Rc::strong_count(&self.0) > 1 {
+            #[cfg(test)]
+            SETTINGS_DEEP_CLONES.with(|count| count.set(count.get() + 1));
+            self.0 = Rc::new((*self.0).clone());
+        }
+        Rc::get_mut(&mut self.0).expect("the clone above is uniquely owned")
+    }
+}
+
+impl std::fmt::Debug for SharedSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -1901,6 +1988,7 @@ impl Default for SettingsUiState {
             folds: BTreeSet::new(),
             form: None,
             harnesses: Vec::new(),
+            agent_clis_expanded: false,
             integrations: Vec::new(),
             theme_select_open: false,
             code_preview_open: false,
@@ -1928,6 +2016,7 @@ impl Default for SettingsUiState {
             ssh_hosts: None,
             ssh_home_override: None,
             test_results: BTreeMap::new(),
+            busy_tests: BTreeSet::new(),
             update_view: crate::update::UpdateView::default(),
             paths: SettingsPaths::default(),
             scroll: Rc::new(RefCell::new(ScrollState::default())),
@@ -2272,6 +2361,9 @@ pub enum SettingsAction {
     ToggleFold(String),
     /// Refresh the local agent-CLI detection from the service catalog.
     RefreshHarnesses,
+    /// Reveal all remaining Agent CLIs after the initial four-row view (one
+    /// click loads every remaining row; the control then disappears).
+    LoadMoreAgentClis,
 
     // ---- shortcuts ------------------------------------------------------
     /// The Shortcuts page's search query (label, hint or key).

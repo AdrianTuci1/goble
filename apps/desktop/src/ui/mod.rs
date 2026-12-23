@@ -83,8 +83,8 @@ pub mod ssh_connect;
 mod types;
 
 pub use actions::{
-    AgentDashboardAction, AiActions, DiffPanelAction, FloatStartHandler, MediaActions,
-    ProjectsActions, SideChatAction, UiActions,
+    AgentDashboardAction, AiActions, DiffPanelAction, FileViewAction, FloatStartHandler,
+    MediaActions, ProjectsActions, SideChatAction, UiActions,
 };
 pub use build::{build_ui, BuildContext};
 pub use file_menu::FileMenuAction;

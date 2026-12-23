@@ -1,20 +1,133 @@
 use super::helpers::*;
 use super::*;
 
+/// NC (TODOs 2461-2462): the Appearance theme triple draws its three Lucide
+/// glyphs in the real root, in dark/light with the default and a custom
+/// appearance accent, at normal and narrow settings widths. The selected disc
+/// takes the live accent and its icon takes the contrast ink; inactive icons
+/// stay muted. All three stay inside the sheet with equal spacing.
 #[test]
-fn dbg_narrow_settings_icons() {
-    let app = AppContext::default();
-    let (mut root, state, _dir) = app_root();
-    {
-        let mut s = state.borrow_mut();
-        s.open_settings_tab(None);
-        s.settings_overlay_open = true;
-        s.settings_overlay_wide = false;
-    }
-    let commands = render_element(&mut root, vec2f(700.0, 900.0), &app);
-    for command in &commands {
-        if let RenderCommand::DrawIcon { name, origin, .. } = command {
-            println!("ICON {name} at {origin:?}");
+fn appearance_theme_triple_draws_lucide_icons_in_dark_light_accent_and_narrow_sheets() {
+    use goble_ui::color::ColorU;
+    use goble_ui::theme::Theme;
+    for (label, base, accent) in [
+        ("dark-default", Theme::dark(), None),
+        ("light-default", Theme::light(), None),
+        ("dark-custom-accent", Theme::dark(), Some(ColorU::hex(0xe0552f))),
+        ("light-custom-accent", Theme::light(), Some(ColorU::hex(0x2f71e3))),
+    ] {
+        let mut theme = base.clone();
+        theme.custom_accent = accent;
+        let app = AppContext {
+            theme: theme.clone(),
+            ..AppContext::default()
+        };
+        let live_accent = theme.live_accent();
+        let white = ColorU::new(255, 255, 255, 255);
+        let black = ColorU::new(0, 0, 0, 255);
+        let selected_ink = if white.contrast_ratio(&live_accent) + 0.05
+            >= black.contrast_ratio(&live_accent)
+        {
+            white
+        } else {
+            black
+        };
+        assert!(
+            selected_ink.contrast_ratio(&live_accent) >= 4.5,
+            "{label}: selected icon ink is readable on the live accent"
+        );
+        for (width_label, size) in [
+            ("normal", vec2f(1440.0, 900.0)),
+            ("narrow", vec2f(760.0, 640.0)),
+        ] {
+            let (mut root, state, _dir, _desktop) = app_root_for_with_desktop(&app);
+            {
+                let mut s = state.borrow_mut();
+                s.open_settings_tab(None);
+                s.settings_overlay_open = true;
+                s.settings_set_page(crate::ui::SettingsCategory::Appearance);
+                s.settings_overlay_wide = size.x >= 900.0;
+            }
+            let _ = render_element(&mut root, size, &app);
+            let commands = render_element(&mut root, size, &app);
+            let icons: Vec<(&str, Vector2F, f32, ColorU)> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        color,
+                    } if matches!(name.as_str(), "monitor" | "sun" | "moon") => {
+                        Some((name.as_str(), *origin, *size, *color))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                icons.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
+                vec!["monitor", "sun", "moon"],
+                "{label}/{width_label}: all three theme glyphs draw in order"
+            );
+            let xs: Vec<f32> = icons.iter().map(|(_, origin, ..)| origin.x).collect();
+            assert!(
+                xs[0] < xs[1] && xs[1] < xs[2],
+                "{label}/{width_label}: icons sit left to right: {xs:?}"
+            );
+            for pair in xs.windows(2) {
+                assert!(
+                    (pair[1] - pair[0] - 34.0).abs() < 0.01,
+                    "{label}/{width_label}: equal 34pt centre pitch: {xs:?}"
+                );
+            }
+            for (name, origin, icon_size, color) in &icons {
+                assert!(
+                    (*icon_size - 16.0).abs() < 0.01,
+                    "{label}/{width_label}/{name}: 16pt icon, got {icon_size}"
+                );
+                assert!(
+                    origin.x >= 0.0
+                        && origin.x + *icon_size <= size.x
+                        && origin.y >= 0.0
+                        && origin.y + *icon_size <= size.y,
+                    "{label}/{width_label}/{name}: icon stays inside the window at {origin:?}"
+                );
+            }
+            let monitor = icons[0];
+            let sun = icons[1];
+            let moon = icons[2];
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { rect, color, corner_radius }
+                        if (*corner_radius - 16.0).abs() < 0.01
+                            && *color == live_accent
+                            && rect.width() >= 31.9
+                )),
+                "{label}/{width_label}: the selected disc takes the live accent"
+            );
+            // Exactly one of the three carries the selected contrast ink; the
+            // other two are muted. Which index is selected follows the config
+            // (empty config defaults to Dark).
+            let selected_count = [monitor, sun, moon]
+                .iter()
+                .filter(|(_, _, _, color)| *color == selected_ink)
+                .count();
+            assert_eq!(
+                selected_count, 1,
+                "{label}/{width_label}: one selected icon uses contrast ink: {icons:?}"
+            );
+            assert_eq!(
+                moon.3, selected_ink,
+                "{label}/{width_label}: Dark is selected in the default config"
+            );
+            for inactive in [monitor, sun] {
+                assert_eq!(
+                    inactive.3,
+                    theme.color(ColorToken::Muted),
+                    "{label}/{width_label}: inactive icon is muted"
+                );
+            }
         }
     }
 }

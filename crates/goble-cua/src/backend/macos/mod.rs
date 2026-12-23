@@ -158,7 +158,12 @@ impl MacosBackend {
             Err(error) => {
                 if matches!(
                     error.code.as_str(),
-                    "NATIVE_EOF" | "NATIVE_CLOSED" | "NATIVE_IO"
+                    "NATIVE_EOF"
+                        | "NATIVE_CLOSED"
+                        | "NATIVE_IO"
+                        | "NATIVE_TIMEOUT"
+                        | "NATIVE_PROTOCOL"
+                        | "NATIVE_STARTUP"
                 ) {
                     // Drop the dead proxy; state owned by the old daemon connection
                     // is gone. The next request relaunches lazily without replaying

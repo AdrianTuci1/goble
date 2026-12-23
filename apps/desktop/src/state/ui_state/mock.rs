@@ -19,7 +19,7 @@ impl UiState {
                 .with_folder("Research"),
         ];
 
-        let chat_messages = vec![
+        let chat_messages = SharedTranscript::new(vec![
             ChatMessage::from_markdown(ChatRole::User, "Salut! Cum legăm goble-ui de app?"),
             ChatMessage::new(
                 ChatRole::Assistant,
@@ -43,10 +43,11 @@ impl UiState {
                 ChatRole::Assistant,
                 "UI-ul e construit în `app` — modificările apar la recompilare.",
             ),
-        ];
+        ]);
 
-        // Snapshot of the mock transcript for pane 1's runtime, kept separate
-        // from the global `chat_messages` field that the struct literal moves.
+        // Snapshot of the mock transcript for pane 1's runtime. Sharing the
+        // `SharedTranscript` keeps this cheap; copy-on-write still gives the
+        // two views independent transcripts once either mutates.
         let pane_mock_messages = chat_messages.clone();
 
         let crons = vec![
@@ -179,11 +180,12 @@ impl UiState {
             settings_llm_base_url: String::new(),
             settings_llm_temperature: "0.7".to_string(),
             settings_workers: Vec::new(),
-            settings: crate::ui::settings::SettingsUiState::default(),
+            settings: crate::ui::settings::SharedSettings::default(),
             update: None,
             update_view: crate::update::UpdateView::default(),
             vim_mode: false,
             auto_save_on_close: false,
+            word_wrap: true,
             conversation_width: crate::ui::settings::state::ConversationWidth::default(),
             context_quota_indicator: false,
             screen_reader_mode: false,
@@ -253,6 +255,7 @@ impl UiState {
             global_search_focused: false,
             global_search_caret: Rc::new(RefCell::new(0)),
             global_search_worker: Rc::new(SearchWorker::new()),
+            global_search_debounce: SearchDebounce::default(),
             sidebar_scroll: Rc::new(RefCell::new(ScrollState::default())),
             explorer_hover: Rc::new(RefCell::new(None)),
             review_hover: Rc::new(RefCell::new(None)),
@@ -288,6 +291,9 @@ impl UiState {
             space_rename_focused: false,
             space_menu: Rc::new(RefCell::new(None)),
             file_menu: Rc::new(RefCell::new(None)),
+            git_jobs: Rc::new(RefCell::new(crate::git_process::GitJobRegistry::new())),
+            git_tasks: Default::default(),
+            settings_tasks: Default::default(),
             agent_cards: HashMap::new(),
             new_agent_hover: Rc::new(RefCell::new(false)),
             spaces: default_spaces(),
@@ -345,6 +351,7 @@ impl UiState {
                     turn_error: None,
                 },
             )]),
+            refresh_work: RefreshWorkCounters::default(),
             live_executions: HashMap::new(),
             pane_controls: HashMap::new(),
             diff_reviews: Rc::new(RefCell::new(HashMap::new())),
@@ -353,6 +360,7 @@ impl UiState {
             harness_chats: HashMap::new(),
             harness_title_attempts: HashMap::new(),
             harness_session_titles: std::collections::HashSet::new(),
+            harness_title_worker: super::harness_titles::HarnessTitleWorker::new(),
             ssh_host_entries: Vec::new(),
             ssh_host_picker_open: false,
             ssh_host_picker_index: 0,
@@ -367,6 +375,7 @@ impl UiState {
             ssh_window: None,
             ssh_connect_progress: None,
             ssh_connect_status_file: None,
+            ssh_connect_status_checked: None,
             ssh_selector_menu_open: Rc::new(RefCell::new(false)),
             ssh_window_launch_requests: Vec::new(),
             ssh_window_launcher: None,
@@ -399,6 +408,7 @@ impl UiState {
             browser_url_scroll: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             browser_url_select_all: std::rc::Rc::new(std::cell::RefCell::new(false)),
             browser_meta: std::rc::Rc::new(std::cell::RefCell::new(Default::default())),
+            browser_close_requested: std::rc::Rc::new(std::cell::Cell::new(false)),
             review_rail_width: std::rc::Rc::new(std::cell::RefCell::new(0.0)),
             review_rail_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             review_uncommitted_open: std::rc::Rc::new(std::cell::RefCell::new(false)),
@@ -416,6 +426,7 @@ impl UiState {
             last_opened_file: None,
             side_files_show_explorer: false,
             side_file_tree_open: true,
+            file_topbar_menu_open: Rc::new(RefCell::new(false)),
             side_file_tree_width: std::rc::Rc::new(std::cell::RefCell::new(240.0)),
             side_file_tree_resizing: std::rc::Rc::new(std::cell::RefCell::new(false)),
             file_find_open: false,
@@ -430,6 +441,8 @@ impl UiState {
             file_find_total: std::rc::Rc::new(std::cell::RefCell::new(0)),
             file_find_scroll_pending: std::rc::Rc::new(std::cell::RefCell::new(false)),
             recent_files: Vec::new(),
+            recent_files_loading: false,
+            recent_scan_worker: RecentScanWorker::new(),
             file_spotlight_open: false,
             file_spotlight_query: String::new(),
             file_spotlight_expanded: false,
@@ -459,6 +472,7 @@ impl UiState {
             pane_terminal_scroll: HashMap::new(),
             file_scroll: HashMap::new(),
             file_hscroll: HashMap::new(),
+            file_refresh_requests: HashSet::new(),
             pane_open_files: HashMap::new(),
             file_buffers: HashMap::new(),
             terminal: Rc::new(RefCell::new(TerminalRegistry::default())),
@@ -473,6 +487,15 @@ impl UiState {
             inbox_anchor: Rc::new(RefCell::new(None)),
             announcements: Vec::new(),
             next_inbox_id: 1,
+            agent_notifications: true,
+            agent_sounds: false,
+            agent_sound_volume: 100,
+            window_focused: Rc::new(Cell::new(true)),
+            notification_backend: Rc::new(RefCell::new(
+                crate::notifications::RecordingBackend::new(),
+            )),
+            notification_policy: crate::notifications::NotificationPolicy::new(),
+            last_alert_outcome: None,
             agent_dashboard: AgentDashboardState::default(),
             show_onboarding_tip: false,
             add_space_menu_open: Rc::new(RefCell::new(false)),

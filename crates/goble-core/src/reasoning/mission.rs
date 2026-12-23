@@ -8,9 +8,9 @@ use futures::{Stream, StreamExt};
 
 use crate::harness::{
     arc_to_sender_ref, command_candidates, command_is_sensitive_or_external, execute_tool_call,
-    harness_system_prompt, harness_tool_definitions, review_command, ChatToolCall, CommandPolicy,
-    HarnessEvent, PermissionMode, ReviewDecision, ThinkingMode, ToolCallStatus, ToolTurnContext,
-    WebSearchConfig, COMMAND_TOOL,
+    harness_system_prompt, harness_tool_definitions, review_command, run_until_cancelled,
+    ChatToolCall, CommandPolicy, HarnessEvent, PermissionMode, ReviewDecision, ThinkingMode,
+    ToolCallStatus, ToolTurnContext, WebSearchConfig, COMMAND_TOOL,
 };
 use crate::llm::{
     CompletionRequest, CompletionStreamEvent, LlmProvider, LlmToolCall, Message, Role,
@@ -1037,7 +1037,22 @@ pub(crate) fn run_mission(
                 }
 
                 let sender_ref = deploy_sender.as_ref().map(|f| arc_to_sender_ref(f));
-                let result = execute_tool_call(&store, &*runner, sender_ref, &mcp_manager, &workspace_dir, &docs_dir, call, &web_search, &turn_ctx).await;
+                // Race the tool call against the turn's cancel flag. A shell
+                // command in flight is dropped when the turn is cancelled, and
+                // its drop guard kills the whole process group instead of
+                // waiting out the 60 s command timeout.
+                let result = match run_until_cancelled(
+                    execute_tool_call(&store, &*runner, sender_ref, &mcp_manager, &workspace_dir, &docs_dir, call, &web_search, &turn_ctx),
+                    || cancel.load(Ordering::Relaxed),
+                )
+                .await
+                {
+                    Some(result) => result,
+                    None => {
+                        yield HarnessEvent::Error("cancelled".to_string());
+                        return;
+                    }
+                };
                 match result {
                     Ok(outcome) => {
                         let value = outcome.output;

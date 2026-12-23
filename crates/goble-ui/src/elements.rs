@@ -40,12 +40,13 @@ pub use diff::{
 pub mod markdown;
 pub mod media_preview;
 pub use accent::{
-    chip_fill, highlight_band, highlight_ink, readable_accent, CHIP_BG_MIX, HIGHLIGHT_BG_MIX,
-    MIN_ACCENT_CONTRAST,
+    chip_fill, contrast_ink, highlight_band, highlight_ink, readable_accent, CHIP_BG_MIX,
+    HIGHLIGHT_BG_MIX, MIN_ACCENT_CONTRAST,
 };
 pub use chat_message_bubble::{
-    decode_image_path, image_extension_supported, image_format_label, ChatMessageBubble,
-    DecodedImage, FileImageView, ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
+    decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,
+    wait_for_image_decodes, ChatMessageBubble, DecodedImage, FileImageView, ImageCacheStats,
+    ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
 };
 pub use checkbox::Checkbox;
 pub use chip::Chip;
@@ -385,6 +386,30 @@ pub struct AppContext {
     /// `1.0` is the logical/1x answer every host that does not publish one
     /// gets.
     pub render_scale: Rc<Cell<f32>>,
+    /// Decoded-image LRU and off-thread decode channels shared by every clone
+    /// of this context: transcript bubbles and the file viewer use one cache.
+    /// Public so `..AppContext::default()` builds outside this crate; its
+    /// internals stay private to the UI crate.
+    pub image_cache: ImageCacheHandle,
+}
+
+/// Shared handle to one app context's decoded-image LRU and decode channels.
+/// It is opaque to hosts: read it through [`AppContext::image_cache_stats`] or
+/// wait on it through [`AppContext::wait_for_image_decodes`].
+#[derive(Clone)]
+pub struct ImageCacheHandle {
+    cache: Rc<RefCell<chat_message_bubble::image::ImageRuntime>>,
+    pending: Rc<Cell<usize>>,
+}
+
+impl ImageCacheHandle {
+    fn new() -> Self {
+        let pending = Rc::new(Cell::new(0));
+        let cache = Rc::new(RefCell::new(
+            chat_message_bubble::image::ImageRuntime::new(Rc::clone(&pending)),
+        ));
+        Self { cache, pending }
+    }
 }
 
 impl Default for AppContext {
@@ -401,11 +426,37 @@ impl Default for AppContext {
             open_menus: OpenMenus::default(),
             window_size: Rc::new(Cell::new(Vector2F::zero())),
             render_scale: Rc::new(Cell::new(1.0)),
+            image_cache: ImageCacheHandle::new(),
         }
     }
 }
 
 impl AppContext {
+    /// The decoded-image cache counters for this context.
+    pub fn image_cache_stats(&self) -> ImageCacheStats {
+        self.image_cache.cache.borrow().stats()
+    }
+
+    /// Whether any image decode requested on this context is still pending.
+    pub fn image_decodes_pending(&self) -> bool {
+        self.image_cache.cache.borrow().has_pending()
+    }
+
+    /// A shared counter of pending image decodes, for the frame clock.
+    pub fn image_pending_counter(&self) -> Rc<Cell<usize>> {
+        Rc::clone(&self.image_cache.pending)
+    }
+
+    /// Wait until every image decode requested on this context has landed.
+    /// Returns `false` on timeout; deterministic for tests and shutdown.
+    pub fn wait_for_image_decodes(&self, timeout: std::time::Duration) -> bool {
+        wait_for_image_decodes(self, timeout)
+    }
+
+    pub(crate) fn image_runtime(&self) -> &Rc<RefCell<chat_message_bubble::image::ImageRuntime>> {
+        &self.image_cache.cache
+    }
+
     /// The window's one open-menu state.
     pub fn menus(&self) -> &OpenMenus {
         &self.open_menus

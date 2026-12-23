@@ -1,6 +1,7 @@
 //! Panels action bindings: one field of [`UiActions`] per
 //! callback this surface owns. Moved verbatim from the former `make_actions`.
 
+use super::asks::*;
 use super::git::*;
 use super::search::*;
 use super::spaces::*;
@@ -27,6 +28,7 @@ pub(super) struct PanelsBindings {
     pub on_file_menu_close: Rc<RefCell<dyn FnMut()>>,
     pub on_media_preview: Rc<RefCell<dyn FnMut(MediaPreviewAction)>>,
     pub on_toggle_markdown_preview: Rc<RefCell<dyn FnMut()>>,
+    pub on_file_view: Rc<RefCell<dyn FnMut(FileViewAction)>>,
     pub on_toggle_conversations_expanded: Rc<RefCell<dyn FnMut()>>,
     pub on_select_sidebar_view: Rc<RefCell<dyn FnMut(SidebarView)>>,
     pub on_toggle_section: Rc<RefCell<dyn FnMut(String)>>,
@@ -165,6 +167,8 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
     let on_file_spotlight = Rc::clone(&state);
     let on_toggle_side_file_tree = Rc::clone(&state);
     let on_toggle_markdown_preview = Rc::clone(&state);
+    let on_file_view = Rc::clone(&state);
+    let desktop_file_view = desktop.clone();
     let on_file_find = Rc::clone(&state);
     let on_open_explorer = Rc::clone(&state);
     let desktop_explorer = desktop.clone();
@@ -472,6 +476,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         return;
                     }
                     state.agent_dashboard.confirm_delete = None;
+                    let remote_project = desktop_agent_dashboard
+                        .as_ref()
+                        .and_then(|desktop| desktop.remote_project_for_chat(&id));
                     if let Some(desktop) = desktop_agent_dashboard.as_ref() {
                         if let Err(e) = desktop.store_clone().delete_chat(&id) {
                             log::warn!("delete_chat (dashboard) failed: {e}");
@@ -480,6 +487,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     }
                     state.conversations.retain(|entry| entry.id != id);
                     state.agent_cards.remove(&id);
+                    if let (Some(desktop), Some(project)) =
+                        (desktop_agent_dashboard.as_ref(), remote_project)
+                    {
+                        spawn_remote_release(Arc::clone(desktop), project);
+                    }
                     if state.agent_dashboard.selected.as_deref() == Some(id.as_str()) {
                         state.agent_dashboard.selected = None;
                         state.agent_dashboard.reply.clear();
@@ -633,7 +645,31 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         state.toggle_diff_view(pane_id);
                     }
                     DiffPanelAction::ToggleWrap => {
-                        state.toggle_diff_wrap(pane_id);
+                        let enabled = state.toggle_word_wrap();
+                        if let Some(desktop) = desktop_diff_panel.as_ref() {
+                            if let Err(error) = desktop.set_word_wrap(enabled) {
+                                log::warn!("set_word_wrap failed: {error}");
+                            }
+                        }
+                    }
+                    DiffPanelAction::Refresh => {
+                        state.request_diff_refresh(pane_id);
+                    }
+                    DiffPanelAction::DownloadFile(path) => {
+                        let name = path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(path.as_str())
+                            .to_string();
+                        match state.download_file(&path) {
+                            Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
+                            Err(reason) => {
+                                state.show_toast(crate::state::ToastKind::DownloadFailed { reason })
+                            }
+                        }
+                    }
+                    DiffPanelAction::RevealFile(path) => {
+                        state.reveal_workspace_in_file_manager(&path);
                     }
                     DiffPanelAction::ToggleDir(path) => {
                         state.toggle_diff_dir(pane_id, &path);
@@ -720,11 +756,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Committing…".to_string(), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(
-                            cwd,
-                            GitJob::Commit(message),
-                            Arc::clone(&controls.diff_git_result),
-                        );
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::Commit(message), result, Some(handle));
                     }
                     DiffPanelAction::Push => {
                         let cwd = state.pane_cwd(pane_id);
@@ -738,7 +772,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Pushing…".to_string(), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(cwd, GitJob::Push, Arc::clone(&controls.diff_git_result));
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::Push, result, Some(handle));
                     }
                     DiffPanelAction::CreatePr => {
                         let cwd = state.pane_cwd(pane_id);
@@ -752,7 +788,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some(("Opening a pull request…".to_string(), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(cwd, GitJob::CreatePr, Arc::clone(&controls.diff_git_result));
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::CreatePr, result, Some(handle));
                     }
                     DiffPanelAction::CopyLink(path) => {
                         crate::clipboard::copy_text(&format!("file://{path}"));
@@ -777,11 +815,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         *controls.diff_git_status.borrow_mut() =
                             Some((format!("Reverting {path}…"), true));
                         *controls.diff_git_busy.borrow_mut() = true;
-                        spawn_git_job(
-                            cwd,
-                            GitJob::Revert(path),
-                            Arc::clone(&controls.diff_git_result),
-                        );
+                        let result = Arc::clone(&controls.diff_git_result);
+                        let handle = state.start_git_job(Some(pane_id));
+                        spawn_git_job(cwd, GitJob::Revert(path), result, Some(handle));
                     }
                     DiffPanelAction::OpenExternal(path) => {
                         let controls = state.pane_controls_mut(pane_id);
@@ -843,19 +879,27 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     // The review pane that owns the repository is the one that
                     // shows the job's outcome; a menu opened over the explorer
                     // still reverts, it just has no card to update.
-                    let result = state
+                    let pane_id = state
                         .spaces
                         .iter()
-                        .find_map(|space| space.diff_leaf_for(&revert.repo))
-                        .map(|pane_id| {
+                        .find_map(|space| space.diff_leaf_for(&revert.repo));
+                    let result = match pane_id {
+                        Some(pane_id) => {
                             let controls = state.pane_controls(pane_id);
                             *controls.diff_git_status.borrow_mut() =
                                 Some((format!("Reverting {}…", revert.git_path), true));
                             *controls.diff_git_busy.borrow_mut() = true;
                             controls.diff_git_result.clone()
-                        })
-                        .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
-                    spawn_git_job(revert.repo, GitJob::Revert(revert.git_path), result);
+                        }
+                        None => Arc::new(std::sync::Mutex::new(None)),
+                    };
+                    let handle = state.start_git_job(pane_id);
+                    spawn_git_job(
+                        revert.repo,
+                        GitJob::Revert(revert.git_path),
+                        result,
+                        Some(handle),
+                    );
                 }
                 FileMenuAction::OpenEditor => {
                     if let Err(error) = crate::state::open_local_path(&target.path) {
@@ -883,6 +927,62 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
             on_toggle_markdown_preview
                 .borrow_mut()
                 .toggle_side_file_markdown();
+        })),
+        on_file_view: Rc::new(RefCell::new(move |action: FileViewAction| {
+            let mut state = on_file_view.borrow_mut();
+            match action {
+                FileViewAction::ToggleWrap => {
+                    let enabled = state.toggle_word_wrap();
+                    if let Some(desktop) = desktop_file_view.as_ref() {
+                        if let Err(error) = desktop.set_word_wrap(enabled) {
+                            log::warn!("set_word_wrap failed: {error}");
+                        }
+                    }
+                }
+                FileViewAction::Refresh(path) => {
+                    state.request_file_refresh(&path);
+                }
+                FileViewAction::ToggleSidebar => {
+                    state.toggle_side_file_tree();
+                }
+                FileViewAction::CopyContent(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => crate::clipboard::copy_text(&text),
+                    Err(error) => {
+                        log::warn!("copy content {path}: {error}");
+                        state.show_toast(crate::state::ToastKind::CopyFailed {
+                            what: "file content".to_string(),
+                        });
+                    }
+                },
+                FileViewAction::DownloadFile(path) => {
+                    let name = path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(path.as_str())
+                        .to_string();
+                    match state.download_file(&path) {
+                        Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
+                        Err(reason) => {
+                            state.show_toast(crate::state::ToastKind::DownloadFailed { reason })
+                        }
+                    }
+                }
+                FileViewAction::CopyPath(path) => {
+                    crate::clipboard::copy_text(&path);
+                }
+                FileViewAction::Reveal(path) => {
+                    state.reveal_workspace_in_file_manager(&path);
+                }
+                FileViewAction::Find => {
+                    state.toggle_file_find();
+                }
+                FileViewAction::ToggleMarkdownPreview => {
+                    state.toggle_side_file_markdown();
+                }
+                FileViewAction::ReviewChanges(pane_id) => {
+                    open_diff_pane(&mut state, pane_id, None, desktop_file_view.as_ref());
+                }
+            }
         })),
         on_toggle_conversations_expanded: Rc::new(RefCell::new(move || {
             let mut state = on_toggle_conversations_expanded.borrow_mut();
@@ -1441,22 +1541,40 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     }
                 }
                 TabMenuAction::Close => {
-                    close_space_at(&mut state, index, desktop_space_menu_action.as_deref());
+                    let closed =
+                        close_space_at(&mut state, index, desktop_space_menu_action.as_deref());
+                    release_conversations_on_close(
+                        desktop_space_menu_action.as_ref(),
+                        closed,
+                    );
                 }
                 // Every other tab goes, from the far end inwards, so the index
                 // of the tab being kept never shifts under the removals.
                 TabMenuAction::CloseOthers => {
+                    let mut closed = Vec::new();
                     for other in (index + 1..state.spaces.len()).rev() {
-                        close_space_at(&mut state, other, desktop_space_menu_action.as_deref());
+                        closed.extend(close_space_at(
+                            &mut state,
+                            other,
+                            desktop_space_menu_action.as_deref(),
+                        ));
                     }
                     for other in (0..index).rev() {
-                        close_space_at(&mut state, other, desktop_space_menu_action.as_deref());
+                        closed.extend(close_space_at(
+                            &mut state,
+                            other,
+                            desktop_space_menu_action.as_deref(),
+                        ));
                     }
                     // What is left is the tab the menu was opened on, and it is
                     // the one on screen.
                     if let Some(desktop) = &desktop_space_menu_action {
                         state.save_panes(desktop);
                     }
+                    release_conversations_on_close(
+                        desktop_space_menu_action.as_ref(),
+                        closed,
+                    );
                 }
                 TabMenuAction::SetColor(color) => {
                     state.spaces[index].color = color;

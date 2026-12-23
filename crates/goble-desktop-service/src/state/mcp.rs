@@ -205,4 +205,11 @@ impl DesktopState {
             .discover_and_enable_all(&self.store.lock(), id)?;
         self.mcp_manager.discover_and_register(id)
     }
+
+    /// Stop and reap every live MCP stdio child and clear the tool index.
+    /// Called on app exit; removal/disable/refresh evict individual servers.
+    pub fn shutdown(&self) {
+        self.mcp_manager.shutdown();
+        goble_core::integration::shutdown_detection();
+    }
 }

@@ -53,6 +53,10 @@ pub enum ToastKind {
     /// The branch menu's "Work in a New Worktree" could not create one; the
     /// branch is left untouched and the reason is shown.
     WorktreeFailed { reason: String },
+    /// A file view's Download action copied the file into Downloads.
+    Downloaded { name: String },
+    /// A file view's Download action could not copy the file.
+    DownloadFailed { reason: String },
 }
 
 impl ToastKind {
@@ -80,6 +84,8 @@ impl ToastKind {
             Self::WorktreeFailed { reason } => {
                 format!("Couldn’t create a worktree: {reason}")
             }
+            Self::Downloaded { name } => format!("Downloaded {name}."),
+            Self::DownloadFailed { reason } => format!("Couldn’t download the file: {reason}"),
         }
     }
 
@@ -95,6 +101,7 @@ impl ToastKind {
                 | Self::RemoteUnavailable
                 | Self::ResourceNotConnected { .. }
                 | Self::WorktreeFailed { .. }
+                | Self::DownloadFailed { .. }
         )
     }
 
@@ -118,7 +125,9 @@ impl ToastKind {
             | Self::RevealFailed
             | Self::RemoteUnavailable
             | Self::ResourceNotConnected { .. }
-            | Self::WorktreeFailed { .. } => BLOCKED_TOAST,
+            | Self::WorktreeFailed { .. }
+            | Self::DownloadFailed { .. } => BLOCKED_TOAST,
+            Self::Downloaded { .. } => SHORT_TOAST,
         }
     }
 }

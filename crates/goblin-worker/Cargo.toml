@@ -56,6 +56,7 @@ urlencoding = "2"
 nix = { workspace = true }
 
 [dev-dependencies]
+goble-harness-protocol = { path = "../goble-harness-protocol" }
 tokio-test.workspace = true
 tempfile.workspace = true
 mockall.workspace = true

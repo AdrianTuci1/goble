@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -5,6 +7,8 @@ use chrono::Utc;
 use cron::Schedule;
 use goble_core::agent::{AgentId, Trigger};
 use goble_core::protocol::{RoutineInfo, WorkerMessage};
+use parking_lot::Mutex;
+use tokio::sync::Notify;
 
 use crate::leader::LeaderState;
 use crate::runner::Runner;
@@ -15,6 +19,11 @@ pub struct Scheduler {
     state: Arc<AppState>,
     runner: Runner,
     store: Arc<std::sync::Mutex<TaskStore>>,
+    /// Live runs spawned by the loop, keyed by an internal id so shutdown can
+    /// wait for them after they are cancelled through the daemon.
+    active_runs: Mutex<HashMap<u64, String>>,
+    next_run_id: AtomicU64,
+    idle: Notify,
 }
 
 impl Scheduler {
@@ -23,16 +32,15 @@ impl Scheduler {
             state,
             runner,
             store: Arc::new(std::sync::Mutex::new(store)),
+            active_runs: Mutex::new(HashMap::new()),
+            next_run_id: AtomicU64::new(1),
+            idle: Notify::new(),
         }
     }
 
     pub fn new_with_default_runner(state: Arc<AppState>, store: TaskStore) -> Self {
         let runner = Runner::new(state.clone());
-        Self {
-            state,
-            runner,
-            store: Arc::new(std::sync::Mutex::new(store)),
-        }
+        Self::new(state, store, runner)
     }
 
     pub fn schedule(&self, agent_id: AgentId, trigger: Trigger) -> anyhow::Result<ScheduledTask> {
@@ -80,6 +88,19 @@ impl Scheduler {
     }
 
     pub async fn trigger_agent(&self, agent_id: AgentId) -> anyhow::Result<String> {
+        let trace_id = uuid::Uuid::new_v4().to_string();
+        self.trigger_agent_with_trace(trace_id.clone(), agent_id)
+            .await?;
+        Ok(trace_id)
+    }
+
+    /// Trigger an agent run under a caller-chosen trace id. The scheduler loop
+    /// uses this so it can track the live run and wait for it on shutdown.
+    pub async fn trigger_agent_with_trace(
+        &self,
+        trace_id: String,
+        agent_id: AgentId,
+    ) -> anyhow::Result<()> {
         let spec = self
             .state
             .agents
@@ -89,11 +110,45 @@ impl Scheduler {
             .ok_or_else(|| anyhow::anyhow!("agent not found"))?;
         let mcp_servers = self.state.mcp_servers.lock().values().cloned().collect();
         let secrets = self.state.secrets.lock().values().cloned().collect();
-        let trace_id = uuid::Uuid::new_v4().to_string();
         self.runner
-            .run_agent(trace_id.clone(), agent_id, spec, mcp_servers, secrets)
-            .await?;
-        Ok(trace_id)
+            .run_agent(trace_id, agent_id, spec, mcp_servers, secrets)
+            .await
+    }
+
+    fn begin_run(&self, trace_id: String) -> u64 {
+        let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+        self.active_runs.lock().insert(id, trace_id);
+        id
+    }
+
+    fn finish_run(&self, id: u64) {
+        self.active_runs.lock().remove(&id);
+        self.idle.notify_waiters();
+    }
+
+    /// Number of scheduler-triggered runs still in flight.
+    pub fn active_run_count(&self) -> usize {
+        self.active_runs.lock().len()
+    }
+
+    /// Wait (bounded) until every scheduler-triggered run has settled.
+    pub async fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.active_run_count() == 0 {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return self.active_run_count() == 0;
+            }
+            let notified = self.idle.notified();
+            if self.active_run_count() == 0 {
+                return true;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(50));
+            let _ = tokio::time::timeout(wait, notified).await;
+        }
     }
 
     pub async fn handle_trigger(
@@ -112,8 +167,19 @@ impl Scheduler {
     pub fn start_loop(self: Arc<Self>, tick_interval: Duration, leader_state: LeaderState) {
         tokio::spawn(async move {
             let mut last_heartbeat = std::collections::HashMap::<String, Instant>::new();
+            let mut shutdown = self.state.shutdown_receiver();
             loop {
-                tokio::time::sleep(tick_interval).await;
+                if *shutdown.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep(tick_interval) => {}
+                }
+                if *shutdown.borrow() {
+                    break;
+                }
 
                 let is_leader = leader_state.is_leader();
                 let tasks = match self.store.lock().unwrap().list() {
@@ -131,6 +197,9 @@ impl Scheduler {
 
                 let now = Utc::now();
                 for task in tasks {
+                    if *shutdown.borrow() {
+                        break;
+                    }
                     if !task.enabled || !is_leader {
                         continue;
                     }
@@ -168,10 +237,19 @@ impl Scheduler {
                             last_heartbeat.insert(task.id.clone(), Instant::now());
                         }
                         let _ = self.store.lock().unwrap().mark_run(&task.id, "running");
+                        let trace_id = uuid::Uuid::new_v4().to_string();
+                        let run_id = self.begin_run(trace_id.clone());
                         let scheduler = Arc::clone(&self);
                         let task_id = task.id.clone();
+                        let agent_id = task.agent_id.clone();
+                        let guard = ScheduledRunGuard {
+                            scheduler: Arc::clone(&scheduler),
+                            run_id,
+                        };
                         tokio::spawn(async move {
-                            let result = scheduler.trigger_agent(task.agent_id.clone()).await;
+                            let _guard = guard;
+                            let result =
+                                scheduler.trigger_agent_with_trace(trace_id, agent_id).await;
                             match &result {
                                 Ok(_) => {
                                     let _ = scheduler
@@ -195,6 +273,9 @@ impl Scheduler {
                     }
                 }
 
+                if *shutdown.borrow() {
+                    break;
+                }
                 // Keep the desktop's routine panel in sync on every tick.
                 self.emit_routines();
 
@@ -209,6 +290,19 @@ impl Scheduler {
 
     pub fn start_heartbeat_loop(self: Arc<Self>, interval: Duration) {
         let _ = interval;
+    }
+}
+
+/// Removes a scheduler run from the active map when its task ends, including
+/// on cancellation or panic.
+struct ScheduledRunGuard {
+    scheduler: Arc<Scheduler>,
+    run_id: u64,
+}
+
+impl Drop for ScheduledRunGuard {
+    fn drop(&mut self) {
+        self.scheduler.finish_run(self.run_id);
     }
 }
 
@@ -356,5 +450,61 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let tasks = scheduler.list_tasks().unwrap();
         assert_eq!(tasks.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_scheduler_loop_stops_on_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let store = TaskStore::open(tmp.path().join("tasks.db")).unwrap();
+        let state = AppState::new(WorkerId::generate());
+        let tmp_state = tempfile::tempdir().unwrap();
+        state
+            .set_store_path(tmp_state.path().join("worker.db"))
+            .unwrap();
+        let spec = AgentSpec::new("demo", "do nothing");
+        let agent_id = spec.id.clone();
+        state.store_agent(spec);
+        let runner =
+            crate::runner::Runner::new_with_provider_factory(state.clone(), mock_factory());
+        let scheduler = Arc::new(Scheduler::new(state.clone(), store, runner));
+        scheduler
+            .schedule(
+                agent_id,
+                Trigger::Heartbeat {
+                    interval_seconds: 1,
+                },
+            )
+            .unwrap();
+        let mut events = state.event_tx.subscribe();
+        let scheduler_clone = Arc::clone(&scheduler);
+        scheduler_clone.start_loop(Duration::from_millis(50), LeaderState::new(true));
+
+        // Wait for at least one tick before shutting down.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(events.recv().await, Ok(WorkerMessage::StatusReport { .. })) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("scheduler emitted a status report");
+
+        state.request_shutdown();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        while events.try_recv().is_ok() {}
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mut after_shutdown = Vec::new();
+        while let Ok(message) = events.try_recv() {
+            after_shutdown.push(message);
+        }
+        assert!(
+            !after_shutdown
+                .iter()
+                .any(|message| matches!(message, WorkerMessage::StatusReport { .. })),
+            "the scheduler loop must stop after shutdown: {after_shutdown:?}"
+        );
+        assert!(scheduler.wait_idle(Duration::from_secs(1)).await);
+        assert_eq!(scheduler.active_run_count(), 0);
     }
 }

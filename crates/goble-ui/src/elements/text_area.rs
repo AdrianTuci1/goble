@@ -131,6 +131,136 @@ pub struct TextArea {
     root: Option<Box<dyn Element>>,
 }
 
+/// One visual row of a wrapped multi-line buffer: a character range of one
+/// logical line. Every wrapped row is one line box tall, so the scroll height
+/// and the windowed layout stay simple.
+#[derive(Clone, Copy, Debug)]
+struct WrappedRow {
+    line: usize,
+    line_start: usize,
+    line_end: usize,
+    start: usize,
+    end: usize,
+    first: bool,
+}
+
+/// Split one logical line into visual rows at `max_width`, keeping every
+/// character (the space at a soft break stays on the row before it). Breaks at
+/// the last space that fits when one exists, otherwise mid-word.
+fn wrap_chunks(line: &str, max_width: f32, font_size: f32) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return vec![(0, 0)];
+    }
+    if !max_width.is_finite() || max_width <= 0.0 {
+        return vec![(0, chars.len())];
+    }
+    let cell = mono_advance(font_size, FontWeight::Regular).ceil().max(0.0);
+    if cell <= 0.0 {
+        return vec![(0, chars.len())];
+    }
+    let mut rows = Vec::new();
+    let mut start = 0usize;
+    let mut last_space: Option<usize> = None;
+    let mut width = 0.0f32;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        let advance = if ch == '\t' {
+            cell * 4.0
+        } else if ch.is_control() {
+            0.0
+        } else {
+            cell
+        };
+        if width + advance > max_width && index > start {
+            let break_at = last_space
+                .filter(|space| *space >= start)
+                .map(|space| space + 1)
+                .unwrap_or(index);
+            let break_at = break_at.max(start + 1).min(index);
+            rows.push((start, break_at));
+            start = break_at;
+            index = start;
+            width = 0.0;
+            last_space = None;
+            continue;
+        }
+        width += advance;
+        if ch == ' ' {
+            last_space = Some(index);
+        }
+        index += 1;
+    }
+    if start < chars.len() || rows.is_empty() {
+        rows.push((start, chars.len()));
+    }
+    rows
+}
+
+/// Lay every logical line of `text` out into visual rows at `wrap_width`.
+fn wrapped_visual_rows(text: &str, wrap_width: f32, font_size: f32) -> Vec<WrappedRow> {
+    let mut rows = Vec::new();
+    let mut line_start = 0usize;
+    for (line_index, line) in text.split('\n').enumerate() {
+        let line_len = line.chars().count();
+        let chunks = wrap_chunks(line, wrap_width, font_size);
+        for (chunk_index, (start, end)) in chunks.into_iter().enumerate() {
+            rows.push(WrappedRow {
+                line: line_index,
+                line_start,
+                line_end: line_start + line_len,
+                start,
+                end,
+                first: chunk_index == 0,
+            });
+        }
+        line_start += line_len + 1;
+    }
+    if rows.is_empty() {
+        rows.push(WrappedRow {
+            line: 0,
+            line_start: 0,
+            line_end: 0,
+            start: 0,
+            end: 0,
+            first: true,
+        });
+    }
+    rows
+}
+
+/// The slice of `runs` covering character columns `start..end`, keeping each
+/// run's colour, weight and italic.
+fn slice_runs(runs: &[TextSpan], start: usize, end: usize) -> Vec<TextSpan> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for run in runs {
+        let count = run.text.chars().count();
+        let run_start = cursor;
+        let run_end = cursor + count;
+        cursor = run_end;
+        let lo = start.max(run_start);
+        let hi = end.min(run_end);
+        if lo >= hi {
+            continue;
+        }
+        let text: String = run
+            .text
+            .chars()
+            .skip(lo - run_start)
+            .take(hi - lo)
+            .collect();
+        if text.is_empty() {
+            continue;
+        }
+        let mut span = run.clone();
+        span.text = text;
+        out.push(span);
+    }
+    out
+}
+
 impl TextArea {
     pub fn new() -> Self {
         Self {
@@ -636,6 +766,10 @@ impl TextArea {
         } else {
             (*self.value).clone()
         };
+        if self.wrapping && self.wrap_width.is_finite() {
+            self.rebuild_multiline_wrapped(app, &display, showing_placeholder);
+            return;
+        }
         let lines = display.matches('\n').count() + 1;
         let window = self.drawn_rows(lines);
         let mut column = Flex::column()
@@ -682,6 +816,167 @@ impl TextArea {
             column = column.with_child(row_spacer(lines - window.end, self.line_box()));
         }
         self.root = Some(Container::new(column.finish()).finish());
+    }
+
+    /// The wrapped multi-line buffer: each logical line is laid out as the
+    /// visual rows that fit `wrap_width`, every row one line box tall. The
+    /// line number sits in the first visual row; continuation rows draw a blank
+    /// gutter of the same width so the code column stays aligned. Syntax runs
+    /// and find/selection colours are sliced per visual row so the full line
+    /// stays readable and coloured across the fold.
+    fn rebuild_multiline_wrapped(
+        &mut self,
+        app: &AppContext,
+        display: &str,
+        showing_placeholder: bool,
+    ) {
+        let rows = wrapped_visual_rows(display, self.wrap_width, self.font_size);
+        let total = rows.len();
+        let window = self.drawn_rows(total);
+        let mut column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Start);
+        if window.is_empty() {
+            column = column.with_child(row_spacer(total, self.line_box()));
+            self.root = Some(Container::new(column.finish()).finish());
+            return;
+        }
+        let chars: Vec<char> = display.chars().collect();
+        let caret = self.caret_index();
+        let selection = self.selection();
+        let plain = app.theme.color(if showing_placeholder {
+            ColorToken::Muted
+        } else {
+            ColorToken::Text
+        });
+        if window.start > 0 {
+            column = column.with_child(row_spacer(window.start, self.line_box()));
+        }
+        for row in &rows[window.clone()] {
+            let line: String = chars[row.line_start..row.line_end].iter().collect();
+            let line_runs = self.line_runs_for(row.line, &line, plain);
+            let chunk_runs = slice_runs(&line_runs, row.start, row.end);
+            let advances = line_advances(&chunk_runs, self.font_size, app.render_scale());
+            let row_abs_start = row.line_start + row.start;
+            let row_abs_end = row.line_start + row.end;
+            let line_len = row.line_end - row.line_start;
+            let selected = selection.as_ref().and_then(|selection| {
+                let from = selection.start.max(row_abs_start);
+                let to = selection.end.min(row_abs_end);
+                (to > from).then(|| (from - row_abs_start)..(to - row_abs_start))
+            });
+            let caret_column = (self.focused
+                && caret >= row_abs_start
+                && (caret < row_abs_end || (caret == row_abs_end && row.end == line_len)))
+                .then(|| (caret - row_abs_start).min(row.end - row.start));
+            let gutter = (self.line_numbers > 0).then(|| {
+                let label = if row.first {
+                    format!(
+                        "{:>width$} ",
+                        row.line + 1,
+                        width = self.line_numbers
+                    )
+                } else {
+                    format!("{:>width$} ", "", width = self.line_numbers)
+                };
+                vec![TextSpan::plain(label).with_color(app.theme.color(ColorToken::Muted))]
+            });
+            column = column.with_child(self.assemble_row(
+                app,
+                gutter,
+                chunk_runs,
+                &advances,
+                selected,
+                caret_column,
+            ));
+        }
+        if window.end < total {
+            column = column.with_child(row_spacer(total - window.end, self.line_box()));
+        }
+        self.root = Some(Container::new(column.finish()).finish());
+    }
+
+    /// Build one row's gutter, selection underlay, syntax runs and caret from
+    /// already-resolved advances and local column ranges.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_row(
+        &self,
+        app: &AppContext,
+        gutter: Option<Vec<TextSpan>>,
+        runs: Vec<TextSpan>,
+        advances: &[f32],
+        selected: Option<std::ops::Range<usize>>,
+        caret_column: Option<usize>,
+    ) -> Box<dyn Element> {
+        let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Start);
+        if let Some(gutter) = gutter {
+            row = row.with_child(runs_code(self.font_size, self.line_height, gutter));
+        }
+
+        let mut children: Vec<Box<dyn Element>> = Vec::new();
+        if let Some(range) = &selected {
+            let left: f32 = advances[..range.start.min(advances.len())].iter().sum();
+            let right: f32 = advances[..range.end.min(advances.len())].iter().sum();
+            children.push(
+                SelectionUnderlay::new(
+                    left,
+                    right,
+                    self.line_box(),
+                    app.theme.color(ColorToken::Selected),
+                )
+                .finish(),
+            );
+        }
+        let mut caret = caret_column.map(|column| {
+            let shape = self.caret_shape();
+            let x: f32 = advances[..column.min(advances.len())].iter().sum();
+            let cell = caret_cell(
+                shape,
+                advances,
+                column,
+                (mono_advance(self.font_size * app.render_scale(), FontWeight::Regular)
+                    / app.render_scale())
+                .ceil()
+                .max(1.0),
+            );
+            let glyph = run_char(&runs, column).and_then(|(ch, weight, italic)| {
+                block_glyph(
+                    shape,
+                    Some(ch),
+                    self.font_size,
+                    FontFamily::Mono,
+                    weight,
+                    italic,
+                )
+            });
+            let ink = glyph.map(|glyph| caret::caret_ink(app, x, cell, self.line_box(), glyph));
+            (
+                shape,
+                caret::caret_overlay(app, shape, x, cell, self.line_box()),
+                ink,
+            )
+        });
+        let line_view = match caret.take() {
+            Some((CaretShape::Block, fill, ink)) => {
+                children.push(fill);
+                children.push(runs_code(self.font_size, self.line_height, runs));
+                if let Some(ink) = ink {
+                    children.push(ink);
+                }
+                Stack::new().with_children(children)
+            }
+            other => {
+                children.push(runs_code(self.font_size, self.line_height, runs));
+                match other {
+                    Some((_, overlay, _)) => Stack::new()
+                        .with_children(children)
+                        .with_overlay(overlay, vec2f(0.0, 0.0)),
+                    None => Stack::new().with_children(children),
+                }
+            }
+        };
+        row = row.with_child(line_view.finish());
+        row.finish()
     }
 
     /// The rows of the buffer this frame lays out.
@@ -750,12 +1045,27 @@ impl TextArea {
         }
         let line_box = self.line_box();
         let caret = self.caret_index();
-        let line = self
-            .value
-            .chars()
-            .take(caret)
-            .filter(|ch| *ch == '\n')
-            .count();
+        let line = if self.wrapping && self.wrap_width.is_finite() {
+            let rows = wrapped_visual_rows(&self.value, self.wrap_width, self.font_size);
+            rows.iter()
+                .rposition(|row| {
+                    let start = row.line_start + row.start;
+                    let end = row.line_start + row.end;
+                    let line_len = row.line_end - row.line_start;
+                    caret >= start && (caret < end || (caret == end && row.end == line_len))
+                })
+                .or_else(|| {
+                    rows.iter()
+                        .rposition(|row| caret >= row.line_start && caret <= row.line_end)
+                })
+                .unwrap_or(0)
+        } else {
+            self.value
+                .chars()
+                .take(caret)
+                .filter(|ch| *ch == '\n')
+                .count()
+        };
         let first = (offset / line_box).floor().max(0.0) as usize;
         let rows = (viewport / line_box).ceil() as usize;
         let target = if line < first {
@@ -774,17 +1084,6 @@ impl TextArea {
 
     /// One line of the buffer: the padded line number, the line's runs drawn
     /// whole, a selection painted under it and the caret over it.
-    ///
-    /// The line's text is the run set the host still maps to it — the syntax
-    /// read's own — or one plain run when the buffer changed the line. The runs
-    /// are never cut at the caret or the selection: a cut re-rasterizes the
-    /// tail as a new run, and a tail beginning with a glyph that carries a
-    /// negative left bearing (a `j`, for one) lands a pixel to the right of the
-    /// same glyph inside the whole run. The caret and the selection are
-    /// overlays, so the line's columns do not depend on where the caret is —
-    /// and a block caret is a fill *behind* the runs with the character it
-    /// covers redrawn inverted *over* them, at the row's own position and in
-    /// the row's own face, so the cell reads as inverted and no letter moves.
     #[allow(clippy::too_many_arguments)]
     fn line_row(
         &self,
@@ -797,10 +1096,8 @@ impl TextArea {
         plain: ColorU,
     ) -> Box<dyn Element> {
         let length = line.chars().count();
-        // A field that does not hold the keyboard shows no insertion point.
         let caret_column =
             (self.focused && caret >= start && caret <= start + length).then(|| caret - start);
-        // The columns of this line the selection covers, when it covers any.
         let selected = selection.as_ref().and_then(|selection| {
             let from = selection.start.max(start);
             let to = selection.end.min(start + length);
@@ -809,85 +1106,15 @@ impl TextArea {
         let runs = self.line_runs_for(index, line, plain);
         let scale = app.render_scale();
         let advances = line_advances(&runs, self.font_size, scale);
-        let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Start);
-        if self.line_numbers > 0 {
-            let number =
-                TextSpan::plain(format!("{:>width$} ", index + 1, width = self.line_numbers))
-                    .with_color(app.theme.color(ColorToken::Muted));
-            row = row.with_child(runs_code(self.font_size, self.line_height, vec![number]));
-        }
-
-        let mut children: Vec<Box<dyn Element>> = Vec::new();
-        if let Some(range) = &selected {
-            let left: f32 = advances[..range.start].iter().sum();
-            let right: f32 = advances[..range.end].iter().sum();
-            children.push(
-                SelectionUnderlay::new(
-                    left,
-                    right,
-                    self.line_box(),
-                    app.theme.color(ColorToken::Selected),
-                )
-                .finish(),
-            );
-        }
-        let mut caret = caret_column.map(|column| {
-            let shape = self.caret_shape();
-            let x: f32 = advances[..column].iter().sum();
-            // At the end of the line, and over a control character the row
-            // draws with no cell, the block is one mono cell wide.
-            let cell = caret_cell(
-                shape,
-                &advances,
-                column,
-                (mono_advance(self.font_size * scale, FontWeight::Regular) / scale)
-                    .ceil()
-                    .max(1.0),
-            );
-            // The character under the cell, in the face of the run it belongs
-            // to — the row paints every run in the mono face, whatever family
-            // its span names — so the block redraws it on its own slot.
-            let glyph = run_char(&runs, column).and_then(|(ch, weight, italic)| {
-                block_glyph(
-                    shape,
-                    Some(ch),
-                    self.font_size,
-                    FontFamily::Mono,
-                    weight,
-                    italic,
-                )
-            });
-            let ink = glyph.map(|glyph| caret::caret_ink(app, x, cell, self.line_box(), glyph));
-            (
-                shape,
-                caret::caret_overlay(app, shape, x, cell, self.line_box()),
-                ink,
-            )
+        let gutter = (self.line_numbers > 0).then(|| {
+            vec![TextSpan::plain(format!(
+                "{:>width$} ",
+                index + 1,
+                width = self.line_numbers
+            ))
+            .with_color(app.theme.color(ColorToken::Muted))]
         });
-        // A block's fill is painted before the runs, so it is behind the glyphs
-        // the row draws, and its inverted character after them; a bar and a
-        // rule are painted over them, where nothing hides them.
-        let line_view = match caret.take() {
-            Some((CaretShape::Block, fill, ink)) => {
-                children.push(fill);
-                children.push(runs_code(self.font_size, self.line_height, runs));
-                if let Some(ink) = ink {
-                    children.push(ink);
-                }
-                Stack::new().with_children(children)
-            }
-            other => {
-                children.push(runs_code(self.font_size, self.line_height, runs));
-                match other {
-                    Some((_, overlay, _)) => Stack::new()
-                        .with_children(children)
-                        .with_overlay(overlay, vec2f(0.0, 0.0)),
-                    None => Stack::new().with_children(children),
-                }
-            }
-        };
-        row = row.with_child(line_view.finish());
-        row.finish()
+        self.assemble_row(app, gutter, runs, &advances, selected, caret_column)
     }
 
     /// The caret shape this field draws: modal editing's own shape, or the
@@ -1077,6 +1304,27 @@ impl TextArea {
     /// in that line. A press past the end of a line puts the caret at its end.
     fn index_at_point(&self, position: Vector2F, left: f32, top: f32, scale: f32) -> usize {
         let row = (((position.y - top) / self.line_box()).floor().max(0.0)) as usize;
+        if self.wrapping && self.wrap_width.is_finite() {
+            let rows = wrapped_visual_rows(&self.value, self.wrap_width, self.font_size);
+            if rows.is_empty() {
+                return 0;
+            }
+            let row = row.min(rows.len() - 1);
+            let wrapped = rows[row];
+            let chars: Vec<char> = self.value.chars().collect();
+            let line: String = chars[wrapped.line_start..wrapped.line_end]
+                .iter()
+                .collect();
+            let chunk: String = line
+                .chars()
+                .skip(wrapped.start)
+                .take(wrapped.end - wrapped.start)
+                .collect();
+            let offset = position.x - left - self.gutter_width();
+            let column = index_in(&chunk, offset, self.font_size, FontFamily::Mono, scale)
+                .min(wrapped.end - wrapped.start);
+            return wrapped.line_start + wrapped.start + column;
+        }
         let chars: Vec<char> = self.value.chars().collect();
         let mut start = 0usize;
         for _ in 0..row {
@@ -1755,6 +2003,12 @@ impl Element for TextArea {
         // drawn run is about to make at this very width.
         if !self.multiline {
             self.wrap_width = constraint.max.x;
+        } else if self.wrapping {
+            self.wrap_width = if constraint.max.x.is_finite() {
+                (constraint.max.x - self.gutter_width()).max(1.0)
+            } else {
+                f32::INFINITY
+            };
         }
         self.rebuild(app);
         let mut inner_constraint = constraint;
@@ -4515,6 +4769,86 @@ mod tests {
         assert!(area.dispatch_event(&command_key("v"), &mut ctx, &app));
         assert_eq!(area.value(), "héllo 世界cd", "the paste replaces the selection");
         assert_eq!(*caret.borrow(), 8, "the beam lands after the pasted chars");
+    }
+
+    /// Wrapping a multi-line buffer folds a long line into visual rows, keeps
+    /// the gutter number only on the first row and keeps every character.
+    #[test]
+    fn a_wrapped_multiline_buffer_folds_long_lines_and_keeps_the_gutter() {
+        let app = app();
+        let value = "alpha_token beta_token gamma_token delta_token epsilon_token zeta_token eta_token theta_token";
+        let render = |wrap: bool| -> Vec<crate::render::RenderCommand> {
+            let mut area: Box<dyn Element> = Box::new(
+                TextArea::new()
+                    .with_value(value)
+                    .with_multiline(true)
+                    .with_line_numbers(5)
+                    .with_wrapping(wrap)
+                    .with_font_size(12.0)
+                    .with_line_height(1.35)
+                    .with_min_height(0.0),
+            );
+            crate::test_util::render_element(&mut area, vec2f(180.0, 200.0), &app)
+        };
+        let commands = render(true);
+        let row_y = |needle: &str| -> Option<f32> {
+            commands.iter().find_map(|command| match command {
+                crate::render::RenderCommand::DrawText { text, origin, .. }
+                    if text.contains(needle) =>
+                {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+        };
+        let alpha_y = row_y("alpha_token").expect("wrapped start is drawn");
+        let theta_y = row_y("theta_token").expect("wrapped end is drawn");
+        assert!(
+            theta_y > alpha_y + 1.0,
+            "the long line folds across rows: {alpha_y} -> {theta_y}"
+        );
+        let numbers = commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    crate::render::RenderCommand::DrawText { text, .. } if text.trim() == "1"
+                )
+            })
+            .count();
+        assert_eq!(numbers, 1, "the line number is drawn once");
+        let joined: String = commands
+            .iter()
+            .filter_map(|command| match command {
+                crate::render::RenderCommand::DrawText { text, .. }
+                    if text.contains("alpha_token")
+                        || text.contains("theta_token")
+                        || text.contains("gamma_token") =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        for token in ["alpha_token", "gamma_token", "theta_token"] {
+            assert!(joined.contains(token), "the wrapped content keeps {token:?}");
+        }
+        let unwrapped = render(false);
+        let y_of = |needle: &str| -> Option<f32> {
+            unwrapped.iter().find_map(|command| match command {
+                crate::render::RenderCommand::DrawText { text, origin, .. }
+                    if text.contains(needle) =>
+                {
+                    Some(origin.y)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            y_of("alpha_token"),
+            y_of("theta_token"),
+            "turning wrapping off returns the line to one row"
+        );
     }
 
     /// Typing over a selection replaces it in a one-line field too, the same

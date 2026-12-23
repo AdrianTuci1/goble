@@ -31,13 +31,15 @@
 //! binding and reports the outcome as [`REMOTE_DEPLOY_EVENT`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use goble_core::config::{GobleConfig, RemoteAgentConfig};
 use goble_core::workspace_identity::WorkspaceIdentity;
 use goble_persistence::{CheckpointStore, Project, ProjectSandbox};
 use goble_remote::{
-    SandboxBinding, SandboxError, SandboxHandle, SandboxLifecycle, SandboxProvider, SandboxRequest,
-    SandboxStatus, SnapshotRef, SnapshotSupport,
+    ProcessCommandRunner, SandboxBinding, SandboxError, SandboxHandle, SandboxLifecycle,
+    SandboxProvider, SandboxRequest, SandboxStatus, SnapshotRef, SnapshotSupport,
 };
 use serde::Serialize;
 
@@ -50,6 +52,17 @@ pub const REMOTE_DEPLOY_EVENT: &str = "remote:deploy";
 
 /// The event a release (close or idle reap) reports on.
 pub const REMOTE_RELEASE_EVENT: &str = "remote:release";
+
+/// Environment variable naming how often the production idle reaper checks
+/// for sandboxes past the idle window, in whole seconds. Blank, invalid or zero
+/// values use [`DEFAULT_REAPER_INTERVAL_SECS`].
+pub const REAPER_INTERVAL_ENV: &str = "GOBLE_SANDBOX_REAP_INTERVAL_SECS";
+
+/// How often the production reaper checks the bindings unless configured.
+pub const DEFAULT_REAPER_INTERVAL_SECS: u64 = 60;
+
+/// The `git remote get-url origin` probe's wall-clock timeout.
+const GIT_ORIGIN_TIMEOUT_SECS: u64 = 10;
 
 /// The environment a worker image reads at startup.
 pub const GATEWAY_URL_ENV: &str = "GOBLE_GATEWAY_URL";
@@ -680,6 +693,149 @@ impl DesktopState {
             .await
     }
 
+    /// The durable project a conversation works in, resolved from its working
+    /// directory (or the store's only project), so a caller closing the
+    /// conversation can capture it before deleting the row.
+    pub fn remote_project_for_chat(&self, chat_id: &str) -> Option<String> {
+        let store = self.sandbox_store()?;
+        self.project_for_conversation(&store, chat_id)
+    }
+
+    /// Release the sandbox of the project a closed conversation works in.
+    ///
+    /// The conversation's directory picks its durable project, falling back to
+    /// the store's only project (the same fallback a deploy uses). A project
+    /// with no live sandbox, or a state with no sandbox store, is a no-op.
+    pub async fn release_remote_agent_for_chat(
+        &self,
+        chat_id: &str,
+    ) -> anyhow::Result<Option<RemoteRelease>> {
+        let lifecycle = self.sandbox_lifecycle();
+        let provider_for = |binding: &ProjectSandbox| self.provider_for_binding(binding);
+        self.release_remote_agent_for_chat_at(&lifecycle, chat_id, &provider_for)
+            .await
+    }
+
+    /// [`Self::release_remote_agent_for_chat`] over an explicit provider
+    /// resolver, so a test can hand in a mock adapter instead of a real CLI.
+    async fn release_remote_agent_for_chat_at(
+        &self,
+        lifecycle: &SandboxLifecycle,
+        chat_id: &str,
+        provider_for: &(dyn Fn(&ProjectSandbox) -> Option<Box<dyn SandboxProvider>> + Send + Sync),
+    ) -> anyhow::Result<Option<RemoteRelease>> {
+        let result = async {
+            let Some(store) = self.sandbox_store() else {
+                return Ok(None);
+            };
+            let Some(project_id) = self.project_for_conversation(&store, chat_id) else {
+                return Ok(None);
+            };
+            let project = resolve_project(&store, Some(&project_id))?;
+            let Some(binding) = store.load_project_sandbox(&project.project_id)? else {
+                return Ok(None);
+            };
+            let Some(provider) = provider_for(&binding) else {
+                return Ok(None);
+            };
+            self.release_binding(&store, provider.as_ref(), &binding, lifecycle)
+                .await
+        }
+        .await;
+        self.report_release(result.as_ref());
+        result
+    }
+
+    /// Release every live remote sandbox: the app-close sweep.
+    ///
+    /// Unlike the idle reaper this releases regardless of `updated_at`, using
+    /// the same lifecycle rules as a close (snapshot/pause or destroy). One
+    /// failed provider does not stop the rest; the released project ids are
+    /// returned and every outcome is reported on [`REMOTE_RELEASE_EVENT`].
+    pub async fn release_all_remote_agents(&self) -> anyhow::Result<Vec<String>> {
+        let lifecycle = self.sandbox_lifecycle();
+        self.release_all_remote_agents_at(&lifecycle).await
+    }
+
+    async fn release_all_remote_agents_at(
+        &self,
+        lifecycle: &SandboxLifecycle,
+    ) -> anyhow::Result<Vec<String>> {
+        let Some(store) = self.sandbox_store() else {
+            return Ok(Vec::new());
+        };
+        let provider_for = |binding: &ProjectSandbox| self.provider_for_binding(binding);
+        self.release_all_bindings(&store, lifecycle, &provider_for)
+            .await
+    }
+
+    /// The app-close sweep over an explicit store and provider resolver.
+    async fn release_all_bindings(
+        &self,
+        store: &CheckpointStore,
+        lifecycle: &SandboxLifecycle,
+        provider_for: &(dyn Fn(&ProjectSandbox) -> Option<Box<dyn SandboxProvider>> + Send + Sync),
+    ) -> anyhow::Result<Vec<String>> {
+        let mut released = Vec::new();
+        for binding in store.list_project_sandboxes()? {
+            let has_handle = binding
+                .sandbox_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|id| !id.is_empty());
+            if !has_handle {
+                continue;
+            }
+            let Some(provider) = provider_for(&binding) else {
+                continue;
+            };
+            match self
+                .release_binding(store, provider.as_ref(), &binding, lifecycle)
+                .await
+            {
+                Ok(Some(release)) => {
+                    let project_id = binding.project_id.0;
+                    self.report_release(Ok(&Some(release)));
+                    released.push(project_id);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!(
+                        "remote sandbox release on close for {} failed: {error:#}",
+                        binding.project_id.0
+                    );
+                    self.report_release(Err(&error));
+                }
+            }
+        }
+        Ok(released)
+    }
+
+    /// The durable project a conversation belongs to: its working directory's
+    /// project, or the store's only project (the deploy fallback).
+    fn project_for_conversation(&self, store: &CheckpointStore, chat_id: &str) -> Option<String> {
+        let chat = self.get_chat(chat_id)?;
+        let projects = store.list_projects().ok()?;
+        let working_dir = chat
+            .working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty());
+        if let Some(dir) = working_dir {
+            let dir = dir.trim_end_matches('/');
+            if let Some(project) = projects
+                .iter()
+                .find(|project| project.directory.trim().trim_end_matches('/') == dir)
+            {
+                return Some(project.project_id.0.clone());
+            }
+        }
+        match projects.len() {
+            1 => Some(projects[0].project_id.0.clone()),
+            _ => None,
+        }
+    }
+
     /// Stop one binding's sandbox under the lifecycle rules, updating the row.
     async fn release_binding(
         &self,
@@ -772,7 +928,7 @@ impl DesktopState {
         store: &CheckpointStore,
         lifecycle: &SandboxLifecycle,
         now: i64,
-        provider_for: &dyn Fn(&ProjectSandbox) -> Option<Box<dyn SandboxProvider>>,
+        provider_for: &(dyn Fn(&ProjectSandbox) -> Option<Box<dyn SandboxProvider>> + Send + Sync),
     ) -> anyhow::Result<Vec<String>> {
         // A disabled reaper (`GOBLE_SANDBOX_IDLE_SECS=0`) does nothing at all.
         if lifecycle.idle_timeout().is_none() {
@@ -941,6 +1097,69 @@ impl DesktopState {
     }
 }
 
+/// The reaper check interval from the environment.
+fn reaper_interval() -> Duration {
+    reaper_interval_from_values(std::env::var(REAPER_INTERVAL_ENV).ok().as_deref())
+}
+
+/// Parse the reaper interval, falling back to [`DEFAULT_REAPER_INTERVAL_SECS`]
+/// for a missing, blank, invalid or zero value.
+fn reaper_interval_from_values(value: Option<&str>) -> Duration {
+    value
+        .map(str::trim)
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_REAPER_INTERVAL_SECS))
+}
+
+/// Start the production idle reaper: an immediate check, then one every
+/// [`REAPER_INTERVAL_ENV`] (default sixty seconds) while `state` lives.
+///
+/// The task holds a [`Weak`](std::sync::Weak) reference, so dropping the state
+/// stops the loop. An idle window of `0` (`GOBLE_SANDBOX_IDLE_SECS=0`) leaves
+/// the loop ticking but reaping nothing, so changing the environment and
+/// restarting is the only way to disable it, matching [`SandboxLifecycle`].
+pub fn start_remote_reaper(state: &Arc<DesktopState>) {
+    let handle = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle,
+        Err(_) => {
+            log::warn!(
+                "remote sandbox reaper not started: no tokio runtime is current for this state"
+            );
+            return;
+        }
+    };
+    let interval = reaper_interval();
+    let weak = Arc::downgrade(state);
+    handle.spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let lifecycle = state.sandbox_lifecycle();
+            if lifecycle.idle_timeout().is_none() {
+                continue;
+            }
+            match state
+                .reap_idle_remote_agents_at(&lifecycle, chrono::Utc::now().timestamp())
+                .await
+            {
+                Ok(reaped) if !reaped.is_empty() => log::info!(
+                    "reaped {} idle remote sandbox(es): {}",
+                    reaped.len(),
+                    reaped.join(", ")
+                ),
+                Ok(_) => {}
+                Err(error) => log::warn!("remote idle reaper failed: {error:#}"),
+            }
+        }
+    });
+}
+
 /// The `[remote_agents.<name>]` table a deploy runs on, refused when it is
 /// disabled or still missing a credential the provider needs.
 fn remote_agent_for_deploy(config: &GobleConfig, name: &str) -> anyhow::Result<RemoteAgentConfig> {
@@ -990,19 +1209,30 @@ fn resolve_project(store: &CheckpointStore, named: Option<&str>) -> anyhow::Resu
 }
 
 /// The `origin` URL of the project's checkout, when it has one. A project
-/// without git, or without a remote, deploys with no repository.
+/// without git, or without a remote, deploys with no repository. The probe is
+/// bounded and runs in its own process group through
+/// [`ProcessCommandRunner`], so a hung git cannot stall a deploy or leak a
+/// child.
 async fn git_origin(directory: &str) -> Option<String> {
-    let output = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        .args(["remote", "get-url", "origin"])
-        .output()
+    git_origin_with_timeout(directory, Duration::from_secs(GIT_ORIGIN_TIMEOUT_SECS)).await
+}
+
+async fn git_origin_with_timeout(directory: &str, timeout: Duration) -> Option<String> {
+    let args = vec![
+        "-C".to_string(),
+        directory.to_string(),
+        "remote".to_string(),
+        "get-url".to_string(),
+        "origin".to_string(),
+    ];
+    let output = ProcessCommandRunner
+        .run_with_timeout("git", &args, None, &BTreeMap::new(), timeout)
         .await
         .ok()?;
-    if !output.status.success() {
+    if output.status != Some(0) {
         return None;
     }
-    let url = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    let url = output.stdout.trim().to_string();
     (!url.is_empty()).then_some(url)
 }
 
@@ -1866,6 +2096,161 @@ mod tests {
                 .sandbox_id
                 .as_deref(),
             Some("sb-old")
+        );
+    }
+
+    #[tokio::test]
+    async fn git_origin_reads_the_configured_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let initialized = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(dir.path())
+            .status()
+            .expect("git init runs");
+        assert!(initialized.success());
+        let added = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["remote", "add", "origin", "git@example.com:goble.git"])
+            .status()
+            .expect("git remote add runs");
+        assert!(added.success());
+        let directory = dir.path().to_string_lossy().to_string();
+        assert_eq!(
+            git_origin(&directory).await.as_deref(),
+            Some("git@example.com:goble.git")
+        );
+
+        let plain = tempfile::tempdir().unwrap();
+        let plain = plain.path().to_string_lossy().to_string();
+        assert_eq!(git_origin(&plain).await, None);
+    }
+
+    #[tokio::test]
+    async fn closing_a_conversation_releases_its_projects_sandbox() {
+        let (_dir, state, store) = remote_state();
+        let project = store.list_projects().unwrap().into_iter().next().unwrap();
+        let chat = state.create_chat("Remote work", None, None).unwrap();
+        state
+            .set_chat_working_dir(&chat, &project.directory)
+            .unwrap();
+        let mut previous = previous_binding("fake");
+        previous.native_session_id = Some("conversation-1".to_string());
+        seed_binding(&store, previous);
+        let bus = Arc::new(crate::event_bus::CollectingEventBus::new());
+        state.set_event_bus(bus.clone());
+
+        let resolver = |_binding: &ProjectSandbox| {
+            Some(Box::new(MockProvider::filesystem()) as Box<dyn SandboxProvider>)
+        };
+        let released = state
+            .release_remote_agent_for_chat_at(&SandboxLifecycle::default(), &chat, &resolver)
+            .await
+            .unwrap()
+            .expect("the conversation's sandbox was released");
+        assert_eq!(released.project_id, "projects/goble");
+        assert_eq!(released.snapshot_id.as_deref(), Some("im-1"));
+        assert_eq!(released.snapshot_support, "filesystem");
+
+        let binding = stored_binding(&store, "projects/goble");
+        assert_eq!(binding.sandbox_id, None, "the live handle is cleared");
+        assert_eq!(binding.snapshot_id.as_deref(), Some("im-1"));
+        assert_eq!(
+            binding.native_session_id.as_deref(),
+            Some("conversation-1"),
+            "the conversation survives the close"
+        );
+
+        let report = bus
+            .events()
+            .into_iter()
+            .find(|(name, _)| name == REMOTE_RELEASE_EVENT)
+            .map(|(_, payload)| payload)
+            .expect("the close reported on the release event");
+        assert_eq!(
+            report.get("status").and_then(|v| v.as_str()),
+            Some("released")
+        );
+        assert_eq!(
+            report.get("project_id").and_then(|v| v.as_str()),
+            Some("projects/goble")
+        );
+
+        // A second close of the same conversation is a no-op, not a second
+        // provider call.
+        let again = state
+            .release_remote_agent_for_chat_at(&SandboxLifecycle::default(), &chat, &resolver)
+            .await
+            .unwrap();
+        assert!(again.is_none());
+    }
+
+    #[tokio::test]
+    async fn closing_the_app_releases_every_live_sandbox() {
+        let (_dir, state, store) = remote_state();
+        seed_binding(&store, previous_binding("fake"));
+        let mut second = previous_binding("fake");
+        second.project_id = ProjectId::new("projects/second");
+        second.sandbox_name = "goble-second-efb6b76d7851".to_string();
+        second.sandbox_id = Some("sb-second".to_string());
+        store.upsert_project_sandbox(&second).unwrap();
+        // A binding with no live handle has nothing to release.
+        let mut dead = previous_binding("fake");
+        dead.project_id = ProjectId::new("projects/dead");
+        dead.sandbox_id = None;
+        dead.snapshot_id = Some("im-old".to_string());
+        store.upsert_project_sandbox(&dead).unwrap();
+        let bus = Arc::new(crate::event_bus::CollectingEventBus::new());
+        state.set_event_bus(bus.clone());
+
+        let resolver = |_binding: &ProjectSandbox| {
+            Some(Box::new(MockProvider::filesystem()) as Box<dyn SandboxProvider>)
+        };
+        let mut released = state
+            .release_all_bindings(&store, &SandboxLifecycle::default(), &resolver)
+            .await
+            .unwrap();
+        released.sort();
+        assert_eq!(
+            released,
+            vec!["projects/goble".to_string(), "projects/second".to_string()]
+        );
+
+        for project in ["projects/goble", "projects/second"] {
+            let binding = stored_binding(&store, project);
+            assert_eq!(binding.sandbox_id, None, "{project}: handle cleared");
+            assert_eq!(
+                binding.snapshot_id.as_deref(),
+                Some("im-1"),
+                "{project}: snapshot kept"
+            );
+        }
+        let dead = stored_binding(&store, "projects/dead");
+        assert_eq!(dead.sandbox_id, None);
+        assert_eq!(dead.snapshot_id.as_deref(), Some("im-old"));
+
+        let releases = bus
+            .events()
+            .into_iter()
+            .filter(|(name, _)| name == REMOTE_RELEASE_EVENT)
+            .count();
+        assert_eq!(releases, 2, "one release report per live sandbox");
+    }
+
+    #[test]
+    fn the_reaper_interval_env_parsing_has_a_safe_default() {
+        assert_eq!(reaper_interval_from_values(Some("5")), Duration::from_secs(5));
+        assert_eq!(
+            reaper_interval_from_values(None),
+            Duration::from_secs(DEFAULT_REAPER_INTERVAL_SECS)
+        );
+        assert_eq!(
+            reaper_interval_from_values(Some("0")),
+            Duration::from_secs(DEFAULT_REAPER_INTERVAL_SECS)
+        );
+        assert_eq!(
+            reaper_interval_from_values(Some("soon")),
+            Duration::from_secs(DEFAULT_REAPER_INTERVAL_SECS)
         );
     }
 

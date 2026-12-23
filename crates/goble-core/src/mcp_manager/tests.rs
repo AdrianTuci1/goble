@@ -222,3 +222,200 @@ fn test_mcp_manager_install_and_discover_local_mock() {
     manager.delete_mcp_server(&store, "mock-echo").unwrap();
     assert!(manager.list_mcp_servers(&store).unwrap().is_empty());
 }
+
+#[cfg(unix)]
+fn write_test_mcp_server(
+    dir: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("mock-mcp");
+    let pid_file = dir.join("pid");
+    let spawn_log = dir.join("spawns");
+    let template = r#"#!/bin/sh
+echo $$ >> __SPAWN_LOG__
+echo $$ > __PID_FILE__
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"mock","version":"1"},"capabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"echo","inputSchema":{"type":"object","properties":{}}}]}}\n' "$id"
+      ;;
+    *'"method":"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"mock echo"}]}}\n' "$id"
+      ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    let body = template
+        .replace("__SPAWN_LOG__", &spawn_log.display().to_string())
+        .replace("__PID_FILE__", &pid_file.display().to_string());
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, pid_file, spawn_log)
+}
+
+#[cfg(unix)]
+fn insert_script_server(store: &Store, id: &str, script: &std::path::Path) {
+    use crate::agent::{McpManifest, McpRuntime};
+    let manifest = McpManifest {
+        schema_version: "1".to_string(),
+        entrypoint: String::new(),
+        runtime: McpRuntime::Binary {
+            command: script.to_string_lossy().to_string(),
+            args: vec![],
+        },
+        auth_schema: vec![],
+        capabilities: vec!["tools".to_string()],
+        config_schema: serde_json::json!({}),
+    };
+    let manifest_json = serde_json::to_string(&manifest).unwrap();
+    let source_value = script.to_string_lossy().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    store
+        .insert_mcp_server(
+            id,
+            id,
+            "local",
+            Some(&source_value),
+            &manifest_json,
+            None,
+            "[]",
+            r#"["echo"]"#,
+            &now,
+            &now,
+        )
+        .unwrap();
+}
+
+#[cfg(unix)]
+fn read_pid(pid_file: &std::path::Path) -> u32 {
+    std::fs::read_to_string(pid_file)
+        .expect("server wrote its pid")
+        .trim()
+        .parse()
+        .expect("numeric pid")
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_server_kills_its_stdio_child_and_removes_its_tools() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (script, pid_file, _spawn_log) = write_test_mcp_server(tmp.path());
+    let store = Store::open_in_memory().unwrap();
+    insert_script_server(&store, "mock-echo", &script);
+    let manager = McpManager::new();
+    let tools = manager.refresh_from_store(&store).unwrap();
+    assert!(tools.iter().any(|t| t.name == "mcp_mock_echo_echo"));
+    let pid = read_pid(&pid_file);
+    assert!(process_alive(pid));
+
+    manager
+        .call_tool(
+            "mcp_mock_echo_echo",
+            serde_json::json!({ "message": "hello" }),
+        )
+        .expect("tool call before delete");
+
+    manager.delete_mcp_server(&store, "mock-echo").unwrap();
+    assert!(!process_alive(pid), "delete must kill the child process");
+    assert!(
+        manager
+            .call_tool("mcp_mock_echo_echo", serde_json::json!({}))
+            .is_err(),
+        "deleted server's tool mapping is gone"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_evicts_removed_clients_and_the_last_manager_drop_kills_them() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (script, pid_file, _spawn_log) = write_test_mcp_server(tmp.path());
+    let store = Store::open_in_memory().unwrap();
+    insert_script_server(&store, "mock-echo", &script);
+    let manager = McpManager::new();
+    manager.refresh_from_store(&store).unwrap();
+    let pid = read_pid(&pid_file);
+    assert!(process_alive(pid));
+
+    // A row removed out of band is evicted on the next refresh.
+    store.delete_mcp_server("mock-echo").unwrap();
+    let tools = manager.refresh_from_store(&store).unwrap();
+    assert!(tools.is_empty());
+    assert!(!process_alive(pid), "refresh must kill stale client");
+
+    // A fresh server lives until the last manager handle drops; a clone
+    // (e.g. another turn's harness) must not tear it down early.
+    insert_script_server(&store, "mock-echo", &script);
+    manager.refresh_from_store(&store).unwrap();
+    let pid = read_pid(&pid_file);
+    assert!(process_alive(pid));
+    let clone = manager.clone();
+    drop(manager);
+    assert!(process_alive(pid), "a live clone keeps the child alive");
+    drop(clone);
+    assert!(!process_alive(pid), "last drop must kill the child");
+}
+
+#[cfg(unix)]
+#[test]
+fn disabling_a_declared_server_kills_its_stdio_child() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (script, pid_file, _spawn_log) = write_test_mcp_server(tmp.path());
+    let store = Store::open_in_memory().unwrap();
+    let manager = McpManager::new();
+    let path = script.to_string_lossy().to_string();
+    let enabled = format!(
+        "[mcp_servers.echo]\ncommand = {:?}\nargs = []\nenabled = true\n",
+        path
+    );
+    let config = crate::config::GobleConfig::load_toml(&enabled).unwrap().0;
+    manager.sync_from_config(&store, &config).unwrap();
+    manager.refresh_from_store(&store).unwrap();
+    let pid = read_pid(&pid_file);
+    assert!(process_alive(pid));
+
+    let disabled = format!(
+        "[mcp_servers.echo]\ncommand = {:?}\nargs = []\nenabled = false\n",
+        path
+    );
+    let config = crate::config::GobleConfig::load_toml(&disabled).unwrap().0;
+    let outcome = manager.sync_from_config(&store, &config).unwrap();
+    assert!(outcome.removed.contains(&"echo".to_string()), "{outcome:?}");
+    assert!(!process_alive(pid), "disabling must kill the child process");
+}
+
+#[cfg(unix)]
+#[test]
+fn manager_shutdown_kills_all_live_stdio_children() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (script, pid_file, _spawn_log) = write_test_mcp_server(tmp.path());
+    let store = Store::open_in_memory().unwrap();
+    insert_script_server(&store, "mock-echo", &script);
+    let manager = McpManager::new();
+    manager.refresh_from_store(&store).unwrap();
+    let pid = read_pid(&pid_file);
+    assert!(process_alive(pid));
+    manager.shutdown();
+    assert!(!process_alive(pid), "shutdown must kill all clients");
+    assert!(manager.list_mcp_servers(&store).is_ok());
+}

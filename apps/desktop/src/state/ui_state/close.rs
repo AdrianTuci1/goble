@@ -48,6 +48,9 @@ impl UiState {
 
     /// Close `pane_id` now, with no question asked.
     pub fn close_pane(&mut self, pane_id: u64, desktop: Option<&DesktopState>) {
+        // A git job belongs to the pane that started it: closing the pane
+        // cancels its git/gh process group too.
+        self.cancel_git_jobs_for_pane(pane_id);
         let Some(space_idx) = self.space_index_of_pane(pane_id) else {
             return;
         };
@@ -139,6 +142,16 @@ impl UiState {
         self.file_buffers
             .get(&(pane_id, path.to_string()))
             .is_some_and(|buffer| buffer.borrow().dirty())
+    }
+
+    /// Let every in-flight asynchronous save finish and fold its result in.
+    /// Test-only: a production frame polls the saves through `rebuild`, while
+    /// tests that dispatch Cmd+S directly wait here instead of sleeping.
+    #[cfg(test)]
+    pub(crate) fn wait_for_pending_file_saves_for_test(&self) {
+        for buffer in self.file_buffers.values() {
+            buffer.borrow_mut().wait_for_save();
+        }
     }
 
     /// Write one file's buffer. A failed write leaves the buffer's error band

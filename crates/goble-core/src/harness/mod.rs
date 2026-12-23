@@ -70,6 +70,7 @@ pub use remote::{
     is_remote_harness, remote_harness_by_id, RemoteHarnessSpec, DSH_IMAGE, DSH_SPEC, HARNESS_ENV,
     NATIVE_SESSION_ENV, REMOTE_HARNESSES,
 };
+pub(crate) use runner::run_until_cancelled;
 pub use runner::{
     harness_sandbox, harness_sandbox_for, harness_sandbox_profile, CommandRunner,
     MockCommandRunner, PaneSession, RoutedCommandRunner, SandboxedCommandRunner,

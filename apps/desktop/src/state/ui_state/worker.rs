@@ -322,7 +322,7 @@ impl UiState {
                 } else {
                     rt.session_rows.extend(attached.messages);
                 }
-                rt.messages = rt.parse_cache.resolve(&rt.session_rows);
+                rt.messages = rt.parse_cache.resolve(&rt.session_rows).into();
                 if let Some(session) = self.pane_workers.get_mut(&pane_id) {
                     session.session = Some(WorkerPaneSession::Attached {
                         session_id: attached.session_id,
@@ -412,10 +412,14 @@ impl UiState {
         if !present {
             return false;
         }
-        // Nothing local backs the pane: the shell (and its pty) goes with the
-        // shape, and the harness switch belongs to a shell surface the pane no
-        // longer has.
-        self.terminal.borrow_mut().drop_pane(pane_id);
+        // Nothing local backs the pane: the shell (and its pty) is killed,
+        // not detached, and the persisted daemon session id is cleared so a
+        // later launch cannot keep or reattach a shell for a viewer pane. The
+        // harness switch belongs to a shell surface the pane no longer has.
+        self.terminal.borrow_mut().kill_pane(pane_id);
+        if let Some(session) = self.pane_sessions.get_mut(&pane_id) {
+            session.daemon_session_id.clear();
+        }
         let controls = self.pane_controls_mut(pane_id);
         controls.harness_mode = false;
         controls.harness_refusal = None;

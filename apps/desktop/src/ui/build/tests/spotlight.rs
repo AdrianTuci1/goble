@@ -63,6 +63,7 @@ fn the_file_spotlight_folds_recent_files_and_opens_the_chosen_file() {
             })
             .expect("the Files topbar draws its Browse files control");
         click(&mut root, &app, open);
+        state.borrow_mut().settle_recent_files_for_test();
         let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
         let texts = drawn_texts(&commands);
         assert!(state.borrow().file_spotlight_open, "{theme:?}");
@@ -174,6 +175,7 @@ fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
             let mut s = state.borrow_mut();
             s.set_active_pane_path(empty.path().to_string_lossy().to_string());
             s.open_file_spotlight();
+            s.settle_recent_files_for_test();
         }
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
         assert!(
@@ -192,6 +194,7 @@ fn the_file_spotlight_filters_and_says_when_there_are_no_recent_files() {
             let mut s = state.borrow_mut();
             s.set_active_pane_path(workspace.path().to_string_lossy().to_string());
             s.open_file_spotlight();
+            s.settle_recent_files_for_test();
         }
         let _ = render_element(&mut root, window(), &app);
         let mut ctx = EventContext;
@@ -352,16 +355,17 @@ fn the_file_topbar_actions_are_not_muted_and_keep_one_sidebar_toggle() {
                 color,
                 origin,
                 ..
-            } if file_row(origin.y) && origin.x > size.x * 0.5 => Some((name.clone(), *color)),
+            } if file_row(origin.y) && origin.x > size.x - 180.0 => Some((name.clone(), *color)),
             _ => None,
         })
         .collect();
-    for expected in [
-        "search",
-        "dots-vertical",
-        "square-split-horizontal",
-        "refresh",
-    ] {
+    let names: Vec<&str> = icons.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["dots-vertical", "wrap-text", "refresh", "list"],
+        "the file topbar carries exactly the four allowed icons in order"
+    );
+    for expected in ["dots-vertical", "refresh", "list"] {
         let color = icons
             .iter()
             .find_map(|(name, color)| (*name == expected).then_some(*color))
@@ -371,7 +375,15 @@ fn the_file_topbar_actions_are_not_muted_and_keep_one_sidebar_toggle() {
             "{expected} uses the normal icon ink, not the muted tone"
         );
     }
-    // The file sidebar toggle is the list glyph in the shipped File topbar.
+    let wrap = icons
+        .iter()
+        .find_map(|(name, color)| (*name == "wrap-text").then_some(*color))
+        .expect("the word-wrap toggle is in the file topbar");
+    let accent = app.theme.color(ColorToken::Accent);
+    assert_eq!(
+        wrap, accent,
+        "the active word-wrap toggle wears the accent ink"
+    );
     let toggles: Vec<_> = icons
         .iter()
         .filter(|(name, _)| name.as_str() == "list")

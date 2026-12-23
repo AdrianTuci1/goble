@@ -968,3 +968,230 @@ fn rail_items_are_muted_and_the_selected_item_is_primary() {
         "the other menu items are muted"
     );
 }
+
+/// The accent action button register: a height-pill primary in the live
+/// Appearance accent, with readable ink and accent-derived hover/pressed
+/// tints in normal, hover, pressed, focus and disabled states, in both themes
+/// and with a light custom accent.
+#[test]
+fn pill_primary_button_keeps_half_height_radius_and_contrast_in_every_state() {
+    fn commands_for(button: SettingsButton, app: &AppContext) -> Vec<RenderCommand> {
+        let mut element: Box<dyn Element> = Box::new(button);
+        render_element(&mut element, vec2f(400.0, 100.0), app)
+    }
+
+    fn pill_fill(commands: &[RenderCommand]) -> (RectF, ColorU, f32) {
+        fills(commands)
+            .into_iter()
+            .find(|(rect, _, radius)| {
+                (*radius - 15.0).abs() < 0.01 && (rect.height() - 30.0).abs() < 0.01
+            })
+            .expect("a 30pt-tall pill fill")
+    }
+
+    fn label_ink(commands: &[RenderCommand], label: &str) -> (ColorU, f32) {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    color,
+                    font_size,
+                    ..
+                } if text == label => Some((*color, *font_size)),
+                _ => None,
+            })
+            .expect("the button label")
+    }
+
+    for base in [Theme::dark(), Theme::light()] {
+        for accent in [
+            base.live_accent(),
+            ColorU::hex(0xf5c542),
+            ColorU::hex(0x8b5cf6),
+        ] {
+            let mut theme = base.clone();
+            theme.custom_accent = Some(accent);
+            let app = app(theme);
+            let live = app.theme.live_accent();
+            assert_eq!(live, accent, "the fill follows the custom accent");
+
+            // Normal, hover, pressed.
+            let mut element: Box<dyn Element> = Box::new(
+                SettingsButton::new("+ Add model")
+                    .primary()
+                    .pill()
+                    .with_height(30.0)
+                    .with_live_accent(),
+            );
+            let normal = render_element(&mut element, vec2f(400.0, 100.0), &app);
+            let (rect, normal_fill, radius) = pill_fill(&normal);
+            assert_eq!(normal_fill, live, "normal fill is the live accent");
+            assert_eq!(radius, 15.0, "radius is half the 30pt height");
+            let (normal_ink, font_size) = label_ink(&normal, "+ Add model");
+            assert!((font_size - 13.0).abs() < 0.01, "label size is intact");
+            assert!(
+                normal_ink.contrast_ratio(&normal_fill) >= 4.5,
+                "{}: normal ink readable on accent {accent:?}",
+                app.theme.name
+            );
+
+            let center = vec2f(
+                rect.min_x() + rect.width() / 2.0,
+                rect.min_y() + rect.height() / 2.0,
+            );
+            let mut ctx = crate::elements::EventContext::default();
+            let _ = element.dispatch_event(
+                &DispatchedEvent::MouseMove { position: center },
+                &mut ctx,
+                &app,
+            );
+            let hover = render_element(&mut element, vec2f(400.0, 100.0), &app);
+            let (hover_rect, hover_fill, hover_radius) = pill_fill(&hover);
+            assert_eq!(hover_radius, 15.0, "hover keeps the pill radius");
+            assert_eq!(hover_rect, rect, "hover does not change the geometry");
+            assert_ne!(hover_fill, normal_fill, "hover tints the accent");
+            let (hover_ink, _) = label_ink(&hover, "+ Add model");
+            assert_eq!(hover_ink, normal_ink, "ink stays stable across states");
+            assert!(
+                hover_ink.contrast_ratio(&hover_fill) >= 4.5,
+                "{}: hover ink readable on {hover_fill:?}",
+                app.theme.name
+            );
+
+            let _ = element.dispatch_event(
+                &DispatchedEvent::MouseDown {
+                    position: center,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+            let pressed = render_element(&mut element, vec2f(400.0, 100.0), &app);
+            let (pressed_rect, pressed_fill, pressed_radius) = pill_fill(&pressed);
+            assert_eq!(pressed_radius, 15.0, "pressed keeps the pill radius");
+            assert_eq!(pressed_rect, rect);
+            assert_ne!(pressed_fill, hover_fill, "pressed deepens the tint");
+            let (pressed_ink, _) = label_ink(&pressed, "+ Add model");
+            assert!(
+                pressed_ink.contrast_ratio(&pressed_fill) >= 4.5,
+                "{}: pressed ink readable on {pressed_fill:?}",
+                app.theme.name
+            );
+
+            // Focus: the ring keeps the pill's curvature and sits outside the
+            // filled capsule (not clipped to a square or the fill bounds).
+            let focus = commands_for(
+                SettingsButton::new("+ Add model")
+                    .primary()
+                    .pill()
+                    .with_height(30.0)
+                    .with_live_accent()
+                    .with_focused(true),
+                &app,
+            );
+            let (focus_rect, _, focus_radius) = pill_fill(&focus);
+            assert_eq!(focus_radius, 15.0, "focus keeps the pill fill radius");
+            let ring = strokes(&focus)
+                .into_iter()
+                .find(|(_, color, width, _)| {
+                    *color == app.theme.color(ColorToken::Focus) && (*width - 2.0).abs() < 0.01
+                })
+                .expect("the focus ring");
+            assert!(
+                ring.0.min_x() <= focus_rect.min_x() - 1.9
+                    && ring.0.max_x() >= focus_rect.max_x() + 1.9
+                    && ring.0.min_y() <= focus_rect.min_y() - 1.9
+                    && ring.0.max_y() >= focus_rect.max_y() + 1.9,
+                "the focus ring clears the pill: ring {:?}, pill {:?}",
+                ring.0,
+                focus_rect
+            );
+            assert!(
+                (ring.3 - ring.0.height() / 2.0).abs() < 0.01,
+                "the ring is a concentric capsule: radius {} on height {}",
+                ring.3,
+                ring.0.height()
+            );
+
+            // Disabled: still a pill, still accent-derived and readable.
+            let disabled = commands_for(
+                SettingsButton::new("+ Add model")
+                    .primary()
+                    .pill()
+                    .with_height(30.0)
+                    .with_live_accent()
+                    .with_disabled(true),
+                &app,
+            );
+            let (disabled_rect, disabled_fill, disabled_radius) = pill_fill(&disabled);
+            assert_eq!(disabled_radius, 15.0, "disabled keeps the pill radius");
+            assert!((disabled_rect.height() - 30.0).abs() < 0.01);
+            let (disabled_ink, _) = label_ink(&disabled, "+ Add model");
+            assert!(
+                disabled_ink.contrast_ratio(&disabled_fill) >= 4.5,
+                "{}: disabled ink stays readable on {disabled_fill:?}",
+                app.theme.name
+            );
+        }
+    }
+}
+
+/// The pill radius follows half the laid-out height rather than a fixed corner,
+/// and with an icon the 12pt glyph, 5pt gap and 13pt label keep their spacing.
+#[test]
+fn pill_primary_keeps_icon_and_label_spacing_intact() {
+    let app = dark();
+    let mut element: Box<dyn Element> = Box::new(
+        SettingsButton::new("Add model")
+            .with_icon("plus")
+            .primary()
+            .pill()
+            .with_height(30.0)
+            .with_live_accent(),
+    );
+    let commands = render_element(&mut element, vec2f(400.0, 100.0), &app);
+    let (rect, _, radius) = fills(&commands)
+        .into_iter()
+        .find(|(rect, _, radius)| {
+            (*radius - 15.0).abs() < 0.01 && (rect.height() - 30.0).abs() < 0.01
+        })
+        .expect("the icon pill");
+    assert!((radius - rect.height() / 2.0).abs() < 0.01);
+    let size = element.size().unwrap();
+    assert!(
+        size.x >= 30.0 && (rect.width() - size.x).abs() < 0.01,
+        "the pill keeps its content width"
+    );
+    let (icon_origin, icon_size) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawIcon {
+                name, origin, size, ..
+            } if name == "plus" => Some((*origin, *size)),
+            _ => None,
+        })
+        .expect("the leading plus glyph");
+    assert!((icon_size - 12.0).abs() < 0.01);
+    let (text_origin, font_size) = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText {
+                text,
+                origin,
+                font_size,
+                ..
+            } if text == "Add model" => Some((*origin, *font_size)),
+            _ => None,
+        })
+        .expect("the label");
+    assert!((font_size - 13.0).abs() < 0.01);
+    assert!(
+        (text_origin.x - (icon_origin.x + icon_size + 5.0)).abs() < 0.01,
+        "label follows the icon with the 5pt gap: icon {icon_origin:?}, text {text_origin:?}"
+    );
+    assert!(
+        (icon_origin.y - (rect.min_y() + (30.0 - 12.0) / 2.0)).abs() < 0.01,
+        "the icon stays vertically centred in the pill"
+    );
+}

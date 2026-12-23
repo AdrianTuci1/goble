@@ -777,8 +777,23 @@ const SEGMENT_CONTROL_RADIUS: f32 = SETTINGS_CONTROL_HEIGHT / 2.0;
 /// A segment's minimum width, and the horizontal room its label gets.
 const SEGMENT_MIN_WIDTH: f32 = 56.0;
 const SEGMENT_LABEL_PADDING: f32 = 14.0;
-/// An option's leading icon (the Appearance theme segment).
-const SEGMENT_ICON_SIZE: f32 = 15.0;
+/// An option's leading icon (the Appearance theme segment): a 16pt Lucide
+/// glyph centred in its 32pt circular control.
+const SEGMENT_ICON_SIZE: f32 = 16.0;
+
+/// The ink for a glyph on an accent-filled selected disc: pure white or pure
+/// black, whichever reaches the higher contrast ratio. White wins a near-tie
+/// (the saturated default blue sits on the crossover), so the selected theme
+/// glyph stays light in both themes instead of flipping with the base theme.
+fn contrast_ink_on(fill: ColorU) -> ColorU {
+    let white = ColorU::new(255, 255, 255, 255);
+    let black = ColorU::new(0, 0, 0, 255);
+    if white.contrast_ratio(&fill) + 0.05 >= black.contrast_ratio(&fill) {
+        white
+    } else {
+        black
+    }
+}
 
 /// A two-or-more-way switch: Queue / Send Immediately, On / Off, Compact /
 /// Comfortable. Equal-width segments sit in a 32px capsule; the selected one is
@@ -1087,7 +1102,17 @@ impl Element for SettingsSegmented {
                 let hovered = hovered[index];
                 let option_disabled = !self.option_enabled(index);
                 let segment_fill = if selected {
-                    if disabled || option_disabled {
+                    if self.circular_segments {
+                        // The appearance theme triple's selected disc takes the
+                        // live Appearance accent, so the active choice follows
+                        // a custom accent on the next frame.
+                        let accent = app.theme.live_accent();
+                        Some(if disabled || option_disabled {
+                            accent.mix(&app.theme.color(ColorToken::Bg), 0.5)
+                        } else {
+                            accent
+                        })
+                    } else if disabled || option_disabled {
                         Some(
                             app.theme
                                 .color(ColorToken::SurfaceRaised)
@@ -1135,12 +1160,22 @@ impl Element for SettingsSegmented {
             let option_disabled = !self.option_enabled(index);
             let color = if disabled || option_disabled {
                 app.theme.color(ColorToken::Muted)
-            } else if selected || hovered {
+            } else if selected {
+                if self.circular_segments {
+                    // Contrast ink for the accent-filled selected disc: white or
+                    // black whichever reads further from the accent, so a
+                    // custom light accent never leaves the glyph unreadable.
+                    contrast_ink_on(app.theme.live_accent())
+                } else {
+                    app.theme.color(ColorToken::Text)
+                }
+            } else if hovered {
                 app.theme.color(ColorToken::Text)
             } else {
                 app.theme.color(ColorToken::Muted)
             };
             let icon = self.icons.get(index).copied();
+            let show_label = !label.is_empty() && !self.icon_only;
             let mut text = Text::new(label.clone())
                 .with_font_size(self.label_size)
                 .with_line_height(1.4)
@@ -1149,13 +1184,17 @@ impl Element for SettingsSegmented {
                 .with_color(color)
                 .finish();
             let max_width = (segment_width - 8.0).max(0.0);
-            let text_size = text.layout(
-                SizeConstraint::loose(vec2f(max_width, segment_height)),
-                &mut LayoutContext::default(),
-                app,
-            );
+            let text_size = if show_label {
+                text.layout(
+                    SizeConstraint::loose(vec2f(max_width, segment_height)),
+                    &mut LayoutContext::default(),
+                    app,
+                )
+            } else {
+                Vector2F::zero()
+            };
             let icon_width = if icon.is_some() {
-                self.icon_size + if label.is_empty() { 0.0 } else { 6.0 }
+                self.icon_size + if show_label { 6.0 } else { 0.0 }
             } else {
                 0.0
             };
@@ -1180,7 +1219,7 @@ impl Element for SettingsSegmented {
                     app,
                 );
             }
-            if !label.is_empty() && !self.icon_only {
+            if show_label {
                 text.paint(
                     vec2f(
                         start_x + icon_width,
@@ -1308,6 +1347,12 @@ pub struct SettingsButton {
     /// An explicit primary fill, so a reference's blue action stays blue even
     /// when the active theme's accent is another hue.
     fill: Option<ColorU>,
+    /// Resolve the primary fill from the live Appearance accent on every paint
+    /// frame, so a custom accent updates the button immediately.
+    live_accent: bool,
+    /// Pick the black/white ink with AA contrast against the active primary
+    /// fill and tint hover/pressed shifts so they stay readable in dark/light.
+    contrast_ink: bool,
     height: f32,
     disabled: bool,
     focused: bool,
@@ -1329,6 +1374,8 @@ impl SettingsButton {
             pill: false,
             ink: None,
             fill: None,
+            live_accent: false,
+            contrast_ink: false,
             height: SETTINGS_BUTTON_HEIGHT,
             disabled: false,
             focused: false,
@@ -1397,6 +1444,23 @@ impl SettingsButton {
         self
     }
 
+    /// Take the primary fill from the live Appearance accent and choose the
+    /// readable black/white ink for it on every paint frame. Hover and pressed
+    /// tints shift the accent toward the surface that preserves that contrast
+    /// in both the dark and the light theme.
+    pub fn with_live_accent(mut self) -> Self {
+        self.live_accent = true;
+        self.contrast_ink = true;
+        self
+    }
+
+    /// Choose the black/white ink that clears AA contrast for an explicit
+    /// primary fill instead of using a fixed label colour.
+    pub fn with_contrast_ink(mut self) -> Self {
+        self.contrast_ink = true;
+        self
+    }
+
     /// 28px by default; the page may ask for T3's 32px `sm` register.
     pub fn with_height(mut self, height: f32) -> Self {
         self.height = height.clamp(SETTINGS_BUTTON_HEIGHT, SETTINGS_BUTTON_HEIGHT_LARGE);
@@ -1441,8 +1505,10 @@ impl SettingsButton {
         }
     }
 
-    fn icon_color(&self, app: &AppContext) -> ColorU {
-        if self.disabled {
+    fn icon_color(&self, app: &AppContext, adaptive_ink: Option<ColorU>) -> ColorU {
+        if let Some(ink) = adaptive_ink {
+            ink
+        } else if self.disabled {
             app.theme.color(ColorToken::Muted)
         } else if let Some(ink) = self.ink {
             ink
@@ -1493,17 +1559,44 @@ impl Element for SettingsButton {
         let hovered = !self.disabled && (self.state.hover || ctx.hovered(rect));
         let pressed = !self.disabled && self.state.is_active();
         let bg = app.theme.color(ColorToken::Bg);
+        let primary_base = if self.live_accent {
+            crate::elements::live_accent(app)
+        } else {
+            self.fill
+                .unwrap_or_else(|| app.theme.color(ColorToken::Accent))
+        };
+        let disabled_accent_fill = (self.disabled && self.primary && self.contrast_ink)
+            .then(|| primary_base.mix(&bg, 0.55));
+        let adaptive_ink = (self.primary && self.contrast_ink)
+            .then(|| crate::elements::contrast_ink(disabled_accent_fill.unwrap_or(primary_base)));
         let (fill, border) = if self.disabled {
-            (
-                Some(control_fill(app).mix(&bg, 0.5)),
-                Some(control_border(app).mix(&bg, 0.5)),
-            )
+            if let Some(fill) = disabled_accent_fill {
+                (Some(fill), None)
+            } else {
+                (
+                    Some(control_fill(app).mix(&bg, 0.5)),
+                    Some(control_border(app).mix(&bg, 0.5)),
+                )
+            }
         } else if self.primary {
-            let base = self
-                .fill
-                .unwrap_or_else(|| app.theme.color(ColorToken::Accent));
-            let fill = if pressed {
-                base.mix(&app.theme.color(ColorToken::Bg), 0.18)
+            let base = primary_base;
+            let fill = if let Some(ink) = adaptive_ink {
+                if pressed || hovered {
+                    // Shift toward the surface that increases contrast with the
+                    // chosen ink: darker for white ink, lighter for black, in
+                    // whichever direction the active theme provides.
+                    let text = app.theme.color(ColorToken::Text);
+                    let target = if text.contrast_ratio(&ink) >= bg.contrast_ratio(&ink) {
+                        text
+                    } else {
+                        bg
+                    };
+                    base.mix(&target, if pressed { 0.18 } else { 0.08 })
+                } else {
+                    base
+                }
+            } else if pressed {
+                base.mix(&bg, 0.18)
             } else if hovered {
                 base.mix(&app.theme.color(ColorToken::Text), 0.08)
             } else {
@@ -1549,7 +1642,9 @@ impl Element for SettingsButton {
                 renderer.stroke_rect(rect, border, 1.0, corner_radius);
             }
         }
-        let ink = if self.disabled {
+        let ink = if let Some(ink) = adaptive_ink {
+            ink
+        } else if self.disabled {
             app.theme.color(ColorToken::Muted)
         } else if let Some(ink) = self.ink {
             ink
@@ -1576,7 +1671,7 @@ impl Element for SettingsButton {
         if let Some(name) = self.icon {
             let mut icon = Icon::new(name)
                 .with_size(BUTTON_ICON)
-                .with_color(self.icon_color(app))
+                .with_color(self.icon_color(app, adaptive_ink))
                 .finish();
             let _ = icon.layout(
                 SizeConstraint::tight(vec2f(BUTTON_ICON, BUTTON_ICON)),
@@ -1672,7 +1767,7 @@ mod tests {
     use crate::elements::{Element, LayoutContext, PaintContext, SizeConstraint};
     use crate::event::{DispatchedEvent, ModifiersState};
     use crate::geometry::vec2f;
-    use crate::render::RenderCommand;
+    use crate::render::{RenderCommand, Renderer};
     use crate::test_util::render_element;
     use crate::theme::Theme;
 
@@ -1875,12 +1970,16 @@ mod tests {
         // 3 equal 32pt discs, 2pt inset on both sides, 2pt gaps: one 36pt
         // pill track. The disc is one radius-16 fill.
         assert_eq!(size, vec2f(104.0, 36.0));
+        let selected_accent = app.theme.live_accent();
         assert!(
             commands.iter().any(|command| matches!(
                 command,
-                RenderCommand::FillRect { corner_radius, .. } if (*corner_radius - 16.0).abs() < 0.01
+                RenderCommand::FillRect { rect, color, corner_radius }
+                    if (*corner_radius - 16.0).abs() < 0.01
+                        && (rect.min_x() - 70.0).abs() < 0.01
+                        && *color == selected_accent
             )),
-            "the selected theme circle has a 16px radius (32px diameter)"
+            "the selected Dark disc has a 16px radius and the live accent fill"
         );
         // The track itself is the one rounded pill.
         assert!(
@@ -1890,6 +1989,207 @@ mod tests {
             )),
             "the track is a 36px pill"
         );
+        let icons: Vec<(&str, Vector2F, f32, ColorU)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawIcon {
+                    name,
+                    origin,
+                    color,
+                    size,
+                } => Some((name.as_str(), *origin, *size, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            icons
+                .iter()
+                .map(|(name, ..)| *name)
+                .collect::<Vec<_>>(),
+            vec!["monitor", "sun", "moon"],
+            "all three Lucide glyphs are drawn"
+        );
+        for (index, (name, origin, size, _)) in icons.iter().enumerate() {
+            assert!((*size - 16.0).abs() < 0.01, "{name} is 16pt");
+            // Each icon is centred in its 32pt disc: 8pt inset horizontally
+            // and vertically (track inset 2 + (32 - 16) / 2 = 10).
+            let expected_x = 2.0 + index as f32 * 34.0 + 8.0;
+            assert!(
+                (origin.x - expected_x).abs() < 0.01 && (origin.y - 10.0).abs() < 0.01,
+                "{name} is centred in its disc: {origin:?} vs x={expected_x}, y=10"
+            );
+        }
+        let selected_ink = contrast_ink_on(selected_accent);
+        assert_eq!(
+            selected_ink,
+            ColorU::new(255, 255, 255, 255),
+            "the saturated default blue keeps a light selected glyph"
+        );
+        let dark_icon = icons
+            .iter()
+            .find(|(name, ..)| *name == "moon")
+            .expect("moon icon");
+        assert_eq!(
+            dark_icon.3, selected_ink,
+            "the selected icon uses contrast ink on the accent disc"
+        );
+        for name in ["monitor", "sun"] {
+            let icon = icons
+                .iter()
+                .find(|(candidate, ..)| *candidate == name)
+                .unwrap_or_else(|| panic!("{name} icon"));
+            assert_eq!(
+                icon.3,
+                app.theme.color(ColorToken::Muted),
+                "{name} is inactive muted ink"
+            );
+        }
+    }
+
+    #[test]
+    fn circular_theme_icons_follow_accent_contrast_and_hover_in_both_themes() {
+        for (theme_name, base) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            for accent in [
+                None,
+                Some(ColorU::hex(0x2f71e3)),
+                Some(ColorU::hex(0xe0552f)),
+                Some(ColorU::hex(0xf3c44f)),
+                Some(ColorU::hex(0x111111)),
+            ] {
+                let mut app = AppContext::default();
+                let mut theme = base.clone();
+                theme.custom_accent = accent;
+                app.theme = theme;
+                let live = app.theme.live_accent();
+                let expected_selected = contrast_ink_on(live);
+                assert!(
+                    expected_selected.contrast_ratio(&live) >= 4.5,
+                    "{theme_name}/{accent:?}: selected icon ink stays readable: \
+                     {:?} on {live:?}",
+                    expected_selected
+                );
+
+                let build = || -> Box<dyn Element> {
+                    Box::new(
+                        SettingsSegmented::new(["System", "Light", "Dark"])
+                            .with_icons(["monitor", "sun", "moon"])
+                            .icon_only(true)
+                            .with_circular_segments()
+                            .with_height(36.0)
+                            .with_segment_radii(18.0, 16.0)
+                            .with_selected(0),
+                    )
+                };
+
+                let mut segmented = build();
+                let commands = render_element(&mut segmented, vec2f(300.0, 80.0), &app);
+                assert!(
+                    commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::FillRect { rect, color, .. }
+                            if (rect.min_x() - 2.0).abs() < 0.01 && *color == live
+                    )),
+                    "{theme_name}/{accent:?}: selected disc takes the appearance accent"
+                );
+                let icon_color = |commands: &[RenderCommand], name: &str| -> Option<ColorU> {
+                    commands.iter().find_map(|command| match command {
+                        RenderCommand::DrawIcon {
+                            name: drawn,
+                            color,
+                            ..
+                        } if drawn == name => Some(*color),
+                        _ => None,
+                    })
+                };
+                assert_eq!(
+                    icon_color(&commands, "monitor"),
+                    Some(expected_selected),
+                    "{theme_name}/{accent:?}: selected icon contrast ink"
+                );
+                assert_eq!(
+                    icon_color(&commands, "sun"),
+                    Some(app.theme.color(ColorToken::Muted)),
+                    "{theme_name}/{accent:?}: inactive sun is muted"
+                );
+                assert_eq!(
+                    icon_color(&commands, "moon"),
+                    Some(app.theme.color(ColorToken::Muted)),
+                    "{theme_name}/{accent:?}: inactive moon is muted"
+                );
+
+                // Hover the middle (unselected) Light disc: it lifts to Hover
+                // and its icon takes primary ink while the rest stay as they were.
+                let mut hovered = build();
+                let _ = hovered.layout(
+                    SizeConstraint::loose(vec2f(300.0, 80.0)),
+                    &mut LayoutContext::default(),
+                    &app,
+                );
+                let mut ctx = PaintContext::new(Renderer::new());
+                ctx.cursor_position = vec2f(52.0, 18.0);
+                ctx.cursor_inside = true;
+                hovered.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+                let hovered_commands = ctx
+                    .renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default();
+                assert!(
+                    hovered_commands.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::FillRect { rect, color, corner_radius }
+                            if (rect.min_x() - 36.0).abs() < 0.01
+                                && (*corner_radius - 16.0).abs() < 0.01
+                                && *color == app.theme.color(ColorToken::Hover)
+                    )),
+                    "{theme_name}/{accent:?}: hovered disc uses the Hover fill"
+                );
+                assert_eq!(
+                    icon_color(&hovered_commands, "sun"),
+                    Some(app.theme.color(ColorToken::Text)),
+                    "{theme_name}/{accent:?}: hovered icon takes primary contrast ink"
+                );
+                assert_eq!(
+                    icon_color(&hovered_commands, "monitor"),
+                    Some(expected_selected),
+                    "{theme_name}/{accent:?}: selected icon stays contrast ink while hovering"
+                );
+                assert_eq!(
+                    icon_color(&hovered_commands, "moon"),
+                    Some(app.theme.color(ColorToken::Muted)),
+                    "{theme_name}/{accent:?}: remaining inactive icon stays muted"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn circular_theme_icons_keep_three_way_selection_semantics() {
+        let app = app();
+        let chosen = Rc::new(Cell::new(usize::MAX));
+        let seen = chosen.clone();
+        let mut segmented: Box<dyn Element> = Box::new(
+            SettingsSegmented::new(["System", "Light", "Dark"])
+                .with_icons(["monitor", "sun", "moon"])
+                .icon_only(true)
+                .with_circular_segments()
+                .with_height(36.0)
+                .with_segment_radii(18.0, 16.0)
+                .with_selected(0)
+                .with_on_change(move |index| seen.set(index)),
+        );
+        let _ = render_element(&mut segmented, vec2f(300.0, 80.0), &app);
+        // Click the third disc (Dark) at x = 2 + 2*34 + 16, y = 18.
+        assert!(press(&mut segmented, &app, vec2f(86.0, 18.0)));
+        assert_eq!(chosen.get(), 2, "the dark disc selects index 2");
+        assert!(key(&mut segmented, &app, "ArrowLeft"));
+        assert_eq!(chosen.get(), 1, "Left moves to Light");
+        assert!(key(&mut segmented, &app, "ArrowLeft"));
+        assert_eq!(chosen.get(), 0, "Left moves to System");
+        assert!(press(&mut segmented, &app, vec2f(18.0, 18.0)));
+        assert_eq!(chosen.get(), 0, "clicking the already-selected disc is a no-op");
+        assert!(press(&mut segmented, &app, vec2f(52.0, 18.0)));
+        assert_eq!(chosen.get(), 1, "clicking the Light disc selects index 1");
     }
 
     #[test]

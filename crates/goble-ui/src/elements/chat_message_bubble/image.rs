@@ -11,17 +11,23 @@
 //! process's working directory). Anything with a network scheme is left to the
 //! honest alt-text fallback in [`super::bubble`]; no request is ever made.
 //!
-//! Decoding is cached thread-locally by `(path, mtime, size)`. The transcript
-//! rebuilds its element tree on every frame, so without the cache a single
-//! visible screenshot would be decoded again for every paint; the key includes
-//! the file's metadata so a rewritten file is decoded afresh.
+//! Decoding runs on a dedicated worker thread and is cached by
+//! `(path, mtime, size)` in an LRU bounded to [`IMAGE_CACHE_LIMIT`] entries.
+//! The transcript rebuilds its element tree on every frame, so without the
+//! cache a single visible screenshot would be decoded again for every paint;
+//! the key includes the file's metadata so a rewritten file is decoded afresh.
+//! The first frame for a local image draws a placeholder, never the decoder's
+//! result on the UI thread; the worker hands the pixels back on a later frame.
+//! At the cap the least-recently-used entry is evicted, not the whole map.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::color::ColorU;
 use crate::elements::chat_content::ChatAction;
@@ -69,12 +75,6 @@ impl ImageTarget {
         }
     }
 
-    fn local_path(&self) -> Option<&Path> {
-        match self {
-            Self::Local(path) => Some(path),
-            Self::Remote(_) => None,
-        }
-    }
 }
 
 /// Resolve one authored `![alt](destination)` target.
@@ -237,9 +237,366 @@ struct CacheKey {
     length: u64,
 }
 
-thread_local! {
-    static IMAGE_CACHE: RefCell<HashMap<CacheKey, Arc<DecodedImage>>> =
-        RefCell::new(HashMap::new());
+/// The cache and worker counters for one [`AppContext`]. Deterministic tests
+/// read these instead of timing a decode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageCacheStats {
+    /// Decoded images currently retained (bounded by [`IMAGE_CACHE_LIMIT`]).
+    pub cached: usize,
+    /// Decode requests waiting for the worker (or for the next frame to fold
+    /// their answer in).
+    pub pending: usize,
+    /// Remembered decode failures, bounded separately from the image cache.
+    pub failed: usize,
+    /// Requests that missed the cache and were sent to the decode worker.
+    pub decodes_started: u64,
+    /// Worker answers folded into the cache or failure map.
+    pub decodes_completed: u64,
+    /// Decodes that actually ran on the shared decode worker thread.
+    pub worker_decodes: u64,
+    /// Cache lookups answered by a retained decode.
+    pub cache_hits: u64,
+    /// Cache lookups that were not a retained decode.
+    pub cache_misses: u64,
+    /// LRU entries evicted at the cap.
+    pub evictions: u64,
+}
+
+/// What an image reference resolves to right now on the UI thread.
+pub(super) enum ImageLookup {
+    Ready(Arc<DecodedImage>),
+    /// A local file exists and its decode is queued; draw a placeholder.
+    Pending,
+    Failed(ImageDecodeError),
+    /// A network-style URL: never fetched, draw the alt fallback.
+    Remote,
+}
+
+struct CacheEntry {
+    image: Arc<DecodedImage>,
+    tick: u64,
+}
+
+struct FailedEntry {
+    error: ImageDecodeError,
+    tick: u64,
+}
+
+struct DecodeJob {
+    key: CacheKey,
+    path: PathBuf,
+    modified: u64,
+    length: u64,
+    reply: Sender<DecodeResult>,
+}
+
+struct DecodeResult {
+    key: CacheKey,
+    result: Result<DecodedImage, ImageDecodeError>,
+}
+
+/// More remembered failures than any transcript shows at once, without letting
+/// a scroll through broken paths grow the map forever.
+const FAILED_CACHE_LIMIT: usize = 64;
+/// The name of the process-wide decode worker, for diagnostics and tests.
+pub const IMAGE_DECODE_THREAD_NAME: &str = "goble-image-decode";
+/// The placeholder text shared by the chat and file-view loading states.
+pub const LOADING_IMAGE_TEXT: &str = "Loading image…";
+
+static DECODE_WORKER_DECODES: AtomicU64 = AtomicU64::new(0);
+
+fn worker_progress() -> &'static (Mutex<u64>, Condvar) {
+    static PROGRESS: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+    PROGRESS.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+fn note_worker_progress() {
+    DECODE_WORKER_DECODES.fetch_add(1, Ordering::Relaxed);
+    let (lock, cv) = worker_progress();
+    let mut generation = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *generation = generation.wrapping_add(1);
+    cv.notify_all();
+}
+
+/// The one decode thread for the process. Jobs carry their own result sender,
+/// so each UI thread/app cache receives only its own answers.
+fn decode_worker() -> Option<&'static Sender<DecodeJob>> {
+    static WORKER: OnceLock<Option<Sender<DecodeJob>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (jobs, incoming) = mpsc::channel::<DecodeJob>();
+            std::thread::Builder::new()
+                .name(IMAGE_DECODE_THREAD_NAME.to_string())
+                .spawn(move || {
+                    while let Ok(job) = incoming.recv() {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            decode_file(&job.path, job.length, job.modified)
+                        }))
+                        .unwrap_or(Err(ImageDecodeError::DecodeFailed));
+                        let _ = job.reply.send(DecodeResult {
+                            key: job.key,
+                            result,
+                        });
+                        note_worker_progress();
+                    }
+                })
+                .ok()
+                .map(|_handle| jobs)
+        })
+        .as_ref()
+}
+
+/// The per-app cache and worker channels. Shared through `Rc<RefCell<_>>` by
+/// every clone of the same [`AppContext`], so the transcript and the file
+/// viewer hit the same decoded pixels.
+pub(crate) struct ImageRuntime {
+    entries: HashMap<CacheKey, CacheEntry>,
+    pending: HashSet<CacheKey>,
+    failed: HashMap<CacheKey, FailedEntry>,
+    clock: u64,
+    result_tx: Sender<DecodeResult>,
+    result_rx: Receiver<DecodeResult>,
+    pending_counter: Rc<Cell<usize>>,
+    decodes_started: u64,
+    decodes_completed: u64,
+    cache_hits: u64,
+    cache_misses: u64,
+    evictions: u64,
+}
+
+impl ImageRuntime {
+    pub(crate) fn new(pending_counter: Rc<Cell<usize>>) -> Self {
+        let (result_tx, result_rx) = mpsc::channel();
+        Self {
+            entries: HashMap::new(),
+            pending: HashSet::new(),
+            failed: HashMap::new(),
+            clock: 0,
+            result_tx,
+            result_rx,
+            pending_counter,
+            decodes_started: 0,
+            decodes_completed: 0,
+            cache_hits: 0,
+            cache_misses: 0,
+            evictions: 0,
+        }
+    }
+
+    pub(crate) fn stats(&self) -> ImageCacheStats {
+        ImageCacheStats {
+            cached: self.entries.len(),
+            pending: self.pending.len(),
+            failed: self.failed.len(),
+            decodes_started: self.decodes_started,
+            decodes_completed: self.decodes_completed,
+            worker_decodes: DECODE_WORKER_DECODES.load(Ordering::Relaxed),
+            cache_hits: self.cache_hits,
+            cache_misses: self.cache_misses,
+            evictions: self.evictions,
+        }
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub(crate) fn pending_counter(&self) -> Rc<Cell<usize>> {
+        Rc::clone(&self.pending_counter)
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn insert_ready(&mut self, key: CacheKey, image: Arc<DecodedImage>) {
+        self.failed.remove(&key);
+        let tick = self.next_tick();
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.image = image;
+            entry.tick = tick;
+            return;
+        }
+        if self.entries.len() >= IMAGE_CACHE_LIMIT {
+            if let Some(victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.tick)
+                .map(|(key, _)| key.clone())
+            {
+                self.entries.remove(&victim);
+                self.evictions += 1;
+            }
+        }
+        self.entries.insert(key, CacheEntry { image, tick });
+    }
+
+    fn remember_failed(&mut self, key: CacheKey, error: ImageDecodeError) {
+        let tick = self.next_tick();
+        if self.failed.len() >= FAILED_CACHE_LIMIT && !self.failed.contains_key(&key) {
+            if let Some(victim) = self
+                .failed
+                .iter()
+                .min_by_key(|(_, entry)| entry.tick)
+                .map(|(key, _)| key.clone())
+            {
+                self.failed.remove(&victim);
+            }
+        }
+        self.failed.insert(key, FailedEntry { error, tick });
+    }
+
+    /// Fold every worker answer that has arrived without blocking the frame.
+    fn collect(&mut self) {
+        while let Ok(done) = self.result_rx.try_recv() {
+            if self.pending.remove(&done.key) {
+                let next = self.pending_counter.get().saturating_sub(1);
+                self.pending_counter.set(next);
+            }
+            self.decodes_completed += 1;
+            match done.result {
+                Ok(image) => self.insert_ready(done.key, Arc::new(image)),
+                Err(error) => self.remember_failed(done.key, error),
+            }
+        }
+    }
+
+    fn settle_and_idle(&mut self) -> bool {
+        self.collect();
+        self.pending.is_empty()
+    }
+
+    fn lookup(
+        &mut self,
+        key: CacheKey,
+        path: &Path,
+        modified: u64,
+        length: u64,
+    ) -> ImageLookup {
+        self.collect();
+        if let Some(image) = self.entries.get(&key).map(|entry| Arc::clone(&entry.image)) {
+            let tick = self.next_tick();
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.tick = tick;
+            }
+            self.cache_hits += 1;
+            return ImageLookup::Ready(image);
+        }
+        self.cache_misses += 1;
+        if self.pending.contains(&key) {
+            return ImageLookup::Pending;
+        }
+        if let Some(error) = self.failed.get(&key).map(|entry| entry.error.clone()) {
+            let tick = self.next_tick();
+            if let Some(entry) = self.failed.get_mut(&key) {
+                entry.tick = tick;
+            }
+            return ImageLookup::Failed(error);
+        }
+        if let Some(jobs) = decode_worker() {
+            let job = DecodeJob {
+                key: key.clone(),
+                path: path.to_path_buf(),
+                modified,
+                length,
+                reply: self.result_tx.clone(),
+            };
+            if jobs.send(job).is_ok() {
+                self.pending.insert(key);
+                let next = self.pending_counter.get() + 1;
+                self.pending_counter.set(next);
+                self.decodes_started += 1;
+                return ImageLookup::Pending;
+            }
+        }
+        // A worker that could not start or died must not leave the image stuck
+        // on its placeholder forever; fall back to the old inline decode.
+        match decode_file(path, length, modified) {
+            Ok(image) => {
+                let image = Arc::new(image);
+                self.insert_ready(key, Arc::clone(&image));
+                ImageLookup::Ready(image)
+            }
+            Err(error) => {
+                self.remember_failed(key, error.clone());
+                ImageLookup::Failed(error)
+            }
+        }
+    }
+}
+
+impl Drop for ImageRuntime {
+    fn drop(&mut self) {
+        let remaining = self.pending.len();
+        if remaining > 0 {
+            let next = self.pending_counter.get().saturating_sub(remaining);
+            self.pending_counter.set(next);
+        }
+    }
+}
+
+/// The lookup result for a local image, plus the shared worker path. Kept as a
+/// function over `AppContext` so every caller resolves the same cache.
+pub(super) fn lookup_image(target: &ImageTarget, app: &AppContext) -> ImageLookup {
+    let path = match target {
+        ImageTarget::Local(path) => path,
+        ImageTarget::Remote(_) => return ImageLookup::Remote,
+    };
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return ImageLookup::Failed(ImageDecodeError::Missing),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ImageLookup::Failed(ImageDecodeError::Missing)
+        }
+        Err(_) => return ImageLookup::Failed(ImageDecodeError::Unreadable),
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let length = metadata.len();
+    let key = CacheKey {
+        path: path.to_path_buf(),
+        modified,
+        length,
+    };
+    app.image_runtime()
+        .borrow_mut()
+        .lookup(key, path, modified, length)
+}
+
+/// Wait until every decode requested on `app` has folded into its cache or
+/// failure map. Returns `false` on timeout. This is a deterministic test and
+/// shutdown helper: production frames simply poll on the next paint.
+pub fn wait_for_image_decodes(app: &AppContext, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let (lock, cv) = worker_progress();
+        let guard = lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let generation = *guard;
+        let idle = app.image_runtime().borrow_mut().settle_and_idle();
+        if idle {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return app.image_runtime().borrow_mut().settle_and_idle();
+        }
+        let (guard, timed) = cv
+            .wait_timeout_while(guard, remaining, |current| *current == generation)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        drop(guard);
+        if timed.timed_out() {
+            return app.image_runtime().borrow_mut().settle_and_idle();
+        }
+    }
 }
 
 /// The formats the native image preview decodes in-process. SVG is decoded by
@@ -300,12 +657,50 @@ pub fn decode_image_path(path: &str) -> Result<DecodedImage, ImageDecodeError> {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos() as u64)
         .unwrap_or(0);
-    decode_file(path, &metadata, modified)
+    decode_file(path, metadata.len(), modified)
+}
+
+/// Decode a local image while honouring a cancellation flag. The caller sets
+/// the flag when its preview tab closes; the decode skips work when the tab is
+/// already gone and discards a decode that finished after cancellation.
+pub fn decode_image_path_cancellable(
+    path: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<DecodedImage, ImageDecodeError> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    let path = Path::new(path);
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ImageDecodeError::Missing
+        } else {
+            ImageDecodeError::Unreadable
+        }
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    if !metadata.is_file() {
+        return Err(ImageDecodeError::Missing);
+    }
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let decoded = decode_file(path, metadata.len(), modified)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    Ok(decoded)
 }
 
 fn decode_file(
     path: &Path,
-    metadata: &std::fs::Metadata,
+    length: u64,
     modified: u64,
 ) -> Result<DecodedImage, ImageDecodeError> {
     let extension = path
@@ -314,7 +709,7 @@ fn decode_file(
         .map(|extension| extension.to_ascii_lowercase())
         .unwrap_or_default();
     if extension == "svg" {
-        return decode_svg(path, metadata.len(), modified);
+        return decode_svg(path, length, modified);
     }
     if extension == "avif" {
         return Err(ImageDecodeError::Unsupported(
@@ -366,7 +761,7 @@ fn decode_file(
     let has_alpha = rgba.pixels().any(|pixel| pixel.0[3] != 255);
     let frame_seq = modified
         .wrapping_mul(31)
-        .wrapping_add(metadata.len().rotate_left(17))
+        .wrapping_add(length.rotate_left(17))
         .max(1);
     Ok(DecodedImage {
         width,
@@ -443,37 +838,137 @@ fn decode_svg(
     })
 }
 
-/// Decode a local image, or return the cached pixels when the file has not
-/// changed since the last frame.
-pub(super) fn decoded_image(target: &ImageTarget) -> Option<Arc<DecodedImage>> {
-    let path = target.local_path()?;
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0);
-    let key = CacheKey {
-        path: path.to_path_buf(),
-        modified,
-        length: metadata.len(),
-    };
-    if let Some(cached) = IMAGE_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
-        return Some(cached);
-    }
-    let image = Arc::new(decode_file(path, &metadata, modified).ok()?);
-    IMAGE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= IMAGE_CACHE_LIMIT {
-            cache.clear();
+/// The placeholder a chat image or file-view image draws while its worker is
+/// decoding. It is a quiet rounded card holding [`LOADING_IMAGE_TEXT`]; the
+/// real picture replaces it on the frame its pixels land.
+pub(super) struct ImageLoading {
+    fill: ColorU,
+    border: ColorU,
+    radius: f32,
+    preferred: Vector2F,
+    fill_viewport: bool,
+    child: Box<dyn Element>,
+    card_size: Vector2F,
+    child_size: Vector2F,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl ImageLoading {
+    fn new(app: &AppContext, preferred: Vector2F, fill_viewport: bool) -> Self {
+        let child = crate::elements::Text::new(LOADING_IMAGE_TEXT)
+            .with_theme_color(ColorToken::Muted, app)
+            .with_font_size(12.0)
+            .finish();
+        Self {
+            fill: app.theme.color(ColorToken::SurfaceRaised),
+            border: app.theme.color(ColorToken::Border),
+            radius: app.theme.radius_px().max(4.0),
+            preferred,
+            fill_viewport,
+            child,
+            card_size: Vector2F::zero(),
+            child_size: Vector2F::zero(),
+            size: None,
+            origin: None,
         }
-        cache.insert(key, Arc::clone(&image));
-    });
-    Some(image)
+    }
+
+    /// The transcript's inline placeholder, capped like an image.
+    pub(super) fn chat(_user_bubble: bool, app: &AppContext) -> Self {
+        Self::new(app, vec2f(240.0, 96.0), false)
+    }
+
+    /// A file viewer's placeholder, centred in the viewport the viewer fills.
+    pub(super) fn file_view(app: &AppContext) -> Self {
+        Self::new(app, vec2f(200.0, 80.0), true)
+    }
+}
+
+impl Element for ImageLoading {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = if self.fill_viewport {
+            vec2f(
+                if constraint.max.x.is_finite() {
+                    constraint.max.x.max(0.0)
+                } else {
+                    self.preferred.x
+                },
+                if constraint.max.y.is_finite() {
+                    constraint.max.y.max(0.0)
+                } else {
+                    self.preferred.y
+                },
+            )
+        } else {
+            vec2f(
+                self.preferred.x.min(constraint.max.x.max(0.0)).max(0.0),
+                self.preferred.y.min(constraint.max.y.max(0.0)).max(0.0),
+            )
+        };
+        let card = if self.fill_viewport {
+            vec2f(self.preferred.x.min(size.x), self.preferred.y.min(size.y))
+        } else {
+            size
+        };
+        let child_size = self.child.layout(SizeConstraint::loose(card), ctx, app);
+        self.card_size = card;
+        self.child_size = child_size;
+        self.size = Some(size);
+        size
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, Default::default()));
+        let Some(size) = self.size else {
+            return;
+        };
+        let card_origin = if self.fill_viewport {
+            vec2f(
+                origin.x + (size.x - self.card_size.x) * 0.5,
+                origin.y + (size.y - self.card_size.y) * 0.5,
+            )
+        } else {
+            origin
+        };
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            let rect = rectf(
+                card_origin.x,
+                card_origin.y,
+                self.card_size.x,
+                self.card_size.y,
+            );
+            renderer.fill_rounded_rect(rect, self.fill, self.radius);
+            renderer.stroke_rect(rect, self.border, 1.0, self.radius);
+        }
+        let child_origin = vec2f(
+            card_origin.x + (self.card_size.x - self.child_size.x) * 0.5,
+            card_origin.y + (self.card_size.y - self.child_size.y) * 0.5,
+        );
+        self.child.paint(child_origin, ctx, app);
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        _event: &DispatchedEvent,
+        _ctx: &mut EventContext,
+        _app: &AppContext,
+    ) -> bool {
+        false
+    }
 }
 
 /// The image surface itself: one decoded file at DSH's prose size, with the
@@ -609,10 +1104,13 @@ fn paint_corner_cut(renderer: &mut Renderer, image: RectF, radius: f32, backdrop
 /// The viewer is a file surface, not a transcript image: it has no prose
 /// maximum, no caption and no rounded-card treatment. It fills the viewport it
 /// is handed with its own background and draws the image inside it, so a file
-/// tab with no wrapper padding really is flush. The decoder is the transcript's
-/// own cache, so a frame that changes nothing decodes nothing.
+/// tab with no wrapper padding really is flush. Decoding runs on the shared
+/// worker and is cached in the app's LRU, so the first frame draws the loading
+/// placeholder and a frame that changes nothing decodes nothing.
 pub struct FileImageView {
-    decoded: Arc<DecodedImage>,
+    path: String,
+    decoded: Option<Arc<DecodedImage>>,
+    loading: ImageLoading,
     backdrop: ColorU,
     /// The viewport the element filled and the fitted image inside it.
     size: Option<Vector2F>,
@@ -621,13 +1119,21 @@ pub struct FileImageView {
 }
 
 impl FileImageView {
-    /// Decode `path` for a file viewer. `None` when the file is not a PNG,
-    /// JPEG or GIF, or cannot be read: the caller then says so in the pane.
+    /// Start showing `path` in a file viewer. `None` when the file cannot be
+    /// decoded at all (missing, unsupported, corrupt), so the caller says so in
+    /// the pane; while the off-thread decode is pending this returns the
+    /// element in its loading state.
     pub fn new(path: &str, app: &AppContext) -> Option<Self> {
         let target = ImageTarget::Local(PathBuf::from(path));
-        let decoded = decoded_image(&target)?;
+        let decoded = match lookup_image(&target, app) {
+            ImageLookup::Ready(decoded) => Some(decoded),
+            ImageLookup::Pending => None,
+            ImageLookup::Failed(_) | ImageLookup::Remote => return None,
+        };
         Some(Self {
+            path: path.to_string(),
             decoded,
+            loading: ImageLoading::file_view(app),
             backdrop: app.theme.color(ColorToken::Bg),
             size: None,
             image_size: Vector2F::zero(),
@@ -635,12 +1141,23 @@ impl FileImageView {
         })
     }
 
+    /// Re-check the app cache for a decode that landed since the last frame.
+    fn refresh(&mut self, app: &AppContext) {
+        if self.decoded.is_some() {
+            return;
+        }
+        let target = ImageTarget::Local(PathBuf::from(&self.path));
+        if let ImageLookup::Ready(decoded) = lookup_image(&target, app) {
+            self.decoded = Some(decoded);
+        }
+    }
+
     /// The image's fitted size inside `viewport`: the file's aspect ratio
     /// contained by the viewport (scaled up or down), never zero for a decoded
     /// image, and centred by [`Element::paint`].
-    fn fitted_size(&self, viewport: Vector2F) -> Vector2F {
-        let width = self.decoded.width as f32;
-        let height = self.decoded.height as f32;
+    fn fitted_size(decoded: &DecodedImage, viewport: Vector2F) -> Vector2F {
+        let width = decoded.width as f32;
+        let height = decoded.height as f32;
         if width <= 0.0 || height <= 0.0 || viewport.x <= 0.0 || viewport.y <= 0.0 {
             return Vector2F::zero();
         }
@@ -653,9 +1170,10 @@ impl Element for FileImageView {
     fn layout(
         &mut self,
         constraint: SizeConstraint,
-        _ctx: &mut LayoutContext,
-        _app: &AppContext,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
     ) -> Vector2F {
+        self.refresh(app);
         let viewport = vec2f(
             if constraint.max.x.is_finite() {
                 constraint.max.x.max(0.0)
@@ -668,41 +1186,60 @@ impl Element for FileImageView {
                 0.0
             },
         );
-        self.image_size = self.fitted_size(viewport);
+        match &self.decoded {
+            Some(decoded) => self.image_size = Self::fitted_size(decoded, viewport),
+            None => {
+                self.image_size = Vector2F::zero();
+                self.loading
+                    .layout(SizeConstraint::loose(viewport), ctx, app);
+            }
+        }
         self.size = Some(viewport);
         viewport
     }
 
-    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
         let Some(size) = self.size else {
             return;
         };
-        let Some(renderer) = ctx.renderer.as_mut() else {
-            return;
-        };
-        renderer.fill_rect(rectf(origin.x, origin.y, size.x, size.y), self.backdrop);
-        if self.image_size.x <= 0.0 || self.image_size.y <= 0.0 {
-            return;
+        {
+            let Some(renderer) = ctx.renderer.as_mut() else {
+                return;
+            };
+            renderer.fill_rect(rectf(origin.x, origin.y, size.x, size.y), self.backdrop);
+            if let Some(decoded) = self.decoded.clone() {
+                if self.image_size.x <= 0.0 || self.image_size.y <= 0.0 {
+                    return;
+                }
+                let image_origin = origin
+                    + vec2f(
+                        (size.x - self.image_size.x) * 0.5,
+                        (size.y - self.image_size.y) * 0.5,
+                    );
+                renderer.draw_image(
+                    rectf(
+                        image_origin.x,
+                        image_origin.y,
+                        self.image_size.x,
+                        self.image_size.y,
+                    ),
+                    decoded.source.clone(),
+                    decoded.width,
+                    decoded.height,
+                    decoded.frame_seq,
+                    Arc::clone(&decoded.data),
+                );
+                return;
+            }
         }
-        let image_origin = origin
+        let loading_size = self.loading.size().unwrap_or(Vector2F::zero());
+        let loading_origin = origin
             + vec2f(
-                (size.x - self.image_size.x) * 0.5,
-                (size.y - self.image_size.y) * 0.5,
+                (size.x - loading_size.x) * 0.5,
+                (size.y - loading_size.y) * 0.5,
             );
-        renderer.draw_image(
-            rectf(
-                image_origin.x,
-                image_origin.y,
-                self.image_size.x,
-                self.image_size.y,
-            ),
-            self.decoded.source.clone(),
-            self.decoded.width,
-            self.decoded.height,
-            self.decoded.frame_seq,
-            Arc::clone(&self.decoded.data),
-        );
+        self.loading.paint(loading_origin, ctx, app);
     }
 
     fn size(&self) -> Option<Vector2F> {

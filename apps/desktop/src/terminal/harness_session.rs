@@ -15,7 +15,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use goble_core::harness::HarnessSpec;
 use serde_json::Value;
@@ -537,7 +538,7 @@ pub(super) fn antigravity_session_at(root: &Path, cwd: &str) -> Option<String> {
          order by last_modified_time desc limit 1;",
         sql_literal(&format!("file://{cwd}"))
     );
-    first_line(&sqlite_query(&database, &query, true)?)
+    sqlite_query(&database, &query)
 }
 
 /// The conversation `cache/last_conversations.json` records for `cwd`.
@@ -575,7 +576,7 @@ fn antigravity_sessions_at(root: &Path, cwd: &str) -> Vec<(String, SystemTime)> 
              order by last_modified_time desc;",
             sql_literal(&format!("file://{cwd}"))
         );
-        if let Some(answer) = sqlite_query(&database, &query, true) {
+        if let Some(answer) = sqlite_query(&database, &query) {
             for line in answer.lines() {
                 let mut columns = line.split('|');
                 let (Some(id), Some(stamp)) = (columns.next(), columns.next()) else {
@@ -606,23 +607,92 @@ fn sql_literal(text: &str) -> String {
     text.replace('\'', "''")
 }
 
+/// How long one read-only `sqlite3` helper may run before its process group is
+/// killed. A locked or wedged CLI store must never freeze a lookup.
+const SQLITE_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a failed or empty query answer is remembered before the helper is
+/// spawned again. Repeated refreshes against the same locked store therefore do
+/// not keep spawning `sqlite3`.
+const SQLITE_NEGATIVE_TTL: Duration = Duration::from_secs(10);
+
+type SqliteFailureCache = Mutex<std::collections::HashMap<std::path::PathBuf, Instant>>;
+type SqliteNegativeCache =
+    Mutex<std::collections::HashMap<(std::path::PathBuf, String), (Instant, Option<String>)>>;
+
+fn sqlite_failures() -> &'static SqliteFailureCache {
+    static CACHE: OnceLock<SqliteFailureCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn sqlite_negatives() -> &'static SqliteNegativeCache {
+    static CACHE: OnceLock<SqliteNegativeCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn sqlite_command(database: &Path, query: &str) -> Command {
+    let mut command = Command::new("sqlite3");
+    command.arg("-readonly").arg(database).arg(query);
+    command
+}
+
 /// The first column of the first row `query` answers, `None` when the query
 /// fails or answers nothing.
 ///
-/// Reading a store another process owns passes `readonly`, so a lookup never
-/// opens the CLI's database for writing — `sqlite3` recovers and checkpoints a
-/// write connection, and goble is only a reader here. Neither mode links a
-/// database engine: macOS ships `sqlite3` and the CLIs' own stores are SQLite.
-pub(super) fn sqlite_query(database: &Path, query: &str, readonly: bool) -> Option<String> {
-    let mut command = Command::new("sqlite3");
-    if readonly {
-        command.arg("-readonly");
+/// The store is always opened `-readonly`: `sqlite3` recovers and checkpoints
+/// a write connection, and goble is only a reader here. The helper runs in its
+/// own process group with a wall-clock timeout, so a locked database cannot
+/// freeze the frame and its child cannot outlive the lookup. Failed or empty
+/// answers are cached briefly so repeated refreshes do not spawn the helper
+/// again and again.
+pub(super) fn sqlite_query(database: &Path, query: &str) -> Option<String> {
+    let now = Instant::now();
+    if let Ok(failures) = sqlite_failures().lock() {
+        if let Some(at) = failures.get(database) {
+            if now.duration_since(*at) < SQLITE_NEGATIVE_TTL {
+                return None;
+            }
+        }
     }
-    let output = command.arg(database).arg(query).output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let key = (database.to_path_buf(), query.to_string());
+    if let Ok(negatives) = sqlite_negatives().lock() {
+        if let Some((at, cached)) = negatives.get(&key) {
+            if now.duration_since(*at) < SQLITE_NEGATIVE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let mut command = sqlite_command(database, query);
+    let result = goble_core::process_guard::run_command_with_timeout(
+        command,
+        SQLITE_QUERY_TIMEOUT,
+        "sqlite3",
+    );
+    match result {
+        Ok(output) if output.status.success() => {
+            // A single-column lookup can end with a newline (macOS sqlite3
+            // prints one, some builds do not) and a table with no matching row
+            // prints nothing at all. Normalize both so callers receive the bare
+            // value and a missing row answers `None`.
+            let answer = String::from_utf8_lossy(&output.stdout)
+                .trim_end_matches(['\n', '\r'])
+                .to_string();
+            if answer.lines().all(|line| line.trim().is_empty()) {
+                if let Ok(mut negatives) = sqlite_negatives().lock() {
+                    negatives.insert(key, (Instant::now(), None));
+                    negatives.retain(|_, (at, _)| at.elapsed() < SQLITE_NEGATIVE_TTL);
+                }
+                return None;
+            }
+            Some(answer)
+        }
+        _ => {
+            if let Ok(mut failures) = sqlite_failures().lock() {
+                failures.insert(database.to_path_buf(), Instant::now());
+                failures.retain(|_, at| at.elapsed() < SQLITE_NEGATIVE_TTL);
+            }
+            None
+        }
+    }
 }
 
 fn agent_sessions_roots(env_agent: &str, env_sessions: &str, default: PathBuf) -> Vec<PathBuf> {
@@ -747,12 +817,10 @@ fn hermes_session_at(base: &Path) -> Option<String> {
     }
     // The store is SQLite; the CLI's own query keeps goble from linking a
     // second database engine just to read one column.
-    let answer = sqlite_query(
+    sqlite_query(
         &database,
         "select id from sessions where source = 'cli' order by started_at desc limit 1;",
-        false,
-    )?;
-    first_line(&answer)
+    )
 }
 
 /// Hermes's own newest CLI session. Its database answers one row per session,
@@ -767,7 +835,6 @@ fn hermes_sessions_at(base: &Path) -> Vec<(String, SystemTime)> {
         &database,
         "select id, started_at from sessions where source = 'cli' \
          order by started_at desc limit 1;",
-        false,
     );
     let Some(answer) = answer else {
         return Vec::new();
@@ -1248,6 +1315,34 @@ mod tests {
             .arg("--version")
             .output()
             .is_ok_and(|output| output.status.success())
+    }
+
+    #[test]
+    fn sqlite_queries_are_read_only_and_bounded() {
+        let command = sqlite_command(Path::new("/tmp/test.db"), "select 1;");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args.first().map(String::as_str), Some("-readonly"));
+        assert!(
+            !args.iter().any(|arg| arg == "-readwrite" || arg == "-rw"),
+            "the helper must never open the store for writing: {args:?}"
+        );
+        assert_eq!(args.get(1).map(String::as_str), Some("/tmp/test.db"));
+        assert_eq!(args.get(2).map(String::as_str), Some("select 1;"));
+    }
+
+    #[test]
+    fn a_missing_database_answers_none_and_stays_cached() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let missing = dir.path().join("absent.db");
+        assert_eq!(sqlite_query(&missing, "select 1;"), None);
+        assert_eq!(
+            sqlite_query(&missing, "select 1;"),
+            None,
+            "the second lookup is served from the negative cache"
+        );
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub struct BrowserRequest {
     pub frame: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WindowControl {
     inner: Rc<RefCell<Option<Box<dyn FnMut(bool)>>>>,
     /// The window's fullscreen state as the platform last reported it, shared
@@ -101,10 +101,45 @@ pub struct WindowControl {
     /// navigation and favicon handlers write it; the per-frame tree reads it so
     /// a chip updates without reopening the page.
     browser_meta: Rc<RefCell<crate::platform::browser_meta::BrowserMeta>>,
+    /// Set by the UI state when the Browser tab actually closes (not merely
+    /// when another tab becomes active). The platform loop destroys the Wry
+    /// WebView on the next sync so its renderer/network processes don't live
+    /// for the rest of the app's lifetime.
+    browser_close_requested: Rc<Cell<bool>>,
     /// A close requested by the tree itself (for example a remote SSH window
     /// whose Stop SSH Server action finished stopping the remote process). The
     /// platform event loop exits on the next frame/event tick.
     close_requested: Rc<Cell<bool>>,
+    /// Whether the real window currently has OS keyboard focus, as reported by
+    /// winit's `WindowEvent::Focused`. Shared with the app state so agent
+    /// notifications can suppress the visible conversation. A headless tree
+    /// (tests/previews with no window) starts focused, so the focused
+    /// conversation is suppressed unless a test explicitly unfocuses it.
+    focused: Rc<Cell<bool>>,
+    /// Set when a notification click asked the window to come to the front;
+    /// the platform event loop consumes it and calls `focus_window`.
+    activate_requested: Rc<Cell<bool>>,
+}
+
+impl Default for WindowControl {
+    fn default() -> Self {
+        Self {
+            inner: Rc::default(),
+            fullscreen: Rc::default(),
+            cursor: Rc::default(),
+            cursor_handler: Rc::default(),
+            movable_handler: Rc::default(),
+            drag_handler: Rc::default(),
+            commands: Rc::default(),
+            browser: Rc::default(),
+            browser_frame: Rc::default(),
+            browser_meta: Rc::default(),
+            browser_close_requested: Rc::default(),
+            close_requested: Rc::default(),
+            focused: Rc::new(Cell::new(true)),
+            activate_requested: Rc::new(Cell::new(false)),
+        }
+    }
 }
 
 impl WindowControl {
@@ -211,6 +246,26 @@ impl WindowControl {
         self.browser_meta.clone()
     }
 
+    /// A shared cell the UI state sets when its Browser tab closes, so the
+    /// event loop knows to destroy the native WebView instead of only hiding
+    /// it. Returns the cell for state construction (the same shared handle as
+    /// `browser_meta_handle`).
+    pub fn browser_close_handle(&self) -> Rc<Cell<bool>> {
+        self.browser_close_requested.clone()
+    }
+
+    /// Ask the platform loop to destroy the native Browser WebView on its next
+    /// sync, freeing the renderer and network processes.
+    pub fn request_browser_close(&self) {
+        self.browser_close_requested.set(true);
+    }
+
+    /// Consume a pending Browser-close signal. Called once per frame by the
+    /// platform loop.
+    pub fn take_browser_close(&self) -> bool {
+        self.browser_close_requested.replace(false)
+    }
+
     /// 1015: the page reported a new document title.
     pub fn note_browser_title(&self, title: &str) {
         self.browser_meta.borrow_mut().set_title(title);
@@ -283,6 +338,35 @@ impl WindowControl {
     /// before the event loop exits.
     pub fn request_close(&self) {
         self.close_requested.set(true);
+    }
+
+    /// Record the window's OS focus state (winit `WindowEvent::Focused`).
+    pub fn note_window_focused(&self, focused: bool) {
+        self.focused.set(focused);
+    }
+
+    /// Whether the window currently has OS focus. A tree with no window
+    /// (tests/previews) reads `true`, the product default for the focused
+    /// conversation.
+    pub fn is_window_focused(&self) -> bool {
+        self.focused.get()
+    }
+
+    /// Shared focus cell for app state that needs to observe focus changes
+    /// without waiting for a frame (agent notifications).
+    pub fn focused_handle(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.focused)
+    }
+
+    /// Ask the platform loop to bring the window to the front on its next
+    /// tick (used when an OS notification is clicked).
+    pub fn request_activate(&self) {
+        self.activate_requested.set(true);
+    }
+
+    /// Consume a pending activation request.
+    pub fn take_activate_request(&self) -> bool {
+        self.activate_requested.replace(false)
     }
 
     /// Whether the tree asked this window to close.
@@ -364,6 +448,9 @@ pub fn run_with_root(
         browser: NativeBrowser::default(),
     };
     event_loop.run_app(&mut app)?;
+    // The window is gone; make sure the child WebView is dropped before the
+    // app's cleanup runs and the process exits (normal quit and update exit).
+    app.browser.destroy();
     Ok(())
 }
 
@@ -443,7 +530,13 @@ struct NativeBrowser {
 
 #[cfg(not(feature = "webview"))]
 impl NativeBrowser {
-    fn sync(&mut self, _window: &Window, _request: &BrowserRequest, _control: &WindowControl) {}
+    fn sync(&mut self, _window: &Window, _request: &BrowserRequest, control: &WindowControl) {
+        // There is no child WebView in this build; consume the close signal so
+        // it cannot outlive the tab that requested it.
+        let _ = control.take_browser_close();
+    }
+
+    fn destroy(&mut self) {}
 }
 
 /// Injected into every page the Browser tab loads. It reports the page's
@@ -529,7 +622,20 @@ const FAVICON_SCRIPT: &str = r#"
 
 #[cfg(feature = "webview")]
 impl NativeBrowser {
+    /// Destroy the child WebView and its renderer/network processes. The next
+    /// visible Browser request builds a fresh one from the current URL.
+    fn destroy(&mut self) {
+        if let Some(webview) = self.webview.take() {
+            let _ = webview.set_visible(false);
+            drop(webview);
+        }
+        self.url.clear();
+    }
+
     fn sync(&mut self, window: &Window, request: &BrowserRequest, control: &WindowControl) {
+        if control.take_browser_close() {
+            self.destroy();
+        }
         let Some(rect) = request.rect.filter(|_| request.visible) else {
             if let Some(webview) = self.webview.as_ref() {
                 let _ = webview.set_visible(false);
@@ -758,6 +864,7 @@ impl ApplicationHandler for App {
         // now on; the frame loop keeps the record current. Recording it here
         // means the first frame reads a real answer instead of "no window".
         window_control.note_window_fullscreen(window.fullscreen().is_some());
+        window_control.note_window_focused(window.has_focus());
         #[cfg(target_os = "macos")]
         {
             let movable_window = Arc::clone(&window);
@@ -819,6 +926,7 @@ impl ApplicationHandler for App {
 
         match event {
             winit::event::WindowEvent::CloseRequested => {
+                self.browser.destroy();
                 event_loop.exit();
             }
             winit::event::WindowEvent::ModifiersChanged(modifiers) => {
@@ -860,6 +968,7 @@ impl ApplicationHandler for App {
                     .window_control
                     .close_requested()
                 {
+                    self.browser.destroy();
                     event_loop.exit();
                     return;
                 }
@@ -962,6 +1071,10 @@ impl ApplicationHandler for App {
             // A terminal tells the program it hosts whether the user is looking
             // at it (mode 1004), so the focus has to reach the element tree.
             winit::event::WindowEvent::Focused(gained) => {
+                self.app_context
+                    .borrow()
+                    .window_control
+                    .note_window_focused(gained);
                 let event = DispatchedEvent::Focus { gained };
                 let mut event_ctx = crate::elements::EventContext::default();
                 let app_context = self.app_context.borrow().clone();
@@ -1172,8 +1285,19 @@ impl ApplicationHandler for App {
             .window_control
             .close_requested()
         {
+            self.browser.destroy();
             event_loop.exit();
             return;
+        }
+        if self
+            .app_context
+            .borrow()
+            .window_control
+            .take_activate_request()
+        {
+            if let Some(window) = self.window.as_ref() {
+                window.focus_window();
+            }
         }
         #[cfg(target_os = "linux")]
         {
@@ -1490,6 +1614,23 @@ mod tests {
         wc.set_fullscreen(true);
         assert_eq!(*asked.borrow(), Some(true), "the window is told");
         assert!(wc.is_fullscreen(), "and the state reads back from the tree");
+    }
+
+    #[test]
+    fn focus_and_activate_state_is_shared_and_consumed() {
+        let wc = WindowControl::default();
+        assert!(wc.is_window_focused(), "headless trees start focused");
+        let handle = wc.focused_handle();
+        wc.note_window_focused(false);
+        assert!(!wc.is_window_focused());
+        assert!(!handle.get(), "the shared app-state cell follows the window");
+        handle.set(true);
+        assert!(wc.is_window_focused(), "window reads the shared cell back");
+
+        assert!(!wc.take_activate_request());
+        wc.request_activate();
+        assert!(wc.take_activate_request(), "the platform consumes one request");
+        assert!(!wc.take_activate_request(), "the request is one-shot");
     }
 
     #[test]

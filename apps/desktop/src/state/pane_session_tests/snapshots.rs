@@ -24,7 +24,7 @@ fn pane_chat_snapshot_has_distinct_per_pane_data() {
     state.pane_runtime.insert(
         1,
         PaneRuntime {
-            messages: vec![ChatMessage::from_markdown(ChatRole::Assistant, "x")],
+            messages: vec![ChatMessage::from_markdown(ChatRole::Assistant, "x")].into(),
             pending_ask: None,
             queued_prompts: Vec::new(),
             busy: false,
@@ -34,7 +34,7 @@ fn pane_chat_snapshot_has_distinct_per_pane_data() {
     state.pane_runtime.insert(
         2,
         PaneRuntime {
-            messages: Vec::new(),
+            messages: Vec::new().into(),
             pending_ask: None,
             queued_prompts: Vec::new(),
             busy: false,
@@ -277,3 +277,55 @@ fn selecting_a_run_without_the_view_open_does_nothing() {
     assert!(!state.select_workflow_run(7, Some("run-1".to_string())));
     assert!(state.workflow_view(7).is_none());
 }
+
+/// Q2: the per-frame chat snapshot borrows the pane's transcript allocation
+/// instead of cloning its message Vec; copy-on-write keeps an older snapshot
+/// isolated when the pane's transcript later changes.
+#[test]
+fn transcript_snapshots_share_one_allocation_and_stay_copy_on_write() {
+    let mut state = UiState::mock();
+    state.ensure_pane_controls();
+    state.active_pane_id = 1;
+    state.sync_active_view();
+
+    let runtime_shared = state.pane_runtime.get(&1).unwrap().messages.shared();
+    assert!(
+        state.chat_messages.same_shared(&runtime_shared),
+        "sync_active_view shares the pane runtime's transcript instead of cloning it"
+    );
+
+    let snap_one = state.pane_chat_snapshot();
+    let snap_two = state.pane_chat_snapshot();
+    let one = snap_one.get(&1).expect("pane 1 snapshot");
+    let two = snap_two.get(&1).expect("pane 1 snapshot");
+    assert!(
+        Rc::ptr_eq(&one.messages, &runtime_shared),
+        "pane_chat_snapshot shares the pane's transcript allocation"
+    );
+    assert!(Rc::ptr_eq(&one.messages, &two.messages));
+    assert_eq!(one.messages.len(), state.pane_runtime[&1].messages.len());
+    assert_mode_same(&one.messages, &state.pane_runtime[&1].messages);
+
+    // A later transcript mutation copies on write: the snapshots already
+    // handed out keep their frame's text, and the runtime gets a new list.
+    let before = one.messages.len();
+    state
+        .pane_runtime
+        .get_mut(&1)
+        .unwrap()
+        .messages
+        .push(ChatMessage::from_markdown(ChatRole::User, "next turn"));
+    assert_eq!(snap_one[&1].messages.len(), before);
+    assert_eq!(state.pane_runtime[&1].messages.len(), before + 1);
+    assert!(
+        !state.pane_runtime[&1].messages.same_shared(&runtime_shared),
+        "mutating a shared transcript detaches it from the old snapshot"
+    );
+}
+
+fn assert_mode_same(shared: &Rc<Vec<ChatMessage>>, runtime: &crate::state::SharedTranscript) {
+    let roles: Vec<ChatRole> = shared.iter().map(|message| message.role).collect();
+    let stored: Vec<ChatRole> = runtime.iter().map(|message| message.role).collect();
+    assert_eq!(roles, stored);
+}
+

@@ -1039,3 +1039,136 @@ for line in sys.stdin:
             && frame["params"]["value"] == "high"
     }));
 }
+
+#[cfg(unix)]
+#[test]
+fn repeated_chat_turns_reuse_one_mcp_child_and_shutdown_kills_it() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mock-mcp");
+    let pid_file = dir.path().join("pid");
+    let spawn_log = dir.path().join("spawns");
+    let template = r#"#!/bin/sh
+echo $$ >> __SPAWN_LOG__
+echo $$ > __PID_FILE__
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"mock","version":"1"},"capabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"echo","inputSchema":{"type":"object","properties":{}}}]}}\n' "$id"
+      ;;
+    *'"method":"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"mock echo"}]}}\n' "$id"
+      ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    std::fs::write(
+        &script,
+        template
+            .replace("__SPAWN_LOG__", &spawn_log.display().to_string())
+            .replace("__PID_FILE__", &pid_file.display().to_string()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (_state_dir, state) = tmp_state();
+    let manifest = goble_core::agent::McpManifest {
+        schema_version: "1".to_string(),
+        entrypoint: String::new(),
+        runtime: goble_core::agent::McpRuntime::Binary {
+            command: script.to_string_lossy().to_string(),
+            args: vec![],
+        },
+        auth_schema: vec![],
+        capabilities: vec!["tools".to_string()],
+        config_schema: serde_json::json!({}),
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let source_value = script.to_string_lossy().to_string();
+    state
+        .store
+        .lock()
+        .insert_mcp_server(
+            "mock-echo",
+            "Mock Echo",
+            "local",
+            Some(&source_value),
+            &serde_json::to_string(&manifest).unwrap(),
+            None,
+            "[]",
+            r#"["echo"]"#,
+            &now,
+            &now,
+        )
+        .unwrap();
+    let chat_id = state.create_chat("MCP turns", None, None).expect("create chat");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for turn in 0..2 {
+        let handle = state
+            .run_chat_turn(
+                &chat_id,
+                "hello",
+                "mock",
+                "",
+                "local",
+                "default",
+                &chat_id,
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("turn {turn} failed to start: {e}"));
+        rt.block_on(handle).expect("turn settles");
+        let client = state.daemon_client();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.snapshot().iter().any(|r| r.session_id.0 == chat_id) {
+            assert!(
+                Instant::now() < deadline,
+                "turn {turn} left its session busy"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let spawns: Vec<String> = std::fs::read_to_string(&spawn_log)
+        .expect("server spawned")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        spawns.len(),
+        1,
+        "two turns must share one MCP child, got spawns: {spawns:?}"
+    );
+    let pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    let alive = |pid: u32| {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    };
+    assert!(alive(pid), "the shared MCP child is still running");
+
+    state.shutdown();
+    assert!(!alive(pid), "app shutdown must kill the MCP child");
+}

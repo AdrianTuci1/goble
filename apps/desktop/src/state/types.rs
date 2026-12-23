@@ -483,12 +483,61 @@ impl PaneWorkKind {
     }
 }
 
+/// One pane's transcript shared cheaply across the runtime and every per-frame
+/// snapshot. Cloning hands out another `Rc` pointer; a mutation copies the
+/// `Vec` only if a snapshot still holds it (copy-on-write), so a frame that
+/// only reads the transcript performs no per-frame transcript clone.
+#[derive(Clone, Debug, Default)]
+pub struct SharedTranscript(Rc<Vec<ChatMessage>>);
+
+impl SharedTranscript {
+    pub fn new(messages: Vec<ChatMessage>) -> Self {
+        Self(Rc::new(messages))
+    }
+
+    /// The shared handle the per-frame snapshots carry.
+    pub fn shared(&self) -> Rc<Vec<ChatMessage>> {
+        Rc::clone(&self.0)
+    }
+
+    /// Whether two transcript handles point at the same allocation. Used by
+    /// the snapshot tests to lock the zero-clone contract.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Whether this transcript shares its allocation with `shared`.
+    pub fn same_shared(&self, shared: &Rc<Vec<ChatMessage>>) -> bool {
+        Rc::ptr_eq(&self.0, shared)
+    }
+}
+
+impl From<Vec<ChatMessage>> for SharedTranscript {
+    fn from(messages: Vec<ChatMessage>) -> Self {
+        Self::new(messages)
+    }
+}
+
+impl std::ops::Deref for SharedTranscript {
+    type Target = Vec<ChatMessage>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedTranscript {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
 /// Runtime per-pane state not persisted across restarts: the transcript, the
 /// suspended ask, the queued prompt and the busy flag. Re-read from the store
 /// (keyed by [`PaneSession::conversation_id`]) on every refresh.
 #[derive(Clone, Debug, Default)]
 pub struct PaneRuntime {
-    pub messages: Vec<ChatMessage>,
+    pub messages: SharedTranscript,
     /// The raw store rows behind `messages`: exactly the pages this pane has
     /// loaded, oldest first. Paging prepends here, and a refresh merges the
     /// newest page into it instead of replacing the reader's loaded window.
@@ -604,7 +653,7 @@ pub struct SubAgentChildView {
     /// view stays open on a child that has since left the pane's live set).
     pub row: Option<SubAgentRow>,
     /// The child's transcript, in store order.
-    pub messages: Vec<ChatMessage>,
+    pub messages: SharedTranscript,
     /// What the pane was showing before the child was entered.
     pub(crate) returned_to: BlockView,
     /// The child rows' parse cache, so a refresh re-parses only what changed.
@@ -638,7 +687,7 @@ impl SubAgentChildView {
                 {
                     first.parent_message = true;
                 }
-                self.messages = messages;
+                self.messages = messages.into();
             }
             Err(e) => log::warn!("list_chat_messages({}): {e}", self.child_id),
         }
@@ -1035,6 +1084,9 @@ pub struct PaneControls {
     pub diff_commit_focus: Rc<RefCell<bool>>,
     /// Whether the commit split button's menu (push, pull request) is open.
     pub diff_commit_menu_open: Rc<RefCell<bool>>,
+    /// Whether the review topbar's ellipsis actions menu is open. App-owned so
+    /// the menu survives the per-frame rebuild.
+    pub diff_actions_menu_open: Rc<RefCell<bool>>,
     pub diff_commit_message: Rc<RefCell<String>>,
     /// The file whose revert icon was pressed, while its header asks whether
     /// to discard the change. One at a time, and never a press that reverts on
@@ -1136,6 +1188,7 @@ impl PaneControls {
             diff_commit_open: Rc::new(RefCell::new(false)),
             diff_commit_focus: Rc::new(RefCell::new(false)),
             diff_commit_menu_open: Rc::new(RefCell::new(false)),
+            diff_actions_menu_open: Rc::new(RefCell::new(false)),
             diff_commit_message: Rc::new(RefCell::new(String::new())),
             diff_revert_confirm: Rc::new(RefCell::new(None)),
             diff_git_status: Rc::new(RefCell::new(None)),

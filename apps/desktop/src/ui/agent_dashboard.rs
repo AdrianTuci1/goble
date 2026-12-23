@@ -180,7 +180,7 @@ fn preview(text: &str, limit: usize) -> String {
 }
 
 fn is_pinned(state: &UiSnapshot, entry: &ConversationEntry) -> bool {
-    state.starred.iter().any(|id| id == &entry.id)
+    state.starred.contains(entry.id.as_str())
 }
 
 /// The rows the roster draws for the current filter: pinned ones first, then

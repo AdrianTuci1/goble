@@ -135,13 +135,23 @@ pub(crate) async fn run_connection(
     outgoing: mpsc::Sender<WorkerFrame>,
 ) {
     let mut rx = state.event_tx.subscribe();
+    let mut shutdown = state.shutdown_receiver();
 
     let runner = Runner::new(state.clone());
     // Panes are owned by this connection: they are opened by it and closed
     // when it goes away, so another client cannot attach to or keep them alive.
     let pane_owner = Uuid::new_v4().to_string();
     loop {
+        if *shutdown.borrow() {
+            break;
+        }
         tokio::select! {
+            biased;
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
             msg = rx.recv() => {
                 match msg {
                     Ok(msg) => {
@@ -320,7 +330,11 @@ fn store_attachment(upload_id: &str, name: &str, data: &str) -> anyhow::Result<S
     }
     let dir = crate::pty::workspace_root().join("attachments");
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}-{}", safe_component(upload_id), safe_component(name)));
+    let path = dir.join(format!(
+        "{}-{}",
+        safe_component(upload_id),
+        safe_component(name)
+    ));
     std::fs::write(&path, &bytes)?;
     Ok(path.display().to_string())
 }
@@ -575,12 +589,18 @@ async fn handle_desktop_message(
                 });
             }
         }
-        // Stop a running harness. Only the remote runtimes the worker drives
-        // (DSH) can be cancelled: the native harness runs in-process and has no
-        // kill switch exposed over this protocol. A trace that already settled
-        // is a no-op, so a client racing the end of a turn is not punished.
+        // Stop a running harness: first a remote DSH run, then the in-process
+        // native harness session (whose daemon cancel flips the harness cancel
+        // bit, dropping any active shell command's process group). A trace that
+        // already settled is a no-op, so a client racing the end of a turn is
+        // not punished.
         DesktopMessage::CancelRun { trace_id } => {
-            if !state.dsh_runs.cancel(&trace_id) {
+            let cancelled = state.dsh_runs.cancel(&trace_id)
+                || state
+                    .daemon()
+                    .cancel(&SessionId::new(trace_id.clone()))
+                    .is_ok();
+            if !cancelled {
                 state.emit(WorkerMessage::AgentLog {
                     trace_id,
                     step_id: "worker".to_string(),
@@ -1024,7 +1044,8 @@ fn query_entity_items(
         "chats" => {
             let rows = store.list_chats()?;
             let mut items = Vec::new();
-            for (id, title, _provider, _model, created_at, updated_at) in rows.into_iter().take(50) {
+            for (id, title, _provider, _model, created_at, updated_at) in rows.into_iter().take(50)
+            {
                 let messages = store
                     .list_chat_messages(&id)?
                     .into_iter()

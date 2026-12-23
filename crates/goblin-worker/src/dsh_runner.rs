@@ -46,7 +46,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 use crate::state::AppState;
 
@@ -621,6 +621,12 @@ impl RunSlot {
 #[derive(Default)]
 pub struct DshRuns {
     runs: Mutex<HashMap<String, RunSlot>>,
+    /// Latched once shutdown has begun: a run registered after `cancel_all`
+    /// is stopped immediately instead of outliving the shutdown.
+    shutting_down: std::sync::atomic::AtomicBool,
+    /// Notified whenever a run settles, so shutdown can wait bounded for every
+    /// cancelled process group to be killed and reaped.
+    idle: Notify,
     /// Serializes credential install/removal so one finishing run cannot delete
     /// the file a starting run just wrote.
     credentials: Mutex<()>,
@@ -635,11 +641,15 @@ impl DshRuns {
         let slot = RunSlot::new();
         let receiver = slot.stop_tx.subscribe();
         self.runs.lock().insert(trace_id.to_string(), slot.clone());
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            slot.stop();
+        }
         (slot, receiver)
     }
 
     fn finish(&self, trace_id: &str) {
         self.runs.lock().remove(trace_id);
+        self.idle.notify_waiters();
     }
 
     /// Ask the run behind `trace_id` to stop. Returns `false` when no run by
@@ -651,6 +661,42 @@ impl DshRuns {
             .get(trace_id)
             .map(|slot| slot.stop())
             .unwrap_or(false)
+    }
+
+    /// Ask every live run to stop. Each run kills its harness process group
+    /// and waits for it before settling. Returns how many runs were signalled.
+    pub fn cancel_all(&self) -> usize {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let slots: Vec<RunSlot> = self.runs.lock().values().cloned().collect();
+        let mut signalled = 0;
+        for slot in slots {
+            if slot.stop() || slot.cancel_count() > 0 {
+                signalled += 1;
+            }
+        }
+        signalled
+    }
+
+    /// Wait until no run is live, bounded by `timeout`. Returns `true` when the
+    /// registry is empty.
+    pub async fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.active_count() == 0 {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let notified = self.idle.notified();
+            if self.active_count() == 0 {
+                return true;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(50));
+            let _ = tokio::time::timeout(wait, notified).await;
+        }
     }
 
     /// Whether a run by `trace_id` is live.
@@ -1645,6 +1691,21 @@ mod tests {
         runs.finish("trace-1");
         assert!(!runs.is_running("trace-1"));
         assert_eq!(runs.active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_all_stops_every_live_run_and_reports_idle() {
+        let runs = DshRuns::new();
+        let (_a, mut rx_a) = runs.register("trace-a");
+        let (_b, mut rx_b) = runs.register("trace-b");
+        assert_eq!(runs.active_count(), 2);
+        assert_eq!(runs.cancel_all(), 2);
+        assert!(*rx_a.borrow_and_update());
+        assert!(*rx_b.borrow_and_update());
+        assert!(!runs.wait_idle(Duration::from_millis(20)).await);
+        runs.finish("trace-a");
+        runs.finish("trace-b");
+        assert!(runs.wait_idle(Duration::from_secs(1)).await);
     }
 
     #[test]

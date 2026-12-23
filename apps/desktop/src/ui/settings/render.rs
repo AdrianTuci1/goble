@@ -835,6 +835,10 @@ fn render_control(
             step: _,
         } => {
             let path = path.clone();
+            // The agent-sound volume is the reference's percent readout: the
+            // slider sits left of a bare accent `NN%` label instead of the
+            // standard bordered output box before the track.
+            let percent = path == "app.agent_sound_volume";
             let slider = SettingsSlider::new(*value, *min, *max)
                 .with_width(160.0)
                 .with_on_change(move |value| {
@@ -844,13 +848,24 @@ fn render_control(
                     });
                 })
                 .finish();
-            let output = super::pages::format_number(*value);
-            Flex::row()
+            let output = if percent {
+                format!("{}%", value.round() as i64)
+            } else {
+                super::pages::format_number(*value)
+            };
+            let mut row = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(8.0)
-                .with_child(slider_output(app, output))
-                .with_child(slider)
-                .finish()
+                .with_spacing(8.0);
+            if percent {
+                row = row
+                    .with_child(slider)
+                    .with_child(accent_slider_output(app, output));
+            } else {
+                row = row
+                    .with_child(slider_output(app, output))
+                    .with_child(slider);
+            }
+            row.finish()
         }
         ControlModel::Disclosure { open, .. } => {
             let forward = dispatch.clone();
@@ -1093,6 +1108,16 @@ fn render_sheet_row(
         element = element.with_body(control);
     }
     element.finish()
+}
+
+/// The bare accent readout beside the agent-sound volume slider.
+fn accent_slider_output(app: &AppContext, text: String) -> Box<dyn Element> {
+    let label = Text::new(text)
+        .with_font_size(12.0)
+        .with_weight(FontWeight::Medium)
+        .with_color(app.theme.live_accent())
+        .finish();
+    ConstrainedBox::new(label).with_min_width(36.0).finish()
 }
 
 /// The `<output>` box beside a slider.

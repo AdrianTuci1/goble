@@ -18,6 +18,8 @@
 //! to the spawned process today.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -186,6 +188,9 @@ impl McpManager {
             if is_installed {
                 outcome.added.push(declaration.name.clone());
             } else {
+                // Command/args changed under a live declaration: stop the old
+                // child so the next refresh starts the new configuration.
+                self.stop_client(id);
                 outcome.updated.push(declaration.name.clone());
             }
         }
@@ -198,6 +203,8 @@ impl McpManager {
             // registry: the file is the declaration of record. (A disabled
             // declaration is absent from `declared`, so it lands here too.)
             store.delete_mcp_server(id)?;
+            // Disabled or undeclared: evict and kill any client that was live.
+            self.stop_client(id);
             outcome.removed.push(id.to_string());
         }
 
@@ -238,42 +245,53 @@ impl McpManager {
 }
 
 /// Spawn a stdio MCP server, `initialize` it and list its tools, with a
-/// wall-clock timeout. The spawn is blocking (`McpClient` is synchronous), so it
-/// runs on its own thread and the caller's timeout is enforced by a channel.
+/// wall-clock timeout. The client's bounded request reads plus the caller's
+/// channel timeout mean a hung server is aborted and its child killed on
+/// timeout (and also on success, since a probe is one-shot).
 pub fn probe_stdio(
     command: &str,
     args: &[String],
     env: HashMap<String, String>,
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
+    let timeout_message = command.to_string();
+    let client = Arc::new(
+        McpClient::spawn_owned_with_timeout(command, args, env, timeout)
+            .map_err(|error| format!("spawn {command}: {error}"))?,
+    );
     let (tx, rx) = std::sync::mpsc::channel();
-    let command = command.to_string();
-    let timeout_message = command.clone();
-    let args = args.to_vec();
+    let worker = Arc::clone(&client);
     std::thread::Builder::new()
         .name("goble-mcp-probe".to_string())
         .spawn(move || {
             let result = (|| -> Result<Vec<String>, String> {
-                let client = McpClient::spawn_owned(&command, &args, env)
-                    .map_err(|error| format!("spawn {command}: {error}"))?;
-                client
+                worker
                     .initialize()
                     .map_err(|error| format!("initialize: {error}"))?;
-                let tools = client
+                let tools = worker
                     .list_tools()
                     .map_err(|error| format!("tools/list: {error}"))?;
                 Ok(tools.into_iter().map(|tool| tool.name).collect())
             })();
             let _ = tx.send(result);
         })
-        .map_err(|error| format!("spawn probe thread: {error}"))?;
-    match rx.recv_timeout(timeout) {
+        .map_err(|error| {
+            client.shutdown();
+            format!("spawn probe thread: {error}")
+        })?;
+    let result = match rx.recv_timeout(timeout) {
         Ok(result) => result,
-        Err(_) => Err(format!(
-            "{timeout_message} did not answer within {}s",
-            timeout.as_secs()
+        Err(RecvTimeoutError::Timeout) => Err(format!(
+            "{timeout_message} did not answer within {timeout:?}"
         )),
-    }
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(format!("{timeout_message} probe ended without a result"))
+        }
+    };
+    // The client is one-shot: kill and reap the probe child whichever way it
+    // ended. On timeout this is what stops a server that ignored stdin EOF.
+    client.shutdown();
+    result
 }
 
 /// What a one-time MCP import did.
@@ -582,6 +600,54 @@ url = "http://localhost:5500/mcp"
             std::fs::read_to_string(dir.join("config.toml")).unwrap(),
             text
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stdio_probe_timeout_kills_the_hanging_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("goble-mcp-probe-hang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let script = dir.join("hang-mcp");
+        let body = "#!/bin/sh\necho $$ > __PID_FILE__\nsleep 60\nwhile true; do sleep 1; done\n"
+            .replace("__PID_FILE__", &pid_file.display().to_string());
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = std::time::Instant::now();
+        let error = probe_stdio(
+            script.to_str().unwrap(),
+            &[],
+            HashMap::new(),
+            Duration::from_millis(250),
+        )
+        .expect_err("a hanging server must time out");
+        assert!(
+            error.contains("did not answer within"),
+            "unexpected probe error: {error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "probe timeout took too long: {:?}",
+            started.elapsed()
+        );
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("child wrote its pid")
+            .trim()
+            .parse()
+            .expect("numeric pid");
+        let alive = std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        assert!(!alive, "probe timeout must kill the hanging child {pid}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

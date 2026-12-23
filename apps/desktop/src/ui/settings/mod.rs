@@ -47,7 +47,7 @@ pub use state::{
     CatalogDraft, CatalogProvider, ConnectorForm, CustomDraft, HostForm, ModelAddMode,
     ModelCandidate, ModelFetchState, ModelForm, ModelFormField, ModelProtocol, ModelRowDraft,
     ModelRowField, SettingsAction, SettingsActions, SettingsForm, SettingsNotice, SettingsRegion,
-    SettingsUiState, StatusKind, INSTALLED_PROVIDERS,
+    SettingsUiState, SharedSettings, StatusKind, INSTALLED_PROVIDERS,
 };
 
 use std::cell::RefCell;
@@ -100,10 +100,8 @@ pub fn build_settings_pane(
         &model,
         settings,
         actions,
-        Some(page.label()),
-        // The Appearance reference has no subtitle: the title and the two
-        // cards carry the page.
-        (page != crate::ui::SettingsCategory::Appearance).then_some(page.description()),
+        Some(model.page_title(page)),
+        model.page_subtitle(page),
         None,
     );
     let footer = render_footer(app, settings);
@@ -130,6 +128,12 @@ pub fn build_settings_pane(
         app.theme.color(ColorToken::SurfaceRaised),
     ))
     .finish();
+    // The rail column owns the fixed 200pt width; without the constraint the
+    // stretched Flex column takes the pane's full width and leaves the page
+    // column zero-wide (the embedded settings surface would draw no page).
+    let nav = ConstrainedBox::new(nav)
+        .with_width(goble_ui::elements::settings::SETTINGS_RAIL_WIDTH)
+        .finish();
     let scroll = Scrollable::new(body, goble_ui::elements::Axis::Vertical)
         .with_state(Rc::clone(&settings.scroll))
         .finish();
@@ -502,7 +506,13 @@ fn render_footer(app: &AppContext, settings: &State) -> Box<dyn Element> {
         .status
         .as_ref()
         .map(|(_, text)| text.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            if settings.busy {
+                "Working…".to_string()
+            } else {
+                String::new()
+            }
+        });
     let status_text = Text::new(status)
         .with_font_size(11.0)
         .with_color(app.theme.color(ColorToken::Muted))

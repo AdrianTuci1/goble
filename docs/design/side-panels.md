@@ -332,3 +332,25 @@ controls untouched).
 
 Generator: `apps/desktop/examples/side_panel_polish_preview.rs`
 Run: `cargo run -p goble-app --example side_panel_polish_preview`
+
+## GN 2468–2471: wrapped code and the four-icon File topbar
+
+Generator: `apps/desktop/examples/code_wrap_preview.rs`
+Run: `cargo run -p goble-app --example code_wrap_preview`
+
+| Scene | Dark | Light |
+| --- | --- | --- |
+| Standalone file view with long code lines wrapped (gutter aligned, syntax colours preserved) | [`code-wrap-file-dark.png`](previews/code-wrap-file-dark.png) | [`code-wrap-file-light.png`](previews/code-wrap-file-light.png) |
+| Narrow standalone file view with the four-icon topbar | [`code-wrap-file-narrow-dark.png`](previews/code-wrap-file-narrow-dark.png) | [`code-wrap-file-narrow-light.png`](previews/code-wrap-file-narrow-light.png) |
+| Close-up: File topbar — long filename, ellipsis menu, wrap, refresh, sidebar | [`code-wrap-file-topbar-dark.png`](previews/code-wrap-file-topbar-dark.png) | [`code-wrap-file-topbar-light.png`](previews/code-wrap-file-topbar-light.png) |
+| Close-up: File ellipsis menu — Copy content, Download file, Copy path, platform reveal, Find, Review | [`code-wrap-file-menu-dark.png`](previews/code-wrap-file-menu-dark.png) | [`code-wrap-file-menu-light.png`](previews/code-wrap-file-menu-light.png) |
+| Diff view with long changed lines wrapped by default | [`code-wrap-diff-dark.png`](previews/code-wrap-diff-dark.png) | [`code-wrap-diff-light.png`](previews/code-wrap-diff-light.png) |
+
+The standalone File topbar keeps exactly four icon controls in order: the
+vertical-ellipsis actions menu, the word-wrap toggle (active fill visible), the
+refresh control, and the file-sidebar toggle. The ellipsis menu carries the
+file actions (`Copy content`, `Download file`, `Copy path`, the platform reveal
+row) plus the existing Find, Markdown preview and Review paths, so no earlier
+control is lost. Word wrap is one persisted app-wide choice shared by the diff
+and file views, on by default; toggling it off restores horizontal scrolling
+without moving the gutter or code column.

@@ -1365,10 +1365,10 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
     use goble_ui::test_util::render_element;
     use goble_ui::{ChatFragment, ChatMessage, ChatView, Element};
 
-    fn texts(messages: Vec<ChatMessage>, status: goble_ui::TurnStatus) -> Vec<String> {
+    fn texts(messages: std::rc::Rc<Vec<ChatMessage>>, status: goble_ui::TurnStatus) -> Vec<String> {
         let mut view: Box<dyn Element> = ChatView::new()
             .without_composer()
-            .with_messages(messages)
+            .with_shared_messages(messages)
             .with_turn_status(status)
             .finish();
         render_element(
@@ -1389,7 +1389,8 @@ fn a_sent_prompt_draws_working_before_the_first_tool_and_the_tool_replaces_it() 
         rt.messages = vec![ChatMessage::new(
             ChatRole::User,
             vec![ChatFragment::text("Run the suite and tell me what broke.")],
-        )];
+        )]
+        .into();
     }
     state.begin_turn(1);
 
@@ -1457,7 +1458,7 @@ fn planner_updates_progress_live_without_creating_an_artifact() {
         auto_approved_sensitive: false,
     };
     let message = ChatMessage::new(ChatRole::Assistant, Vec::new()).with_tool_calls(vec![initial]);
-    state.pane_runtime.entry(1).or_default().messages = vec![message];
+    state.pane_runtime.entry(1).or_default().messages = vec![message].into();
     let event = |id: &str, status: ToolCallStatus, statuses: [&str; 3], result: Option<&str>| {
         goble_desktop_service::ToolCallEvent {
             chat_id: "c1".into(),

@@ -1198,7 +1198,24 @@ mod ui_tests {
     }
 
     fn frame(root: &mut RootView, app: &AppContext) -> Vec<RenderCommand> {
-        frame_at(root, app, None)
+        let start = std::time::Instant::now();
+        loop {
+            let commands = frame_at(root, app, None);
+            let reading = commands.iter().any(|command| {
+                matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text == "Reading the changes…"
+                )
+            });
+            if !reading {
+                return commands;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the review read lands"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     fn frame_at(
@@ -1469,8 +1486,15 @@ mod ui_tests {
             "the button now offers the other view: {drawn:?}"
         );
 
+        assert!(
+            state.borrow().diff_review(7).wrap,
+            "diffs default to wrapped code"
+        );
         click_text(&mut root, &app, "Wrap");
-        assert!(state.borrow().diff_review(7).wrap);
+        assert!(
+            !state.borrow().diff_review(7).wrap,
+            "a press switches wrapping off"
+        );
         let drawn = texts(&frame(&mut root, &app));
         assert!(
             drawn.iter().any(|text| text == "Wrap"),
@@ -1478,8 +1502,8 @@ mod ui_tests {
         );
         click_text(&mut root, &app, "Wrap");
         assert!(
-            !state.borrow().diff_review(7).wrap,
-            "a second press switches wrapping back off"
+            state.borrow().diff_review(7).wrap,
+            "a second press switches wrapping back on"
         );
     }
 

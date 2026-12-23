@@ -55,6 +55,23 @@ pub fn chip_fill(app: &AppContext, surface: ColorU) -> ColorU {
     app.theme.live_accent().mix(&surface, CHIP_BG_MIX)
 }
 
+/// The black or white ink for glyphs over `fill`.
+///
+/// White is kept whenever it reaches WCAG AA (4.5:1) — the default Appearance
+/// blue and the other dark accents keep the familiar white label — and a
+/// lighter accent (yellow, mint, purple, orange) flips to black, which always
+/// clears the threshold. The same rule is used by the accent-filled action
+/// buttons, so a custom light accent never leaves white text on a pale fill.
+pub fn contrast_ink(fill: ColorU) -> ColorU {
+    const WHITE: ColorU = ColorU::new(0xff, 0xff, 0xff, 0xff);
+    const BLACK: ColorU = ColorU::new(0x00, 0x00, 0x00, 0xff);
+    if WHITE.contrast_ratio(&fill) >= MIN_ACCENT_CONTRAST {
+        WHITE
+    } else {
+        BLACK
+    }
+}
+
 /// The live accent as readable ink on `surface`: the accent itself when it
 /// already reaches AA contrast, otherwise the smallest mix toward the theme's
 /// text that does. The result stays in the accent's hue family for the sidebar
@@ -204,5 +221,38 @@ mod tests {
         let band = highlight_band(&app);
         let (_, sat, _) = rgb_to_hsv(band);
         assert!(sat < 0.2, "a grey accent makes a grey band: {band:?}");
+    }
+
+    /// The accent button ink keeps white on the dark default blue and flips to
+    /// black for light accents, always clearing WCAG AA; the two candidates are
+    /// compared directly against the fill.
+    #[test]
+    fn accent_ink_keeps_aa_contrast_for_dark_and_light_accents() {
+        let white = ColorU::new(255, 255, 255, 255);
+        let black = ColorU::new(0, 0, 0, 255);
+        assert_eq!(
+            contrast_ink(ColorU::hex(crate::theme::DEFAULT_APPEARANCE_ACCENT)),
+            white,
+            "the default Appearance blue keeps white ink"
+        );
+        for accent in [
+            0x2f71e3u32,
+            0x8b5cf6,
+            0xf5c542,
+            0x9ff5c0,
+            0xf97316,
+            0xef4444,
+            0x10b981,
+        ] {
+            let fill = ColorU::hex(accent);
+            let ink = contrast_ink(fill);
+            assert!(
+                ink.contrast_ratio(&fill) >= MIN_ACCENT_CONTRAST,
+                "#{accent:06x}: ink {ink:?} must reach AA on {fill:?}"
+            );
+            if accent == 0xf5c542 || accent == 0x9ff5c0 || accent == 0x8b5cf6 {
+                assert_eq!(ink, black, "#{accent:06x} is a light accent: dark ink");
+            }
+        }
     }
 }

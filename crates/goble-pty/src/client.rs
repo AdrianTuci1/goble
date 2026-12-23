@@ -15,6 +15,9 @@ use crate::{
     resolve_socket_path, wait_for_socket,
 };
 
+/// How long an auto-started daemon gets to bind its socket and answer.
+const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// A connection to the PTY daemon.
 ///
 /// Reads and writes are synchronous; events may arrive between a request and
@@ -67,6 +70,17 @@ impl Client {
     /// nothing that could answer, so the record is cleaned and a fresh daemon
     /// starts instead of failing every connection.
     pub fn connect_or_start_at(socket: &Path, exe: &Path) -> Result<Self> {
+        Self::connect_or_start_at_with_timeout(socket, exe, READINESS_TIMEOUT)
+    }
+
+    /// As [`Self::connect_or_start_at`], with an explicit readiness timeout.
+    /// If the spawned daemon never starts accepting connections, it is killed
+    /// and its stale socket/pidfile are cleaned up instead of being leaked.
+    pub fn connect_or_start_at_with_timeout(
+        socket: &Path,
+        exe: &Path,
+        readiness_timeout: Duration,
+    ) -> Result<Self> {
         match Self::connect(socket) {
             Ok(client) => return Ok(client),
             Err(first) => {
@@ -102,8 +116,11 @@ impl Client {
         }
 
         spawn_daemon_at(exe, socket)?;
-        wait_for_socket(socket, Duration::from_secs(10))
-            .with_context(|| format!("wait for the daemon at {}", socket.display()))?;
+        if let Err(error) = wait_for_socket(socket, readiness_timeout) {
+            kill_unready_daemon(socket);
+            return Err(anyhow::Error::from(error))
+                .with_context(|| format!("wait for the daemon at {}", socket.display()));
+        }
         Self::connect(socket).map_err(anyhow::Error::from)
     }
 
@@ -118,6 +135,11 @@ impl Client {
     /// any partial message buffered, so it is safe to retry.
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         self.stream.set_read_timeout(timeout)
+    }
+
+    /// Set the write timeout used by [`Self::send`].
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.stream.set_write_timeout(timeout)
     }
 
     /// Send one request.
@@ -162,6 +184,36 @@ impl Client {
             }
             self.buffered.push_back(message);
         }
+    }
+}
+
+/// Stop a daemon that was started for `socket` but never became ready.
+///
+/// The daemon wrote its pidfile before binding (or may be stuck before bind),
+/// so a live pid is asked to stop with SIGTERM first, then SIGKILL if it does
+/// not exit in time. The stale record is removed afterwards.
+fn kill_unready_daemon(socket: &Path) {
+    let pidfile = pid_path_for(socket);
+    if let Some(pid) = read_pidfile(&pidfile) {
+        if pid != std::process::id() && pid_alive(pid) {
+            let raw = nix::unistd::Pid::from_raw(pid as i32);
+            let _ = nix::sys::signal::kill(raw, nix::sys::signal::Signal::SIGTERM);
+            wait_for_pid_exit(pid, Duration::from_millis(750));
+            if pid_alive(pid) {
+                let _ = nix::sys::signal::kill(raw, nix::sys::signal::Signal::SIGKILL);
+                wait_for_pid_exit(pid, Duration::from_millis(750));
+            }
+        }
+    }
+    // The record was ours and the daemon has been told to die (or was never
+    // alive); never leave a stale socket/pidfile that blocks the next launch.
+    let _ = remove_stale_record(socket, &pidfile);
+}
+
+fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while pid_alive(pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

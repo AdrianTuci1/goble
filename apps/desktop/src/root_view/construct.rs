@@ -16,7 +16,7 @@ use crate::ui::explorer::ExplorerCache;
 use crate::ui::file_view::{DiffFileCache, FileCache};
 use crate::ui::pickers::PickerCache;
 
-use super::RootView;
+use super::{ComposerMenuBuilds, RootView, SidebarCache};
 
 impl RootView {
     pub fn new(
@@ -30,6 +30,9 @@ impl RootView {
         // 1015/1017: the platform WebView and the element tree share one page
         // record, so a document title or favicon event lands in the next frame.
         state.borrow_mut().browser_meta = app.window_control.browser_meta_handle();
+        state.borrow_mut().browser_close_requested =
+            app.window_control.browser_close_handle();
+        state.borrow_mut().window_focused = app.window_control.focused_handle();
         if let Some(width) = desktop.get_ui_sidebar_width() {
             state.borrow_mut().sidebar_width = width.clamp(200.0, 480.0);
         }
@@ -73,6 +76,10 @@ impl RootView {
             explorer: Rc::new(RefCell::new(ExplorerCache::default())),
             file_cache: Rc::new(RefCell::new(FileCache::default())),
             diff_files: Rc::new(RefCell::new(DiffFileCache::default())),
+            mention: crate::ui::palette::MentionCache::default(),
+            sidebar_cache: SidebarCache::default(),
+            composer_menu_builds: ComposerMenuBuilds::default(),
+            slash_cache: Rc::new(RefCell::new(crate::ui::palette::SlashCommandCache::default())),
             actions: None,
             #[cfg(unix)]
             control: None,
@@ -80,6 +87,9 @@ impl RootView {
             size: None,
             origin: None,
             redraw_requested: false,
+            image_pending: app.image_pending_counter(),
+            #[cfg(test)]
+            settings_refreshes: 0,
         };
         view.rebuild(app);
         view
@@ -202,9 +212,9 @@ impl RootView {
         self.state.borrow().start_terminal_sessions();
     }
 
-    /// Close daemon sessions no pane in the restored layout owns. Only the
-    /// instance that owns the control socket calls this: a second instance
-    /// shares the daemon and must not close the first one's shells.
+    /// Close detached daemon sessions no pane in the restored layout owns.
+    /// Every window may call this: the daemon only reaps sessions with no
+    /// attached client, so another live window's shells are never touched.
     pub fn prune_orphan_terminal_sessions(&self) {
         self.state.borrow().prune_orphan_terminal_sessions();
     }

@@ -276,20 +276,40 @@ pub(super) fn open_pane_harness(
 /// The last remaining space is never removed: it resets to a fresh empty chat
 /// pane, so closing a tab never exits the program (an earlier version owned the
 /// single pane, and a close on it tore the window down).
-pub(super) fn close_space_at(state: &mut UiState, index: usize, desktop: Option<&DesktopState>) {
+pub(super) fn close_space_at(
+    state: &mut UiState,
+    index: usize,
+    desktop: Option<&DesktopState>,
+) -> Vec<String> {
     if index >= state.spaces.len() {
-        return;
+        return Vec::new();
     }
     // Drop every pane session/runtime/hover for the space's leaves and kill any
     // terminal sessions along with them.
     let closed = state.spaces.remove(index);
     let leaves = collect_leaf_ids(&closed.root);
+    // Remember the conversations the closed leaves owned before forgetting
+    // them, so the caller can release the remote sandboxes they ran in.
+    let mut conversations: Vec<String> = Vec::new();
+    for id in &leaves {
+        if let Some(conversation) = state
+            .pane_sessions
+            .get(id)
+            .map(|session| session.conversation_id.trim().to_string())
+            .filter(|conversation| !conversation.is_empty())
+        {
+            if !conversations.contains(&conversation) {
+                conversations.push(conversation);
+            }
+        }
+    }
     // A pane in the closed tab owns nothing any more: its session, runtime,
     // hover flag, child view, shell and viewer session all go with it — the last
     // one because the worker's status path finds the panes a report is about by
     // the viewer sessions alone, so a session left behind is a dead pane id it
     // would keep reporting on.
     for id in leaves {
+        state.cancel_git_jobs_for_pane(id);
         state.forget_pane(id);
     }
     // If the space being closed was the last one, restore a fresh empty chat
@@ -313,7 +333,7 @@ pub(super) fn close_space_at(state: &mut UiState, index: usize, desktop: Option<
             state.refresh_messages(desktop);
             state.save_panes(desktop);
         }
-        return;
+        return conversations;
     }
     // Re-index the active space after the removal.
     if index < state.active_space {
@@ -328,6 +348,7 @@ pub(super) fn close_space_at(state: &mut UiState, index: usize, desktop: Option<
         state.refresh_messages(desktop);
         state.save_panes(desktop);
     }
+    conversations
 }
 
 /// Every leaf pane id in a pane tree, used to drop a space's sessions when its

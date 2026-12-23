@@ -117,15 +117,20 @@ impl UiState {
         self.terminal.borrow_mut().kill_all();
     }
 
-    /// Close the daemon sessions the layout does not name. A run that was
-    /// killed before it could close its shells leaves them detached; the next
-    /// launch sweeps them before it starts the restored panes.
+    /// Close detached daemon sessions the layout does not name. A run that
+    /// was killed before it could close its shells leaves them detached; every
+    /// launch can sweep them independently because the daemon only reaps
+    /// sessions with no attached client. Viewer panes never own a local shell,
+    /// so any session still claiming their pane id is an orphan too.
     pub fn prune_orphan_terminal_sessions(&self) {
         let mut keep = HashSet::new();
         for space in &self.spaces {
             let mut ids = Vec::new();
             collect_leaf_pane_ids(&space.root, &mut ids);
             for id in ids {
+                if matches!(space.root.leaf_kind(id), Some(PaneKind::Worker)) {
+                    continue;
+                }
                 let session_id = self
                     .pane_sessions
                     .get(&id)
@@ -310,13 +315,25 @@ impl UiState {
     /// itself and an agent tab takes its conversation's subject the moment it
     /// has one. A tab the user renamed is left exactly as they typed it.
     pub fn refresh_space_labels(&mut self) {
+        let _ = self.refresh_space_labels_counted();
+    }
+
+    /// Derive every unnamed tab's label, writing only the tabs whose label
+    /// actually changed. Returns how many labels were written, so the work the
+    /// per-frame pass skips is observable in tests.
+    pub fn refresh_space_labels_counted(&mut self) -> usize {
+        let mut changed = 0;
         for index in 0..self.spaces.len() {
             if self.spaces[index].named {
                 continue;
             }
             let label = self.space_label(index);
-            self.spaces[index].name = label;
+            if self.spaces[index].name != label {
+                self.spaces[index].name = label;
+                changed += 1;
+            }
         }
+        changed
     }
 
     /// The settings tab: the space index and the leaf id of the **first**
@@ -378,12 +395,10 @@ impl UiState {
         // Settings is exclusive with the full Customizations page: close it and
         // restore the side panel it hid before the sheet draws.
         self.leave_customizations();
-        let started = std::time::Instant::now();
         self.current_tab = AppTab::Chat;
         self.settings_overlay_open = true;
         self.settings.region = crate::ui::settings::SettingsRegion::Rail;
         self.settings.focused_field = None;
-        eprintln!("[settings-profile] open={:?}", started.elapsed());
     }
 
     /// Put the keyboard at the settings tab's rail, on its page's row, with no

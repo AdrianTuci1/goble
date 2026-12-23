@@ -1350,7 +1350,8 @@ fn the_topbar_offers_a_way_to_open_the_side_panel() {
         .messages = vec![goble_ui::ChatMessage::from_markdown(
         goble_ui::ChatRole::User,
         "Fix the build",
-    )];
+    )]
+    .into();
     let commands = render_element(&mut root, window(), &app);
     assert_eq!(
         count_toggles(&commands),

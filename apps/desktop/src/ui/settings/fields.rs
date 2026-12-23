@@ -80,6 +80,8 @@ pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
     match key {
         "telemetry" => app.telemetry.unwrap_or(default),
         "in_app_notifications" => app.in_app_notifications.unwrap_or(default),
+        "agent_notifications" => app.agent_notifications.unwrap_or(default),
+        "agent_sounds" => app.agent_sounds.unwrap_or(default),
         "invert_scroll" => app.invert_scroll.unwrap_or(default),
         "auto_save_on_close" => app.auto_save_on_close.unwrap_or(default),
         "auto_approve" => app.auto_approve.unwrap_or(default),
@@ -148,6 +150,7 @@ pub fn app_i64(state: &SettingsUiState, key: &str, default: i64) -> i64 {
     };
     match key {
         "scroll_speed" => app.scroll_speed.unwrap_or(default),
+        "agent_sound_volume" => app.agent_sound_volume.unwrap_or(default),
         "max_subagent_depth" => app.max_subagent_depth.unwrap_or(default),
         "subagent_parallelism" => app.subagent_parallelism.unwrap_or(default),
         "parallel_tool_calls" => app.parallel_tool_calls.unwrap_or(default),
@@ -258,6 +261,7 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
                 Some(app_text(state, key))
             }
             "scroll_speed" => Some(app_i64(state, key, 50).to_string()),
+            "agent_sound_volume" => Some(app_i64(state, key, 100).to_string()),
             "max_subagent_depth" => Some(app_i64(state, key, 1).to_string()),
             "subagent_parallelism" => Some(app_i64(state, key, 8).to_string()),
             "parallel_tool_calls" => Some(app_i64(state, key, 10).to_string()),
@@ -266,6 +270,8 @@ pub fn display_value(state: &SettingsUiState, path: &str) -> Option<String> {
             "font_size" => Some(app_f64(state, key, 1.0).to_string()),
             "telemetry"
             | "in_app_notifications"
+            | "agent_notifications"
+            | "agent_sounds"
             | "invert_scroll"
             | "auto_save_on_close"
             | "auto_approve"
@@ -377,7 +383,7 @@ pub fn select_op(path: &str, value: Option<&str>) -> ConfigOp {
 /// A slider write: integers where the schema says integer, floats otherwise.
 pub fn number_op(path: &str, value: f32) -> ConfigOp {
     let segments: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
-    if path.ends_with("scroll_speed") {
+    if path.ends_with("scroll_speed") || path.ends_with("agent_sound_volume") {
         ConfigOp::set(&segments, ConfigValue::Int(value.round() as i64))
     } else {
         ConfigOp::set(

@@ -238,6 +238,33 @@ pub const FIELDS: &[ConfigFieldSpec] = &[
         secret: false,
     },
     ConfigFieldSpec {
+        path: &["app", "agent_notifications"],
+        label: "Enable notifications for agent",
+        description: "Show system notifications when your action is needed or the agent finishes.",
+        kind: FieldKind::Bool,
+        default: Some("true"),
+        page: SettingsPage::Updates,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "agent_sounds"],
+        label: "Enable sounds for agent",
+        description: "Play a sound when your action is needed or the agent finishes.",
+        kind: FieldKind::Bool,
+        default: Some("false"),
+        page: SettingsPage::Updates,
+        secret: false,
+    },
+    ConfigFieldSpec {
+        path: &["app", "agent_sound_volume"],
+        label: "Volume",
+        description: "Set the volume of agent sounds.",
+        kind: FieldKind::Integer { min: 0, max: 100 },
+        default: Some("100"),
+        page: SettingsPage::Updates,
+        secret: false,
+    },
+    ConfigFieldSpec {
         path: &["app", "invert_scroll"],
         label: "Invert scrolling",
         description: "Natural scrolling for the wheel.",
@@ -1577,6 +1604,9 @@ fn app_view(app: &crate::config::AppConfig) -> AppView {
         usage: app.usage.clone(),
         telemetry: app.telemetry,
         in_app_notifications: app.in_app_notifications,
+        agent_notifications: app.agent_notifications,
+        agent_sounds: app.agent_sounds,
+        agent_sound_volume: app.agent_sound_volume,
         invert_scroll: app.invert_scroll,
         scroll_speed: app.scroll_speed,
         font_size: app.font_size,
@@ -1789,6 +1819,9 @@ mod tests {
 friendly_name = "Ada"
 telemetry = false
 in_app_notifications = true
+agent_notifications = true
+agent_sounds = false
+agent_sound_volume = 100
 invert_scroll = false
 scroll_speed = 50
 font_size = 1.0
@@ -1848,6 +1881,8 @@ scroll_speed = 500
 font_size = 4.0
 approval_mode = "yolo"
 telemetry = "yes"
+agent_sounds = "loud"
+agent_sound_volume = 150
 
 [theme]
 accent = "teal"
@@ -1868,6 +1903,8 @@ default = 7
             "app.font_size",
             "app.approval_mode",
             "app.telemetry",
+            "app.agent_sounds",
+            "app.agent_sound_volume",
             "theme.accent",
             "theme.dark",
             "models.default",
@@ -2054,6 +2091,39 @@ api_key = "e2b-api-key-secret"
         // Absent reads as the default, which is what drives the reset affordance.
         assert!(is_default(document, spec));
         assert_eq!(display_value(document, spec), None);
+
+        // The Notifications page's keys have their own schema defaults and
+        // ranges, and the redacted view carries them to the UI.
+        let volume = field_spec(&["app".to_string(), "agent_sound_volume".to_string()])
+            .expect("the volume spec");
+        assert_eq!(default_value(volume), Some("100"));
+        assert!(is_default(document, volume));
+        assert_eq!(volume.kind, FieldKind::Integer { min: 0, max: 100 });
+        let sounds =
+            field_spec(&["app".to_string(), "agent_sounds".to_string()]).expect("the sounds spec");
+        assert_eq!(default_value(sounds), Some("false"));
+        let notifications = field_spec(&["app".to_string(), "agent_notifications".to_string()])
+            .expect("the notifications spec");
+        assert_eq!(default_value(notifications), Some("true"));
+
+        let notifications_cfg = self::document(
+            ConfigFile::Config,
+            "[app]\nagent_notifications = false\nagent_sounds = true\nagent_sound_volume = 42\n",
+        );
+        let view = redacted_view(&notifications_cfg, None, None);
+        assert_eq!(view.sections.app.agent_notifications, Some(false));
+        assert_eq!(view.sections.app.agent_sounds, Some(true));
+        assert_eq!(view.sections.app.agent_sound_volume, Some(42));
+        assert!(validate(ConfigFile::Config, notifications_cfg.document()).is_empty());
+        let bad = self::document(ConfigFile::Config, "[app]\nagent_sound_volume = 101\n");
+        let found: Vec<String> = validate(ConfigFile::Config, bad.document())
+            .into_iter()
+            .map(|error| error.dotted())
+            .collect();
+        assert!(
+            found.contains(&"app.agent_sound_volume".to_string()),
+            "{found:?}"
+        );
     }
 
     #[test]

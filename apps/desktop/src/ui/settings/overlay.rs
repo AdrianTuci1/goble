@@ -347,10 +347,8 @@ fn overlay_content(
             &model,
             settings,
             &actions.settings,
-            Some(page.label()),
-            // The Appearance reference has no subtitle: the title and the two
-            // cards carry the page.
-            (page != crate::ui::SettingsCategory::Appearance).then_some(page.description()),
+            Some(model.page_title(page)),
+            model.page_subtitle(page),
             lead,
         )
     };

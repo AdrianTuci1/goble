@@ -794,6 +794,9 @@ friendly_name = "Ada"
 usage = "coding"
 telemetry = true
 in_app_notifications = false
+agent_notifications = false
+agent_sounds = true
+agent_sound_volume = 42
 invert_scroll = true
 scroll_speed = 80
 font_size = 1.25
@@ -809,6 +812,9 @@ vim_mode = true
     assert_eq!(app.usage.as_deref(), Some("coding"));
     assert_eq!(app.telemetry, Some(true));
     assert_eq!(app.in_app_notifications, Some(false));
+    assert_eq!(app.agent_notifications, Some(false));
+    assert_eq!(app.agent_sounds, Some(true));
+    assert_eq!(app.agent_sound_volume, Some(42));
     assert_eq!(app.invert_scroll, Some(true));
     assert_eq!(app.scroll_speed, Some(80));
     assert_eq!(app.font_size, Some(1.25));

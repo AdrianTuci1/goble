@@ -144,6 +144,16 @@ fn main() -> anyhow::Result<()> {
     desktop.set_config_path(config);
     let size = vec2f(1440.0, 900.0);
 
+    // Focus the run on one scene family (e.g. `notifications`) when iterating;
+    // unset renders the full settings preview suite.
+    if let Some(only) = std::env::var_os("GOBLE_PREVIEW_SCENES") {
+        let only = only.to_string_lossy().to_lowercase();
+        if only.split(',').any(|scene| scene.trim() == "notifications") {
+            render_notifications_previews(&assets, &desktop, size)?;
+            return Ok(());
+        }
+    }
+
     for page in SettingsCategory::ALL {
         // A fresh AppContext per page: the root writes the live theme into it
         // each frame, so the light pass actually reaches the elements.
@@ -303,6 +313,125 @@ fn main() -> anyhow::Result<()> {
     })?;
     render_appearance_previews(&assets, &desktop, size)?;
     render_theme_icon_previews(&assets, &desktop)?;
+    render_notifications_previews(&assets, &desktop, size)?;
+    Ok(())
+}
+
+/// Settings → Notifications (TODO 2474-2480): the full reference page in dark
+/// and light, plus the same page with a custom Appearance accent, and tight
+/// close-ups of the Sound card with the slider, knob and `100%` readout. The
+/// close-up is cropped from the real painted root commands around the Sound
+/// card's border and heading.
+fn render_notifications_previews(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    size: Vector2F,
+) -> anyhow::Result<()> {
+    for (case, dark, accent) in [
+        ("dark", true, None),
+        ("light", false, None),
+        ("custom-accent-dark", true, Some("#e0552f")),
+        ("custom-accent-light", false, Some("#e0552f")),
+    ] {
+        apply_theme_mode_preview(desktop, dark, accent)?;
+        render_notifications_case(assets, desktop, size, case)?;
+    }
+    Ok(())
+}
+
+fn render_notifications_case(
+    assets: &raster::PreviewAssets,
+    desktop: &Arc<DesktopState>,
+    window: Vector2F,
+    case: &str,
+) -> anyhow::Result<()> {
+    let app_context = Rc::new(RefCell::new(AppContext::default()));
+    let view = RootView::new(&app_context.borrow(), desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state: Rc<RefCell<UiState>> = view.state_rc();
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        s.open_settings_tab(Some(desktop));
+        s.settings_set_page(SettingsCategory::Updates);
+        s.settings_overlay_wide = window.x >= 900.0;
+        s.settings.region = SettingsRegion::Rail;
+        s.refresh_settings_all(desktop);
+    }
+    let mut root: Box<dyn Element> = Box::new(view);
+    let app = prepare(&mut root, &app_context, window);
+    let _ = paint_frame(&app, &mut root, window);
+    let commands = paint_frame(&app, &mut root, window);
+
+    let full = Path::new(OUT_DIR).join(format!("settings-notifications-{case}.png"));
+    raster::render_element_to_png(
+        assets,
+        &app,
+        &mut root,
+        window.x,
+        window.y,
+        SCALE,
+        None,
+        &full,
+    )?;
+    println!("notifications {case} · {}", full.display());
+
+    // The Sound card is the second of the three section cards (General, Sound,
+    // Notifications). Find it by its 12pt rounded border below the Sound
+    // heading, then include the heading and a small margin in the close-up.
+    let sound_heading = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::DrawText { origin, text, .. } if text == "Sound" => Some(*origin),
+            _ => None,
+        })
+        .expect("the Sound heading is painted");
+    let mut cards: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::StrokeRect {
+                rect,
+                corner_radius,
+                ..
+            } if (*corner_radius - 12.0).abs() < 0.01
+                && rect.width() > 500.0
+                && rect.width() < 1100.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    cards.sort_by(|a, b| a.min_y().partial_cmp(&b.min_y()).unwrap());
+    assert!(
+        cards.len() >= 3,
+        "the three Notifications section cards are painted: {cards:?}"
+    );
+    let sound_card = cards[1];
+    let crop = rectf(
+        (sound_card.min_x() - 12.0).max(0.0),
+        (sound_heading.y - 12.0).max(0.0),
+        sound_card.width() + 24.0,
+        (sound_card.max_y() + 12.0 - (sound_heading.y - 12.0)).max(60.0),
+    );
+    let closeup = Path::new(OUT_DIR).join(format!("settings-notifications-sound-{case}.png"));
+    raster::render_element_region_to_png(
+        assets,
+        &app,
+        &mut root,
+        window.x,
+        window.y,
+        SCALE * 1.5,
+        None,
+        crop,
+        None,
+        &closeup,
+    )?;
+    println!("notifications sound {case} · {}", closeup.display());
     Ok(())
 }
 

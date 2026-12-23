@@ -210,7 +210,7 @@ fn every_page_renders_from_a_real_config_file() {
         (SettingsCategory::Environments, "Add a group"),
         (SettingsCategory::Secrets, "Network secrets"),
         (SettingsCategory::Shortcuts, "Keyboard"),
-        (SettingsCategory::Updates, "This build"),
+        (SettingsCategory::Updates, "Notification settings"),
         (SettingsCategory::Advanced, "config.toml"),
         (SettingsCategory::About, "Goble"),
     ];
@@ -3086,6 +3086,9 @@ fn every_settings_description_is_five_to_seven_words() {
                             | "app.screen_reader_mode"
                             | "notifications.system"
                             | "app.automatic_update_check"
+                            | "app.agent_notifications"
+                            | "app.agent_sounds"
+                            | "app.agent_sound_volume"
                     );
                     assert!(
                         (5..=7).contains(&words) || reference_copy,
@@ -4576,6 +4579,363 @@ fn settings_about_is_only_the_logo_name_and_version() {
         )),
         "the About page draws the Goble logo"
     );
+}
+
+/// Settings → Notifications (served by the legacy Updates category) is the
+/// reference page: three cards only, two switches and a 0-100 volume slider
+/// persisted to config.toml, the OS-preferences pill action, and the
+/// title/subtitle override used by the overlay and embedded renderers.
+#[test]
+fn notifications_page_matches_the_reference_and_controls_persist() {
+    use goble_ui::color::ColorU;
+    use goble_ui::render::RenderCommand;
+    use goble_ui::theme::Theme;
+
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    let model = fixture.model(SettingsCategory::Updates);
+    let titles: Vec<&str> = model.sections.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["General", "Sound", "Notifications"],
+        "only the three reference sections remain"
+    );
+    assert_eq!(model.page_title(SettingsCategory::Updates), "Notifications");
+    assert_eq!(
+        model.page_subtitle(SettingsCategory::Updates),
+        Some("Manage your notification preferences.")
+    );
+    assert_eq!(
+        model.sections[0]
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["app.agent_notifications"]
+    );
+    assert_eq!(
+        model.sections[1]
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["app.agent_sounds", "app.agent_sound_volume"]
+    );
+    assert_eq!(
+        model.sections[2]
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["notifications.system"]
+    );
+
+    let notification_toggle = fixture.row(SettingsCategory::Updates, "app.agent_notifications");
+    assert_eq!(notification_toggle.label, "Enable notifications for agent");
+    assert_eq!(
+        notification_toggle.hint,
+        "Show system notifications when your action is needed or the agent finishes."
+    );
+    match notification_toggle.control {
+        ControlModel::Toggle { value, .. } => assert!(value, "notifications default on"),
+        other => panic!("notifications is a toggle: {other:?}"),
+    }
+    let sound_toggle = fixture.row(SettingsCategory::Updates, "app.agent_sounds");
+    assert_eq!(sound_toggle.label, "Enable sounds for agent");
+    assert_eq!(
+        sound_toggle.hint,
+        "Play a sound when your action is needed or the agent finishes."
+    );
+    match sound_toggle.control {
+        ControlModel::Toggle { value, .. } => assert!(!value, "sounds default off"),
+        other => panic!("sounds is a toggle: {other:?}"),
+    }
+    let volume = fixture.row(SettingsCategory::Updates, "app.agent_sound_volume");
+    assert_eq!(volume.label, "Volume");
+    assert_eq!(volume.hint, "Set the volume of agent sounds.");
+    match volume.control {
+        ControlModel::Slider { min, max, value, .. } => {
+            assert_eq!((min, max, value), (0.0, 100.0, 100.0));
+        }
+        other => panic!("volume is a slider: {other:?}"),
+    }
+    let system = fixture.row(SettingsCategory::Updates, "notifications.system");
+    assert_eq!(system.label, "Notification settings");
+    assert_eq!(
+        system.hint,
+        "To modify notification settings, open your operating system's system preferences."
+    );
+    match &system.control {
+        ControlModel::Buttons(actions) => {
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].label, "Open System Preferences");
+            assert_eq!(
+                actions[0].action,
+                SettingsAction::OpenSystemNotificationSettings
+            );
+            assert!(actions[0].pill, "Open System Preferences is a pill");
+        }
+        other => panic!("Notification settings carries the pill button: {other:?}"),
+    }
+
+    let commands = fixture.drawn_text(SettingsCategory::Updates);
+    for needle in [
+        "General",
+        "Enable notifications for agent",
+        "Show system notifications when your action is needed or the agent finishes.",
+        "Sound",
+        "Enable sounds for agent",
+        "Play a sound when your action is needed or the agent finishes.",
+        "Volume",
+        "Set the volume of agent sounds.",
+        "100%",
+        "Notification settings",
+        "To modify notification settings, open your operating system's system preferences.",
+        "Open System Preferences",
+    ] {
+        assert!(
+            drawn_contains(&commands, needle),
+            "Notifications draws {needle:?}: {commands:?}"
+        );
+    }
+    for gone in [
+        "Update status",
+        "This build",
+        "How notifications work",
+        "In-app announcements",
+        "System notifications are not wired",
+    ] {
+        assert!(
+            !commands.iter().any(|text| text == gone),
+            "the old Updates content is gone: {gone:?}"
+        );
+    }
+
+    // The two switches and the slider persist as real config.toml writes.
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.agent_notifications".to_string(),
+        value: false,
+    });
+    assert!(
+        fixture.text().contains("agent_notifications = false"),
+        "{}",
+        fixture.text()
+    );
+    match fixture
+        .row(SettingsCategory::Updates, "app.agent_notifications")
+        .control
+    {
+        ControlModel::Toggle { value, .. } => assert!(!value),
+        other => panic!("notifications stays a toggle: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.agent_sounds".to_string(),
+        value: true,
+    });
+    assert!(fixture.text().contains("agent_sounds = true"), "{}", fixture.text());
+    match fixture
+        .row(SettingsCategory::Updates, "app.agent_sounds")
+        .control
+    {
+        ControlModel::Toggle { value, .. } => assert!(value),
+        other => panic!("sounds stays a toggle: {other:?}"),
+    }
+    fixture.dispatch(SettingsAction::SetSlider {
+        path: "app.agent_sound_volume".to_string(),
+        value: 42.4,
+    });
+    assert!(
+        fixture.text().contains("agent_sound_volume = 42"),
+        "the volume is stored as an integer 0-100: {}",
+        fixture.text()
+    );
+    match fixture
+        .row(SettingsCategory::Updates, "app.agent_sound_volume")
+        .control
+    {
+        ControlModel::Slider { value, .. } => assert_eq!(value, 42.0),
+        other => panic!("volume stays a slider: {other:?}"),
+    }
+    let after = fixture.drawn_text(SettingsCategory::Updates);
+    assert!(
+        drawn_contains(&after, "42%"),
+        "the readout follows the slider: {after:?}"
+    );
+
+    // The OS action routes through the existing handler and reports status.
+    fixture.dispatch(SettingsAction::OpenSystemNotificationSettings);
+    let status = fixture
+        .state
+        .borrow()
+        .settings
+        .status
+        .clone()
+        .expect("the OS action reports its result");
+    assert!(
+        status.1.contains("system notification settings"),
+        "the OS action status explains the result: {status:?}"
+    );
+
+    // The slider track, knob and readout follow the Appearance accent in both
+    // base schemes, default and custom accents alike.
+    for (base, custom) in [
+        (Theme::dark(), None),
+        (Theme::light(), None),
+        (Theme::dark(), Some(ColorU::hex(0xe0552f))),
+        (Theme::light(), Some(ColorU::hex(0xe0552f))),
+    ] {
+        let mut theme = base;
+        theme.custom_accent = custom;
+        let accent = theme.live_accent();
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let state = fixture.state.borrow();
+        let model = pages::page_model(SettingsCategory::Updates, &state.settings);
+        let actions = fixture.actions();
+        let mut element: Box<dyn Element> =
+            render::render_page(&app, &model, &state.settings, &actions);
+        let commands = render_element(&mut element, vec2f(900.0, 1600.0), &app);
+        let readout = commands.iter().find_map(|command| match command {
+            RenderCommand::DrawText {
+                text, color, ..
+            } if text == "42%" => Some(*color),
+            _ => None,
+        });
+        assert_eq!(
+            readout,
+            Some(accent),
+            "the percent readout uses the Appearance accent in {}",
+            app.theme.name
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == accent
+                        && (rect.height() - 4.0).abs() < 0.01
+                        && (rect.width() - 160.0 * 0.42).abs() < 1.0
+            )),
+            "the slider fill uses the Appearance accent in {}",
+            app.theme.name
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { rect, color, .. }
+                    if *color == accent
+                        && (rect.width() - 14.0).abs() < 0.01
+                        && (rect.height() - 14.0).abs() < 0.01
+            )),
+            "the slider knob uses the Appearance accent in {}",
+            app.theme.name
+        );
+    }
+}
+
+/// The page header override reaches both the overlay and the embedded settings
+/// renderer: Notifications / Manage your notification preferences., never the
+/// legacy Updates title or its old update-status content.
+#[test]
+fn notifications_title_and_subtitle_override_in_overlay_and_embedded_render() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, SEEDED_CONFIG).expect("seed config");
+    let desktop = Arc::new(DesktopState::new(
+        Store::open_in_memory().expect("in-memory store"),
+        ThreadStore::new(dir.path()).expect("thread store"),
+    ));
+    desktop.set_config_path(config);
+
+    let app_context = Rc::new(RefCell::new(AppContext {
+        theme: goble_ui::theme::Theme::dark(),
+        ..AppContext::default()
+    }));
+    let mut root = crate::root_view::RootView::new(&app_context.borrow(), &desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state = root.state_rc();
+    {
+        use crate::ui::{Pane, PaneKind, Space};
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.sidebar_visible = false;
+        s.crons_open = false;
+        // Embedded settings pane: a Settings leaf in the pane tree.
+        s.spaces = vec![Space::unnamed(Pane::Leaf {
+            id: 7,
+            kind: PaneKind::Settings {
+                page: SettingsCategory::Updates,
+            },
+        })];
+        s.active_space = 0;
+        s.active_pane_id = 7;
+        s.settings_overlay_open = false;
+        s.settings_set_page(SettingsCategory::Updates);
+        s.refresh_settings_all(&desktop);
+    }
+    let texts: Vec<String> = live_root_frame(&mut root, &app_context)
+        .into_iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Notifications"),
+        "embedded title: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Manage your notification preferences."),
+        "embedded subtitle: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "This build, update checks and releases"),
+        "the legacy Updates subtitle is gone: {texts:?}"
+    );
+
+    // The overlay sheet renders the same title/subtitle override.
+    {
+        let mut s = state.borrow_mut();
+        s.settings_overlay_open = true;
+        s.settings_overlay_wide = true;
+        s.settings_set_page(SettingsCategory::Updates);
+        s.refresh_settings_all(&desktop);
+    }
+    let texts: Vec<String> = live_root_frame(&mut root, &app_context)
+        .into_iter()
+        .filter_map(|command| match command {
+            goble_ui::render::RenderCommand::DrawText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Notifications"),
+        "overlay title: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Manage your notification preferences."),
+        "overlay subtitle: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "This build, update checks and releases"),
+        "the overlay never shows the legacy Updates subtitle: {texts:?}"
+    );
+    for gone in ["Update status", "How notifications work"] {
+        assert!(!texts.iter().any(|text| text == gone), "overlay old content: {texts:?}");
+    }
 }
 
 /// LA/LB: Settings → Application is the screenshot's composition: the

@@ -412,26 +412,33 @@ mod tests {
         assert_eq!(*state.pane_controls(7).diff_selected.borrow(), None);
     }
 
-    /// The review starts unified and unwrapped; both toggles are per pane, so
-    /// choosing split in one review never changes another.
+    /// Split stays per review pane; wrap is the one app-wide word-wrap choice
+    /// shared with the standalone file view, on by default.
     #[test]
-    fn split_and_wrap_toggle_per_review_pane() {
+    fn split_is_per_pane_and_wrap_is_the_shared_default_on_choice() {
         let mut state = UiState::mock();
+        assert!(state.word_wrap, "word wrap starts on");
         assert_eq!(state.diff_review(7).view, DiffViewMode::Unified);
-        assert!(!state.diff_review(7).wrap);
-        state.toggle_diff_view(7);
-        state.toggle_diff_wrap(7);
-        assert_eq!(state.diff_review(7).view, DiffViewMode::Split);
         assert!(state.diff_review(7).wrap);
+        state.toggle_diff_view(7);
+        assert_eq!(state.diff_review(7).view, DiffViewMode::Split);
         assert_eq!(
             state.diff_review(8).view,
             DiffViewMode::Unified,
-            "another review keeps its own choice"
+            "another review keeps its own layout choice"
         );
-        state.toggle_diff_view(7);
         state.toggle_diff_wrap(7);
-        assert_eq!(state.diff_review(7).view, DiffViewMode::Unified);
+        assert!(!state.word_wrap);
         assert!(!state.diff_review(7).wrap);
+        assert!(
+            !state.diff_review(8).wrap,
+            "every review follows the shared wrap choice"
+        );
+        state.toggle_diff_wrap(8);
+        assert!(state.word_wrap);
+        assert!(state.diff_review(7).wrap);
+        state.toggle_diff_view(7);
+        assert_eq!(state.diff_review(7).view, DiffViewMode::Unified);
     }
 
     /// "Open in floating panel" adds one window above the layout: the space's

@@ -1563,7 +1563,12 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if name == "search" && origin.y >= 44.0 && origin.y <= 82.0 && origin.x > 500.0 =>
+                if matches!(
+                    name.as_str(),
+                    "dots-vertical" | "wrap-text" | "refresh" | "list"
+                ) && origin.y >= 44.0
+                    && origin.y <= 82.0
+                    && origin.x > 500.0 =>
             {
                 Some(origin.x)
             }
@@ -1572,7 +1577,7 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         .fold(f32::INFINITY, f32::min);
     assert!(
         controls.is_finite(),
-        "the File topbar draws its find control"
+        "the File topbar draws its four trailing controls"
     );
     assert!(
         origin.x + run_width <= controls - 1.0,

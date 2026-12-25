@@ -188,6 +188,38 @@ impl Element for ChatView {
         ctx: &mut crate::elements::EventContext,
         app: &AppContext,
     ) -> bool {
+        // The enlarged photo preview is modal: it owns the pointer and the
+        // keyboard while open. Escape closes it directly (even before the next
+        // frame rebuilds the overlay), and every other event goes to the
+        // overlay tree first so the transcript and composer behind it stay
+        // inert.
+        if self.photo_preview.borrow().is_some() {
+            if let DispatchedEvent::KeyDown { key, modifiers } = event {
+                if key == "Escape"
+                    && !modifiers.command
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.shift
+                {
+                    *self.photo_preview.borrow_mut() = None;
+                    return true;
+                }
+            }
+            let handled = self
+                .root
+                .as_mut()
+                .map(|root| root.dispatch_event(event, ctx, app))
+                .unwrap_or(false);
+            let modal_event = matches!(
+                event,
+                DispatchedEvent::KeyDown { .. }
+                    | DispatchedEvent::MouseDown { .. }
+                    | DispatchedEvent::MouseUp { .. }
+                    | DispatchedEvent::MouseMove { .. }
+                    | DispatchedEvent::Scroll { .. }
+            );
+            return handled || modal_event;
+        }
         // The slash-command card is painted by the frame's last layer, outside
         // this tree, and it hangs over the transcript. Route a pointer event on
         // the card to it before the transcript's rows behind it get a chance: a

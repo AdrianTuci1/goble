@@ -116,6 +116,12 @@ pub use model_tray::{
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;
 pub use page::Page;
+pub use photo_attachment::{
+    composer_photo_tile, is_photo_attachment, photo_display_name, photo_lightbox, PhotoCloseButton,
+    PhotoFrame, PhotoGrid, COMPOSER_PHOTO_CLOSE_SIZE, COMPOSER_PHOTO_GAP, COMPOSER_PHOTO_RADIUS,
+    COMPOSER_PHOTO_SIZE, TRANSCRIPT_PHOTO_GAP, TRANSCRIPT_PHOTO_MAX_HEIGHT,
+    TRANSCRIPT_PHOTO_MAX_WIDTH, TRANSCRIPT_PHOTO_RADIUS,
+};
 pub use pinned_scroll::PinnedScrollBody;
 pub use pointer_menu::PointerMenu;
 pub use popup_menu::{
@@ -957,6 +963,7 @@ pub mod open_menu;
 pub mod padding;
 pub mod page;
 pub mod pinned_scroll;
+pub mod photo_attachment;
 pub mod pointer_menu;
 pub mod popover;
 pub mod popup_menu;

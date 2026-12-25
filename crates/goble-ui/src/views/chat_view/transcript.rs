@@ -22,9 +22,9 @@ use crate::elements::{
     ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider, EdgeFade,
     EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
     MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point,
-    QueuedMessagesCard, QuickActionButton, RunningIndicator, ScrollState, Scrollable, SlashMenu,
-    Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus, TurnStatusFooter,
-    CREDENTIAL_CARD_MAX_WIDTH,
+    photo_lightbox, QueuedMessagesCard, QuickActionButton, RunningIndicator, ScrollState,
+    Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus,
+    TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
 };
 use crate::geometry::{rectf, vec2f, Vector2F};
 use crate::platform::text_atlas::FontWeight;
@@ -2213,6 +2213,14 @@ impl ChatView {
                     bubble = bubble.with_text_selection(self.text_recording.clone());
                 }
                 if message.role == ChatRole::User {
+                    if !message.photo_attachments.is_empty() {
+                        let preview = self.photo_preview.clone();
+                        bubble = bubble
+                            .with_photo_attachments(message.photo_attachments.clone())
+                            .with_on_open_photo(move |path| {
+                                *preview.borrow_mut() = Some(path);
+                            });
+                    }
                     if message.parent_message {
                         let key = message
                             .id
@@ -2672,6 +2680,7 @@ impl ChatView {
             .with_queued_prompt_present(!self.queued_messages.is_empty())
             .with_caret(self.composer_caret.clone())
             .with_anchor(self.composer_anchor.clone())
+            .with_photo_focus(self.composer_photo_focus.clone())
             .with_enter_submits(self.composer_enter_submits)
             // While a turn is in flight the status row above the input carries
             // the one Stop control; an idle input keeps it in its action row.
@@ -2779,6 +2788,9 @@ impl ChatView {
         }
         if let Some(cb) = self.on_attach.clone() {
             composer = composer.with_on_attach(move || (cb.borrow_mut())());
+        }
+        if let Some(cb) = self.on_remove_composer_attachment.clone() {
+            composer = composer.with_on_remove_attachment(move |index| (cb.borrow_mut())(index));
         }
         if let Some(cb) = self.on_voice.clone() {
             composer = composer.with_on_voice(move || (cb.borrow_mut())());
@@ -3076,13 +3088,27 @@ impl ChatView {
         // out with the full pane constraint and spans the whole pane, so it
         // never resizes with the content. The chrome above reserves the bar's
         // height (`header_height`), so the transcript still starts under it.
-        self.root = Some(match self.header.take() {
+        let mut root = match self.header.take() {
             Some(header) => Stack::new()
                 .with_children(vec![body])
                 .with_overlay(header, Vector2F::zero())
                 .finish(),
             None => body,
-        });
+        };
+        // The enlarged transcript photo preview sits on top of the whole pane
+        // as a modal backdrop; its X, Escape and backdrop click close it.
+        if let Some(path) = self.photo_preview.borrow().clone() {
+            let close_cell = self.photo_preview.clone();
+            let close = Rc::new(RefCell::new(move || {
+                *close_cell.borrow_mut() = None;
+            })) as Rc<RefCell<dyn FnMut()>>;
+            let overlay = photo_lightbox(&path, app, close);
+            root = Stack::new()
+                .with_children(vec![root])
+                .with_overlay(overlay, Vector2F::zero())
+                .finish();
+        }
+        self.root = Some(root);
     }
 
     /// Advance every tool call in the transcript to the next fold. The

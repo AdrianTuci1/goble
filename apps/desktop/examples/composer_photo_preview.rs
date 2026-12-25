@@ -1,0 +1,456 @@
+//! Headless dark/light previews for composer photo attachments and transcript
+//! photo frames above a user message, plus the enlarged transcript preview.
+//!
+//! The frames are the real `RootView` with real temporary PNG files: the
+//! composer thumbnails decode through `goble-ui`'s shared worker/LRU, the
+//! transcript rows are seeded through the store and re-read with
+//! `refresh_messages` (the same path a history reload takes), and the preview
+//! overlay is the real modal `photo_lightbox` element.
+//!
+//! Usage: cargo run -p goble-app --example composer_photo_preview
+//! Output: docs/design/previews/composer-photo-*.png and transcript-photo-*.png
+
+#[path = "../../../crates/goble-ui/examples/composer_preview/raster.rs"]
+mod raster;
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goble_app::root_view::RootView;
+use goble_app::state::{SideTabKind, UiState, SIDE_AGENT_PANE_ID};
+use goble_core::store::Store;
+use goble_desktop_service::{DesktopState, ThreadStore};
+use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
+use goble_ui::geometry::Vector2F;
+use goble_ui::render::{RenderCommand, Renderer};
+use goble_ui::vec2f;
+
+const SCALE: f32 = 2.0;
+
+const CONFIG: &str = r#"[app]
+friendly_name = "Ada"
+telemetry = true
+
+[theme]
+dark = true
+preset = "goble-night"
+
+[models]
+default = "deepseek"
+
+[model.deepseek]
+model = "deepseek-flash"
+name = "DeepSeek V4 Flash"
+api_key = "sk-preview"
+"#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scene {
+    ComposerNone,
+    ComposerSingle,
+    ComposerMultiple,
+    ComposerNarrow,
+    ComposerSidePanel,
+    ComposerFloatingPanel,
+    TranscriptSingle,
+    TranscriptMultiple,
+    TranscriptNoText,
+    TranscriptHistory,
+    TranscriptPreview,
+}
+
+impl Scene {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ComposerNone => "composer-photo-none",
+            Self::ComposerSingle => "composer-photo-single",
+            Self::ComposerMultiple => "composer-photo-multiple",
+            Self::ComposerNarrow => "composer-photo-narrow",
+            Self::ComposerSidePanel => "composer-photo-sidepanel",
+            Self::ComposerFloatingPanel => "composer-photo-floating-panel",
+            Self::TranscriptSingle => "transcript-photo-single",
+            Self::TranscriptMultiple => "transcript-photo-multiple",
+            Self::TranscriptNoText => "transcript-photo-no-text",
+            Self::TranscriptHistory => "transcript-photo-history",
+            Self::TranscriptPreview => "transcript-photo-preview",
+        }
+    }
+
+    fn size(self) -> Vector2F {
+        match self {
+            Self::ComposerNarrow => vec2f(480.0, 820.0),
+            Self::TranscriptSingle
+            | Self::TranscriptMultiple
+            | Self::TranscriptNoText
+            | Self::TranscriptHistory
+            | Self::TranscriptPreview => vec2f(1280.0, 860.0),
+            _ => vec2f(1440.0, 900.0),
+        }
+    }
+}
+
+struct Photos {
+    flower: PathBuf,
+    tall: PathBuf,
+    wide: PathBuf,
+    notes: PathBuf,
+}
+
+fn write_workspace() -> anyhow::Result<(tempfile::TempDir, Photos)> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("workspace");
+    std::fs::create_dir_all(&root)?;
+    let flower = root.join("flower.png");
+    let tall = root.join("portrait.png");
+    let wide = root.join("panorama.png");
+    let notes = root.join("notes.md");
+    std::fs::write(&notes, "# Preview notes\n\nA real non-image attachment.\n")?;
+
+    let mut flower_pixels = ::image::RgbaImage::new(640, 640);
+    for (x, y, pixel) in flower_pixels.enumerate_pixels_mut() {
+        let cx = x as f32 - 320.0;
+        let cy = y as f32 - 320.0;
+        let radius = (cx * cx + cy * cy).sqrt();
+        let petal = (radius / 28.0).sin().abs();
+        let hue = (cx.atan2(cy) / std::f32::consts::TAU + 0.5) * 255.0;
+        let r = (120.0 + petal * 110.0 + hue * 0.18) as u8;
+        let g = (70.0 + (1.0 - petal) * 130.0) as u8;
+        let b = (190.0 - hue * 0.45 + petal * 40.0).clamp(0.0, 255.0) as u8;
+        *pixel = ::image::Rgba([r, g, b, 255]);
+    }
+    flower_pixels.save(&flower)?;
+
+    let mut portrait = ::image::RgbaImage::new(360, 600);
+    for (x, y, pixel) in portrait.enumerate_pixels_mut() {
+        let r = (30 + x * 170 / 359) as u8;
+        let g = (40 + y * 150 / 599) as u8;
+        let b = (190 - y * 90 / 599) as u8;
+        *pixel = ::image::Rgba([r, g, b, 255]);
+    }
+    portrait.save(&tall)?;
+
+    let mut panorama = ::image::RgbaImage::new(840, 360);
+    for (x, y, pixel) in panorama.enumerate_pixels_mut() {
+        let r = (40 + x * 170 / 839) as u8;
+        let g = (120 + y * 80 / 359) as u8;
+        let b = (70 + (x + y) * 100 / 1198) as u8;
+        *pixel = ::image::Rgba([r, g, b, 255]);
+    }
+    panorama.save(&wide)?;
+
+    Ok((
+        dir,
+        Photos {
+            flower,
+            tall,
+            wide,
+            notes,
+        },
+    ))
+}
+
+fn paint_frame(
+    app: &AppContext,
+    root: &mut Box<dyn Element>,
+    size: Vector2F,
+) -> Vec<RenderCommand> {
+    let _ = root.layout(
+        SizeConstraint::loose(size),
+        &mut LayoutContext::default(),
+        app,
+    );
+    let mut ctx = PaintContext::new(Renderer::new());
+    root.paint(vec2f(0.0, 0.0), &mut ctx, app);
+    ctx.renderer
+        .take()
+        .map(|renderer| renderer.commands().to_vec())
+        .unwrap_or_default()
+}
+
+fn prepare(
+    root: &mut Box<dyn Element>,
+    app_context: &Rc<RefCell<AppContext>>,
+    size: Vector2F,
+) -> AppContext {
+    let snapshot = app_context.borrow().clone();
+    let _ = paint_frame(&snapshot, root, size);
+    let _ = app_context
+        .borrow()
+        .wait_for_image_decodes(Duration::from_secs(15));
+    app_context.borrow().clone()
+}
+
+fn attachment_block(paths: &[&Path]) -> String {
+    let mut block = String::from("Attached files:\n");
+    for path in paths {
+        let length = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        block.push_str(&format!(
+            "- {} (binary file, {} B)\n",
+            path.to_string_lossy(),
+            length
+        ));
+    }
+    block
+}
+
+fn render_scene(
+    assets: &raster::PreviewAssets,
+    preview_dir: &Path,
+    workspace: &Path,
+    photos: &Photos,
+    scene: Scene,
+    dark: bool,
+) -> anyhow::Result<()> {
+    let store_dir = tempfile::tempdir()?;
+    let config = store_dir.path().join("preview.toml");
+    std::fs::write(&config, CONFIG)?;
+    let desktop = Arc::new(DesktopState::new(
+        Store::open_in_memory()?,
+        ThreadStore::new(store_dir.path())?,
+    ));
+    desktop.set_config_path(config);
+
+    let app_context = Rc::new(RefCell::new(AppContext::default()));
+    let view = RootView::new(&app_context.borrow(), &desktop, None)
+        .with_app_context(Rc::clone(&app_context));
+    let state: Rc<RefCell<UiState>> = view.state_rc();
+    let flower = photos.flower.to_string_lossy().to_string();
+    let tall = photos.tall.to_string_lossy().to_string();
+    let wide = photos.wide.to_string_lossy().to_string();
+    let notes = photos.notes.to_string_lossy().to_string();
+
+    {
+        let mut s = state.borrow_mut();
+        s.show_workspace_choice = false;
+        s.show_llm_key_banner = false;
+        s.show_onboarding_tip = false;
+        s.crons_open = false;
+        s.sidebar_visible = false;
+        s.right_sidebar_open = false;
+        s.settings_dark_mode = dark;
+        s.theme_preset = Some(if dark { "goble-night" } else { "goble-day" }.to_string());
+        s.set_active_pane_path(workspace.to_string_lossy().to_string());
+        s.ensure_pane_controls();
+        let pane = s.active_pane_id;
+
+        match scene {
+            Scene::ComposerNone => {
+                s.composer_focused = true;
+            }
+            Scene::ComposerSingle => {
+                s.composer_focused = true;
+                s.attach_pane_file(pane, flower.clone());
+            }
+            Scene::ComposerMultiple => {
+                s.composer_focused = true;
+                s.attach_pane_file(pane, flower.clone());
+                s.attach_pane_file(pane, notes.clone());
+                s.attach_pane_file(pane, tall.clone());
+                s.attach_pane_file(pane, wide.clone());
+            }
+            Scene::ComposerNarrow => {
+                s.composer_focused = true;
+                s.attach_pane_file(pane, flower.clone());
+                s.attach_pane_file(pane, tall.clone());
+                s.attach_pane_file(pane, wide.clone());
+                s.attach_pane_file(pane, notes.clone());
+            }
+            Scene::ComposerSidePanel => {
+                s.right_sidebar_open = true;
+                s.side_panel_maximized = false;
+                s.side_split_ratio = 0.42;
+                s.side_tabs = vec![SideTabKind::Agent];
+                s.active_side_tab = 0;
+                s.side_composer_focused = true;
+                s.composer_focused = false;
+                s.attach_pane_file(SIDE_AGENT_PANE_ID, flower.clone());
+                s.attach_pane_file(SIDE_AGENT_PANE_ID, notes.clone());
+                s.attach_pane_file(SIDE_AGENT_PANE_ID, tall.clone());
+            }
+            Scene::ComposerFloatingPanel => {
+                s.right_sidebar_open = true;
+                s.side_panel_maximized = true;
+                s.side_tabs = vec![SideTabKind::Overview];
+                s.active_side_tab = 0;
+                s.side_composer_focused = true;
+                s.composer_focused = false;
+                s.attach_pane_file(SIDE_AGENT_PANE_ID, flower.clone());
+                s.attach_pane_file(SIDE_AGENT_PANE_ID, wide.clone());
+            }
+            Scene::TranscriptSingle
+            | Scene::TranscriptMultiple
+            | Scene::TranscriptNoText
+            | Scene::TranscriptHistory
+            | Scene::TranscriptPreview => {
+                s.composer_focused = false;
+                let chat = desktop.create_chat("Photo attachments", None, None)?;
+                let now = chrono::Utc::now().to_rfc3339();
+                let store = desktop.store_clone();
+                let insert_user = |id: &str, content: &str| -> anyhow::Result<()> {
+                    store.insert_chat_message(id, &chat, "user", content, None, &now)?;
+                    Ok(())
+                };
+                match scene {
+                    Scene::TranscriptSingle => {
+                        let mut content = String::from("Look at the screenshot from the run.");
+                        content.push_str("\n\n");
+                        content.push_str(&attachment_block(&[Path::new(&flower)]));
+                        insert_user("user-single", &content)?;
+                        store.insert_chat_message(
+                            "assistant-single",
+                            &chat,
+                            "assistant",
+                            "The screenshot is rendered above your message bubble, with the composer cleared after sending.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::TranscriptMultiple => {
+                        let mut content = String::from("Compare these two photos.");
+                        content.push_str("\n\n");
+                        content
+                            .push_str(&attachment_block(&[Path::new(&flower), Path::new(&wide)]));
+                        insert_user("user-multiple", &content)?;
+                        store.insert_chat_message(
+                            "assistant-multiple",
+                            &chat,
+                            "assistant",
+                            "Both photos sit above the text bubble in order; they wrap when the lane narrows.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::TranscriptNoText => {
+                        let mut content =
+                            String::from("The user submitted these files with no message:\n");
+                        content.push_str(
+                            &attachment_block(&[Path::new(&flower), Path::new(&wide)])
+                                .trim_start_matches("Attached files:\n"),
+                        );
+                        insert_user("user-no-text", &content)?;
+                        store.insert_chat_message(
+                            "assistant-no-text",
+                            &chat,
+                            "assistant",
+                            "An attachment-only message has no empty text bubble.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::TranscriptHistory => {
+                        let mut content = String::from(
+                            "Reloaded from stored history: a photo and a non-image note.",
+                        );
+                        content.push_str("\n\n");
+                        content
+                            .push_str(&attachment_block(&[Path::new(&flower), Path::new(&notes)]));
+                        insert_user("user-history", &content)?;
+                        store.insert_chat_message(
+                            "assistant-history",
+                            &chat,
+                            "assistant",
+                            "The photo path is parsed out of the stored `Attached files:` block, while the note keeps its existing attachment line.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::TranscriptPreview => {
+                        let mut content = String::from("Open the photo to preview it larger.");
+                        content.push_str("\n\n");
+                        content.push_str(&attachment_block(&[Path::new(&flower)]));
+                        insert_user("user-preview", &content)?;
+                        store.insert_chat_message(
+                            "assistant-preview",
+                            &chat,
+                            "assistant",
+                            "Clicking the photo opens the enlarged preview; Escape, the backdrop and the visible X close it.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    _ => unreachable!(),
+                }
+                {
+                    let session = s.pane_sessions.entry(pane).or_default();
+                    session.conversation_id = chat.clone();
+                    session.path = workspace.to_string_lossy().to_string();
+                }
+                s.selected_id = Some(chat.clone());
+                s.refresh_messages(&desktop);
+                if scene == Scene::TranscriptPreview {
+                    let controls = s.pane_controls_mut(pane);
+                    *controls.photo_preview.borrow_mut() = Some(flower.clone());
+                }
+            }
+        }
+    }
+
+    let size = scene.size();
+    app_context.borrow().set_window_size(size);
+    let mut root: Box<dyn Element> = Box::new(view);
+    let app = prepare(&mut root, &app_context, size);
+    // One more painted frame after the decode worker answered, so the preview
+    // captures the real decoded pixels rather than the placeholder.
+    let app = {
+        let snapshot = app;
+        let _ = paint_frame(&snapshot, &mut root, size);
+        app_context.borrow().clone()
+    };
+    let commands = paint_frame(&app, &mut root, size);
+    let texts = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawText { .. }))
+        .count();
+    let images = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
+        .count();
+    let theme = if dark { "dark" } else { "light" };
+    let out = preview_dir.join(format!("{}-{theme}.png", scene.name()));
+    raster::render_element_to_png(&assets, &app, &mut root, size.x, size.y, SCALE, None, &out)?;
+    println!(
+        "{} · {theme} · {texts} text runs · {images} images · {}",
+        scene.name(),
+        out.display()
+    );
+    Ok(())
+}
+
+fn main() -> anyhow::Result<()> {
+    let preview_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/design/previews")
+        .canonicalize()?;
+    let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/goble-ui/assets")
+        .canonicalize()?;
+    let assets = raster::PreviewAssets::load(&assets_dir)?;
+    let (_dir, photos) = write_workspace()?;
+    let workspace = photos
+        .flower
+        .parent()
+        .expect("workspace parent")
+        .to_path_buf();
+    let scenes = [
+        Scene::ComposerNone,
+        Scene::ComposerSingle,
+        Scene::ComposerMultiple,
+        Scene::ComposerNarrow,
+        Scene::ComposerSidePanel,
+        Scene::ComposerFloatingPanel,
+        Scene::TranscriptSingle,
+        Scene::TranscriptMultiple,
+        Scene::TranscriptNoText,
+        Scene::TranscriptHistory,
+        Scene::TranscriptPreview,
+    ];
+    for dark in [true, false] {
+        for scene in scenes {
+            render_scene(&assets, &preview_dir, &workspace, &photos, scene, dark)?;
+        }
+    }
+    println!("done · {}", preview_dir.display());
+    Ok(())
+}

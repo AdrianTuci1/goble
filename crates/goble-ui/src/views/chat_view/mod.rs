@@ -249,6 +249,14 @@ pub struct ChatView {
     /// system picker returned, and the composer draws one chip per file over
     /// the editor.
     composer_attachments: Vec<String>,
+    /// Photo close-button keyboard focus shared with the app's per-pane
+    /// controls, so Tab/Enter survive the per-frame rebuild.
+    composer_photo_focus: Rc<RefCell<Option<usize>>>,
+    /// The transcript photo the enlarged preview overlay currently shows
+    /// (`None` while closed). Shared with the app state so it survives frames.
+    photo_preview: Rc<RefCell<Option<String>>>,
+    /// Removes one composer attachment by index (the photo frame's X).
+    on_remove_composer_attachment: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     composer_stop_visible: bool,
     /// The instruction strip the pane draws above its input: the gestures this
     /// pane's input answers, as key caps and names. Empty draws nothing.
@@ -534,6 +542,9 @@ impl ChatView {
             composer_path: None,
             composer_ssh_session: None,
             composer_attachments: Vec::new(),
+            composer_photo_focus: Rc::new(RefCell::new(None)),
+            photo_preview: Rc::new(RefCell::new(None)),
+            on_remove_composer_attachment: None,
             composer_stop_visible: false,
             composer_hints: Vec::new(),
             composer_bottom_gutter: crate::elements::chat_composer::AGENT_COMPOSER_BOTTOM_GUTTER,

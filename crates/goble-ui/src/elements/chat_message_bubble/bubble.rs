@@ -21,8 +21,8 @@ use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
     Axis, Border, Chip, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
     Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, InlineText, LayoutContext,
-    MainAxisAlignment, MainAxisSize, Padding, PaintContext, Point, ScrollState, Scrollable,
-    SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
+    MainAxisAlignment, MainAxisSize, Padding, PaintContext, PhotoGrid, Point, ScrollState,
+    Scrollable, SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{vec2f, Vector2F};
@@ -222,6 +222,11 @@ pub struct ChatMessageBubble {
     /// The fold key of the `Message from Parent Agent` card a sub-agent's first
     /// user row is drawn as. `None` keeps the ordinary user bubble.
     parent_message_key: Option<String>,
+    /// Photo files attached to a user message, drawn as rounded frames ABOVE
+    /// the message bubble (never inside it).
+    photo_attachments: Vec<String>,
+    /// Clicking one of those frames opens the host's enlarged photo preview.
+    on_open_photo: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     band_padding: Option<EdgeInsets>,
     root: Option<Box<dyn Element>>,
     size: Option<Vector2F>,
@@ -258,6 +263,8 @@ impl ChatMessageBubble {
             origin_header: None,
             on_show_origin: None,
             parent_message_key: None,
+            photo_attachments: Vec::new(),
+            on_open_photo: None,
             band_padding: None,
             root: None,
             size: None,
@@ -289,6 +296,20 @@ impl ChatMessageBubble {
     /// key, so the chevron's open state survives the per-frame rebuild.
     pub fn with_parent_message_card(mut self, key: impl Into<String>) -> Self {
         self.parent_message_key = Some(key.into());
+        self
+    }
+
+    /// Photos attached to a user message: rounded frames drawn above the
+    /// message bubble, in submission order.
+    pub fn with_photo_attachments(mut self, photos: Vec<String>) -> Self {
+        self.photo_attachments = photos;
+        self
+    }
+
+    /// The host's handler for opening a transcript photo in the enlarged
+    /// preview overlay.
+    pub fn with_on_open_photo<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
+        self.on_open_photo = Some(Rc::new(RefCell::new(callback)));
         self
     }
 
@@ -677,7 +698,24 @@ impl ChatMessageBubble {
             )
         });
         let band = Container::new(content).with_padding(band_padding);
-        self.root = Some(match self.role {
+        // A user message with photos draws the rounded photo frames ABOVE its
+        // text bubble (never inside it). An attachment-only message has no
+        // bubble body at all: the photos are the message.
+        let photos = (self.role == ChatRole::User
+            && !parent_message
+            && !self.photo_attachments.is_empty())
+        .then(|| {
+            PhotoGrid::new(
+                self.photo_attachments.clone(),
+                self.on_open_photo.clone(),
+            )
+            .finish()
+        });
+        let has_bubble_content = !self.fragments.is_empty()
+            || self.origin_header.is_some()
+            || has_chain_call
+            || self.turn_running;
+        let bubble: Box<dyn Element> = match self.role {
             ChatRole::User if parent_message => self.build_parent_message_card(band, app),
             ChatRole::User => {
                 // Goble's `SurfaceRaised` is its neutral raised surface — the
@@ -693,6 +731,20 @@ impl ChatMessageBubble {
             // Assistant and tool rows keep the full-width, flat band: the
             // padding is the transcript's own inset, not a surface.
             ChatRole::Assistant | ChatRole::Tool => band.finish(),
+        };
+        self.root = Some(match (photos, has_bubble_content) {
+            (Some(photos), true) => {
+                let photos = RightAlignedBubble::new(photos).finish();
+                Flex::column()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_child(photos)
+                    .with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish())
+                    .with_child(bubble)
+                    .finish()
+            }
+            (Some(photos), false) => RightAlignedBubble::new(photos).finish(),
+            (None, _) => bubble,
         });
     }
 

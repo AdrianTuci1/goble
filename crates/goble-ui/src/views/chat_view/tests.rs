@@ -8950,3 +8950,475 @@ fn empty_conversation_draws_no_context_ring_until_it_has_messages() {
         }
     }
 }
+
+
+/// A unique temporary PNG for the transcript photo tests.
+fn transcript_photo_fixture(name: &str, width: u32, height: u32) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "goble-transcript-photo-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let path = dir.join(name);
+    let image = ::image::RgbaImage::from_fn(width, height, |x, y| {
+        ::image::Rgba([
+            ((x * 200) / width.max(1)) as u8,
+            ((y * 200) / height.max(1)) as u8,
+            140,
+            255,
+        ])
+    });
+    image.save(&path).expect("fixture PNG written");
+    path
+}
+
+fn cleanup_transcript_photo(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+}
+
+fn settle_photos(app: &AppContext) {
+    assert!(
+        app.wait_for_image_decodes(std::time::Duration::from_secs(10)),
+        "the shared image decode worker answered"
+    );
+}
+
+fn drawn_images(commands: &[RenderCommand]) -> Vec<(crate::geometry::RectF, String)> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage {
+                rect, source, data, ..
+            } => {
+                assert!(!data.is_empty());
+                Some((*rect, source.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn click_event_at(
+    view: &mut Box<dyn Element>,
+    app: &AppContext,
+    position: Vector2F,
+) -> bool {
+    let mut ctx = crate::elements::EventContext::default();
+    let down = view.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    let up = view.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    down || up
+}
+
+/// A user message with a photo attachment draws the actual decoded photo as a
+/// rounded frame ABOVE its text bubble, with no raw `Attached files:` path text
+/// duplicated inside the bubble. The first frame is a placeholder; the decode
+/// lands asynchronously.
+#[test]
+fn a_transcript_user_photo_draws_above_the_bubble() {
+    let photo = transcript_photo_fixture("shot.png", 200, 100);
+    let path = photo.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Look at this")])
+        .with_photo_attachments(vec![path.clone()]);
+    let mut view = ChatView::new().with_messages(vec![message]).finish();
+
+    let first = render_chat_with_layer(&mut view, vec2f(600.0, 640.0), &app);
+    assert!(
+        drawn_images(&first).is_empty(),
+        "the first frame shows the calm loading placeholder, not a blocking decode"
+    );
+    assert!(
+        first.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Loading image…"
+        )),
+        "the transcript placeholder names the pending image"
+    );
+    settle_photos(&app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 640.0), &app);
+    let images = drawn_images(&commands);
+    assert_eq!(images.len(), 1, "the real photo draws after decoding");
+    assert_eq!(images[0].1, path);
+    let image_rect = images[0].0;
+    let bubble = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                && (*corner_radius - crate::elements::chat_typography::USER_BUBBLE_RADIUS).abs()
+                    < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the user's text bubble is drawn");
+    assert!(
+        image_rect.max_y() <= bubble.min_y() - 4.0,
+        "the photo frame is above the bubble: {:?} vs {:?}",
+        image_rect,
+        bubble
+    );
+    assert!(
+        image_rect.min_x() >= bubble.min_x() - 0.5 || image_rect.max_x() >= bubble.max_x(),
+        "the photo frame stays inside the transcript lane"
+    );
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text.contains("Look at this")));
+    assert!(
+        !texts.iter().any(|text| text.contains("shot.png")),
+        "the image path is not duplicated as bubble text: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("Attached files")),
+        "the raw attachment header is not drawn: {texts:?}"
+    );
+    cleanup_transcript_photo(&photo);
+}
+
+/// Multiple photos keep their order; a wide lane keeps them side by side and a
+/// narrow lane wraps the next photo onto a new run. An attachment-only message
+/// draws its photos without an empty text bubble.
+#[test]
+fn multiple_transcript_photos_wrap_and_preserve_order() {
+    let first = transcript_photo_fixture("one.png", 160, 120);
+    let second = transcript_photo_fixture("two.png", 160, 120);
+    let first_path = first.to_string_lossy().to_string();
+    let second_path = second.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, Vec::new())
+        .with_photo_attachments(vec![first_path.clone(), second_path.clone()]);
+    let mut view = ChatView::new().with_messages(vec![message]).finish();
+    let _ = render_chat_with_layer(&mut view, vec2f(700.0, 640.0), &app);
+    settle_photos(&app);
+
+    let wide = render_chat_with_layer(&mut view, vec2f(700.0, 640.0), &app);
+    let images = drawn_images(&wide);
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].1, first_path);
+    assert_eq!(images[1].1, second_path);
+    assert!(
+        (images[0].0.min_y() - images[1].0.min_y()).abs() < 0.5,
+        "both photos fit one row on a wide lane: {:?} / {:?}",
+        images[0].0,
+        images[1].0
+    );
+    assert!(images[1].0.min_x() > images[0].0.max_x());
+    let composer_card = wide
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("composer card");
+    let bubble_fills = wide
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                    && (*corner_radius
+                        - crate::elements::chat_typography::USER_BUBBLE_RADIUS)
+                        .abs()
+                        < 0.01
+                    && rect.max_y() <= composer_card.min_y()
+            )
+        })
+        .count();
+    assert_eq!(bubble_fills, 0, "an attachment-only message draws no empty bubble");
+
+    let narrow = render_chat_with_layer(&mut view, vec2f(360.0, 640.0), &app);
+    let wrapped = drawn_images(&narrow);
+    assert_eq!(wrapped.len(), 2);
+    assert_eq!(wrapped[0].1, first_path);
+    assert_eq!(wrapped[1].1, second_path);
+    assert!(
+        wrapped[1].0.min_y() > wrapped[0].0.max_y(),
+        "the second photo wraps onto a new run at narrow width: {:?} / {:?}",
+        wrapped[0].0,
+        wrapped[1].0
+    );
+    cleanup_transcript_photo(&first);
+    cleanup_transcript_photo(&second);
+}
+
+/// Clicking a transcript photo opens the larger preview overlay; its visible X
+/// button, Escape and a backdrop press all close it again.
+#[test]
+fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
+    let photo = transcript_photo_fixture("preview.png", 320, 180);
+    let path = photo.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let preview_state: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("See this")])
+        .with_photo_attachments(vec![path.clone()]);
+    let mut view = ChatView::new()
+        .with_messages(vec![message])
+        .with_photo_preview_state(Rc::clone(&preview_state))
+        .finish();
+    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let frame = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let thumb = drawn_images(&frame)[0].0;
+    let center = vec2f(
+        thumb.min_x() + thumb.width() * 0.5,
+        thumb.min_y() + thumb.height() * 0.5,
+    );
+    assert!(click_event_at(&mut view, &app, center));
+    assert_eq!(*preview_state.borrow(), Some(path.clone()));
+
+    let opened = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let scrim = opened
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect, color, ..
+            } if *color == crate::color::ColorU::new(0, 0, 0, 110) => Some(*rect),
+            _ => None,
+        })
+        .expect("the preview paints its dimmed backdrop");
+    assert!(scrim.width() >= 899.0 && scrim.height() >= 719.0);
+    let preview_image = drawn_images(&opened)
+        .into_iter()
+        .max_by(|a, b| a.0.width().partial_cmp(&b.0.width()).unwrap())
+        .expect("the enlarged preview draws the decoded photo");
+    assert!(
+        preview_image.0.width() > thumb.width(),
+        "the preview is larger than the thumbnail"
+    );
+    let close_button = opened
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Bg)
+                && *corner_radius >= 13.5
+                && rect.width() <= 30.0
+                && rect.height() <= 30.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the preview draws its visible close X control");
+    let close_center = vec2f(
+        close_button.min_x() + close_button.width() * 0.5,
+        close_button.min_y() + close_button.height() * 0.5,
+    );
+    assert!(click_event_at(&mut view, &app, close_center));
+    assert_eq!(*preview_state.borrow(), None, "the empty X close button closes it");
+
+    // Escape closes it again.
+    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let frame = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let thumb = drawn_images(&frame)[0].0;
+    assert!(click_event_at(
+        &mut view,
+        &app,
+        vec2f(
+            thumb.min_x() + thumb.width() * 0.5,
+            thumb.min_y() + thumb.height() * 0.5
+        )
+    ));
+    assert_eq!(*preview_state.borrow(), Some(path.clone()));
+    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let escape = DispatchedEvent::KeyDown {
+        key: "Escape".to_string(),
+        modifiers: crate::event::ModifiersState::none(),
+    };
+    assert!(view.dispatch_event(
+        &escape,
+        &mut crate::elements::EventContext::default(),
+        &app
+    ));
+    assert_eq!(*preview_state.borrow(), None, "Escape closes the preview");
+
+    // A backdrop press closes it too.
+    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let frame = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let thumb = drawn_images(&frame)[0].0;
+    assert!(click_event_at(
+        &mut view,
+        &app,
+        vec2f(
+            thumb.min_x() + thumb.width() * 0.5,
+            thumb.min_y() + thumb.height() * 0.5
+        )
+    ));
+    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    assert!(click_event_at(&mut view, &app, vec2f(4.0, 4.0)));
+    assert_eq!(*preview_state.borrow(), None, "a backdrop press closes the preview");
+    let closed = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    assert!(
+        !closed.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == crate::color::ColorU::new(0, 0, 0, 110)
+        )),
+        "no scrim remains after closing"
+    );
+    cleanup_transcript_photo(&photo);
+}
+
+
+/// At a narrow pane width the composer's photo strip wraps the third photo
+/// onto another run, stays inside the card, and keeps every close control
+/// visible and clickable without clipping.
+#[test]
+fn narrow_composer_photo_strip_wraps_and_stays_inside_the_card() {
+    let first = transcript_photo_fixture("narrow-a.png", 120, 80);
+    let second = transcript_photo_fixture("narrow-b.png", 80, 120);
+    let third = transcript_photo_fixture("narrow-c.png", 100, 100);
+    let paths = vec![
+        first.to_string_lossy().to_string(),
+        second.to_string_lossy().to_string(),
+        third.to_string_lossy().to_string(),
+    ];
+    let app = AppContext::default();
+    let removed: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&removed);
+    let mut view = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Ready")],
+        )])
+        .with_composer_focused(true)
+        .with_composer_attachments(paths)
+        .with_composer_photo_focus(Rc::new(RefCell::new(None)))
+        .with_composer_on_remove_attachment(move |index| log.borrow_mut().push(index))
+        .finish();
+    let size = vec2f(280.0, 700.0);
+    let _ = render_chat_with_layer(&mut view, size, &app);
+    settle_photos(&app);
+    let commands = render_chat_with_layer(&mut view, size, &app);
+    let images = drawn_images(&commands);
+    assert_eq!(images.len(), 3, "all three real photos draw");
+    let tiles: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Bg)
+                && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                && (rect.width() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tiles.len(), 3, "three thumbnail frames draw");
+    assert!(
+        (tiles[0].min_y() - tiles[1].min_y()).abs() < 0.5,
+        "the first two frames share the first run: {:?} / {:?}",
+        tiles[0],
+        tiles[1]
+    );
+    assert!(
+        tiles[2].min_y() > tiles[0].max_y(),
+        "the third frame wraps to a second run at this narrow width: {:?} / {:?}",
+        tiles[0],
+        tiles[2]
+    );
+    let composer_card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("composer card");
+    for (rect, _) in &images {
+        assert!(
+            rect.min_x() >= composer_card.min_x()
+                && rect.max_x() <= composer_card.max_x()
+                && rect.max_y() <= composer_card.max_y(),
+            "the wrapped photo stays clipped-free inside the card: {rect:?} in {composer_card:?}"
+        );
+    }
+    let closes: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Bg)
+                && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                && rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closes.len(), 3, "every wrapped photo keeps its X control");
+    let target = closes[2];
+    assert!(click_event_at(
+        &mut view,
+        &app,
+        vec2f(
+            target.min_x() + target.width() * 0.5,
+            target.min_y() + target.height() * 0.5
+        )
+    ));
+    assert_eq!(
+        *removed.borrow(),
+        vec![2],
+        "the wrapped third photo's X removes exactly its own index"
+    );
+    cleanup_transcript_photo(&first);
+    cleanup_transcript_photo(&second);
+    cleanup_transcript_photo(&third);
+}

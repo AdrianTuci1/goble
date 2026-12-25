@@ -4460,3 +4460,448 @@ fn the_context_ring_follows_the_access_mode_and_closes_up_when_off() {
         "hovering the ring must not add text or a tooltip"
     );
 }
+
+
+/// A unique temporary PNG fixture for the photo attachment tests. The image
+/// cache is shared per `AppContext`, so every test writes its own real files.
+fn write_photo_fixture(name: &str, width: u32, height: u32) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "goble-composer-photo-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let path = dir.join(name);
+    let image = ::image::RgbaImage::from_fn(width, height, |x, y| {
+        ::image::Rgba([
+            ((x * 255) / width.max(1)) as u8,
+            ((y * 255) / height.max(1)) as u8,
+            120,
+            255,
+        ])
+    });
+    image.save(&path).expect("fixture PNG written");
+    path
+}
+
+fn cleanup_photo_fixture(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+}
+
+fn photo_fill_rects(
+    commands: &[crate::render::RenderCommand],
+    app: &AppContext,
+) -> Vec<crate::geometry::RectF> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            crate::render::RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Bg)
+                && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn close_button_rects(
+    commands: &[crate::render::RenderCommand],
+    app: &AppContext,
+) -> Vec<crate::geometry::RectF> {
+    photo_fill_rects(commands, app)
+        .into_iter()
+        .filter(|rect| {
+            rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
+                && rect.height() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
+        })
+        .collect()
+}
+
+fn click_at(
+    composer: &mut ChatComposer,
+    app: &AppContext,
+    position: crate::geometry::Vector2F,
+) -> bool {
+    let mut ctx = crate::elements::EventContext::default();
+    let down = composer.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    let up = composer.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    down || up
+}
+
+/// One or more real photos expand the composer vertically with fixed rounded
+/// thumbnails, a calm placeholder before the async decode lands, the decoded
+/// pixels after, and an X that removes only that attachment. Removing the last
+/// photo shrinks the card back to its bare height.
+#[test]
+fn composer_photo_strip_shows_fixed_thumbnails_and_x_shrinks_after_remove() {
+    use crate::render::RenderCommand;
+
+    let wide = write_photo_fixture("wide.png", 120, 60);
+    let tall = write_photo_fixture("tall.png", 60, 120);
+    let wide_path = wide.to_string_lossy().to_string();
+    let tall_path = tall.to_string_lossy().to_string();
+    let app = AppContext::default();
+
+    let attachments: Rc<RefCell<Vec<String>>> =
+        Rc::new(RefCell::new(vec![wide_path.clone(), tall_path.clone()]));
+    let removed: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let build = |attachments: &Rc<RefCell<Vec<String>>>,
+                 removed: &Rc<RefCell<Vec<usize>>>| {
+        let files = Rc::clone(attachments);
+        let log = Rc::clone(removed);
+        let current = files.borrow().clone();
+        ChatComposer::new()
+            .with_focused(true)
+            .with_attachments(current)
+            .with_on_remove_attachment(move |index| {
+                files.borrow_mut().remove(index);
+                log.borrow_mut().push(index);
+            })
+    };
+
+    let mut bare = ChatComposer::new().with_focused(true);
+    let (bare_size, _) = paint_composer_in(&app, &mut bare, vec2f(600.0, 500.0));
+
+    let mut composer = build(&attachments, &removed);
+    let (placeholder_size, placeholder_commands) =
+        paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    assert!(
+        placeholder_size.y > bare_size.y,
+        "photos expand the composer card vertically"
+    );
+    assert_eq!(
+        placeholder_commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
+            .count(),
+        0,
+        "the first frame paints a calm placeholder, never a blocking decode"
+    );
+    assert_eq!(
+        close_button_rects(&placeholder_commands, &app).len(),
+        2,
+        "each photo has its own visible close control"
+    );
+
+    assert!(
+        app.wait_for_image_decodes(std::time::Duration::from_secs(10)),
+        "the shared image worker answers"
+    );
+    let (decoded_size, commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    assert_eq!(
+        decoded_size, placeholder_size,
+        "the fixed thumbnail keeps the card's geometry stable while decoding"
+    );
+    let images: Vec<(crate::geometry::RectF, String)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage {
+                rect, source, data, ..
+            } => {
+                assert!(!data.is_empty());
+                Some((*rect, source.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 2, "both real photos decode and draw");
+    assert_eq!(images[0].1, wide_path);
+    assert_eq!(images[1].1, tall_path);
+    assert!(
+        (images[0].0.width() - 72.0).abs() < 0.5
+            && (images[0].0.height() - 36.0).abs() < 0.5,
+        "the wide photo keeps its 2:1 aspect inside the 72pt frame: {:?}",
+        images[0].0
+    );
+    assert!(
+        (images[1].0.width() - 36.0).abs() < 0.5
+            && (images[1].0.height() - 72.0).abs() < 0.5,
+        "the tall photo keeps its 1:2 aspect inside the 72pt frame: {:?}",
+        images[1].0
+    );
+    assert!(
+        images[1].0.min_x() > images[0].0.min_x(),
+        "photos keep their order left to right"
+    );
+    let x_icons = commands
+        .iter()
+        .filter(|command| matches!(command, RenderCommand::DrawIcon { name, .. } if name == "x-close"))
+        .count();
+    assert!(x_icons >= 2, "each photo frame paints its visible X: {x_icons}");
+    let buttons = close_button_rects(&commands, &app);
+    assert_eq!(buttons.len(), 2);
+    let first = buttons
+        .iter()
+        .min_by(|a, b| a.min_x().partial_cmp(&b.min_x()).unwrap())
+        .copied()
+        .expect("first close button");
+    assert!(
+        click_at(
+            &mut composer,
+            &app,
+            vec2f(
+                first.min_x() + first.width() * 0.5,
+                first.min_y() + first.height() * 0.5
+            )
+        ),
+        "the X consumes its click"
+    );
+    assert_eq!(*removed.borrow(), vec![0], "only the first photo is removed");
+    assert_eq!(
+        *attachments.borrow(),
+        vec![tall_path.clone()],
+        "the other photo stays attached"
+    );
+
+    let mut one = build(&attachments, &removed);
+    let (one_size, one_commands) = paint_composer_in(&app, &mut one, vec2f(600.0, 500.0));
+    assert_eq!(
+        one_commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
+            .count(),
+        1,
+        "the surviving photo remains"
+    );
+    assert_eq!(
+        one_size, placeholder_size,
+        "one remaining photo still occupies a single thumbnail row"
+    );
+    assert!(
+        one_size.y > bare_size.y,
+        "the remaining photo keeps the card expanded above its bare height"
+    );
+    let last_button = close_button_rects(&one_commands, &app)
+        .into_iter()
+        .next()
+        .expect("last close button");
+    assert!(click_at(
+        &mut one,
+        &app,
+        vec2f(
+            last_button.min_x() + last_button.width() * 0.5,
+            last_button.min_y() + last_button.height() * 0.5
+        )
+    ));
+    assert!(attachments.borrow().is_empty());
+    let mut none = build(&attachments, &removed);
+    let (none_size, none_commands) = paint_composer_in(&app, &mut none, vec2f(600.0, 500.0));
+    assert_eq!(
+        none_commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
+            .count(),
+        0
+    );
+    assert_eq!(
+        none_size, bare_size,
+        "with no attachments the composer shrinks back to its bare height"
+    );
+
+    cleanup_photo_fixture(&wide);
+    cleanup_photo_fixture(&tall);
+}
+
+/// Non-image attachments keep the existing file chip row, and a photo frame's
+/// X names the attachment's original index so removing it leaves the file chip
+/// untouched.
+#[test]
+fn composer_photo_removal_keeps_non_image_file_chips() {
+    use crate::render::RenderCommand;
+
+    let photo = write_photo_fixture("shot.png", 80, 80);
+    let photo_path = photo.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let attachments: Rc<RefCell<Vec<String>>> =
+        Rc::new(RefCell::new(vec![photo_path.clone(), "/tmp/notes.md".to_string()]));
+    let removed: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let build = |attachments: &Rc<RefCell<Vec<String>>>,
+                 removed: &Rc<RefCell<Vec<usize>>>| {
+        let files = Rc::clone(attachments);
+        let log = Rc::clone(removed);
+        let current = files.borrow().clone();
+        ChatComposer::new()
+            .with_focused(true)
+            .with_attachments(current)
+            .with_on_remove_attachment(move |index| {
+                files.borrow_mut().remove(index);
+                log.borrow_mut().push(index);
+            })
+    };
+    let mut composer = build(&attachments, &removed);
+    let _ = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    assert!(app.wait_for_image_decodes(std::time::Duration::from_secs(10)));
+    let (_, commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+    let texts = drawn_texts(&commands);
+    assert!(
+        texts.iter().any(|text| text == "/tmp/notes.md"),
+        "the non-image attachment keeps its file chip: {texts:?}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
+            .count(),
+        1
+    );
+    let button = close_button_rects(&commands, &app)
+        .into_iter()
+        .next()
+        .expect("photo close button");
+    assert!(click_at(
+        &mut composer,
+        &app,
+        vec2f(
+            button.min_x() + button.width() * 0.5,
+            button.min_y() + button.height() * 0.5
+        )
+    ));
+    assert_eq!(*removed.borrow(), vec![0]);
+    assert_eq!(
+        *attachments.borrow(),
+        vec!["/tmp/notes.md".to_string()],
+        "only the photo index is removed; the file chip survives"
+    );
+    let mut remaining = build(&attachments, &removed);
+    let (_, commands) = paint_composer_in(&app, &mut remaining, vec2f(600.0, 500.0));
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
+            .count(),
+        0
+    );
+    assert!(drawn_texts(&commands)
+        .iter()
+        .any(|text| text == "/tmp/notes.md"));
+    cleanup_photo_fixture(&photo);
+}
+
+/// The close control is keyboard reachable (Tab cycles, Enter activates) and
+/// paints its hover, focus and pressed states with the theme tokens in both
+/// dark and light palettes.
+#[test]
+fn composer_photo_close_button_is_keyboard_focusable_and_themed() {
+    use crate::event::ModifiersState;
+    use crate::render::RenderCommand;
+
+    let photo = write_photo_fixture("focus.png", 64, 64);
+    let app_dark = AppContext::default();
+    let mut app_light = AppContext::default();
+    app_light.theme = crate::theme::Theme::light();
+    for app in [&app_dark, &app_light] {
+        let focus: Rc<RefCell<Option<usize>>> = Rc::new(RefCell::new(None));
+        let removed: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&removed);
+        let mut composer = ChatComposer::new()
+            .with_focused(true)
+            .with_attachments(vec![photo.to_string_lossy().to_string()])
+            .with_photo_focus(Rc::clone(&focus))
+            .with_on_remove_attachment(move |index| log.borrow_mut().push(index));
+        let (_, rest) = paint_composer_in(app, &mut composer, vec2f(600.0, 500.0));
+        let button = close_button_rects(&rest, app)
+            .into_iter()
+            .next()
+            .expect("close control");
+        assert!(
+            rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawIcon { name, size, .. }
+                    if name == "x-close" && *size <= 14.0
+            )),
+            "the visible X glyph paints in this theme"
+        );
+        assert!(
+            rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::StrokeRect { color, .. }
+                    if *color == app.theme.color(ColorToken::Border)
+                        && (command_rect_width(command) - 20.0).abs() < 1.0
+            )),
+            "the close button keeps its hairline outline in this theme"
+        );
+
+        // Pressed: a MouseDown paints the active fill.
+        let center = vec2f(
+            button.min_x() + button.width() * 0.5,
+            button.min_y() + button.height() * 0.5,
+        );
+        let mut event_ctx = crate::elements::EventContext::default();
+        assert!(composer.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: center,
+                button: 0
+            },
+            &mut event_ctx,
+            app
+        ));
+        app.pointer_down.set(true);
+        let pressed =
+            paint_composer_with_pointer(app, &mut composer, vec2f(600.0, 500.0), Some(center));
+        app.pointer_down.set(false);
+        assert!(
+            pressed.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect { color, corner_radius, .. }
+                    if *color == app.theme.color(ColorToken::Hover)
+                        && (*corner_radius - 10.0).abs() < 0.01
+            )),
+            "the pointer-down state uses the pressed fill"
+        );
+
+        // Keyboard focus: Tab brings the X into focus, painting the focus ring.
+        let tab = DispatchedEvent::KeyDown {
+            key: "Tab".to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(composer.dispatch_event(&tab, &mut event_ctx, app));
+        assert_eq!(*focus.borrow(), Some(0));
+        let focused = paint_composer_with_pointer(app, &mut composer, vec2f(600.0, 500.0), Some(center));
+        assert!(
+            focused.iter().any(|command| matches!(
+                command,
+                RenderCommand::StrokeRect { color, width, .. }
+                    if *color == app.theme.color(ColorToken::Focus) && (*width - 2.0).abs() < 0.01
+            )),
+            "a focused close control paints the focus ring"
+        );
+        let enter = DispatchedEvent::KeyDown {
+            key: "Enter".to_string(),
+            modifiers: ModifiersState::none(),
+        };
+        assert!(composer.dispatch_event(&enter, &mut event_ctx, app));
+        assert_eq!(*removed.borrow(), vec![0]);
+        assert_eq!(*focus.borrow(), None);
+    }
+    cleanup_photo_fixture(&photo);
+}
+
+fn command_rect_width(command: &crate::render::RenderCommand) -> f32 {
+    match command {
+        crate::render::RenderCommand::StrokeRect { rect, .. } => rect.width(),
+        _ => 0.0,
+    }
+}

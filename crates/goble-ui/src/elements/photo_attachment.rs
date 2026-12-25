@@ -6,9 +6,12 @@
 //! so the first frame paints a calm placeholder and a later frame swaps in the
 //! real decoded pixels without blocking the UI.
 //!
-//! The composer frame is a fixed 72 pt square with a top-right close button.
-//! A transcript photo scales to a sensible cap while preserving its aspect
-//! ratio; a grid wraps several photos onto as many runs as the lane needs.
+//! Composer thumbnails are fixed 72 pt slots with rounded image corners, no
+//! surrounding card or border, and a top-right overlaid close button. A
+//! transcript photo scales to a sensible cap while preserving its aspect ratio;
+//! a grid wraps several photos onto as many runs as the lane needs. The
+//! enlarged preview is a borderless backdrop-only lightbox with its close
+//! control at the absolute top-right corner of the viewport.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,14 +21,14 @@ use super::chat_message_bubble::image::{
     lookup_local_image, paint_checkerboard, paint_corner_cut, DecodedImage, ImageLookup,
     LOADING_IMAGE_TEXT,
 };
+use crate::color::ColorU;
 use crate::elements::interactive::{handle_mouse_event, InteractiveState};
 use crate::elements::{
-    AppContext, Border, Container, CrossAxisAlignment, Dialog, EdgeInsets, Element, EventContext,
-    Expanded, Fill, Flex, KeyHandler, LayoutContext, MainAxisSize, PaintContext, Point,
-    SizeConstraint, Spacer, Stack, Text, Tooltip, TooltipPosition,
+    AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint, Stack,
+    Text, Tooltip, TooltipPosition,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{rectf, vec2f, RectF, Vector2F};
+use crate::geometry::{rectf, vec2f, PointF, RectF, Vector2F};
 use crate::theme::ColorToken;
 
 /// The composer thumbnail/frame size. Fixed so the placeholder and the decoded
@@ -37,6 +40,14 @@ pub const COMPOSER_PHOTO_RADIUS: f32 = 10.0;
 pub const COMPOSER_PHOTO_CLOSE_SIZE: f32 = 20.0;
 /// The gap between two composer photo frames on a run, and between runs.
 pub const COMPOSER_PHOTO_GAP: f32 = 8.0;
+
+/// The enlarged preview's close control diameter.
+pub const PHOTO_PREVIEW_CLOSE_SIZE: f32 = 28.0;
+/// How far the preview's close control sits from the viewport's top/right edges.
+pub const PHOTO_PREVIEW_CLOSE_INSET: f32 = 16.0;
+/// Breathing room around the enlarged photo, keeping the close control clear of
+/// the image while the photo stays centred in the viewport.
+pub const PHOTO_PREVIEW_IMAGE_INSET: f32 = 56.0;
 
 /// The widest a transcript photo may draw, unless the lane is narrower.
 pub const TRANSCRIPT_PHOTO_MAX_WIDTH: f32 = 240.0;
@@ -66,8 +77,8 @@ pub fn is_photo_attachment(path: &str) -> bool {
         .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "heic" | "heif"))
 }
 
-/// The file name shown in a photo tooltip / preview header. A path with no
-/// final component falls back to the path itself.
+/// The file name shown in a photo tooltip. A path with no final component
+/// falls back to the path itself.
 pub fn photo_display_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
@@ -76,12 +87,12 @@ pub fn photo_display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// A single photo frame: a rounded card that decodes `path` through the shared
-/// LRU/worker and paints the fitted image (or a calm placeholder while the
-/// decode is in flight).
+/// A single photo frame that decodes `path` through the shared LRU/worker and
+/// paints the image (or a calm placeholder while the decode is in flight).
 ///
-/// The composer uses it as the fixed 72 pt thumbnail (its close control is a
-/// sibling overlay); the transcript uses it as a fitted, clickable image frame.
+/// The composer uses it as a frameless fixed 72 pt rounded thumbnail (its close
+/// control is a sibling overlay); the transcript uses it as a fitted, clickable
+/// image frame.
 pub struct PhotoFrame {
     path: String,
     decoded: Option<Arc<DecodedImage>>,
@@ -94,6 +105,9 @@ pub struct PhotoFrame {
     radius: f32,
     loading_label: bool,
     clickable: bool,
+    /// Composer thumbnails are frameless: no card fill, no border, only the
+    /// rounded decoded image directly over the composer surface.
+    frameless: bool,
     on_click: Option<Rc<RefCell<dyn FnMut()>>>,
     state: InteractiveState,
     size: Option<Vector2F>,
@@ -112,6 +126,7 @@ impl PhotoFrame {
             radius: TRANSCRIPT_PHOTO_RADIUS,
             loading_label: false,
             clickable: false,
+            frameless: false,
             on_click: None,
             state: InteractiveState::default(),
             size: None,
@@ -119,11 +134,13 @@ impl PhotoFrame {
         }
     }
 
-    /// A composer thumbnail: fixed size, rounded corners, calm icon placeholder.
+    /// A composer thumbnail: fixed size, rounded image corners and no card
+    /// frame, so the photo sits directly over the composer surface.
     pub fn thumbnail(path: impl Into<String>) -> Self {
         Self::new(path)
             .with_fixed_size(vec2f(COMPOSER_PHOTO_SIZE, COMPOSER_PHOTO_SIZE))
             .with_radius(COMPOSER_PHOTO_RADIUS)
+            .with_frameless(true)
     }
 
     /// A transcript photo frame: aspect-fit inside the cap, clickable to open
@@ -151,6 +168,11 @@ impl PhotoFrame {
 
     fn with_clickable(mut self, clickable: bool) -> Self {
         self.clickable = clickable;
+        self
+    }
+
+    fn with_frameless(mut self, frameless: bool) -> Self {
+        self.frameless = frameless;
         self
     }
 
@@ -296,6 +318,14 @@ impl Element for PhotoFrame {
         }
         let rect = rectf(origin.x, origin.y, size.x, size.y);
         let frame_fill = app.theme.color(ColorToken::Bg);
+        // A frameless composer thumbnail sits directly on the composer input
+        // segment's raised surface, so the corner cut uses that colour and no
+        // card fill or border is painted around the image.
+        let backdrop = if self.frameless {
+            app.theme.color(ColorToken::SurfaceRaised)
+        } else {
+            frame_fill
+        };
         let border = if self.clickable && ctx.hovered(rect) {
             app.theme.color(ColorToken::Muted)
         } else {
@@ -304,37 +334,53 @@ impl Element for PhotoFrame {
         let Some(renderer) = ctx.renderer.as_mut() else {
             return;
         };
-        renderer.fill_rounded_rect(rect, frame_fill, self.radius);
+        if !self.frameless {
+            renderer.fill_rounded_rect(rect, frame_fill, self.radius);
+        }
         if let Some(decoded) = self.decoded.clone() {
-            let image_size = if self.fixed.is_some() {
-                // The thumbnail frame keeps its fixed box: the image fits inside
-                // preserving its aspect ratio (letterboxed on the frame fill).
+            if self.fixed.is_some() {
+                // The composer thumbnail is a fixed rounded square: cover-crop
+                // the photo inside the slot (clipped), so the frameless image
+                // fills the 72 pt tile with clean gaps and the X overlays it.
                 let width = decoded.width.max(1) as f32;
                 let height = decoded.height.max(1) as f32;
-                let scale = (size.x / width).min(size.y / height).min(1.0);
-                vec2f((width * scale).max(1.0), (height * scale).max(1.0))
+                let scale = (size.x / width).max(size.y / height);
+                let image_size = vec2f((width * scale).max(1.0), (height * scale).max(1.0));
+                let image_origin = vec2f(
+                    origin.x + (size.x - image_size.x) * 0.5,
+                    origin.y + (size.y - image_size.y) * 0.5,
+                );
+                let image_rect = rectf(image_origin.x, image_origin.y, image_size.x, image_size.y);
+                renderer.clip_rect(rect);
+                renderer.draw_image(
+                    image_rect,
+                    decoded.source.clone(),
+                    decoded.width,
+                    decoded.height,
+                    decoded.frame_seq,
+                    Arc::clone(&decoded.data),
+                );
+                renderer.pop_clip();
+                paint_corner_cut(renderer, rect, self.radius, backdrop);
             } else {
-                size
-            };
-            let image_origin = vec2f(
-                origin.x + (size.x - image_size.x) * 0.5,
-                origin.y + (size.y - image_size.y) * 0.5,
-            );
-            let image_rect = rectf(image_origin.x, image_origin.y, image_size.x, image_size.y);
-            renderer.draw_image(
-                image_rect,
-                decoded.source.clone(),
-                decoded.width,
-                decoded.height,
-                decoded.frame_seq,
-                Arc::clone(&decoded.data),
-            );
-            let inner_radius = self.radius.min(image_size.x * 0.5).min(image_size.y * 0.5);
-            paint_corner_cut(renderer, image_rect, inner_radius, frame_fill);
+                let image_rect = rect;
+                renderer.draw_image(
+                    image_rect,
+                    decoded.source.clone(),
+                    decoded.width,
+                    decoded.height,
+                    decoded.frame_seq,
+                    Arc::clone(&decoded.data),
+                );
+                let inner_radius = self.radius.min(size.x * 0.5).min(size.y * 0.5);
+                paint_corner_cut(renderer, image_rect, inner_radius, backdrop);
+            }
         } else {
             self.paint_placeholder(renderer, rect, size, app);
         }
-        renderer.stroke_rect(rect, border, 1.0, self.radius);
+        if !self.frameless {
+            renderer.stroke_rect(rect, border, 1.0, self.radius);
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -367,9 +413,10 @@ impl Element for PhotoFrame {
     }
 }
 
-/// The visible circular close button over a composer photo frame (and the
-/// enlarged preview's header). Rest, hover, pressed and keyboard-focus states
-/// all use theme tokens so it reads on dark and light palettes.
+/// The visible circular close button overlaid on a composer photo thumbnail and
+/// at the absolute top-right corner of the enlarged preview. Rest, hover,
+/// pressed and keyboard-focus states all use theme tokens so it reads on dark
+/// and light palettes.
 pub struct PhotoCloseButton {
     on_click: Option<Rc<RefCell<dyn FnMut()>>>,
     state: InteractiveState,
@@ -473,8 +520,9 @@ impl Element for PhotoCloseButton {
     }
 }
 
-/// One composer photo: the fixed thumbnail with the visible X close control
-/// over its top-right corner. Clicking the X invokes `on_remove(index)`.
+/// One composer photo: a frameless fixed rounded thumbnail with the visible X
+/// close control over its top-right corner. Clicking the X invokes
+/// `on_remove(index)`.
 pub fn composer_photo_tile(
     path: &str,
     index: usize,
@@ -646,29 +694,52 @@ impl Element for PhotoGrid {
     }
 }
 
-/// The enlarged photo preview's canvas: decodes through the shared LRU/worker,
-/// paints a calm placeholder while pending, and fits the decoded photo inside
-/// the panel on a checkerboard when it carries alpha.
-struct PhotoLightboxCanvas {
+/// The dimmed backdrop behind the large photo preview.
+const LIGHTBOX_BACKDROP: ColorU = ColorU::new(0, 0, 0, 110);
+
+/// The enlarged photo preview: a borderless modal overlay that paints only the
+/// dimmed backdrop, the aspect-fit decoded photo (async through the shared
+/// LRU/worker) and its close control pinned to the absolute top-right corner
+/// of the viewport. No card, panel, border, header or filename row is drawn.
+struct PhotoLightbox {
     path: String,
     decoded: Option<Arc<DecodedImage>>,
     failed: bool,
     message: Option<Box<dyn Element>>,
     message_size: Vector2F,
+    message_origin: Vector2F,
+    close_button: Box<dyn Element>,
+    close_origin: Vector2F,
+    close_size: Vector2F,
+    on_close: Rc<RefCell<dyn FnMut()>>,
+    /// The fitted image rect in the overlay's local coordinates.
+    image_rect: Option<RectF>,
     size: Option<Vector2F>,
     origin: Option<Point>,
+    cursor: Option<Vector2F>,
 }
 
-impl PhotoLightboxCanvas {
-    fn new(path: String) -> Self {
+impl PhotoLightbox {
+    fn new(
+        path: String,
+        close_button: Box<dyn Element>,
+        on_close: Rc<RefCell<dyn FnMut()>>,
+    ) -> Self {
         Self {
             path,
             decoded: None,
             failed: false,
             message: None,
             message_size: Vector2F::zero(),
+            message_origin: Vector2F::zero(),
+            close_button,
+            close_origin: Vector2F::zero(),
+            close_size: Vector2F::zero(),
+            on_close,
+            image_rect: None,
             size: None,
             origin: None,
+            cursor: None,
         }
     }
 
@@ -709,9 +780,51 @@ impl PhotoLightboxCanvas {
             );
         }
     }
+
+    /// The inset around the enlarged photo, clamped on a tiny viewport.
+    fn image_inset(size: Vector2F) -> Vector2F {
+        vec2f(
+            PHOTO_PREVIEW_IMAGE_INSET.min(size.x * 0.25).max(0.0),
+            PHOTO_PREVIEW_IMAGE_INSET.min(size.y * 0.25).max(0.0),
+        )
+    }
+
+    fn fitted_image_rect(size: Vector2F, decoded: &DecodedImage) -> RectF {
+        let inset = Self::image_inset(size);
+        let avail = vec2f(
+            (size.x - inset.x * 2.0).max(1.0),
+            (size.y - inset.y * 2.0).max(1.0),
+        );
+        let width = decoded.width.max(1) as f32;
+        let height = decoded.height.max(1) as f32;
+        let scale = (avail.x / width).min(avail.y / height).max(0.0001);
+        let image_size = vec2f((width * scale).max(1.0), (height * scale).max(1.0));
+        let image_origin = vec2f((size.x - image_size.x) * 0.5, (size.y - image_size.y) * 0.5);
+        rectf(image_origin.x, image_origin.y, image_size.x, image_size.y)
+    }
+
+    fn close_bounds(&self, origin: Vector2F) -> RectF {
+        rectf(
+            origin.x + self.close_origin.x,
+            origin.y + self.close_origin.y,
+            self.close_size.x,
+            self.close_size.y,
+        )
+    }
+
+    fn image_bounds(&self, origin: Vector2F) -> Option<RectF> {
+        self.image_rect.map(|rect| {
+            rectf(
+                origin.x + rect.min_x(),
+                origin.y + rect.min_y(),
+                rect.width(),
+                rect.height(),
+            )
+        })
+    }
 }
 
-impl Element for PhotoLightboxCanvas {
+impl Element for PhotoLightbox {
     fn layout(
         &mut self,
         constraint: SizeConstraint,
@@ -724,17 +837,39 @@ impl Element for PhotoLightboxCanvas {
             if constraint.max.x.is_finite() {
                 constraint.max.x.max(0.0)
             } else {
-                480.0
+                app.window_size().map(|window| window.x).unwrap_or(900.0)
             },
             if constraint.max.y.is_finite() {
                 constraint.max.y.max(0.0)
             } else {
-                360.0
+                app.window_size().map(|window| window.y).unwrap_or(720.0)
             },
         );
+        let close_size = self
+            .close_button
+            .layout(SizeConstraint::loose(size), ctx, app);
+        self.close_size = close_size;
+        self.close_origin = vec2f(
+            (size.x - close_size.x - PHOTO_PREVIEW_CLOSE_INSET).max(0.0),
+            PHOTO_PREVIEW_CLOSE_INSET.min(size.y).max(0.0),
+        );
         if let Some(message) = self.message.as_mut() {
-            self.message_size = message.layout(SizeConstraint::loose(size), ctx, app);
+            let inset = Self::image_inset(size);
+            let available = vec2f(
+                (size.x - inset.x * 2.0).max(1.0),
+                (size.y - inset.y * 2.0).max(1.0),
+            );
+            self.message_size = message.layout(SizeConstraint::loose(available), ctx, app);
+            self.message_origin = vec2f(
+                (size.x - self.message_size.x) * 0.5,
+                (size.y - self.message_size.y) * 0.5,
+            );
         }
+        let image_rect = self
+            .decoded
+            .as_deref()
+            .map(|decoded| Self::fitted_image_rect(size, decoded));
+        self.image_rect = image_rect;
         self.size = Some(size);
         size
     }
@@ -744,64 +879,52 @@ impl Element for PhotoLightboxCanvas {
         let Some(size) = self.size else {
             return;
         };
-        let Some(renderer) = ctx.renderer.as_mut() else {
-            return;
-        };
-        let background = app.theme.color(ColorToken::Bg);
         let viewport = rectf(origin.x, origin.y, size.x, size.y);
-        renderer.fill_rounded_rect(viewport, background, 10.0);
-        renderer.stroke_rect(viewport, app.theme.color(ColorToken::Border), 1.0, 10.0);
-        if let Some(decoded) = self.decoded.clone() {
-            let inset = 8.0;
-            let avail = vec2f(
-                (size.x - inset * 2.0).max(1.0),
-                (size.y - inset * 2.0).max(1.0),
-            );
-            let width = decoded.width.max(1) as f32;
-            let height = decoded.height.max(1) as f32;
-            let scale = (avail.x / width).min(avail.y / height).max(0.0001);
-            let image_size = vec2f((width * scale).max(1.0), (height * scale).max(1.0));
-            let image_origin = vec2f(
-                origin.x + (size.x - image_size.x) * 0.5,
-                origin.y + (size.y - image_size.y) * 0.5,
-            );
-            let image_rect = rectf(image_origin.x, image_origin.y, image_size.x, image_size.y);
-            let dark = app.theme.color(ColorToken::Bg).relative_luminance() < 0.5;
-            let (checker_light, checker_dark) = if dark {
-                (
-                    crate::color::ColorU::new(58, 58, 62, 255),
-                    crate::color::ColorU::new(43, 43, 47, 255),
-                )
-            } else {
-                (
-                    crate::color::ColorU::new(246, 246, 247, 255),
-                    crate::color::ColorU::new(224, 224, 227, 255),
-                )
-            };
-            if decoded.has_alpha {
-                paint_checkerboard(renderer, image_rect, checker_light, checker_dark);
-            }
-            renderer.draw_image(
-                image_rect,
-                decoded.source.clone(),
-                decoded.width,
-                decoded.height,
-                decoded.frame_seq,
-                Arc::clone(&decoded.data),
-            );
-            paint_corner_cut(renderer, image_rect, 8.0, background);
-            renderer.stroke_rect(image_rect, app.theme.color(ColorToken::Border), 1.0, 8.0);
-            return;
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            renderer.fill_rounded_rect(viewport, LIGHTBOX_BACKDROP, 0.0);
         }
-        if self.message.is_some() {
+        if let Some(decoded) = self.decoded.clone() {
+            if let Some(local) = self.image_rect {
+                let image_rect = rectf(
+                    origin.x + local.min_x(),
+                    origin.y + local.min_y(),
+                    local.width(),
+                    local.height(),
+                );
+                let dark = app.theme.color(ColorToken::Bg).relative_luminance() < 0.5;
+                let (checker_light, checker_dark) = if dark {
+                    (ColorU::new(58, 58, 62, 255), ColorU::new(43, 43, 47, 255))
+                } else {
+                    (
+                        ColorU::new(246, 246, 247, 255),
+                        ColorU::new(224, 224, 227, 255),
+                    )
+                };
+                if let Some(renderer) = ctx.renderer.as_mut() {
+                    if decoded.has_alpha {
+                        paint_checkerboard(renderer, image_rect, checker_light, checker_dark);
+                    }
+                    renderer.draw_image(
+                        image_rect,
+                        decoded.source.clone(),
+                        decoded.width,
+                        decoded.height,
+                        decoded.frame_seq,
+                        Arc::clone(&decoded.data),
+                    );
+                }
+            }
+        } else if self.message.is_some() {
             let message_origin = vec2f(
-                origin.x + (size.x - self.message_size.x) * 0.5,
-                origin.y + (size.y - self.message_size.y) * 0.5,
+                origin.x + self.message_origin.x,
+                origin.y + self.message_origin.y,
             );
             if let Some(message) = self.message.as_mut() {
                 message.paint(message_origin, ctx, app);
             }
         }
+        self.close_button
+            .paint(origin + self.close_origin, ctx, app);
     }
 
     fn size(&self) -> Option<Vector2F> {
@@ -814,18 +937,82 @@ impl Element for PhotoLightboxCanvas {
 
     fn dispatch_event(
         &mut self,
-        _event: &DispatchedEvent,
-        _ctx: &mut EventContext,
-        _app: &AppContext,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
     ) -> bool {
-        false
+        let Some(origin) = self.origin else {
+            return false;
+        };
+        let origin = origin.xy();
+        let Some(size) = self.size else {
+            return false;
+        };
+        let full_bounds = rectf(origin.x, origin.y, size.x, size.y);
+        let close_bounds = self.close_bounds(origin);
+        let image_bounds = self.image_bounds(origin);
+        let close_cb = self.on_close.clone();
+        match event {
+            DispatchedEvent::MouseMove { position } => {
+                self.cursor = Some(*position);
+                let point = PointF::new(position.x, position.y);
+                if close_bounds.contains(point) {
+                    let _ = self.close_button.dispatch_event(event, ctx, app);
+                }
+                full_bounds.contains(point)
+            }
+            DispatchedEvent::Scroll { .. } => match self.cursor {
+                Some(cursor) if full_bounds.contains(PointF::new(cursor.x, cursor.y)) => true,
+                _ => false,
+            },
+            DispatchedEvent::KeyDown { key, modifiers } => {
+                let plain =
+                    !modifiers.command && !modifiers.ctrl && !modifiers.alt && !modifiers.shift;
+                if plain && matches!(key.as_str(), "Escape" | "Enter" | " " | "Space") {
+                    (close_cb.borrow_mut())();
+                    return true;
+                }
+                true
+            }
+            DispatchedEvent::MouseDown { position, .. } => {
+                app.modal_dismiss_press.set(false);
+                let point = PointF::new(position.x, position.y);
+                if close_bounds.contains(point) {
+                    let _ = self.close_button.dispatch_event(event, ctx, app);
+                    return true;
+                }
+                if full_bounds.contains(point) {
+                    if image_bounds.is_some_and(|bounds| bounds.contains(point)) {
+                        return true;
+                    }
+                    app.modal_dismiss_press.set(true);
+                    (close_cb.borrow_mut())();
+                    return true;
+                }
+                false
+            }
+            DispatchedEvent::MouseUp { position, .. } => {
+                if app.modal_dismiss_press.replace(false) {
+                    return true;
+                }
+                let point = PointF::new(position.x, position.y);
+                if close_bounds.contains(point) {
+                    let _ = self.close_button.dispatch_event(event, ctx, app);
+                    return true;
+                }
+                full_bounds.contains(point)
+            }
+            _ => false,
+        }
     }
 }
 
-/// Build the modal photo preview overlay: dimmed backdrop, centred panel with
-/// the photo's filename, a visible top-right X close control (with tooltip),
-/// enlarged async-decoded photo, Escape/backdrop dismissal and Enter/Space
-/// activation of the focused close control.
+/// Build the modal photo preview overlay: dimmed backdrop, the enlarged photo
+/// centred and aspect-fit directly over it (async-decoded through the shared
+/// LRU/worker), and the visible close control pinned to the absolute top-right
+/// corner of the viewport (with tooltip/label). Escape, Enter/Space and a
+/// backdrop press dismiss it; a press on the photo itself is consumed without
+/// closing it.
 pub fn photo_lightbox(
     path: &str,
     app: &AppContext,
@@ -833,54 +1020,11 @@ pub fn photo_lightbox(
 ) -> Box<dyn Element> {
     let close_for_button = Rc::clone(&on_close);
     let close_button = PhotoCloseButton::new(move || (close_for_button.borrow_mut())())
-        .with_diameter(28.0)
+        .with_diameter(PHOTO_PREVIEW_CLOSE_SIZE)
         .finish();
     let close_button = Tooltip::new(close_button, "Close photo preview")
         .with_position(TooltipPosition::Below)
         .finish();
-    let header = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(12.0)
-        .with_child(
-            Text::new(photo_display_name(path))
-                .with_theme_color(ColorToken::Text, app)
-                .with_font_size(13.0)
-                .with_max_lines(1)
-                .finish(),
-        )
-        .with_child(Spacer::new().finish())
-        .with_child(close_button)
-        .finish();
-    let body = Flex::column()
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_spacing(10.0)
-        .with_child(header)
-        .with_child(Expanded::new(PhotoLightboxCanvas::new(path.to_string()).finish()).finish())
-        .finish();
-    let panel = Container::new(body)
-        .with_background(Fill::Solid(app.theme.color(ColorToken::Surface)))
-        .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-        .with_corner_radius(14.0)
-        .with_padding(EdgeInsets::new(14.0, 12.0, 14.0, 12.0))
-        .finish();
-    let keys_close = Rc::clone(&on_close);
-    let keys = KeyHandler::new(panel, move |key, modifiers| {
-        let plain = !modifiers.command && !modifiers.ctrl && !modifiers.alt && !modifiers.shift;
-        if plain && matches!(key, "Enter" | " " | "Space") {
-            (keys_close.borrow_mut())();
-            return true;
-        }
-        false
-    })
-    .finish();
-    Dialog::new(keys)
-        .with_open(true)
-        .with_width(860.0)
-        .with_height_fraction(0.86)
-        .with_max_height(700.0)
-        .with_close_on_escape(true)
-        .with_on_close(move || (on_close.borrow_mut())())
-        .finish()
+    let _ = app;
+    PhotoLightbox::new(path.to_string(), close_button, on_close).finish()
 }

@@ -9208,41 +9208,102 @@ fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
     assert_eq!(*preview_state.borrow(), Some(path.clone()));
 
     let opened = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    let scrim = opened
+    let scrim_index = opened
         .iter()
-        .find_map(|command| match command {
-            RenderCommand::FillRect {
-                rect, color, ..
-            } if *color == crate::color::ColorU::new(0, 0, 0, 110) => Some(*rect),
+        .position(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == crate::color::ColorU::new(0, 0, 0, 110)
+        ))
+        .expect("the preview paints its dimmed backdrop");
+    let scrim = match &opened[scrim_index] {
+        RenderCommand::FillRect { rect, .. } => *rect,
+        _ => unreachable!(),
+    };
+    assert!(scrim.width() >= 899.0 && scrim.height() >= 719.0);
+    let overlay = &opened[scrim_index + 1..];
+    let preview_image = overlay
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage {
+                rect, source, data, ..
+            } => {
+                assert!(!data.is_empty());
+                Some((*rect, source.clone()))
+            }
             _ => None,
         })
-        .expect("the preview paints its dimmed backdrop");
-    assert!(scrim.width() >= 899.0 && scrim.height() >= 719.0);
-    let preview_image = drawn_images(&opened)
-        .into_iter()
-        .max_by(|a, b| a.0.width().partial_cmp(&b.0.width()).unwrap())
+        .next()
         .expect("the enlarged preview draws the decoded photo");
+    assert_eq!(preview_image.1, path);
     assert!(
         preview_image.0.width() > thumb.width(),
         "the preview is larger than the thumbnail"
     );
-    let close_button = opened
+    assert!(
+        overlay.iter().all(|command| !matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.contains("preview.png")
+        )),
+        "the backdrop-only preview draws no filename/header row"
+    );
+    // Only the close X may paint a fill/stroke after the scrim: no rounded
+    // panel, no card background and no border around the photo.
+    let overlay_fills: Vec<(RectF, f32)> = overlay
         .iter()
-        .find_map(|command| match command {
+        .filter_map(|command| match command {
             RenderCommand::FillRect {
                 rect,
-                color,
                 corner_radius,
-            } if *color == app.theme.color(ColorToken::Bg)
-                && *corner_radius >= 13.5
-                && rect.width() <= 30.0
-                && rect.height() <= 30.0 =>
-            {
-                Some(*rect)
-            }
+                ..
+            } => Some((*rect, *corner_radius)),
             _ => None,
         })
-        .expect("the preview draws its visible close X control");
+        .collect();
+    assert_eq!(
+        overlay_fills.len(),
+        1,
+        "the preview paints no card/panel fill behind the photo: {overlay_fills:?}"
+    );
+    let (close_button, close_radius) = overlay_fills[0];
+    assert!(
+        close_radius >= 13.5
+            && close_button.width() <= 30.0
+            && close_button.height() <= 30.0,
+        "the only overlay fill is the 28 pt circular close control: {close_button:?}"
+    );
+    assert!(
+        overlay.iter().all(|command| match command {
+            RenderCommand::StrokeRect { rect, .. } => rect.width() <= 30.0 && rect.height() <= 30.0,
+            _ => true,
+        }),
+        "no border traces the photo or a panel around it"
+    );
+    let inset = crate::elements::photo_attachment::PHOTO_PREVIEW_CLOSE_INSET;
+    assert!(
+        (close_button.max_x() - (scrim.max_x() - inset)).abs() < 0.6
+            && (close_button.min_y() - (scrim.min_y() + inset)).abs() < 0.6,
+        "the X sits at the absolute top-right corner of the viewport: {close_button:?} in {scrim:?}"
+    );
+    let image_inset = crate::elements::photo_attachment::PHOTO_PREVIEW_IMAGE_INSET;
+    assert!(
+        preview_image.0.width() <= scrim.width() - image_inset * 2.0 + 1.0
+            && preview_image.0.height() <= scrim.height() - image_inset * 2.0 + 1.0,
+        "the photo is aspect-fit constrained to the viewport: {:?} in {scrim:?}",
+        preview_image.0
+    );
+    assert!(
+        ((preview_image.0.width() / preview_image.0.height()) - (320.0 / 180.0)).abs() < 0.02,
+        "the preview keeps the photo's aspect ratio"
+    );
+    assert!(
+        !(preview_image.0.max_x() > close_button.min_x()
+            && preview_image.0.min_x() < close_button.max_x()
+            && preview_image.0.max_y() > close_button.min_y()
+            && preview_image.0.min_y() < close_button.max_y()),
+        "the absolute X never covers the photo: image {:?}, X {close_button:?}",
+        preview_image.0
+    );
     let close_center = vec2f(
         close_button.min_x() + close_button.width() * 0.5,
         close_button.min_y() + close_button.height() * 0.5,
@@ -9303,6 +9364,125 @@ fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
 }
 
 
+/// The enlarged preview is backdrop-only in both themes: no panel, card,
+/// border, header or filename row, and the visible X sits at the absolute
+/// top-right of the viewport (clear of an aspect-fit photo).
+#[test]
+fn photo_preview_is_backdrop_only_with_absolute_top_right_x_in_dark_and_light() {
+    use crate::theme::Theme;
+
+    let photo = transcript_photo_fixture("frameless-preview.png", 320, 180);
+    let path = photo.to_string_lossy().to_string();
+    for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, size) in [("wide", vec2f(900.0, 720.0)), ("narrow", vec2f(360.0, 640.0))] {
+            let app = AppContext {
+                theme: theme.clone(),
+                ..AppContext::default()
+            };
+            let preview_state: Rc<RefCell<Option<String>>> =
+                Rc::new(RefCell::new(Some(path.clone())));
+            let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("See this")])
+                .with_photo_attachments(vec![path.clone()]);
+            let mut view = ChatView::new()
+                .with_messages(vec![message])
+                .with_photo_preview_state(Rc::clone(&preview_state))
+                .finish();
+            let _ = render_chat_with_layer(&mut view, size, &app);
+            settle_photos(&app);
+            let commands = render_chat_with_layer(&mut view, size, &app);
+            let scrim_index = commands
+                .iter()
+                .position(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, .. }
+                        if *color == crate::color::ColorU::new(0, 0, 0, 110)
+                ))
+                .unwrap_or_else(|| panic!("{theme_name}/{name}: dimmed backdrop"));
+            let scrim = match &commands[scrim_index] {
+                RenderCommand::FillRect { rect, .. } => *rect,
+                _ => unreachable!(),
+            };
+            let overlay = &commands[scrim_index + 1..];
+            let image = overlay
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawImage { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{theme_name}/{name}: decoded preview photo"));
+            let close_button = overlay
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == app.theme.color(ColorToken::Bg)
+                        && *corner_radius >= 13.5
+                        && rect.width() <= 30.0
+                        && rect.height() <= 30.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{theme_name}/{name}: visible close button"));
+            assert!(
+                overlay.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, color, .. }
+                        if name == "x-close" && *color == app.theme.color(ColorToken::Text)
+                )),
+                "{theme_name}/{name}: close icon uses the theme text ink"
+            );
+            assert!(
+                overlay.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { color, .. }
+                        if *color == app.theme.color(ColorToken::Border)
+                )),
+                "{theme_name}/{name}: close button keeps its visible hairline"
+            );
+            let overlay_fills = overlay
+                .iter()
+                .filter(|command| matches!(command, RenderCommand::FillRect { .. }))
+                .count();
+            assert_eq!(
+                overlay_fills, 1,
+                "{theme_name}/{name}: no panel/card fill behind the photo"
+            );
+            let inset = crate::elements::photo_attachment::PHOTO_PREVIEW_CLOSE_INSET;
+            assert!(
+                (close_button.max_x() - (scrim.max_x() - inset)).abs() < 0.6
+                    && (close_button.min_y() - (scrim.min_y() + inset)).abs() < 0.6,
+                "{theme_name}/{name}: X at absolute viewport top-right: {close_button:?} in {scrim:?}"
+            );
+            assert!(
+                image.min_x() >= scrim.min_x()
+                    && image.max_x() <= scrim.max_x()
+                    && image.min_y() >= scrim.min_y()
+                    && image.max_y() <= scrim.max_y(),
+                "{theme_name}/{name}: photo stays inside the viewport: {image:?} in {scrim:?}"
+            );
+            assert!(
+                !(image.max_x() > close_button.min_x()
+                    && image.min_x() < close_button.max_x()
+                    && image.max_y() > close_button.min_y()
+                    && image.min_y() < close_button.max_y()),
+                "{theme_name}/{name}: X does not cover the photo"
+            );
+            assert!(
+                overlay.iter().all(|command| !matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.contains("frameless-preview")
+                )),
+                "{theme_name}/{name}: no filename/header row is drawn"
+            );
+        }
+    }
+    cleanup_transcript_photo(&photo);
+}
+
 /// At a narrow pane width the composer's photo strip wraps the third photo
 /// onto another run, stays inside the card, and keeps every close control
 /// visible and clickable without clipping.
@@ -9335,7 +9515,7 @@ fn narrow_composer_photo_strip_wraps_and_stays_inside_the_card() {
     let commands = render_chat_with_layer(&mut view, size, &app);
     let images = drawn_images(&commands);
     assert_eq!(images.len(), 3, "all three real photos draw");
-    let tiles: Vec<RectF> = commands
+    let closes: Vec<RectF> = commands
         .iter()
         .filter_map(|command| match command {
             RenderCommand::FillRect {
@@ -9343,24 +9523,73 @@ fn narrow_composer_photo_strip_wraps_and_stays_inside_the_card() {
                 color,
                 corner_radius,
             } if *color == app.theme.color(ColorToken::Bg)
-                && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
-                && (rect.width() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5 =>
+                && (*corner_radius - crate::elements::COMPOSER_PHOTO_CLOSE_SIZE * 0.5).abs()
+                    < 0.01
+                && rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
+                && rect.height() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5 =>
             {
                 Some(*rect)
             }
             _ => None,
         })
         .collect();
-    assert_eq!(tiles.len(), 3, "three thumbnail frames draw");
+    assert_eq!(closes.len(), 3, "every wrapped photo keeps its X control");
+    let close_limit = crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 1.0;
+    let framed = commands
+        .iter()
+        .filter(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } => {
+                *color == app.theme.color(ColorToken::Bg)
+                    && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                    && (rect.width() > close_limit || rect.height() > close_limit)
+            }
+            RenderCommand::StrokeRect {
+                rect,
+                color,
+                corner_radius,
+                ..
+            } => {
+                *color == app.theme.color(ColorToken::Border)
+                    && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                    && (rect.width() > close_limit || rect.height() > close_limit)
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(
+        framed, 0,
+        "composer thumbnails are frameless: no card fill or border around the images"
+    );
+    let tiles: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::ClipRect(rect)
+                if (rect.width() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5
+                    && (rect.height() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tiles.len(),
+        3,
+        "three frameless 72pt thumbnail slots draw"
+    );
     assert!(
         (tiles[0].min_y() - tiles[1].min_y()).abs() < 0.5,
-        "the first two frames share the first run: {:?} / {:?}",
+        "the first two thumbnails share the first run: {:?} / {:?}",
         tiles[0],
         tiles[1]
     );
     assert!(
         tiles[2].min_y() > tiles[0].max_y(),
-        "the third frame wraps to a second run at this narrow width: {:?} / {:?}",
+        "the third thumbnail wraps to a second run at this narrow width: {:?} / {:?}",
         tiles[0],
         tiles[2]
     );
@@ -9379,31 +9608,30 @@ fn narrow_composer_photo_strip_wraps_and_stays_inside_the_card() {
             _ => None,
         })
         .expect("composer card");
-    for (rect, _) in &images {
+    for ((rect, _), tile) in images.iter().zip(tiles.iter()) {
         assert!(
-            rect.min_x() >= composer_card.min_x()
-                && rect.max_x() <= composer_card.max_x()
-                && rect.max_y() <= composer_card.max_y(),
-            "the wrapped photo stays clipped-free inside the card: {rect:?} in {composer_card:?}"
+            rect.min_x() <= tile.min_x() + 0.5
+                && rect.max_x() >= tile.max_x() - 0.5
+                && rect.min_y() <= tile.min_y() + 0.5
+                && rect.max_y() >= tile.max_y() - 0.5,
+            "the cover-cropped photo fills its frameless thumbnail slot: {rect:?} in {tile:?}"
+        );
+        assert!(
+            tile.min_x() >= composer_card.min_x()
+                && tile.max_x() <= composer_card.max_x()
+                && tile.max_y() <= composer_card.max_y(),
+            "the wrapped thumbnail stays clipped-free inside the card: {tile:?} in {composer_card:?}"
         );
     }
-    let closes: Vec<RectF> = commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::FillRect {
-                rect,
-                color,
-                corner_radius,
-            } if *color == app.theme.color(ColorToken::Bg)
-                && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
-                && rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5 =>
-            {
-                Some(*rect)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(closes.len(), 3, "every wrapped photo keeps its X control");
+    for (close, tile) in closes.iter().zip(tiles.iter()) {
+        assert!(
+            close.min_x() >= tile.min_x() + 40.0
+                && close.max_x() <= tile.max_x() + 0.5
+                && close.min_y() >= tile.min_y() + 1.5
+                && close.max_y() <= tile.max_y(),
+            "each X overlays its thumbnail's top-right corner: {close:?} in {tile:?}"
+        );
+    }
     let target = closes[2];
     assert!(click_event_at(
         &mut view,

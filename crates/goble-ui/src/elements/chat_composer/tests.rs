@@ -4492,7 +4492,7 @@ fn cleanup_photo_fixture(path: &std::path::Path) {
     }
 }
 
-fn photo_fill_rects(
+fn close_button_rects(
     commands: &[crate::render::RenderCommand],
     app: &AppContext,
 ) -> Vec<crate::geometry::RectF> {
@@ -4504,7 +4504,10 @@ fn photo_fill_rects(
                 color,
                 corner_radius,
             } if *color == app.theme.color(ColorToken::Bg)
-                && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01 =>
+                && (*corner_radius - crate::elements::COMPOSER_PHOTO_CLOSE_SIZE * 0.5).abs()
+                    < 0.01
+                && rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
+                && rect.height() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5 =>
             {
                 Some(*rect)
             }
@@ -4513,17 +4516,39 @@ fn photo_fill_rects(
         .collect()
 }
 
-fn close_button_rects(
+/// The old framed thumbnail card painted a `Bg` rounded fill and a hairline
+/// `Border` stroke around the whole 72 pt slot. Frameless thumbnails must not
+/// emit either: the only small rounded fill is the close button itself.
+fn thumbnail_frame_count(
     commands: &[crate::render::RenderCommand],
     app: &AppContext,
-) -> Vec<crate::geometry::RectF> {
-    photo_fill_rects(commands, app)
-        .into_iter()
-        .filter(|rect| {
-            rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
-                && rect.height() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
+) -> usize {
+    let close_limit = crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 1.0;
+    commands
+        .iter()
+        .filter(|command| match command {
+            crate::render::RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } => {
+                *color == app.theme.color(ColorToken::Bg)
+                    && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                    && (rect.width() > close_limit || rect.height() > close_limit)
+            }
+            crate::render::RenderCommand::StrokeRect {
+                rect,
+                color,
+                corner_radius,
+                ..
+            } => {
+                *color == app.theme.color(ColorToken::Border)
+                    && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                    && (rect.width() > close_limit || rect.height() > close_limit)
+            }
+            _ => false,
         })
-        .collect()
+        .count()
 }
 
 fn click_at(
@@ -4605,6 +4630,11 @@ fn composer_photo_strip_shows_fixed_thumbnails_and_x_shrinks_after_remove() {
         2,
         "each photo has its own visible close control"
     );
+    assert_eq!(
+        thumbnail_frame_count(&placeholder_commands, &app),
+        0,
+        "the placeholder is frameless: no card fill or border around the thumbnail"
+    );
 
     assert!(
         app.wait_for_image_decodes(std::time::Duration::from_secs(10)),
@@ -4631,20 +4661,48 @@ fn composer_photo_strip_shows_fixed_thumbnails_and_x_shrinks_after_remove() {
     assert_eq!(images[0].1, wide_path);
     assert_eq!(images[1].1, tall_path);
     assert!(
-        (images[0].0.width() - 72.0).abs() < 0.5
-            && (images[0].0.height() - 36.0).abs() < 0.5,
-        "the wide photo keeps its 2:1 aspect inside the 72pt frame: {:?}",
+        ((images[0].0.width() / images[0].0.height()) - (120.0 / 60.0)).abs() < 0.02
+            && images[0].0.width() >= 72.0 - 0.5
+            && images[0].0.height() >= 72.0 - 0.5,
+        "the wide photo cover-crops to fill its 72pt thumbnail slot at 2:1: {:?}",
         images[0].0
     );
     assert!(
-        (images[1].0.width() - 36.0).abs() < 0.5
-            && (images[1].0.height() - 72.0).abs() < 0.5,
-        "the tall photo keeps its 1:2 aspect inside the 72pt frame: {:?}",
+        ((images[1].0.width() / images[1].0.height()) - (60.0 / 120.0)).abs() < 0.02
+            && images[1].0.width() >= 72.0 - 0.5
+            && images[1].0.height() >= 72.0 - 0.5,
+        "the tall photo cover-crops to fill its 72pt thumbnail slot at 1:2: {:?}",
         images[1].0
+    );
+    let thumbnail_clips = commands
+        .iter()
+        .filter(|command| matches!(
+            command,
+            RenderCommand::ClipRect(rect)
+                if (rect.width() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5
+                    && (rect.height() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5
+        ))
+        .count();
+    assert_eq!(
+        thumbnail_clips, 2,
+        "each cover-cropped thumbnail clips its image to the 72pt slot"
     );
     assert!(
         images[1].0.min_x() > images[0].0.min_x(),
         "photos keep their order left to right"
+    );
+    assert_eq!(
+        thumbnail_frame_count(&commands, &app),
+        0,
+        "frameless thumbnails have no card fill or border around the image"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::StrokeRect { color, .. }
+                if *color == app.theme.color(ColorToken::SurfaceRaised)
+        )),
+        "the rounded image corners cut against the composer surface, not a card fill"
     );
     let x_icons = commands
         .iter()
@@ -4766,6 +4824,11 @@ fn composer_photo_removal_keeps_non_image_file_chips() {
             .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
             .count(),
         1
+    );
+    assert_eq!(
+        thumbnail_frame_count(&commands, &app),
+        0,
+        "the photo stays frameless beside a non-image file chip"
     );
     let button = close_button_rects(&commands, &app)
         .into_iter()

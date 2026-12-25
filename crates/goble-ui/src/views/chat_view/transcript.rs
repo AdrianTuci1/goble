@@ -48,6 +48,12 @@ pub(super) const EMPTY_FRAME_MAX_WIDTH: f32 = 720.0;
 /// before the transcript asks for older history.
 pub(super) const HISTORY_EDGE_THRESHOLD: f32 = 96.0;
 
+/// The free space above the first user message's bubble — or above the photo
+/// frame(s) that belong to that message when it carries attachments. It is a
+/// fixed breathing room at the top of the conversation, never repeated for
+/// later user messages or the agent's first reply.
+pub(super) const FIRST_USER_TOP_GAP: f32 = 50.0;
+
 /// How far the frame's border is mixed from the pane background toward the
 /// theme's border, so the box reads as a soft edge rather than a hard rule.
 const EMPTY_FRAME_BORDER_MIX: f32 = 0.45;
@@ -2117,6 +2123,10 @@ impl ChatView {
             let mut message_column = Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_spacing(spacing);
+            // Whether any row (sentinel, notice, earlier message, closing card)
+            // already sits above the row being added. The first user message
+            // measures its breathing room from that previous row's bottom.
+            let mut message_column_has_child = false;
             // The top-edge sentinel scrolls with the content and is the first
             // row of the loaded page, so it is reachable exactly by reaching
             // the start of history.
@@ -2127,11 +2137,13 @@ impl ChatView {
                 self.on_load_older.clone(),
             ) {
                 message_column = message_column.with_child(edge);
+                message_column_has_child = true;
             }
             // An inline notice (e.g. "No API key configured") leads the
             // transcript instead of floating over the app as a dialog.
             if let Some(notice) = self.notice.take() {
                 message_column = message_column.with_child(notice);
+                message_column_has_child = true;
             }
             // The rows the sticky turn header reads: the latest user message and
             // the next prompt after it, recorded as they paint.
@@ -2266,22 +2278,53 @@ impl ChatView {
             } else {
                 None
             };
+            // The one row that owns the extra breathing room at the top of the
+            // transcript: the first user message the pane draws. Its padding is
+            // measured from the viewport top when it opens the content, or from
+            // the preceding row's bottom when a sentinel/notice/prelude leads.
+            let first_user_index = self
+                .messages
+                .iter()
+                .position(|message| message.role == ChatRole::User);
+            let first_user_gap = |has_row_above: bool| {
+                if has_row_above {
+                    (FIRST_USER_TOP_GAP - spacing).max(0.0)
+                } else {
+                    FIRST_USER_TOP_GAP
+                }
+            };
             let folds = self.turn_fold.borrow().clone();
             let mut retained_keys = std::collections::HashSet::new();
             let mut turn_index = 0usize;
             for (batch_index, (key, start, end)) in batches.iter().enumerate() {
                 let folded = batch_index < last_batch && folds.get(key).copied().unwrap_or(false);
                 if folded {
-                    turn_index += self.messages[*start..=*end]
-                        .iter()
-                        .filter(|message| message.role == ChatRole::User)
-                        .count();
-                    message_column = message_column.with_child(folded_turn_row(
+                    let first_user_here = first_user_index
+                        .is_some_and(|index| (*start..=*end).contains(&index));
+                    let mut row = folded_turn_row(
                         app,
                         key,
                         end - start + 1,
                         self.turn_fold.clone(),
-                    ));
+                    );
+                    if first_user_here {
+                        row = Padding::new(
+                            row,
+                            EdgeInsets::new(
+                                0.0,
+                                first_user_gap(message_column_has_child),
+                                0.0,
+                                0.0,
+                            ),
+                        )
+                        .finish();
+                    }
+                    turn_index += self.messages[*start..=*end]
+                        .iter()
+                        .filter(|message| message.role == ChatRole::User)
+                        .count();
+                    message_column = message_column.with_child(row);
+                    message_column_has_child = true;
                     continue;
                 }
                 for index in *start..=*end {
@@ -2335,7 +2378,20 @@ impl ChatView {
                         }
                         turn_index += 1;
                     }
+                    if Some(index) == first_user_index {
+                        bubble = Padding::new(
+                            bubble,
+                            EdgeInsets::new(
+                                0.0,
+                                first_user_gap(message_column_has_child),
+                                0.0,
+                                0.0,
+                            ),
+                        )
+                        .finish();
+                    }
                     message_column = message_column.with_child(sticky.probe(index, bubble));
+                    message_column_has_child = true;
                     // A credential request is an inline card under the row
                     // that made it: left aligned, content-sized and capped at
                     // the reference's card width, never the chat/composer
@@ -2362,6 +2418,7 @@ impl ChatView {
                         message_column = message_column.with_child(
                             Align::new(card).with_alignment(Alignment::TopLeft).finish(),
                         );
+                        message_column_has_child = true;
                     }
                     if placeholder_after == Some(index) && !live_chain_drawn {
                         if let Some((label, elapsed)) = live_chain.as_ref() {
@@ -2371,6 +2428,7 @@ impl ChatView {
                                 true,
                                 Some((label.as_str(), *elapsed)),
                             ));
+                            message_column_has_child = true;
                             live_chain_drawn = true;
                         }
                     }

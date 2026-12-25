@@ -60,6 +60,9 @@ enum Scene {
     TranscriptNoText,
     TranscriptHistory,
     TranscriptPreview,
+    TranscriptFirstGapText,
+    TranscriptFirstGapPhoto,
+    TranscriptFirstGapSidePanel,
 }
 
 impl Scene {
@@ -76,6 +79,9 @@ impl Scene {
             Self::TranscriptNoText => "transcript-photo-no-text",
             Self::TranscriptHistory => "transcript-photo-history",
             Self::TranscriptPreview => "transcript-photo-preview",
+            Self::TranscriptFirstGapText => "transcript-first-gap-text",
+            Self::TranscriptFirstGapPhoto => "transcript-first-gap-photo",
+            Self::TranscriptFirstGapSidePanel => "transcript-first-gap-side-panel",
         }
     }
 
@@ -86,7 +92,10 @@ impl Scene {
             | Self::TranscriptMultiple
             | Self::TranscriptNoText
             | Self::TranscriptHistory
-            | Self::TranscriptPreview => vec2f(1280.0, 860.0),
+            | Self::TranscriptPreview
+            | Self::TranscriptFirstGapText
+            | Self::TranscriptFirstGapPhoto
+            | Self::TranscriptFirstGapSidePanel => vec2f(1280.0, 860.0),
             _ => vec2f(1440.0, 900.0),
         }
     }
@@ -284,7 +293,10 @@ fn render_scene(
             | Scene::TranscriptMultiple
             | Scene::TranscriptNoText
             | Scene::TranscriptHistory
-            | Scene::TranscriptPreview => {
+            | Scene::TranscriptPreview
+            | Scene::TranscriptFirstGapText
+            | Scene::TranscriptFirstGapPhoto
+            | Scene::TranscriptFirstGapSidePanel => {
                 s.composer_focused = false;
                 let chat = desktop.create_chat("Photo attachments", None, None)?;
                 let now = chrono::Utc::now().to_rfc3339();
@@ -371,6 +383,44 @@ fn render_scene(
                             &now,
                         )?;
                     }
+                    Scene::TranscriptFirstGapText
+                    | Scene::TranscriptFirstGapPhoto
+                    | Scene::TranscriptFirstGapSidePanel => {
+                        let with_photo = scene == Scene::TranscriptFirstGapPhoto
+                            || scene == Scene::TranscriptFirstGapSidePanel;
+                        let mut content = String::from(if with_photo {
+                            "The first message opens the transcript with 50 px above its photo."
+                        } else {
+                            "The first message opens the transcript with 50 px of free space."
+                        });
+                        if with_photo {
+                            content.push_str("\n\n");
+                            content.push_str(&attachment_block(&[Path::new(&flower)]));
+                        }
+                        insert_user("user-first-gap", &content)?;
+                        store.insert_chat_message(
+                            "assistant-first-gap",
+                            &chat,
+                            "assistant",
+                            "The first reply sits at the normal row rhythm, with no second top gap.",
+                            None,
+                            &now,
+                        )?;
+                        for index in 0..12 {
+                            insert_user(
+                                &format!("user-gap-{index}"),
+                                &format!("Follow-up message {index} keeps the normal spacing."),
+                            )?;
+                            store.insert_chat_message(
+                                &format!("assistant-gap-{index}"),
+                                &chat,
+                                "assistant",
+                                "A normal reply row for the scrolling transcript.",
+                                None,
+                                &now,
+                            )?;
+                        }
+                    }
                     _ => unreachable!(),
                 }
                 {
@@ -378,7 +428,72 @@ fn render_scene(
                     session.conversation_id = chat.clone();
                     session.path = workspace.to_string_lossy().to_string();
                 }
-                s.selected_id = Some(chat.clone());
+                if scene == Scene::TranscriptFirstGapSidePanel {
+                    let side_chat = desktop.create_chat("Side question", None, None)?;
+                    let store = desktop.store_clone();
+                    let side_store = desktop.store_clone();
+                    let side_user = side_chat.clone();
+                    // The side-panel agent keeps its own conversation; seed the
+                    // same first-message gap case in that separate transcript.
+                    side_store.insert_chat_message(
+                        "side-user-first-gap",
+                        &side_user,
+                        "user",
+                        &{
+                            let mut content = String::from(
+                                "The side-panel agent transcript opens with 50 px above its photo.",
+                            );
+                            content.push_str("\n\n");
+                            content.push_str(&attachment_block(&[Path::new(&flower)]));
+                            content
+                        },
+                        None,
+                        &now,
+                    )?;
+                    side_store.insert_chat_message(
+                        "side-assistant-first-gap",
+                        &side_chat,
+                        "assistant",
+                        "The side reply keeps the normal spacing under the user turn.",
+                        None,
+                        &now,
+                    )?;
+                    for index in 0..12 {
+                        store.insert_chat_message(
+                            &format!("side-user-gap-{index}"),
+                            &side_chat,
+                            "user",
+                            &format!("Side follow-up message {index} keeps the normal spacing."),
+                            None,
+                            &now,
+                        )?;
+                        store.insert_chat_message(
+                            &format!("side-assistant-gap-{index}"),
+                            &side_chat,
+                            "assistant",
+                            "A normal side reply row for scrolling.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    {
+                        let side_session = s
+                            .pane_sessions
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default();
+                        side_session.conversation_id = side_chat.clone();
+                        side_session.path = workspace.to_string_lossy().to_string();
+                    }
+                    s.right_sidebar_open = true;
+                    s.side_panel_maximized = false;
+                    s.side_split_ratio = 0.42;
+                    s.side_tabs = vec![SideTabKind::Agent];
+                    s.active_side_tab = 0;
+                    s.side_composer_focused = true;
+                    s.composer_focused = false;
+                } else {
+                    s.selected_id = Some(chat.clone());
+                }
                 s.refresh_messages(&desktop);
                 if scene == Scene::TranscriptPreview {
                     let controls = s.pane_controls_mut(pane);
@@ -392,6 +507,30 @@ fn render_scene(
     app_context.borrow().set_window_size(size);
     let mut root: Box<dyn Element> = Box::new(view);
     let app = prepare(&mut root, &app_context, size);
+    // The first-gap transcript scenes are long enough to scroll and must open
+    // at the top so the 50 px breathing room above the first user message is
+    // visible in the capture. `prepare` has already laid the transcript out
+    // once, so reset the real pane scroll now and repaint from offset zero.
+    if matches!(
+        scene,
+        Scene::TranscriptFirstGapText
+            | Scene::TranscriptFirstGapPhoto
+            | Scene::TranscriptFirstGapSidePanel
+    ) {
+        let main_pane = state.borrow().active_pane_id;
+        let snapshot = state.borrow().pane_chat_snapshot();
+        let ids: Vec<u64> = if scene == Scene::TranscriptFirstGapSidePanel {
+            vec![main_pane, goble_app::state::SIDE_AGENT_PANE_ID]
+        } else {
+            vec![main_pane]
+        };
+        for id in ids {
+            if let Some(session) = snapshot.get(&id) {
+                session.scroll.borrow_mut().reset();
+            }
+        }
+        let _ = paint_frame(&app, &mut root, size);
+    }
     // One more painted frame after the decode worker answered, so the preview
     // captures the real decoded pixels rather than the placeholder.
     let app = {
@@ -445,6 +584,9 @@ fn main() -> anyhow::Result<()> {
         Scene::TranscriptNoText,
         Scene::TranscriptHistory,
         Scene::TranscriptPreview,
+        Scene::TranscriptFirstGapText,
+        Scene::TranscriptFirstGapPhoto,
+        Scene::TranscriptFirstGapSidePanel,
     ];
     for dark in [true, false] {
         for scene in scenes {

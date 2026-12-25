@@ -9422,3 +9422,302 @@ fn narrow_composer_photo_strip_wraps_and_stays_inside_the_card() {
     cleanup_transcript_photo(&second);
     cleanup_transcript_photo(&third);
 }
+
+/// The first user message opens with 50 px of breathing room — above the text
+/// bubble when it has none, above the photo frame(s) when it carries photos.
+/// Later user messages and the agent's first reply keep the normal row rhythm.
+mod first_user_top_gap {
+    use super::*;
+    use crate::elements::chat_typography::USER_BUBBLE_RADIUS;
+    use crate::elements::photo_attachment::TRANSCRIPT_PHOTO_RADIUS;
+    use crate::geometry::RectF;
+    use crate::theme::Theme;
+
+    const GAP: f32 = super::super::transcript::FIRST_USER_TOP_GAP;
+
+    fn assert_close(what: &str, got: f32, want: f32) {
+        assert!(
+            (got - want).abs() < 0.05,
+            "{what}: got {got}, want {want}"
+        );
+    }
+
+    /// First turn plus enough filler rows that the transcript overflows every
+    /// test viewport, so scroll offset zero puts the content at the top edge.
+    fn messages(first_photos: Option<Vec<String>>) -> Vec<ChatMessage> {
+        let mut first = ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("First prompt")],
+        );
+        if let Some(photos) = first_photos {
+            first = first.with_photo_attachments(photos);
+        }
+        let mut rows = vec![
+            first,
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("First reply")],
+            ),
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Second prompt")],
+            ),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("Second reply")],
+            ),
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Third prompt")],
+            ),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("Third reply")],
+            ),
+        ];
+        for index in 0..30 {
+            rows.push(ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!("filler line {index}"))],
+            ));
+        }
+        rows
+    }
+
+    fn transcript_view(messages: Vec<ChatMessage>, side_panel: bool) -> Box<dyn Element> {
+        let scroll = Rc::new(RefCell::new(ScrollState::default()));
+        ChatView::new()
+            .with_messages(messages)
+            .with_scroll_state(scroll)
+            .with_context_row(!side_panel)
+            .with_composer_focused(true)
+            .finish()
+    }
+
+    fn viewport(commands: &[RenderCommand]) -> RectF {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::ClipRect(rect) => Some(*rect),
+                _ => None,
+            })
+            .expect("the transcript clips to its viewport")
+    }
+
+    fn text_origin(commands: &[RenderCommand], label: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} is drawn"))
+    }
+
+    fn bubble_for(commands: &[RenderCommand], app: &AppContext, label: &str) -> RectF {
+        let origin = text_origin(commands, label);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                    && (*corner_radius - USER_BUBBLE_RADIUS).abs() < 0.01
+                    && origin.x >= rect.min_x()
+                    && origin.x <= rect.max_x()
+                    && origin.y >= rect.min_y()
+                    && origin.y <= rect.max_y() =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} paints its right-aligned bubble"))
+    }
+
+    fn photo_frame(commands: &[RenderCommand]) -> RectF {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - TRANSCRIPT_PHOTO_RADIUS).abs() < 0.01 => Some(*rect),
+                _ => None,
+            })
+            .expect("the transcript photo frame paints its outline")
+    }
+
+    #[test]
+    fn first_user_bubble_sits_fifty_px_below_the_viewport_top_and_later_rows_keep_their_rhythm() {
+        let cases = [
+            ("main", 920.0_f32, 520.0_f32, false),
+            ("narrow", 360.0, 520.0, false),
+            ("side panel", 420.0, 520.0, true),
+        ];
+        for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            for (name, width, height, side_panel) in cases {
+                let app = AppContext {
+                    theme: theme.clone(),
+                    ..AppContext::default()
+                };
+                let mut view = transcript_view(messages(None), side_panel);
+                let commands = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+                let viewport = viewport(&commands);
+                let first = bubble_for(&commands, &app, "First prompt");
+                assert_close(
+                    &format!("{name}/{theme_name}: first user bubble offset from viewport top"),
+                    first.min_y() - viewport.min_y(),
+                    GAP,
+                );
+
+                let reply_first = text_origin(&commands, "First reply");
+                let second = bubble_for(&commands, &app, "Second prompt");
+                let reply_second = text_origin(&commands, "Second reply");
+                let third = bubble_for(&commands, &app, "Third prompt");
+
+                // The agent's first reply gets the same normal gap under its
+                // user bubble as every later reply; no extra 50 px there.
+                assert_close(
+                    &format!("{name}/{theme_name}: first reply keeps the normal gap"),
+                    reply_first.y - first.max_y(),
+                    reply_second.y - second.max_y(),
+                );
+                // Later user messages keep the normal gap under the reply
+                // above them too.
+                assert_close(
+                    &format!("{name}/{theme_name}: later user keeps the normal gap"),
+                    second.min_y() - reply_first.y,
+                    third.min_y() - reply_second.y,
+                );
+                assert!(
+                    (reply_first.y - first.max_y()) < GAP,
+                    "{name}/{theme_name}: the first reply is not pushed down by the \
+                     first-message breathing room: {}",
+                    reply_first.y - first.max_y()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_user_photo_frame_sits_fifty_px_below_the_viewport_top_before_and_after_decode() {
+        let photo = transcript_photo_fixture("first-gap.png", 160, 120);
+        let path = photo.to_string_lossy().to_string();
+        let cases = [
+            ("main", 920.0_f32, 520.0_f32, false),
+            ("narrow", 360.0, 520.0, false),
+            ("side panel", 420.0, 520.0, true),
+        ];
+        for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            for (name, width, height, side_panel) in cases {
+                // A fresh app context keeps the shared image cache cold, so the
+                // first frame is the placeholder and the next one the decode.
+                let app = AppContext {
+                    theme: theme.clone(),
+                    ..AppContext::default()
+                };
+                let mut view =
+                    transcript_view(messages(Some(vec![path.clone()])), side_panel);
+                let placeholder = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+                let placeholder_viewport = viewport(&placeholder);
+                let placeholder_frame = photo_frame(&placeholder);
+                assert_close(
+                    &format!("{name}/{theme_name}: placeholder photo frame top"),
+                    placeholder_frame.min_y() - placeholder_viewport.min_y(),
+                    GAP,
+                );
+                assert!(
+                    drawn_images(&placeholder).is_empty(),
+                    "{name}/{theme_name}: the placeholder frame carries no decoded pixels yet"
+                );
+
+                settle_photos(&app);
+                let decoded = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+                let decoded_viewport = viewport(&decoded);
+                let images = drawn_images(&decoded);
+                assert_eq!(images.len(), 1, "{name}/{theme_name}: one decoded photo");
+                let photo_rect = images[0].0;
+                assert_close(
+                    &format!("{name}/{theme_name}: decoded photo top"),
+                    photo_rect.min_y() - decoded_viewport.min_y(),
+                    GAP,
+                );
+                assert_close(
+                    &format!("{name}/{theme_name}: photo top does not jump on decode"),
+                    photo_rect.min_y(),
+                    placeholder_frame.min_y(),
+                );
+                let bubble = bubble_for(&decoded, &app, "First prompt");
+                assert!(
+                    bubble.min_y() > photo_rect.max_y() + 4.0,
+                    "{name}/{theme_name}: the bubble sits below the photo: {:?} vs {:?}",
+                    bubble,
+                    photo_rect
+                );
+            }
+        }
+        cleanup_transcript_photo(&photo);
+    }
+
+    #[test]
+    fn first_user_gap_is_stable_while_streaming_and_when_older_history_prepends() {
+        let app = AppContext::default();
+        let width = 720.0;
+        let height = 520.0;
+        let scroll = Rc::new(RefCell::new(ScrollState::default()));
+        let mut view = ChatView::new()
+            .with_messages(messages(None))
+            .with_scroll_state(scroll)
+            .with_composer_focused(true)
+            .finish();
+        let first = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+        let first_bubble = bubble_for(&first, &app, "First prompt");
+        let first_top = first_bubble.min_y() - viewport(&first).min_y();
+        assert_close("baseline first-user gap", first_top, GAP);
+
+        // Streaming: the tail reply grows while the reader stays at the top.
+        let mut streamed_messages = messages(None);
+        streamed_messages.push(ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text(
+                "streamed line\n\n".repeat(80),
+            )],
+        ));
+        let mut streamed_view = ChatView::new()
+            .with_messages(streamed_messages)
+            .with_scroll_state(Rc::new(RefCell::new(ScrollState::default())))
+            .with_composer_focused(true)
+            .finish();
+        let streamed = render_chat_with_layer(&mut streamed_view, vec2f(width, height), &app);
+        assert_close(
+            "first-user gap stays at 50 while streaming",
+            bubble_for(&streamed, &app, "First prompt").min_y() - viewport(&streamed).min_y(),
+            GAP,
+        );
+
+        // Paging: an older page prepends rows above the current first turn; the
+        // new first user message takes the 50 px top gap, still at the top of
+        // the transcript with no double gap.
+        let mut paged = vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Older prompt")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Older reply")]),
+        ];
+        paged.extend(messages(None));
+        let mut paged_view = ChatView::new()
+            .with_messages(paged)
+            .with_scroll_state(Rc::new(RefCell::new(ScrollState::default())))
+            .with_composer_focused(true)
+            .finish();
+        let paged_commands = render_chat_with_layer(&mut paged_view, vec2f(width, height), &app);
+        assert_close(
+            "prepended first user takes the 50 px gap",
+            bubble_for(&paged_commands, &app, "Older prompt").min_y()
+                - viewport(&paged_commands).min_y(),
+            GAP,
+        );
+    }
+}

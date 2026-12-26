@@ -94,8 +94,12 @@ pub struct ChatMessage {
     /// Photo files the user attached to this message, in submission order.
     /// Parsed from the stored `Attached files:` block (and also settable by a
     /// live host); the transcript draws them as rounded frames ABOVE the user
-    /// bubble while keeping non-image attachments in the existing text block.
+    /// bubble.
     pub photo_attachments: Vec<String>,
+    /// Non-image files the user attached to this message, in submission order.
+    /// Drawn as icon+basename tags above the user bubble so the raw filesystem
+    /// path is never shown in chat.
+    pub file_attachments: Vec<String>,
 }
 
 impl ChatMessage {
@@ -115,6 +119,7 @@ impl ChatMessage {
             work_finished_at: None,
             parent_message: false,
             photo_attachments: Vec::new(),
+            file_attachments: Vec::new(),
         }
     }
 
@@ -195,6 +200,12 @@ impl ChatMessage {
     /// Photo files attached to this user message, in submission order.
     pub fn with_photo_attachments(mut self, photos: Vec<String>) -> Self {
         self.photo_attachments = photos;
+        self
+    }
+
+    /// Non-image files attached to this user message, in submission order.
+    pub fn with_file_attachments(mut self, files: Vec<String>) -> Self {
+        self.file_attachments = files;
         self
     }
 

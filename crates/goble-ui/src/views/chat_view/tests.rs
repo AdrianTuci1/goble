@@ -3612,20 +3612,38 @@ fn the_attachments_draw_as_chips_over_the_editor() {
     let mut bare = ChatView::new().with_messages(messages.clone()).finish();
     let frame = render_element(&mut bare, vec2f(width, 520.0), &app);
     assert!(
-        line_of(&frame, "/tmp/notes.md").is_none(),
+        line_of(&frame, "notes.md").is_none(),
         "a view handed no attachments draws no chip: {frame:?}"
     );
 
     let mut attached = ChatView::new()
         .with_messages(messages)
-        .with_composer_attachments(vec!["/tmp/notes.md".to_string()])
+        .with_composer_attachments(vec!["/tmp/workspace/notes.md".to_string()])
         .finish();
     let frame = render_element(&mut attached, vec2f(width, 520.0), &app);
-    let chip = line_of(&frame, "/tmp/notes.md").expect("the attachment is drawn");
+    let chip = line_of(&frame, "notes.md").expect("the attachment draws its basename");
     let editor = line_of(&frame, "Ask anything...").expect("the editor is drawn");
     assert!(
         chip < editor,
         "the chip is over the editor it belongs to: {chip} against {editor}"
+    );
+    let texts: Vec<&str> = frame
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().all(|text| !text.contains("/tmp") && !text.contains('/')),
+        "the file tag shows no filesystem path: {texts:?}"
+    );
+    assert!(
+        frame.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source == "file-type:file-markdown"
+        )),
+        "the tag leads with the real markdown file-type icon"
     );
 }
 
@@ -9104,6 +9122,79 @@ fn a_transcript_user_photo_draws_above_the_bubble() {
     cleanup_transcript_photo(&photo);
 }
 
+/// Non-image transcript attachments draw as icon+basename tags above the user
+/// message bubble, matching the composer tag: no raw filesystem path is visible
+/// in the chat and each tag carries its real file-type icon.
+#[test]
+fn transcript_file_attachments_draw_basename_tags_with_real_icons_above_the_bubble() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Read these files")])
+        .with_file_attachments(vec![
+            "/tmp/workspace/notes.md".to_string(),
+            "/tmp/workspace/main.rs".to_string(),
+            "/tmp/workspace/report.pdf".to_string(),
+        ]);
+    let mut view = ChatView::new().with_messages(vec![message]).finish();
+    let commands = render_element(&mut view, vec2f(760.0, 640.0), &app);
+    let texts: Vec<(&str, Vector2F)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } => Some((text.as_str(), *origin)),
+            _ => None,
+        })
+        .collect();
+    for name in ["notes.md", "main.rs", "report.pdf"] {
+        assert!(
+            texts.iter().any(|(text, _)| *text == name),
+            "the tag draws the basename {name}: {texts:?}"
+        );
+    }
+    assert!(
+        texts
+            .iter()
+            .all(|(text, _)| !text.contains("/tmp") && !text.contains('/')),
+        "no filesystem path is visible in the chat: {texts:?}"
+    );
+    for icon in ["file-type:file-markdown", "file-type:file-rust", "file-type:file-pdf"] {
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawImage { source, .. } if source == icon
+            )),
+            "the real file-type icon {icon} paints"
+        );
+    }
+    let tags_bottom = texts
+        .iter()
+        .filter(|(text, _)| *text == "notes.md" || *text == "main.rs" || *text == "report.pdf")
+        .map(|(_, origin)| origin.y)
+        .fold(0.0_f32, f32::max);
+    let bubble = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                && (*corner_radius - crate::elements::chat_typography::USER_BUBBLE_RADIUS).abs()
+                    < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the user bubble is drawn");
+    assert!(
+        tags_bottom < bubble.min_y(),
+        "the file tags sit above the user message bubble: {tags_bottom} vs {:?}",
+        bubble
+    );
+}
+
 /// Multiple photos keep their order; a wide lane keeps them side by side and a
 /// narrow lane wraps the next photo onto a new run. An attachment-only message
 /// draws its photos without an empty text bubble.
@@ -9186,6 +9277,9 @@ fn multiple_transcript_photos_wrap_and_preserve_order() {
 /// button, Escape and a backdrop press all close it again.
 #[test]
 fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
+    use crate::elements::photo_attachment::{PHOTO_PREVIEW_CLOSE_INSET, PHOTO_PREVIEW_IMAGE_INSET};
+    use crate::test_util::render_element;
+
     let photo = transcript_photo_fixture("preview.png", 320, 180);
     let path = photo.to_string_lossy().to_string();
     let app = AppContext::default();
@@ -9207,7 +9301,18 @@ fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
     assert!(click_event_at(&mut view, &app, center));
     assert_eq!(*preview_state.borrow(), Some(path.clone()));
 
-    let opened = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    // The enlarged preview itself is a root/top-layer lightbox; ChatView only
+    // records the clicked path. Render and drive the real modal element here.
+    let open_lightbox = |state: Rc<RefCell<Option<String>>>| -> Box<dyn Element> {
+        let on_close = Rc::new(RefCell::new(move || *state.borrow_mut() = None))
+            as Rc<RefCell<dyn FnMut()>>;
+        crate::elements::photo_lightbox(&path, &app, on_close)
+    };
+    let close_state: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(Some(path.clone())));
+    let mut lightbox = open_lightbox(Rc::clone(&close_state));
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let opened = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
     let scrim_index = opened
         .iter()
         .position(|command| matches!(
@@ -9249,7 +9354,7 @@ fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
     );
     // Only the close X may paint a fill/stroke after the scrim: no rounded
     // panel, no card background and no border around the photo.
-    let overlay_fills: Vec<(RectF, f32)> = overlay
+    let overlay_fills: Vec<(crate::geometry::RectF, f32)> = overlay
         .iter()
         .filter_map(|command| match command {
             RenderCommand::FillRect {
@@ -9279,16 +9384,14 @@ fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
         }),
         "no border traces the photo or a panel around it"
     );
-    let inset = crate::elements::photo_attachment::PHOTO_PREVIEW_CLOSE_INSET;
     assert!(
-        (close_button.max_x() - (scrim.max_x() - inset)).abs() < 0.6
-            && (close_button.min_y() - (scrim.min_y() + inset)).abs() < 0.6,
+        (close_button.max_x() - (scrim.max_x() - PHOTO_PREVIEW_CLOSE_INSET)).abs() < 0.6
+            && (close_button.min_y() - (scrim.min_y() + PHOTO_PREVIEW_CLOSE_INSET)).abs() < 0.6,
         "the X sits at the absolute top-right corner of the viewport: {close_button:?} in {scrim:?}"
     );
-    let image_inset = crate::elements::photo_attachment::PHOTO_PREVIEW_IMAGE_INSET;
     assert!(
-        preview_image.0.width() <= scrim.width() - image_inset * 2.0 + 1.0
-            && preview_image.0.height() <= scrim.height() - image_inset * 2.0 + 1.0,
+        preview_image.0.width() <= scrim.width() - PHOTO_PREVIEW_IMAGE_INSET * 2.0 + 1.0
+            && preview_image.0.height() <= scrim.height() - PHOTO_PREVIEW_IMAGE_INSET * 2.0 + 1.0,
         "the photo is aspect-fit constrained to the viewport: {:?} in {scrim:?}",
         preview_image.0
     );
@@ -9308,67 +9411,44 @@ fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
         close_button.min_x() + close_button.width() * 0.5,
         close_button.min_y() + close_button.height() * 0.5,
     );
-    assert!(click_event_at(&mut view, &app, close_center));
-    assert_eq!(*preview_state.borrow(), None, "the empty X close button closes it");
+    assert!(click_event_at(&mut lightbox, &app, close_center));
+    assert_eq!(*close_state.borrow(), None, "the X close button closes it");
 
     // Escape closes it again.
-    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    let frame = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    let thumb = drawn_images(&frame)[0].0;
-    assert!(click_event_at(
-        &mut view,
-        &app,
-        vec2f(
-            thumb.min_x() + thumb.width() * 0.5,
-            thumb.min_y() + thumb.height() * 0.5
-        )
-    ));
-    assert_eq!(*preview_state.borrow(), Some(path.clone()));
-    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    *close_state.borrow_mut() = Some(path.clone());
+    let mut lightbox = open_lightbox(Rc::clone(&close_state));
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
     let escape = DispatchedEvent::KeyDown {
         key: "Escape".to_string(),
         modifiers: crate::event::ModifiersState::none(),
     };
-    assert!(view.dispatch_event(
+    assert!(lightbox.dispatch_event(
         &escape,
         &mut crate::elements::EventContext::default(),
         &app
     ));
-    assert_eq!(*preview_state.borrow(), None, "Escape closes the preview");
+    assert_eq!(*close_state.borrow(), None, "Escape closes the preview");
 
     // A backdrop press closes it too.
-    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    let frame = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    let thumb = drawn_images(&frame)[0].0;
-    assert!(click_event_at(
-        &mut view,
-        &app,
-        vec2f(
-            thumb.min_x() + thumb.width() * 0.5,
-            thumb.min_y() + thumb.height() * 0.5
-        )
-    ));
-    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    assert!(click_event_at(&mut view, &app, vec2f(4.0, 4.0)));
-    assert_eq!(*preview_state.borrow(), None, "a backdrop press closes the preview");
-    let closed = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
-    assert!(
-        !closed.iter().any(|command| matches!(
-            command,
-            RenderCommand::FillRect { color, .. }
-                if *color == crate::color::ColorU::new(0, 0, 0, 110)
-        )),
-        "no scrim remains after closing"
-    );
+    *close_state.borrow_mut() = Some(path.clone());
+    let mut lightbox = open_lightbox(Rc::clone(&close_state));
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    assert!(click_event_at(&mut lightbox, &app, vec2f(4.0, 4.0)));
+    assert_eq!(*close_state.borrow(), None, "a backdrop press closes the preview");
     cleanup_transcript_photo(&photo);
 }
-
 
 /// The enlarged preview is backdrop-only in both themes: no panel, card,
 /// border, header or filename row, and the visible X sits at the absolute
 /// top-right of the viewport (clear of an aspect-fit photo).
 #[test]
 fn photo_preview_is_backdrop_only_with_absolute_top_right_x_in_dark_and_light() {
+    use crate::elements::photo_attachment::PHOTO_PREVIEW_CLOSE_INSET;
+    use crate::test_util::render_element;
     use crate::theme::Theme;
 
     let photo = transcript_photo_fixture("frameless-preview.png", 320, 180);
@@ -9379,17 +9459,15 @@ fn photo_preview_is_backdrop_only_with_absolute_top_right_x_in_dark_and_light() 
                 theme: theme.clone(),
                 ..AppContext::default()
             };
-            let preview_state: Rc<RefCell<Option<String>>> =
+            let state: Rc<RefCell<Option<String>>> =
                 Rc::new(RefCell::new(Some(path.clone())));
-            let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("See this")])
-                .with_photo_attachments(vec![path.clone()]);
-            let mut view = ChatView::new()
-                .with_messages(vec![message])
-                .with_photo_preview_state(Rc::clone(&preview_state))
-                .finish();
-            let _ = render_chat_with_layer(&mut view, size, &app);
+            let on_close = Rc::new(RefCell::new(move || {
+                *state.borrow_mut() = None;
+            })) as Rc<RefCell<dyn FnMut()>>;
+            let mut lightbox = crate::elements::photo_lightbox(&path, &app, on_close);
+            let _ = render_element(&mut lightbox, size, &app);
             settle_photos(&app);
-            let commands = render_chat_with_layer(&mut view, size, &app);
+            let commands = render_element(&mut lightbox, size, &app);
             let scrim_index = commands
                 .iter()
                 .position(|command| matches!(
@@ -9451,10 +9529,10 @@ fn photo_preview_is_backdrop_only_with_absolute_top_right_x_in_dark_and_light() 
                 overlay_fills, 1,
                 "{theme_name}/{name}: no panel/card fill behind the photo"
             );
-            let inset = crate::elements::photo_attachment::PHOTO_PREVIEW_CLOSE_INSET;
             assert!(
-                (close_button.max_x() - (scrim.max_x() - inset)).abs() < 0.6
-                    && (close_button.min_y() - (scrim.min_y() + inset)).abs() < 0.6,
+                (close_button.max_x() - (scrim.max_x() - PHOTO_PREVIEW_CLOSE_INSET)).abs() < 0.6
+                    && (close_button.min_y() - (scrim.min_y() + PHOTO_PREVIEW_CLOSE_INSET)).abs()
+                        < 0.6,
                 "{theme_name}/{name}: X at absolute viewport top-right: {close_button:?} in {scrim:?}"
             );
             assert!(

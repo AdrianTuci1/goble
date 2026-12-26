@@ -4815,15 +4815,27 @@ fn composer_photo_removal_keeps_non_image_file_chips() {
     let (_, commands) = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
     let texts = drawn_texts(&commands);
     assert!(
-        texts.iter().any(|text| text == "/tmp/notes.md"),
-        "the non-image attachment keeps its file chip: {texts:?}"
+        texts.iter().any(|text| text == "notes.md"),
+        "the non-image attachment draws its basename only: {texts:?}"
+    );
+    assert!(
+        texts.iter().all(|text| !text.contains("/tmp") && !text.contains('/')),
+        "the file chip never shows the filesystem path: {texts:?}"
+    );
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source == "file-type:file-markdown"
+        )),
+        "the file chip carries the real markdown file icon"
     );
     assert_eq!(
         commands
             .iter()
             .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
             .count(),
-        1
+        2,
+        "one photo thumbnail plus one real markdown file-type icon"
     );
     assert_eq!(
         thumbnail_frame_count(&commands, &app),
@@ -4855,11 +4867,12 @@ fn composer_photo_removal_keeps_non_image_file_chips() {
             .iter()
             .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
             .count(),
-        0
+        1,
+        "only the file-type icon remains once the photo is removed"
     );
     assert!(drawn_texts(&commands)
         .iter()
-        .any(|text| text == "/tmp/notes.md"));
+        .any(|text| text == "notes.md"));
     cleanup_photo_fixture(&photo);
 }
 

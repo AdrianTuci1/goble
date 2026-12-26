@@ -14,7 +14,7 @@ use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, ContextRing, ContextRingPopover, ContextUsage,
     CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
-    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
+    Empty, EventContext, Expanded, FileAttachmentRow, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem,
     Spacer, Text, TextArea, Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS,
@@ -1713,39 +1713,21 @@ impl ChatComposer {
     /// The files the attach control picked, one quiet chip each. The same row
     /// rides over the normal editor and over the extended mini's strip, so an
     /// attachment stays visible in both states.
-    fn attachment_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let files: Vec<(usize, &String)> = self
+    fn attachment_row(&self, _app: &AppContext) -> Option<Box<dyn Element>> {
+        let files: Vec<(usize, String)> = self
             .attachments
             .iter()
             .enumerate()
             .filter(|(_, attachment)| !is_photo_attachment(attachment))
+            .map(|(index, attachment)| (index, attachment.clone()))
             .collect();
         if files.is_empty() {
             return None;
         }
-        let mut attachment_row = Wrap::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0)
-            .with_run_spacing(6.0);
-        for (_, attachment) in files {
-            // A chip is one more rounded control: 24pt tall, its own 1px
-            // outline, the raised fill, so it reads as part of the field it
-            // belongs to rather than as a loose label.
-            let chip = Container::new(
-                Text::new(attachment.clone())
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_font_size(CONTROL_TEXT_SIZE)
-                    .with_max_lines(1)
-                    .finish(),
-            )
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
-            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-            .with_corner_radius(COMPOSER_CONTROL_RADIUS)
-            .with_padding(EdgeInsets::new(8.0, 3.0, 8.0, 3.0))
-            .finish();
-            attachment_row = attachment_row.with_child(chip);
-        }
-        Some(attachment_row.finish())
+        // Each file tag shows only its basename with the real file-type icon;
+        // the full path stays in the tooltip and the remove control removes
+        // that attachment by its original index in the host-owned list.
+        Some(FileAttachmentRow::new(files, self.on_remove_attachment.clone()).finish())
     }
 
     /// The photo strip over the editor: one fixed rounded thumbnail per image

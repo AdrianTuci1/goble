@@ -20,7 +20,7 @@ use crate::elements::table_grid::{TableCell, TableGrid};
 use crate::elements::terminal_block::TerminalBlockPlumbing;
 use crate::elements::{
     Axis, Border, Chip, ConstrainedBox, Container, CrossAxisAlignment, Divider, EdgeInsets,
-    Element, Empty, Expanded, Fill, Flex, HoverRow, Icon, InlineText, LayoutContext,
+    Element, Empty, Expanded, FileAttachmentRow, Fill, Flex, HoverRow, Icon, InlineText, LayoutContext,
     MainAxisAlignment, MainAxisSize, Padding, PaintContext, PhotoGrid, Point, ScrollState,
     Scrollable, SizeConstraint, TerminalFilter, Text, TextSpan, TopbarButton,
 };
@@ -225,6 +225,9 @@ pub struct ChatMessageBubble {
     /// Photo files attached to a user message, drawn as rounded frames ABOVE
     /// the message bubble (never inside it).
     photo_attachments: Vec<String>,
+    /// Non-image files attached to a user message, drawn as icon+basename tags
+    /// ABOVE the message bubble (never as raw filesystem paths in its text).
+    file_attachments: Vec<String>,
     /// Clicking one of those frames opens the host's enlarged photo preview.
     on_open_photo: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
     band_padding: Option<EdgeInsets>,
@@ -264,6 +267,7 @@ impl ChatMessageBubble {
             on_show_origin: None,
             parent_message_key: None,
             photo_attachments: Vec::new(),
+            file_attachments: Vec::new(),
             on_open_photo: None,
             band_padding: None,
             root: None,
@@ -303,6 +307,13 @@ impl ChatMessageBubble {
     /// message bubble, in submission order.
     pub fn with_photo_attachments(mut self, photos: Vec<String>) -> Self {
         self.photo_attachments = photos;
+        self
+    }
+
+    /// Non-image files attached to a user message: icon+basename tags drawn
+    /// above the message bubble, in submission order.
+    pub fn with_file_attachments(mut self, files: Vec<String>) -> Self {
+        self.file_attachments = files;
         self
     }
 
@@ -698,9 +709,10 @@ impl ChatMessageBubble {
             )
         });
         let band = Container::new(content).with_padding(band_padding);
-        // A user message with photos draws the rounded photo frames ABOVE its
-        // text bubble (never inside it). An attachment-only message has no
-        // bubble body at all: the photos are the message.
+        // A user message with attachments draws them ABOVE its text bubble
+        // (never inside it): photos as rounded photo frames, non-image files
+        // as icon+basename tags. An attachment-only message has no bubble body
+        // at all: the attachments are the message.
         let photos = (self.role == ChatRole::User
             && !parent_message
             && !self.photo_attachments.is_empty())
@@ -711,6 +723,36 @@ impl ChatMessageBubble {
             )
             .finish()
         });
+        let files = (self.role == ChatRole::User
+            && !parent_message
+            && !self.file_attachments.is_empty())
+        .then(|| {
+            FileAttachmentRow::new(
+                self.file_attachments
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(index, path)| (index, path))
+                    .collect(),
+                None,
+            )
+            .finish()
+        });
+        let attachments = match (photos, files) {
+            (None, None) => None,
+            (Some(photos), None) => Some(photos),
+            (None, Some(files)) => Some(files),
+            (Some(photos), Some(files)) => Some(
+                Flex::column()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_cross_axis_alignment(CrossAxisAlignment::End)
+                    .with_child(photos)
+                    .with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish())
+                    .with_child(files)
+                    .finish(),
+            ),
+        }
+        .map(|attachments| RightAlignedBubble::new(attachments).finish());
         let has_bubble_content = !self.fragments.is_empty()
             || self.origin_header.is_some()
             || has_chain_call
@@ -732,18 +774,15 @@ impl ChatMessageBubble {
             // padding is the transcript's own inset, not a surface.
             ChatRole::Assistant | ChatRole::Tool => band.finish(),
         };
-        self.root = Some(match (photos, has_bubble_content) {
-            (Some(photos), true) => {
-                let photos = RightAlignedBubble::new(photos).finish();
-                Flex::column()
-                    .with_main_axis_size(MainAxisSize::Min)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_child(photos)
-                    .with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish())
-                    .with_child(bubble)
-                    .finish()
-            }
-            (Some(photos), false) => RightAlignedBubble::new(photos).finish(),
+        self.root = Some(match (attachments, has_bubble_content) {
+            (Some(attachments), true) => Flex::column()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(attachments)
+                .with_child(Empty::new().with_size(vec2f(0.0, 8.0)).finish())
+                .with_child(bubble)
+                .finish(),
+            (Some(attachments), false) => attachments,
             (None, _) => bubble,
         });
     }

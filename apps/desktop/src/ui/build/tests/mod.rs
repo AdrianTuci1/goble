@@ -36,6 +36,7 @@ mod frame;
 mod helpers;
 mod layout;
 mod overview;
+mod photo_preview;
 mod settings;
 mod side_chat;
 mod side_panel;

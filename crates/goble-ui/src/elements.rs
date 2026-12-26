@@ -86,6 +86,10 @@ pub use dropdown_menu::{DropdownItem, DropdownMenu};
 pub use edge_fade::{EdgeFade, EdgeFadeEdge, CHAT_EDGE_FADE_HEIGHT};
 pub use empty::Empty;
 pub use expanded::Expanded;
+pub use file_attachment::{
+    attachment_basename, FileAttachmentRow, FileAttachmentTag, FILE_ATTACHMENT_TAG_GAP,
+    FILE_ATTACHMENT_TAG_HEIGHT, FILE_ATTACHMENT_TAG_ICON_SIZE, FILE_ATTACHMENT_TAG_MAX_WIDTH,
+};
 pub use file_icon::{file_icon, file_icon_name, FileTypeIcon};
 pub use flex::Flex;
 pub use header::Header;
@@ -938,6 +942,7 @@ pub mod drawer;
 pub mod dropdown_menu;
 pub mod empty;
 pub mod expanded;
+pub mod file_attachment;
 pub mod file_icon;
 pub mod flex;
 pub mod group_chat_message;

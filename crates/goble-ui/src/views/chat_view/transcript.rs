@@ -22,7 +22,7 @@ use crate::elements::{
     ConstrainedBox, Container, ContentLane, CredentialCard, CrossAxisAlignment, Divider, EdgeFade,
     EdgeInsets, Element, Empty, Expanded, Fill, Flex, HistoryLoadStatus, HoverRow, Icon,
     MainAxisAlignment, MainAxisSize, MemoizedElement, ModelMenu, Padding, Point,
-    photo_lightbox, QueuedMessagesCard, QuickActionButton, RunningIndicator, ScrollState,
+    QueuedMessagesCard, QuickActionButton, RunningIndicator, ScrollState,
     Scrollable, SlashMenu, Spacer, Stack, Text, Tooltip, TooltipPosition, TurnActivity, TurnStatus,
     TurnStatusFooter, CREDENTIAL_CARD_MAX_WIDTH,
 };
@@ -2233,6 +2233,9 @@ impl ChatView {
                                 *preview.borrow_mut() = Some(path);
                             });
                     }
+                    if !message.file_attachments.is_empty() {
+                        bubble = bubble.with_file_attachments(message.file_attachments.clone());
+                    }
                     if message.parent_message {
                         let key = message
                             .id
@@ -3146,26 +3149,17 @@ impl ChatView {
         // out with the full pane constraint and spans the whole pane, so it
         // never resizes with the content. The chrome above reserves the bar's
         // height (`header_height`), so the transcript still starts under it.
-        let mut root = match self.header.take() {
+        let root = match self.header.take() {
             Some(header) => Stack::new()
                 .with_children(vec![body])
                 .with_overlay(header, Vector2F::zero())
                 .finish(),
             None => body,
         };
-        // The enlarged transcript photo preview sits on top of the whole pane
-        // as a modal backdrop; its X, Escape and backdrop click close it.
-        if let Some(path) = self.photo_preview.borrow().clone() {
-            let close_cell = self.photo_preview.clone();
-            let close = Rc::new(RefCell::new(move || {
-                *close_cell.borrow_mut() = None;
-            })) as Rc<RefCell<dyn FnMut()>>;
-            let overlay = photo_lightbox(&path, app, close);
-            root = Stack::new()
-                .with_children(vec![root])
-                .with_overlay(overlay, Vector2F::zero())
-                .finish();
-        }
+        // The enlarged transcript photo preview is painted by the window's
+        // root view on its top overlay layer so it covers the whole app
+        // window, including the general topbar/chrome. This pane only records
+        // the clicked path in the shared cell; the root reads it every frame.
         self.root = Some(root);
     }
 

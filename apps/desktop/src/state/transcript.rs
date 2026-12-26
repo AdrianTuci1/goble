@@ -892,11 +892,13 @@ fn attachment_line_path(line: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
-/// Split the attachment block into the lines that stay visible (non-images)
-/// and the photo paths that the transcript renders as frames above the bubble.
-fn split_attachment_lines(block: &str) -> (Vec<String>, Vec<String>) {
+/// Split the attachment block into any lines that stay visible, the photo
+/// paths rendered as frames above the bubble, and the non-image paths rendered
+/// as icon+basename tags above the bubble.
+fn split_attachment_lines(block: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut kept = Vec::new();
     let mut photos = Vec::new();
+    let mut files = Vec::new();
     for line in block.lines() {
         if line.trim().is_empty() {
             continue;
@@ -904,53 +906,99 @@ fn split_attachment_lines(block: &str) -> (Vec<String>, Vec<String>) {
         if let Some(path) = attachment_line_path(line) {
             if goble_ui::elements::is_photo_attachment(&path) {
                 photos.push(path);
-                continue;
+            } else {
+                files.push(path);
             }
+            continue;
         }
         kept.push(line.to_string());
     }
-    (kept, photos)
+    (kept, photos, files)
+}
+
+/// The attached files parsed out of a stored user message.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ParsedUserAttachments {
+    /// The remaining prose that a bubble should display.
+    pub display: String,
+    /// Photo paths, rendered as photo frames above the bubble.
+    pub photos: Vec<String>,
+    /// Non-image paths, rendered as icon+basename tags above the bubble.
+    pub files: Vec<String>,
+}
+
+impl ParsedUserAttachments {
+    fn empty(content: &str) -> Self {
+        Self {
+            display: content.to_string(),
+            photos: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    fn has_attachments(&self) -> bool {
+        !self.photos.is_empty() || !self.files.is_empty()
+    }
 }
 
 /// Parse the `Attached files:` block `with_attachments` writes into a stored
-/// user message. Photo lines move out of the visible text into the returned
-/// path list (rendered as photo frames above the bubble); non-image lines keep
-/// their exact existing representation under the same headers.
-pub(crate) fn parse_user_photo_attachments(content: &str) -> (String, Vec<String>) {
+/// user message. Photo paths become photo frames above the bubble, non-image
+/// paths become icon+basename file tags above the bubble, and neither raw path
+/// stays in the visible bubble text. The stored content itself is untouched, so
+/// the model still receives the exact file list.
+pub(crate) fn parse_user_attachments(content: &str) -> ParsedUserAttachments {
     if let Some(position) = content.rfind(ATTACHED_FILES_HEADER) {
         let body = &content[..position];
         let block = &content[position + ATTACHED_FILES_HEADER.len()..];
-        let (kept, photos) = split_attachment_lines(block);
-        if photos.is_empty() {
-            return (content.to_string(), Vec::new());
-        }
-        if kept.is_empty() {
-            return (body.trim_end().to_string(), photos);
+        let (kept, photos, files) = split_attachment_lines(block);
+        if photos.is_empty() && files.is_empty() {
+            return ParsedUserAttachments::empty(content);
         }
         let mut display = body.trim_end().to_string();
-        display.push_str("\n\nAttached files:\n");
-        for line in kept {
-            display.push_str(&line);
-            display.push('\n');
+        if !kept.is_empty() {
+            display.push_str("\n\nAttached files:\n");
+            for line in kept {
+                display.push_str(&line);
+                display.push('\n');
+            }
+            display = display.trim_end().to_string();
         }
-        return (display.trim_end().to_string(), photos);
+        return ParsedUserAttachments {
+            display,
+            photos,
+            files,
+        };
     }
     if let Some(rest) = content.strip_prefix(ATTACHMENT_ONLY_HEADER) {
-        let (kept, photos) = split_attachment_lines(rest);
-        if photos.is_empty() {
-            return (content.to_string(), Vec::new());
+        let (kept, photos, files) = split_attachment_lines(rest);
+        if photos.is_empty() && files.is_empty() {
+            return ParsedUserAttachments::empty(content);
         }
         if kept.is_empty() {
-            return (String::new(), photos);
+            return ParsedUserAttachments {
+                display: String::new(),
+                photos,
+                files,
+            };
         }
         let mut display = String::from(ATTACHMENT_ONLY_HEADER);
         for line in kept {
             display.push_str(&line);
             display.push('\n');
         }
-        return (display.trim_end().to_string(), photos);
+        return ParsedUserAttachments {
+            display: display.trim_end().to_string(),
+            photos,
+            files,
+        };
     }
-    (content.to_string(), Vec::new())
+    ParsedUserAttachments::empty(content)
+}
+
+/// Compatibility wrapper for callers that only care about photo attachments.
+pub(crate) fn parse_user_photo_attachments(content: &str) -> (String, Vec<String>) {
+    let parsed = parse_user_attachments(content);
+    (parsed.display, parsed.photos)
 }
 
 pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMessage {
@@ -982,14 +1030,17 @@ pub(crate) fn parse_chat_row(row: &goble_desktop_service::ChatMessage) -> ChatMe
             )],
         )
     } else if role == ChatRole::User {
-        let (display_content, photos) = parse_user_photo_attachments(&row.content);
-        let mut message = if display_content.trim().is_empty() {
+        let parsed = parse_user_attachments(&row.content);
+        let mut message = if parsed.display.trim().is_empty() {
             ChatMessage::new(role, Vec::new())
         } else {
-            ChatMessage::from_markdown(role, display_content)
+            ChatMessage::from_markdown(role, parsed.display)
         };
-        if !photos.is_empty() {
-            message = message.with_photo_attachments(photos);
+        if !parsed.photos.is_empty() {
+            message = message.with_photo_attachments(parsed.photos);
+        }
+        if !parsed.files.is_empty() {
+            message = message.with_file_attachments(parsed.files);
         }
         message
     } else {
@@ -1037,9 +1088,10 @@ mod tests {
         );
     }
 
-    /// A stored user message with photos splits its `Attached files:` block:
-    /// the real image paths become transcript photo attachments in order, while
-    /// the visible text keeps the prompt and any non-image attachment lines.
+    /// A stored user message with attachments splits its `Attached files:`
+    /// block: image paths become transcript photo frames in order and
+    /// non-image paths become file tags, while neither raw path stays in the
+    /// visible prose.
     #[test]
     fn user_rows_parse_photo_attachments_out_of_the_stored_block() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1057,25 +1109,26 @@ mod tests {
                 tall.to_string_lossy().to_string(),
             ],
         );
-        let (display, photos) = parse_user_photo_attachments(&content);
+        let parsed = parse_user_attachments(&content);
         assert_eq!(
-            photos,
+            parsed.photos,
             vec![
                 photo.to_string_lossy().to_string(),
                 tall.to_string_lossy().to_string()
             ],
             "photo paths are kept in submission order"
         );
-        assert!(display.starts_with("look at these"), "{display}");
-        assert!(display.contains("Attached files:"), "{display}");
-        assert!(
-            display.contains(&notes.to_string_lossy().to_string()),
-            "non-image attachments keep their existing line: {display}"
+        assert_eq!(
+            parsed.files,
+            vec![notes.to_string_lossy().to_string()],
+            "non-image paths are kept for the file tags, in order"
         );
+        assert_eq!(parsed.display, "look at these");
         assert!(
-            !display.contains(&photo.to_string_lossy().to_string())
-                && !display.contains(&tall.to_string_lossy().to_string()),
-            "image paths are not duplicated in the bubble text: {display}"
+            !parsed.display.contains("Attached files:")
+                && !parsed.display.contains(&notes.to_string_lossy().to_string()),
+            "no attachment path or header is duplicated in the bubble text: {}",
+            parsed.display
         );
         let row = goble_desktop_service::ChatMessage {
             id: "u1".to_string(),
@@ -1086,12 +1139,15 @@ mod tests {
         };
         let message = parse_chat_row(&row);
         assert_eq!(message.photo_attachments.len(), 2);
+        assert_eq!(message.file_attachments.len(), 1);
+        assert!(message.file_attachments[0].ends_with("notes.md"));
         let visible = format!("{:?}", message.fragments);
         assert!(visible.contains("look at these"), "{visible}");
-        assert!(visible.contains("notes.md"), "{visible}");
         assert!(
-            !visible.contains("shot.png") && !visible.contains("tall.webp"),
-            "image paths are not duplicated into the displayed fragments: {visible}"
+            !visible.contains("shot.png")
+                && !visible.contains("tall.webp")
+                && !visible.contains(&notes.to_string_lossy().to_string()),
+            "attachment paths are not duplicated into the displayed fragments: {visible}"
         );
     }
 
@@ -1122,28 +1178,39 @@ mod tests {
         assert_eq!(message.photo_attachments.len(), 1);
     }
 
-    /// Mixed attachment-only drafts keep the non-image line under the header
-    /// while still lifting the photo out into the frame list.
+    /// Mixed attachment-only drafts lift both kinds out of the visible text:
+    /// the photo into the frame list and the non-image file into its tag list.
     #[test]
-    fn mixed_attachment_only_drafts_keep_non_image_lines() {
+    fn mixed_attachment_only_drafts_lift_all_attachments() {
         let content = "The user submitted these files with no message:\n- /tmp/a.png (binary file, 7 B)\n- /tmp/notes.txt (text file, 6 B)\n";
-        let (display, photos) = parse_user_photo_attachments(content);
-        assert_eq!(photos, vec!["/tmp/a.png".to_string()]);
-        assert_eq!(
-            display,
-            "The user submitted these files with no message:\n- /tmp/notes.txt (text file, 6 B)"
-        );
+        let parsed = parse_user_attachments(content);
+        assert_eq!(parsed.photos, vec!["/tmp/a.png".to_string()]);
+        assert_eq!(parsed.files, vec!["/tmp/notes.txt".to_string()]);
+        assert_eq!(parsed.display, "");
     }
 
-    /// A stored prompt with no attachments (or only non-image files) parses
-    /// exactly as before: nothing is lifted into photo frames and the text is
-    /// untouched.
+    /// A stored prompt with only non-image files still lifts them out into
+    /// file tags; the persisted content keeps the raw block for the model, but
+    /// the visible chat text never names the filesystem path.
     #[test]
-    fn non_image_attachment_rows_stay_unchanged() {
+    fn non_image_attachment_rows_become_file_tags() {
         let content = "read this\n\nAttached files:\n- /tmp/notes.md (text file, 6 B)\n";
-        let (display, photos) = parse_user_photo_attachments(content);
-        assert!(photos.is_empty());
-        assert_eq!(display, content);
+        let parsed = parse_user_attachments(content);
+        assert!(parsed.photos.is_empty());
+        assert_eq!(parsed.files, vec!["/tmp/notes.md".to_string()]);
+        assert_eq!(parsed.display, "read this");
+        let row = goble_desktop_service::ChatMessage {
+            id: "u-files".to_string(),
+            role: "user".to_string(),
+            content: content.to_string(),
+            tool_calls: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let message = parse_chat_row(&row);
+        assert_eq!(message.file_attachments, vec!["/tmp/notes.md".to_string()]);
+        let visible = format!("{:?}", message.fragments);
+        assert!(visible.contains("read this"), "{visible}");
+        assert!(!visible.contains("/tmp/notes.md"), "{visible}");
     }
 
     /// A history reload goes through the same parse cache: an unchanged stored

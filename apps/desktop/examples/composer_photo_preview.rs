@@ -55,14 +55,19 @@ enum Scene {
     ComposerNarrow,
     ComposerSidePanel,
     ComposerFloatingPanel,
+    ComposerFileTags,
+    ComposerFileTagsNarrow,
     TranscriptSingle,
     TranscriptMultiple,
     TranscriptNoText,
     TranscriptHistory,
     TranscriptPreview,
+    TranscriptPreviewNarrow,
+    TranscriptPreviewSidePanel,
     TranscriptFirstGapText,
     TranscriptFirstGapPhoto,
     TranscriptFirstGapSidePanel,
+    TranscriptFileTags,
 }
 
 impl Scene {
@@ -74,28 +79,37 @@ impl Scene {
             Self::ComposerNarrow => "composer-photo-narrow",
             Self::ComposerSidePanel => "composer-photo-sidepanel",
             Self::ComposerFloatingPanel => "composer-photo-floating-panel",
+            Self::ComposerFileTags => "composer-file-tags",
+            Self::ComposerFileTagsNarrow => "composer-file-tags-narrow",
             Self::TranscriptSingle => "transcript-photo-single",
             Self::TranscriptMultiple => "transcript-photo-multiple",
             Self::TranscriptNoText => "transcript-photo-no-text",
             Self::TranscriptHistory => "transcript-photo-history",
             Self::TranscriptPreview => "transcript-photo-preview",
+            Self::TranscriptPreviewNarrow => "transcript-photo-preview-narrow",
+            Self::TranscriptPreviewSidePanel => "transcript-photo-preview-sidepanel",
             Self::TranscriptFirstGapText => "transcript-first-gap-text",
             Self::TranscriptFirstGapPhoto => "transcript-first-gap-photo",
             Self::TranscriptFirstGapSidePanel => "transcript-first-gap-side-panel",
+            Self::TranscriptFileTags => "transcript-file-tags",
         }
     }
 
     fn size(self) -> Vector2F {
         match self {
-            Self::ComposerNarrow => vec2f(480.0, 820.0),
+            Self::ComposerNarrow
+            | Self::ComposerFileTagsNarrow
+            | Self::TranscriptPreviewNarrow => vec2f(480.0, 820.0),
             Self::TranscriptSingle
             | Self::TranscriptMultiple
             | Self::TranscriptNoText
             | Self::TranscriptHistory
             | Self::TranscriptPreview
+            | Self::TranscriptPreviewSidePanel
             | Self::TranscriptFirstGapText
             | Self::TranscriptFirstGapPhoto
-            | Self::TranscriptFirstGapSidePanel => vec2f(1280.0, 860.0),
+            | Self::TranscriptFirstGapSidePanel
+            | Self::TranscriptFileTags => vec2f(1280.0, 860.0),
             _ => vec2f(1440.0, 900.0),
         }
     }
@@ -106,6 +120,10 @@ struct Photos {
     tall: PathBuf,
     wide: PathBuf,
     notes: PathBuf,
+    code: PathBuf,
+    pdf: PathBuf,
+    archive: PathBuf,
+    long_notes: PathBuf,
 }
 
 fn write_workspace() -> anyhow::Result<(tempfile::TempDir, Photos)> {
@@ -117,6 +135,14 @@ fn write_workspace() -> anyhow::Result<(tempfile::TempDir, Photos)> {
     let wide = root.join("panorama.png");
     let notes = root.join("notes.md");
     std::fs::write(&notes, "# Preview notes\n\nA real non-image attachment.\n")?;
+    let code = root.join("main.rs");
+    std::fs::write(&code, "fn main() {\n    println!(\"preview\");\n}\n")?;
+    let pdf = root.join("report.pdf");
+    std::fs::write(&pdf, "%PDF-1.4\n% preview fixture\n")?;
+    let archive = root.join("bundle.zip");
+    std::fs::write(&archive, b"PK\x03\x04preview")?;
+    let long_notes = root.join("architecture_decision_record_for_the_photo_preview_overlay.md");
+    std::fs::write(&long_notes, "# Long name\n")?;
 
     let mut flower_pixels = ::image::RgbaImage::new(640, 640);
     for (x, y, pixel) in flower_pixels.enumerate_pixels_mut() {
@@ -157,6 +183,10 @@ fn write_workspace() -> anyhow::Result<(tempfile::TempDir, Photos)> {
             tall,
             wide,
             notes,
+            code,
+            pdf,
+            archive,
+            long_notes,
         },
     ))
 }
@@ -230,6 +260,10 @@ fn render_scene(
     let tall = photos.tall.to_string_lossy().to_string();
     let wide = photos.wide.to_string_lossy().to_string();
     let notes = photos.notes.to_string_lossy().to_string();
+    let code = photos.code.to_string_lossy().to_string();
+    let pdf = photos.pdf.to_string_lossy().to_string();
+    let archive = photos.archive.to_string_lossy().to_string();
+    let long_notes = photos.long_notes.to_string_lossy().to_string();
 
     {
         let mut s = state.borrow_mut();
@@ -260,6 +294,21 @@ fn render_scene(
                 s.attach_pane_file(pane, tall.clone());
                 s.attach_pane_file(pane, wide.clone());
             }
+            Scene::ComposerFileTags => {
+                s.composer_focused = true;
+                s.attach_pane_file(pane, notes.clone());
+                s.attach_pane_file(pane, code.clone());
+                s.attach_pane_file(pane, pdf.clone());
+                s.attach_pane_file(pane, archive.clone());
+            }
+            Scene::ComposerFileTagsNarrow => {
+                s.composer_focused = true;
+                s.attach_pane_file(pane, notes.clone());
+                s.attach_pane_file(pane, code.clone());
+                s.attach_pane_file(pane, pdf.clone());
+                s.attach_pane_file(pane, archive.clone());
+                s.attach_pane_file(pane, long_notes.clone());
+            }
             Scene::ComposerNarrow => {
                 s.composer_focused = true;
                 s.attach_pane_file(pane, flower.clone());
@@ -277,6 +326,7 @@ fn render_scene(
                 s.composer_focused = false;
                 s.attach_pane_file(SIDE_AGENT_PANE_ID, flower.clone());
                 s.attach_pane_file(SIDE_AGENT_PANE_ID, notes.clone());
+                s.attach_pane_file(SIDE_AGENT_PANE_ID, code.clone());
                 s.attach_pane_file(SIDE_AGENT_PANE_ID, tall.clone());
             }
             Scene::ComposerFloatingPanel => {
@@ -294,9 +344,12 @@ fn render_scene(
             | Scene::TranscriptNoText
             | Scene::TranscriptHistory
             | Scene::TranscriptPreview
+            | Scene::TranscriptPreviewNarrow
+            | Scene::TranscriptPreviewSidePanel
             | Scene::TranscriptFirstGapText
             | Scene::TranscriptFirstGapPhoto
-            | Scene::TranscriptFirstGapSidePanel => {
+            | Scene::TranscriptFirstGapSidePanel
+            | Scene::TranscriptFileTags => {
                 s.composer_focused = false;
                 let chat = desktop.create_chat("Photo attachments", None, None)?;
                 let now = chrono::Utc::now().to_rfc3339();
@@ -364,12 +417,14 @@ fn render_scene(
                             "assistant-history",
                             &chat,
                             "assistant",
-                            "The photo path is parsed out of the stored `Attached files:` block, while the note keeps its existing attachment line.",
+                            "The photo path is parsed out of the stored `Attached files:` block, while the note is now a file tag with its real icon and basename only.",
                             None,
                             &now,
                         )?;
                     }
-                    Scene::TranscriptPreview => {
+                    Scene::TranscriptPreview
+                    | Scene::TranscriptPreviewNarrow
+                    | Scene::TranscriptPreviewSidePanel => {
                         let mut content = String::from("Open the photo to preview it larger.");
                         content.push_str("\n\n");
                         content.push_str(&attachment_block(&[Path::new(&flower)]));
@@ -378,7 +433,26 @@ fn render_scene(
                             "assistant-preview",
                             &chat,
                             "assistant",
-                            "Clicking the photo opens the enlarged preview; Escape, the backdrop and the visible X close it.",
+                            "Clicking the photo opens the enlarged preview; Escape, the backdrop and the visible X close it, and the dimmed backdrop covers the whole window including the topbar.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::TranscriptFileTags => {
+                        let mut content = String::from("These files ride the turn as file tags, never raw paths.");
+                        content.push_str("\n\n");
+                        content.push_str(&attachment_block(&[
+                            Path::new(&notes),
+                            Path::new(&code),
+                            Path::new(&pdf),
+                            Path::new(&archive),
+                        ]));
+                        insert_user("user-files", &content)?;
+                        store.insert_chat_message(
+                            "assistant-files",
+                            &chat,
+                            "assistant",
+                            "Each tag leads with its real file-type icon and shows only the basename.",
                             None,
                             &now,
                         )?;
@@ -427,6 +501,47 @@ fn render_scene(
                     let session = s.pane_sessions.entry(pane).or_default();
                     session.conversation_id = chat.clone();
                     session.path = workspace.to_string_lossy().to_string();
+                }
+                if scene == Scene::TranscriptPreviewSidePanel {
+                    let side_chat = desktop.create_chat("Side question", None, None)?;
+                    let store = desktop.store_clone();
+                    let side_store = desktop.store_clone();
+                    side_store.insert_chat_message(
+                        "side-user-preview",
+                        &side_chat,
+                        "user",
+                        &{
+                            let mut content = String::from("The side panel has its own photo too.");
+                            content.push_str("\n\n");
+                            content.push_str(&attachment_block(&[Path::new(&flower)]));
+                            content
+                        },
+                        None,
+                        &now,
+                    )?;
+                    store.insert_chat_message(
+                        "side-assistant-preview",
+                        &side_chat,
+                        "assistant",
+                        "The full-window preview dims the main pane, the side panel and the general topbar alike.",
+                        None,
+                        &now,
+                    )?;
+                    {
+                        let side_session = s
+                            .pane_sessions
+                            .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                            .or_default();
+                        side_session.conversation_id = side_chat.clone();
+                        side_session.path = workspace.to_string_lossy().to_string();
+                    }
+                    s.right_sidebar_open = true;
+                    s.side_panel_maximized = false;
+                    s.side_split_ratio = 0.42;
+                    s.side_tabs = vec![SideTabKind::Agent];
+                    s.active_side_tab = 0;
+                    s.side_composer_focused = false;
+                    s.composer_focused = false;
                 }
                 if scene == Scene::TranscriptFirstGapSidePanel {
                     let side_chat = desktop.create_chat("Side question", None, None)?;
@@ -495,8 +610,18 @@ fn render_scene(
                     s.selected_id = Some(chat.clone());
                 }
                 s.refresh_messages(&desktop);
-                if scene == Scene::TranscriptPreview {
-                    let controls = s.pane_controls_mut(pane);
+                if matches!(
+                    scene,
+                    Scene::TranscriptPreview
+                        | Scene::TranscriptPreviewNarrow
+                        | Scene::TranscriptPreviewSidePanel
+                ) {
+                    let preview_pane = if scene == Scene::TranscriptPreviewSidePanel {
+                        goble_app::state::SIDE_AGENT_PANE_ID
+                    } else {
+                        pane
+                    };
+                    let controls = s.pane_controls_mut(preview_pane);
                     *controls.photo_preview.borrow_mut() = Some(flower.clone());
                 }
             }
@@ -579,14 +704,19 @@ fn main() -> anyhow::Result<()> {
         Scene::ComposerNarrow,
         Scene::ComposerSidePanel,
         Scene::ComposerFloatingPanel,
+        Scene::ComposerFileTags,
+        Scene::ComposerFileTagsNarrow,
         Scene::TranscriptSingle,
         Scene::TranscriptMultiple,
         Scene::TranscriptNoText,
         Scene::TranscriptHistory,
         Scene::TranscriptPreview,
+        Scene::TranscriptPreviewNarrow,
+        Scene::TranscriptPreviewSidePanel,
         Scene::TranscriptFirstGapText,
         Scene::TranscriptFirstGapPhoto,
         Scene::TranscriptFirstGapSidePanel,
+        Scene::TranscriptFileTags,
     ];
     for dark in [true, false] {
         for scene in scenes {

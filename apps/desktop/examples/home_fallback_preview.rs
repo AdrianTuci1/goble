@@ -161,8 +161,8 @@ fn seed(state: &mut UiState, scene: Scene, home: &Path, project: &Path) {
             },
         ),
     ];
-    state.chat_messages = messages.clone();
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.chat_messages = messages.clone().into();
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
 
     match scene {
         Scene::Files => {

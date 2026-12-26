@@ -214,7 +214,7 @@ fn build_scene(
                     ),
                     ChatMessage::new(ChatRole::Assistant, Vec::new())
                         .with_tool_calls(calls.clone()),
-                ];
+                ].into();
                 runtime
                     .in_flight_tools
                     .insert(foreground.id.clone(), foreground.clone());

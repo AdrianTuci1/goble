@@ -71,8 +71,8 @@ fn build_scene(
                 )],
             ),
         ];
-        s.chat_messages = messages.clone();
-        s.pane_runtime.entry(pane).or_default().messages = messages;
+        s.chat_messages = messages.clone().into();
+        s.pane_runtime.entry(pane).or_default().messages = messages.into();
     }
     Ok((root, state, dir))
 }

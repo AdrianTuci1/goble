@@ -50,7 +50,7 @@ fn seed_chat(s: &mut goble_app::state::UiState) {
             ChatRole::Assistant,
             "The desktop shell, composer and side panel are ready. Every turn report now lands in the bottom-right stack.",
         ),
-    ];
+    ].into();
 }
 
 fn raise_stack(s: &mut goble_app::state::UiState) {

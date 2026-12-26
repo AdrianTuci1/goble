@@ -246,9 +246,9 @@ fn seeded_view(
         s.sidebar_visible = true;
         s.sidebar_width = 250.0;
         s.set_active_pane_path(root.to_string_lossy().to_string());
-        s.chat_messages = messages.clone();
+        s.chat_messages = messages.clone().into();
         let pane = s.active_pane_id;
-        s.pane_runtime.entry(pane).or_default().messages = messages;
+        s.pane_runtime.entry(pane).or_default().messages = messages.into();
         s.tool_fold.borrow_mut().clear();
         for (key, mode) in folds {
             s.tool_fold.borrow_mut().insert(key, mode);

@@ -58,14 +58,14 @@ fn every_ctl_verb_parses() {
 }
 
 #[test]
-fn new_pane_defaults_to_a_terminal() {
+fn new_pane_defaults_to_a_chat_pane() {
     let (_, _, action) = ctl(parse(&["goble-cli", "ctl", "new-pane"]));
     assert!(matches!(
         action,
         CtlAction::NewPane {
             space_id: None,
             cwd: None,
-            kind: PaneKindArg::Terminal,
+            kind: PaneKindArg::Chat,
         }
     ));
 }

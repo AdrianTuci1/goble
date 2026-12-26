@@ -101,9 +101,9 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             "I changed `src/lib.rs`. Open it from the file row above; the panel should show its own tab, not the generic Files tab. Opening `src/main.rs` next updates that same file tab.",
         ),
     ];
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     let pane = state.active_pane_id;
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
 
     // The navigation the transcript replaces: the side panel is sitting on the
     // general Files tab before the chat row opens its own file.

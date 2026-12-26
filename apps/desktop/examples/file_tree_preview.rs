@@ -111,9 +111,9 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             "The root row is `tmp`, styled like every other row and pinned while the list scrolls.",
         ),
     ];
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     let pane = state.active_pane_id;
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
 
     state.side_split_ratio = 0.46;
     let path = workspace.join("src").join("ui").join("widgets.rs");

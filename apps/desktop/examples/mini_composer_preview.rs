@@ -230,11 +230,11 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
     } else {
         Vec::new()
     };
-    state.chat_messages = turn.clone();
+    state.chat_messages = turn.clone().into();
     let pane = state.active_pane_id;
     {
         let runtime = state.pane_runtime.entry(pane).or_default();
-        runtime.messages = turn;
+        runtime.messages = turn.into();
         runtime.busy = false;
         runtime.turn_error = None;
     }
@@ -256,9 +256,9 @@ fn seed(state: &mut UiState, desktop: &DesktopState, scene: Scene, workspace: &P
     side.path = root_path.clone();
     let side_runtime = state.pane_runtime.entry(SIDE_AGENT_PANE_ID).or_default();
     side_runtime.messages = if scene.has_messages() {
-        side_messages()
+        side_messages().into()
     } else {
-        Vec::new()
+        Vec::new().into()
     };
     side_runtime.busy = scene.running_tool();
     side_runtime.turn_started_at = scene

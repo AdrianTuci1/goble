@@ -207,7 +207,7 @@ fn build_scene(
                      them is the gap, with the close X at its trailing end.",
                 )],
             ),
-        ];
+        ].into();
         let pane_id = s.active_pane_id;
         s.pane_sessions.entry(pane_id).or_insert_with(chat_session);
         match scene {

@@ -327,9 +327,9 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             "The File tab, the add control and the review commit now match their references.",
         ),
     ];
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     let pane = state.active_pane_id;
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
 
     match scene {
         Scene::File => {

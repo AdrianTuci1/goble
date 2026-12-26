@@ -189,7 +189,7 @@ fn build_scene(
                     "Each pane meters its own column now: the header spans the pane, the content is centred inside it.",
                 )],
             ),
-        ];
+        ].into();
         match scene {
             Scene::OnePane => {}
             Scene::TwoPanes | Scene::TwoPanesPerPaneDrag => install_two_panes(&mut s, 0.6),

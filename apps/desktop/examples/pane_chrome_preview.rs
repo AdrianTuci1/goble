@@ -272,7 +272,7 @@ fn build_scene(
                     "The whole agent pane is one darker surface; the text column is only a width.",
                 )],
             ),
-        ];
+        ].into();
         match scene {
             Scene::OnePane | Scene::Narrow => {}
             Scene::TwoPanes => install_two_panes(&mut s, 0.6),

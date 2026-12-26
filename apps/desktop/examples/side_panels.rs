@@ -332,7 +332,8 @@ fn seed_overview(s: &mut UiState, root: &str) {
                 vec![ChatFragment::text((*question).to_string())],
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
 
     // Real background tasks: the Background Tasks section lists the pane's own
     // DSH-detached shell runs (`run_in_background: true`), never a fixture.

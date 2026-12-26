@@ -147,9 +147,9 @@ fn seed(state: &mut UiState, scene: Scene, workspace: &Path) {
             "Both open as native tabs in the side panel: the photo is decoded by `image`, the MJPEG AVI by the in-process video worker. No webview, no external player.",
         ),
     ];
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     let pane = state.active_pane_id;
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
     state.ensure_pane_controls();
 
     let image = workspace.join("assets").join("photo.png");

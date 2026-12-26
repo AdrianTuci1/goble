@@ -72,11 +72,11 @@ fn seed(state: &mut UiState, desktop: &DesktopState) {
         ConversationEntry::new("spot-4", "Old archived thread", "Archived work.", "3w")
             .with_archived(true),
     ];
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     // The pane's own transcript is what the chat leaf draws: keep the mock
     // messages on its runtime so the shell preview shows a real conversation
     // rather than the empty state (no store chat is created here).
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
     // Warm the cache exactly as app startup does, then measure the cached open
     // the sidebar/inbox/palette action performs. This is the preview's own
     // instrumentation for 1031.
@@ -581,17 +581,17 @@ fn harness_preview_setup(state: &mut UiState, id: &str, scene: &str) {
             ),
             ChatMessage::from_markdown(ChatRole::Assistant, reply),
         ];
-        runtime.messages = messages.clone();
+        runtime.messages = messages.clone().into();
         runtime.turn_error = None;
-        state.chat_messages = messages;
+        state.chat_messages = messages.into();
     } else {
         let messages = vec![ChatMessage::new(
             ChatRole::User,
             vec![ChatFragment::text(format!("Run the check with {label}."))],
         )];
-        runtime.messages = messages.clone();
+        runtime.messages = messages.clone().into();
         runtime.turn_error = Some(error.to_string());
-        state.chat_messages = messages;
+        state.chat_messages = messages.into();
     }
 }
 
@@ -1896,7 +1896,7 @@ fn main() -> anyhow::Result<()> {
                                     ChatRole::Assistant,
                                     "The stacked pane is an agent conversation, not a terminal.\n",
                                 ),
-                            ];
+                            ].into();
                         }
                     }
                 }
@@ -1939,7 +1939,7 @@ fn main() -> anyhow::Result<()> {
                                 ChatRole::Assistant,
                                 "Working beside the first pane.\n\n- The panes meet on one 1 px seam\n- Each pane owns its topbar X\n",
                             ),
-                        ];
+                        ].into();
                         if name == "split-right" || name == "more-split" {
                             s.focus_pane(second);
                             s.selected_id = Some("split-right-2".to_string());
@@ -2264,7 +2264,7 @@ fn main() -> anyhow::Result<()> {
                                 "The wrapped runs now come from source prefixes, so the \
                                      highlighted rows concatenate back to the source exactly.",
                             ),
-                        ];
+                        ].into();
                         if name == "side-origin" || name == "side-insert-chip" {
                             let pane = s.active_pane_id;
                             s.pane_sessions.entry(pane).or_default().conversation_id =
@@ -2288,7 +2288,7 @@ fn main() -> anyhow::Result<()> {
                                         "PPO durează câteva minute; randarea videoclipului depinde de rezoluție.",
                                     )
                                     .with_identity("preview-side-a", 12),
-                                ];
+                                ].into();
                         }
                         if name == "side-insert-chip" {
                             s.side_inserts.insert(
@@ -2340,7 +2340,7 @@ fn main() -> anyhow::Result<()> {
                             "The wrapped runs now come from source prefixes, so the \
                              highlighted rows concatenate back to the source exactly.",
                         ),
-                    ];
+                    ].into();
                 }
                 if name == "side-question-floating-typing" {
                     // LJ: the fullscreen panel's floating side composer over a
@@ -2827,7 +2827,7 @@ fn main() -> anyhow::Result<()> {
                                     ChatRole::Assistant,
                                     "The split stays exactly as it was.\n",
                                 ),
-                            ];
+                            ].into();
                         }
                     }
                 }
@@ -3083,9 +3083,9 @@ fn main() -> anyhow::Result<()> {
                             ],
                         ),
                     ];
-                    s.chat_messages = messages.clone();
+                    s.chat_messages = messages.clone().into();
                     let pane = s.active_pane_id;
-                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.pane_runtime.entry(pane).or_default().messages = messages.into();
                     s.pane_runtime.entry(pane).or_default().pending_command =
                         Some(goble_ui::CommandProposalUi::new(
                             "shell-approval",
@@ -3133,19 +3133,19 @@ fn main() -> anyhow::Result<()> {
                                 "Antigravity harness ran **gemini-4-hydrogen** at **high** reasoning variant.\n\nAll release checks passed. This reply came from the Antigravity harness, not an API fallback model.",
                             ),
                         ];
-                        runtime.messages = messages.clone();
+                        runtime.messages = messages.clone().into();
                         runtime.turn_error = None;
-                        s.chat_messages = messages;
+                        s.chat_messages = messages.into();
                     } else {
                         let messages = vec![ChatMessage::new(
                             ChatRole::User,
                             vec![ChatFragment::text("Run the release check with Antigravity.")],
                         )];
-                        runtime.messages = messages.clone();
+                        runtime.messages = messages.clone().into();
                         runtime.turn_error = Some(
                             "Antigravity CLI `agy` was not found. Install Antigravity and run `agy login` before sending a turn.".to_string(),
                         );
-                        s.chat_messages = messages;
+                        s.chat_messages = messages.into();
                     }
                 }
                 if name == "question-answered-real" {
@@ -3234,27 +3234,27 @@ fn main() -> anyhow::Result<()> {
                             ))],
                         ),
                     ];
-                    s.chat_messages = messages.clone();
+                    s.chat_messages = messages.clone().into();
                     let pane = s.active_pane_id;
-                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.pane_runtime.entry(pane).or_default().messages = messages.into();
                 }
                 if name == "table-basic" {
                     let messages = vec![ChatMessage::from_markdown(
                         ChatRole::Assistant,
                         "| Name | Value | Status |\n| --- | --- | --- |\n| alpha | 1 | ready |\n| beta | 2 | running |\n",
                     )];
-                    s.chat_messages = messages.clone();
+                    s.chat_messages = messages.clone().into();
                     let pane = s.active_pane_id;
-                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.pane_runtime.entry(pane).or_default().messages = messages.into();
                 }
                 if name == "chat-tables" {
                     let messages = vec![ChatMessage::from_markdown(
                         ChatRole::Assistant,
                         "## Closed-loop results\n\n| Deployment target environment | Runtime container image | Model artifact checkpoint | Evaluation job name |\n| --- | --- | --- | --- |\n| modal-l4-l40s-eu-west | carlasim/carla:0.9.15-vulkan-headless | policy_best_checkpoint_0042.pt | closed-loop-baseline-video-eval |\n| modal-a100-us-east | carlasim/carla:0.9.15-vulkan-server | policy_next_checkpoint_0043.pt | dagger-plus-ppo-final-eval |\n",
                     )];
-                    s.chat_messages = messages.clone();
+                    s.chat_messages = messages.clone().into();
                     let pane = s.active_pane_id;
-                    s.pane_runtime.entry(pane).or_default().messages = messages;
+                    s.pane_runtime.entry(pane).or_default().messages = messages.into();
                 }
                 if name == "chat-no-model" {
                     s.show_llm_key_banner = true;

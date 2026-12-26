@@ -650,9 +650,9 @@ fn seed(state: &mut UiState, demo: &Demo, apple: Vec<ChatMessage>) {
     state.composer_branch = "fix/checkout-totals".to_string();
     state.composer_path = demo.acme.clone();
 
-    state.chat_messages = apple.clone();
+    state.chat_messages = apple.clone().into();
     let runtime = state.pane_runtime.entry(PANE_ID).or_default();
-    runtime.messages = apple;
+    runtime.messages = apple.into();
     runtime.busy = false;
     runtime.turn_started_at = None;
     runtime.work_started_at = None;
@@ -720,14 +720,14 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
     if apple_selected {
         let messages = apple_pay_messages();
         if let Some(runtime) = state.pane_runtime.get_mut(&PANE_ID) {
-            runtime.messages = messages.clone();
+            runtime.messages = messages.clone().into();
             runtime.busy = false;
             runtime.turn_started_at = None;
             runtime.work_started_at = None;
             runtime.in_flight_tools.clear();
             runtime.in_flight_since.clear();
         }
-        state.chat_messages = messages;
+        state.chat_messages = messages.into();
     } else if t < 10.0 {
         // The turn clock is simulated, not the generator's wall clock: the
         // frame must say 1m 18s at 6s, not 2m 25s because rendering is slow.
@@ -735,7 +735,7 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
         let started = (Utc::now() - ChronoDuration::milliseconds(elapsed_ms)).to_rfc3339();
         let messages = base_checkout_messages(started, true);
         if let Some(runtime) = state.pane_runtime.get_mut(&PANE_ID) {
-            runtime.messages = messages.clone();
+            runtime.messages = messages.clone().into();
             runtime.busy = true;
             let elapsed = 72.0 + (t - 1.8).max(0.0);
             runtime.turn_started_at = Some(Instant::now() - Duration::from_secs_f32(elapsed));
@@ -759,7 +759,7 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
                 .in_flight_since
                 .insert("call-test-checkout".to_string(), Instant::now());
         }
-        state.chat_messages = messages;
+        state.chat_messages = messages.into();
     } else {
         if !demo.refund_written {
             write_refund_test(Path::new(&demo.acme));
@@ -834,7 +834,7 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
         ));
 
         if let Some(runtime) = state.pane_runtime.get_mut(&PANE_ID) {
-            runtime.messages = messages.clone();
+            runtime.messages = messages.clone().into();
             runtime.busy = busy;
             if busy {
                 runtime.turn_started_at =
@@ -898,7 +898,7 @@ fn apply_timeline(state: &mut UiState, demo: &mut Demo, t: f32) {
                 );
             }
         }
-        state.chat_messages = messages;
+        state.chat_messages = messages.into();
     }
 
     // Composer: the click at 5.95 focuses it, typing runs from 6.5, and the

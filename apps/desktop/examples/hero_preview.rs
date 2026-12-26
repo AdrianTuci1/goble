@@ -375,9 +375,9 @@ fn seed(state: &mut UiState, acme: &str, orbit: &str, atlas: &str, totals: &str)
     state.composer_branch = "fix/checkout-totals".to_string();
 
     let messages = messages();
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     let runtime = state.pane_runtime.entry(pane).or_default();
-    runtime.messages = messages;
+    runtime.messages = messages.into();
     runtime.busy = true;
     // 1460: freeze the sweep mid-sweep in the still frame. The clock drives
     // the phase in the live app; a fixture has to seed the observation so the

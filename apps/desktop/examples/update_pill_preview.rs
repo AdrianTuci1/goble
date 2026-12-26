@@ -88,9 +88,9 @@ fn seed(state: &mut UiState, workspace: &Path) {
              group carries one accent pill before More and Overview.",
         ),
     ];
-    state.chat_messages = messages.clone();
+    state.chat_messages = messages.clone().into();
     let pane = state.active_pane_id;
-    state.pane_runtime.entry(pane).or_default().messages = messages;
+    state.pane_runtime.entry(pane).or_default().messages = messages.into();
     state.update_view = offered_update();
 }
 

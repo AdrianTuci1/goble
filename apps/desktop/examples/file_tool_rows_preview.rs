@@ -198,9 +198,9 @@ fn seeded_view(
         s.sidebar_width = 250.0;
         s.set_active_pane_path(root.to_string_lossy().to_string());
         let messages = messages(calls.clone());
-        s.chat_messages = messages.clone();
+        s.chat_messages = messages.clone().into();
         let pane = s.active_pane_id;
-        s.pane_runtime.entry(pane).or_default().messages = messages;
+        s.pane_runtime.entry(pane).or_default().messages = messages.into();
         s.tool_fold.borrow_mut().clear();
         if !calls.is_empty() {
             // Open the run that owns the file rows.

@@ -42,6 +42,7 @@ mod session;
 mod session_menu;
 mod settings;
 mod settings_tasks;
+mod telemetry_consent;
 mod ssh_window;
 mod spaces;
 mod title;
@@ -527,6 +528,10 @@ pub struct UiState {
     pub onboarding_share: bool,
     /// The telemetry consent in force, as the profile page draws it.
     pub share_telemetry: bool,
+    /// A telemetry handle injected by tests. `None` uses the process-wide
+    /// handle installed by `main`, so every settings/onboarding path exercises
+    /// the real consent without tests fighting over process global state.
+    pub telemetry_override: Option<std::sync::Arc<goble_telemetry::Telemetry>>,
     /// The default model the profile page shows and changes.
     pub settings_default_model: String,
     pub right_sidebar_open: bool,

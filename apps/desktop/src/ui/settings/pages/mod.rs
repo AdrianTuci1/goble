@@ -85,6 +85,11 @@ pub fn toggle_row(
         super::fields::app_bool(state, last_segment(path), default)
     };
     let mut row = RowModel::new(path, label, hint).toggle(path, value);
+    if path == "app.telemetry" {
+        if let Some(status) = super::fields::telemetry_environment_status(state) {
+            row = row.with_status(StatusKind::Muted, status);
+        }
+    }
     if !super::fields::is_default(state, path) {
         row = row.with_reset(SettingsAction::Reset {
             path: path.to_string(),

@@ -24,6 +24,10 @@ use std::sync::Arc;
 
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
+use goble_telemetry::{
+    Channel, ConsentSource, Environment, Telemetry, TelemetryConfig, TelemetryPaths,
+    TelemetryState, Uploader,
+};
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::geometry::vec2f;
 use goble_ui::test_util::render_element;
@@ -63,16 +67,89 @@ api_key = "sk-seeded"
 struct Fixture {
     state: std::rc::Rc<std::cell::RefCell<UiState>>,
     desktop: Arc<DesktopState>,
+    telemetry: Arc<Telemetry>,
     _dir: tempfile::TempDir,
+}
+
+/// No environment overrides, so a test does not inherit the developer's shell.
+#[derive(Debug)]
+struct NoEnv;
+
+impl Environment for NoEnv {
+    fn var(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Debug)]
+struct FakeEnv(Vec<(&'static str, &'static str)>);
+
+impl FakeEnv {
+    fn new(pairs: &[(&'static str, &'static str)]) -> Self {
+        Self(pairs.to_vec())
+    }
+}
+
+impl Environment for FakeEnv {
+    fn var(&self, name: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    }
+}
+
+#[derive(Debug, Default)]
+struct RecordingUploader {
+    uploaded: AtomicUsize,
+}
+
+impl RecordingUploader {
+    fn uploaded(&self) -> usize {
+        self.uploaded.load(Ordering::SeqCst)
+    }
+}
+
+impl Uploader for RecordingUploader {
+    fn upload(
+        &self,
+        _base: &str,
+        _item: &goble_telemetry::QueuedItem,
+    ) -> Result<(), goble_telemetry::UploadError> {
+        self.uploaded.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn upload_events(
+        &self,
+        _base: &str,
+        items: &[goble_telemetry::QueuedItem],
+    ) -> Result<(), goble_telemetry::UploadError> {
+        self.uploaded.fetch_add(items.len(), Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 impl Fixture {
     fn new(config: &str) -> Self {
+        Self::with_telemetry_config(config, |paths| {
+            TelemetryConfig::new("test", Channel::Dev, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&NoEnv)
+        })
+    }
+
+    fn with_telemetry_config(
+        config: &str,
+        make_telemetry: impl FnOnce(TelemetryPaths) -> TelemetryConfig,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let home = dir.path();
         std::fs::create_dir_all(home.join(".goble")).expect("home");
         let path = home.join("config.toml");
         std::fs::write(&path, config).expect("seed config");
+        let telemetry = Telemetry::start(make_telemetry(TelemetryPaths::under(home)))
+            .expect("telemetry starts");
         let desktop = DesktopState::new(
             Store::open_in_memory().expect("in-memory store"),
             ThreadStore::new(home).expect("thread store"),
@@ -83,14 +160,20 @@ impl Fixture {
         let state = std::rc::Rc::new(std::cell::RefCell::new(UiState::mock()));
         {
             let mut state = state.borrow_mut();
+            state.telemetry_override = Some(Arc::clone(&telemetry));
             state.settings.ssh_home_override = Some(home.to_path_buf());
             state.refresh_settings_all(&desktop);
         }
         Self {
             state,
             desktop,
+            telemetry,
             _dir: dir,
         }
+    }
+
+    fn telemetry_state(&self) -> TelemetryState {
+        TelemetryState::load(&self.telemetry.config().paths.state_path())
     }
 
     fn config_path(&self) -> std::path::PathBuf {
@@ -189,6 +272,13 @@ impl Fixture {
                 _ => None,
             })
             .collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.telemetry
+            .shutdown(std::time::Duration::from_millis(100));
     }
 }
 
@@ -328,6 +418,423 @@ fn a_reset_removes_the_key_and_keeps_the_file_intact() {
     assert!(!text.contains("telemetry = true"), "{text}");
     assert!(text.contains("this comment is the file's own documentation"));
     assert!(text.contains("[future_section]"));
+}
+
+fn telemetry_row(fixture: &Fixture) -> crate::ui::settings::RowModel {
+    fixture.row(SettingsCategory::General, "app.telemetry")
+}
+
+fn telemetry_row_value(row: &crate::ui::settings::RowModel) -> bool {
+    match &row.control {
+        ControlModel::Toggle { value, .. } => *value,
+        other => panic!("the telemetry row is a Toggle, got {other:?}"),
+    }
+}
+
+/// The General telemetry row is the real consent switch: toggling writes
+/// `telemetry.json`, mirrors the actual value into `config.toml`, updates the
+/// live consent and the displayed row without a restart.
+#[test]
+fn settings_telemetry_toggle_updates_live_consent_state_and_config_mirror() {
+    let fixture = Fixture::new(SEEDED_CONFIG);
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert!(!telemetry_row_value(&telemetry_row(&fixture)));
+
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: true,
+    });
+    assert!(fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert!(fixture.state.borrow().share_telemetry);
+    assert_eq!(fixture.telemetry_state().upload, Some(true), "stored in telemetry.json");
+    let text = fixture.text();
+    assert!(text.contains("telemetry = true"), "{text}");
+    assert!(text.contains("the telemetry choice is opt-in"), "{text}");
+    let row = telemetry_row(&fixture);
+    assert!(telemetry_row_value(&row), "{row:?}");
+    assert!(row.reset.is_some(), "a stored choice offers reset");
+
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: false,
+    });
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert!(!fixture.state.borrow().share_telemetry);
+    assert_eq!(fixture.telemetry_state().upload, Some(false));
+    let text = fixture.text();
+    assert!(text.contains("telemetry = false"), "{text}");
+    assert!(!telemetry_row_value(&telemetry_row(&fixture)));
+}
+
+/// Reset clears the stored user preference, returns to the channel default
+/// (stable/beta on, dev off), moves the upload worker, and unsets the config key.
+#[test]
+fn settings_telemetry_reset_returns_to_the_channel_default() {
+    // Stable: startup migration adopts the legacy false, then reset returns on.
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\nfriendly_name = \"Ada\"\ntelemetry = false\n",
+        |paths| {
+            TelemetryConfig::new("test", Channel::Stable, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&NoEnv)
+        },
+    );
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry_state().upload, Some(false));
+
+    fixture.dispatch(SettingsAction::Reset {
+        path: "app.telemetry".to_string(),
+    });
+    assert!(fixture.telemetry.consent().upload, "stable defaults to sharing");
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::Default);
+    assert_eq!(fixture.telemetry_state().upload, None, "preference is cleared");
+    assert!(fixture.telemetry.upload_worker_running());
+    assert!(fixture.state.borrow().share_telemetry);
+    let text = fixture.text();
+    assert!(!text.contains("telemetry ="), "the stale key is unset: {text}");
+    assert!(telemetry_row_value(&telemetry_row(&fixture)));
+    let (_, status) = fixture
+        .state
+        .borrow()
+        .settings
+        .status
+        .clone()
+        .expect("a status line");
+    assert!(status.contains("channel default"), "{status}");
+
+    // A later launch resolves the channel default from the cleared state file.
+    fixture.telemetry.shutdown(std::time::Duration::from_millis(100));
+    let home = fixture.config_path().parent().unwrap().to_path_buf();
+    let restarted = Telemetry::start(
+        TelemetryConfig::new("test", Channel::Stable, TelemetryPaths::under(&home))
+            .with_endpoint("http://127.0.0.1:9")
+            .resolved(&NoEnv),
+    )
+    .expect("restarted telemetry");
+    assert!(restarted.consent().upload);
+    assert_eq!(restarted.consent().source, ConsentSource::Default);
+    restarted.shutdown(std::time::Duration::from_millis(100));
+
+    // Dev: the legacy true is adopted, then reset returns to off and stops the
+    // uploader.
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\nfriendly_name = \"Ada\"\ntelemetry = true\n",
+        |paths| {
+            TelemetryConfig::new("test", Channel::Dev, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&NoEnv)
+        },
+    );
+    assert!(fixture.telemetry.consent().upload);
+    assert!(fixture.telemetry.upload_worker_running());
+    fixture.dispatch(SettingsAction::Reset {
+        path: "app.telemetry".to_string(),
+    });
+    assert!(!fixture.telemetry.consent().upload, "dev defaults to off");
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::Default);
+    assert_eq!(fixture.telemetry_state().upload, None);
+    assert!(!fixture.telemetry.upload_worker_running());
+    assert!(!fixture.state.borrow().share_telemetry);
+    assert!(!fixture.text().contains("telemetry ="));
+    assert!(!telemetry_row_value(&telemetry_row(&fixture)));
+}
+
+/// `DO_NOT_TRACK` wins for the process; the toggle still records the user's
+/// preference in telemetry.json and mirrors the actual (off) value.
+#[test]
+fn do_not_track_env_override_wins_while_the_stored_choice_is_recorded() {
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\nfriendly_name = \"Ada\"\n",
+        |paths| {
+            TelemetryConfig::new("test", Channel::Stable, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&FakeEnv::new(&[("DO_NOT_TRACK", "1")]))
+        },
+    );
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::DoNotTrack);
+
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: true,
+    });
+    assert!(!fixture.telemetry.consent().upload, "environment wins");
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::DoNotTrack);
+    assert_eq!(
+        fixture.telemetry_state().upload,
+        Some(true),
+        "the stored choice is still recorded"
+    );
+    assert!(fixture.text().contains("telemetry = false"), "{}", fixture.text());
+    let row = telemetry_row(&fixture);
+    assert!(!telemetry_row_value(&row), "{row:?}");
+    let (row_status, _) = row.status.clone().expect("the row explains the override");
+    assert!(
+        row_status.contains("DO_NOT_TRACK") && row_status.contains("environment"),
+        "{row_status}"
+    );
+    let (_, status) = fixture
+        .state
+        .borrow()
+        .settings
+        .status
+        .clone()
+        .expect("a status line");
+    assert!(
+        status.contains("DO_NOT_TRACK") && status.contains("environment"),
+        "{status}"
+    );
+
+    fixture.dispatch(SettingsAction::Reset {
+        path: "app.telemetry".to_string(),
+    });
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::DoNotTrack);
+    assert_eq!(fixture.telemetry_state().upload, None);
+    assert!(!fixture.text().contains("telemetry ="));
+}
+
+/// `GOBLE_TELEMETRY=0` also wins over the user preference while the preference
+/// is still written to telemetry.json and the actual value is mirrored.
+#[test]
+fn goble_telemetry_env_override_wins_while_the_stored_choice_is_recorded() {
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\nfriendly_name = \"Ada\"\n",
+        |paths| {
+            TelemetryConfig::new("test", Channel::Stable, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&FakeEnv::new(&[("GOBLE_TELEMETRY", "0")]))
+        },
+    );
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::Environment);
+
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: true,
+    });
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::Environment);
+    assert_eq!(fixture.telemetry_state().upload, Some(true));
+    assert!(!fixture.telemetry.upload_worker_running());
+    assert!(fixture.text().contains("telemetry = false"), "{}", fixture.text());
+    let row = telemetry_row(&fixture);
+    assert!(!telemetry_row_value(&row), "{row:?}");
+    let (row_status, _) = row.status.clone().expect("the row explains the override");
+    assert!(
+        row_status.contains("GOBLE_TELEMETRY") && row_status.contains("environment"),
+        "{row_status}"
+    );
+    let (_, status) = fixture
+        .state
+        .borrow()
+        .settings
+        .status
+        .clone()
+        .expect("a status line");
+    assert!(
+        status.contains("GOBLE_TELEMETRY") && status.contains("environment"),
+        "{status}"
+    );
+
+    fixture.dispatch(SettingsAction::Reset {
+        path: "app.telemetry".to_string(),
+    });
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::Environment);
+    assert_eq!(fixture.telemetry_state().upload, None);
+    assert!(!fixture.text().contains("telemetry ="));
+}
+
+/// Startup migration adopts `[app] telemetry` only when telemetry.json has no
+/// stored choice; onboarding's saved choice and the environment still win.
+#[test]
+fn startup_migration_honors_legacy_config_only_without_a_stored_choice() {
+    // Existing telemetry.json choice wins over the legacy config key.
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\ntelemetry = true\n",
+        |paths| {
+            TelemetryState {
+                upload: Some(false),
+                ..Default::default()
+            }
+            .store(&paths.state_path())
+            .expect("seed telemetry state");
+            TelemetryConfig::new("test", Channel::Dev, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&NoEnv)
+        },
+    );
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert_eq!(fixture.telemetry_state().upload, Some(false));
+    assert!(!telemetry_row_value(&telemetry_row(&fixture)));
+
+    // No stored choice: the legacy config value is adopted and stored.
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\ntelemetry = true\n",
+        |paths| {
+            TelemetryConfig::new("test", Channel::Dev, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&NoEnv)
+        },
+    );
+    assert!(fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert_eq!(fixture.telemetry_state().upload, Some(true));
+    assert!(telemetry_row_value(&telemetry_row(&fixture)));
+
+    // Environment override still wins over the migrated legacy value.
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\ntelemetry = true\n",
+        |paths| {
+            TelemetryConfig::new("test", Channel::Stable, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .resolved(&FakeEnv::new(&[("DO_NOT_TRACK", "1")]))
+        },
+    );
+    assert!(!fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::DoNotTrack);
+    assert_eq!(fixture.telemetry_state().upload, Some(true));
+    assert!(!telemetry_row_value(&telemetry_row(&fixture)));
+}
+
+/// Finishing onboarding with a consent choice updates the live handle,
+/// telemetry.json, config.toml and the Settings General row immediately.
+#[test]
+fn onboarding_consent_reaches_settings_without_a_restart() {
+    let fixture = Fixture::new("[app]\nfriendly_name = \"Ada\"\n");
+    assert!(!fixture.telemetry.consent().upload);
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.onboarding_open = true;
+        state.onboarding_usage = "work".into();
+        state.onboarding_name = "Ada".into();
+        state.onboarding_share = true;
+        state.complete_onboarding(Some(&fixture.desktop));
+        assert!(state.share_telemetry);
+        assert!(state.onboarding_share);
+    }
+    assert!(fixture.telemetry.consent().upload);
+    assert_eq!(fixture.telemetry.consent().source, ConsentSource::UserSetting);
+    assert_eq!(fixture.telemetry_state().upload, Some(true));
+    assert!(fixture.text().contains("telemetry = true"), "{}", fixture.text());
+    assert!(telemetry_row_value(&telemetry_row(&fixture)));
+}
+
+/// A Settings toggle survives a restart, and the row keeps showing the live
+/// choice even when config.toml still holds a stale legacy value.
+#[test]
+fn telemetry_toggle_survives_restart_and_reload_despite_stale_config() {
+    let fixture = Fixture::new("[app]\nfriendly_name = \"Ada\"\n");
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: true,
+    });
+    assert!(fixture.telemetry.consent().upload);
+    fixture.telemetry.shutdown(std::time::Duration::from_millis(100));
+
+    let home = fixture.config_path().parent().unwrap().to_path_buf();
+    let restarted = Telemetry::start(
+        TelemetryConfig::new("test", Channel::Dev, TelemetryPaths::under(&home))
+            .with_endpoint("http://127.0.0.1:9")
+            .resolved(&NoEnv),
+    )
+    .expect("restarted telemetry");
+    assert!(restarted.consent().upload);
+    assert_eq!(restarted.consent().source, ConsentSource::UserSetting);
+
+    // An old writer leaves the config key false; the live telemetry.json choice
+    // still drives the row.
+    let stale = fixture.text().replace("telemetry = true", "telemetry = false");
+    std::fs::write(fixture.config_path(), &stale).expect("stale config");
+    {
+        let mut state = fixture.state.borrow_mut();
+        state.telemetry_override = Some(Arc::clone(&restarted));
+    }
+    fixture.dispatch(SettingsAction::Reload);
+    assert!(fixture.state.borrow().share_telemetry);
+    let row = telemetry_row(&fixture);
+    assert!(telemetry_row_value(&row), "{row:?}");
+    assert!(fixture.text().contains("telemetry = false"));
+    restarted.shutdown(std::time::Duration::from_millis(100));
+}
+
+/// Turning telemetry off in Settings stops queued event capture and the upload
+/// worker; turning it on (or resetting a stable build to its default) starts
+/// them again.
+#[test]
+fn settings_toggle_and_reset_start_and_stop_the_upload_worker() {
+    let uploader = Arc::new(RecordingUploader::default());
+    let config_uploader: Arc<dyn Uploader> = uploader.clone();
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\nfriendly_name = \"Ada\"\n",
+        move |paths| {
+            TelemetryConfig::new("test", Channel::Dev, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .with_uploader(config_uploader)
+                .resolved(&NoEnv)
+        },
+    );
+    assert!(!fixture.telemetry.upload_worker_running());
+    assert!(fixture.telemetry.flush(std::time::Duration::from_millis(50)).is_none());
+
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: true,
+    });
+    assert!(fixture.telemetry.upload_worker_running());
+    fixture.telemetry.app_started(None);
+    assert!(fixture.telemetry.flush_queue(std::time::Duration::from_secs(5)));
+    let outcome = fixture
+        .telemetry
+        .flush(std::time::Duration::from_secs(5))
+        .expect("the worker is running");
+    assert_eq!(outcome.uploaded, 1);
+    assert_eq!(uploader.uploaded(), 1);
+
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: false,
+    });
+    assert!(!fixture.telemetry.upload_worker_running());
+    assert!(fixture.telemetry.flush(std::time::Duration::from_millis(50)).is_none());
+    fixture.telemetry.feature(
+        goble_telemetry::Feature::TerminalCommandRun,
+        goble_telemetry::Outcome::Success,
+        None,
+    );
+    assert!(fixture.telemetry.flush_queue(std::time::Duration::from_secs(5)));
+    assert!(fixture.telemetry.queue().is_empty(), "events are dropped while off");
+    assert_eq!(uploader.uploaded(), 1);
+
+    // Resetting a stable build restarts the uploader after a user opt-out.
+    let uploader = Arc::new(RecordingUploader::default());
+    let config_uploader: Arc<dyn Uploader> = uploader;
+    let fixture = Fixture::with_telemetry_config(
+        "[app]\nfriendly_name = \"Ada\"\n",
+        move |paths| {
+            TelemetryConfig::new("test", Channel::Stable, paths)
+                .with_endpoint("http://127.0.0.1:9")
+                .with_uploader(config_uploader)
+                .resolved(&NoEnv)
+        },
+    );
+    assert!(fixture.telemetry.upload_worker_running());
+    fixture.dispatch(SettingsAction::SetToggle {
+        path: "app.telemetry".to_string(),
+        value: false,
+    });
+    assert!(!fixture.telemetry.upload_worker_running());
+    fixture.dispatch(SettingsAction::Reset {
+        path: "app.telemetry".to_string(),
+    });
+    assert!(fixture.telemetry.upload_worker_running());
+    assert!(fixture.telemetry.consent().upload);
 }
 
 /// A text field commits through the same document editor: the name changes and

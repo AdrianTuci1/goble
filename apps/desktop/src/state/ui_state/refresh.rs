@@ -708,6 +708,7 @@ impl UiState {
             onboarding_name: String::new(),
             onboarding_share: false,
             share_telemetry: false,
+            telemetry_override: None,
             settings_default_model: String::new(),
             right_sidebar_open: false,
             fullscreen: false,
@@ -1060,9 +1061,7 @@ impl UiState {
         state.settings_profile_name = desktop.get_friendly_name();
         state.onboarding_name = state.settings_profile_name.clone();
         state.onboarding_usage = desktop.get_usage();
-        state.share_telemetry = goble_telemetry::global()
-            .map(|telemetry| telemetry.consent().upload)
-            .unwrap_or(false);
+        state.sync_telemetry_consent();
         state.onboarding_share = state.share_telemetry;
         state
     }

@@ -76,7 +76,6 @@ impl UiState {
         let usage = self.onboarding_usage.trim().to_string();
         let share = self.onboarding_share;
         self.settings_profile_name = name.clone();
-        self.share_telemetry = share;
         self.onboarding_done = true;
         self.onboarding_open = false;
         self.show_workspace_choice = false;
@@ -92,10 +91,37 @@ impl UiState {
                 log::warn!("set_onboarding_done failed: {error}");
             }
         }
-        if let Some(telemetry) = goble_telemetry::global() {
-            // Report what is actually in force: an environment opt-out wins
-            // over the answer, and the Profile switch should say so.
-            self.share_telemetry = telemetry.set_upload_consent(share);
+        let consent = if let Some(telemetry) = self.telemetry_handle() {
+            // The real switch is telemetry.json and the upload worker. An
+            // environment opt-out still wins, and the surfaces show the value
+            // actually in force.
+            telemetry.set_upload_consent(share);
+            self.sync_telemetry_consent()
+        } else {
+            // No telemetry started (a unit test or a build where it failed):
+            // keep the local answer so the profile and Settings still agree.
+            let consent = goble_telemetry::Consent {
+                upload: share,
+                source: goble_telemetry::ConsentSource::UserSetting,
+            };
+            self.apply_telemetry_consent(consent);
+            consent
+        };
+        self.onboarding_share = consent.upload;
+        // Mirror the real value into config.toml so the old key and a later
+        // reset/migration stay consistent with telemetry.json.
+        if let Some(desktop) = desktop {
+            let op = crate::ui::settings::fields::bool_op("app.telemetry", consent.upload);
+            match desktop.apply_setting_ops(
+                goble_core::config::ConfigFile::Config,
+                &[op],
+                None,
+            ) {
+                Ok(view) => self.settings.adopt(view),
+                Err(error) => {
+                    log::warn!("could not mirror telemetry consent to config.toml: {error}");
+                }
+            }
         }
         crate::telemetry::onboarding_completed();
     }

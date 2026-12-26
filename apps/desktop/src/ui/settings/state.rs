@@ -1716,6 +1716,10 @@ pub struct SettingsUiState {
     pub browser_rules_status: Option<(StatusKind, String)>,
     /// `config.toml` as the service projects it (redacted).
     pub config: Option<ConfigView>,
+    /// The live telemetry consent in force, mirrored from the telemetry handle
+    /// so the General row shows the truth (`telemetry.json` / env) rather than
+    /// a stale `[app] telemetry` key in `config.toml`.
+    pub telemetry_consent: Option<goble_telemetry::Consent>,
     /// `environment.toml`.
     pub environment: Option<ConfigView>,
     /// `hosts.toml`.
@@ -1967,6 +1971,7 @@ impl Default for SettingsUiState {
             browser_download_status: None,
             browser_rules_status: None,
             config: None,
+            telemetry_consent: None,
             environment: None,
             hosts: None,
             region: SettingsRegion::Rail,
@@ -2028,6 +2033,11 @@ impl Default for SettingsUiState {
 }
 
 impl SettingsUiState {
+    /// Mirror the live telemetry consent the General row draws.
+    pub fn set_telemetry_consent(&mut self, consent: Option<goble_telemetry::Consent>) {
+        self.telemetry_consent = consent;
+    }
+
     /// The `config.toml` projection, if it loaded.
     pub fn view(&self) -> Option<&ConfigView> {
         self.config.as_ref()

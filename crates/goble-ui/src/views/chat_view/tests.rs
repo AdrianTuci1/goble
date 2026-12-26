@@ -3612,20 +3612,38 @@ fn the_attachments_draw_as_chips_over_the_editor() {
     let mut bare = ChatView::new().with_messages(messages.clone()).finish();
     let frame = render_element(&mut bare, vec2f(width, 520.0), &app);
     assert!(
-        line_of(&frame, "/tmp/notes.md").is_none(),
+        line_of(&frame, "notes.md").is_none(),
         "a view handed no attachments draws no chip: {frame:?}"
     );
 
     let mut attached = ChatView::new()
         .with_messages(messages)
-        .with_composer_attachments(vec!["/tmp/notes.md".to_string()])
+        .with_composer_attachments(vec!["/tmp/workspace/notes.md".to_string()])
         .finish();
     let frame = render_element(&mut attached, vec2f(width, 520.0), &app);
-    let chip = line_of(&frame, "/tmp/notes.md").expect("the attachment is drawn");
+    let chip = line_of(&frame, "notes.md").expect("the attachment draws its basename");
     let editor = line_of(&frame, "Ask anything...").expect("the editor is drawn");
     assert!(
         chip < editor,
         "the chip is over the editor it belongs to: {chip} against {editor}"
+    );
+    let texts: Vec<&str> = frame
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().all(|text| !text.contains("/tmp") && !text.contains('/')),
+        "the file tag shows no filesystem path: {texts:?}"
+    );
+    assert!(
+        frame.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source == "file-type:file-markdown"
+        )),
+        "the tag leads with the real markdown file-type icon"
     );
 }
 
@@ -8948,5 +8966,1300 @@ fn empty_conversation_draws_no_context_ring_until_it_has_messages() {
                 theme.name
             );
         }
+    }
+}
+
+
+/// A unique temporary PNG for the transcript photo tests.
+fn transcript_photo_fixture(name: &str, width: u32, height: u32) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "goble-transcript-photo-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let path = dir.join(name);
+    let image = ::image::RgbaImage::from_fn(width, height, |x, y| {
+        ::image::Rgba([
+            ((x * 200) / width.max(1)) as u8,
+            ((y * 200) / height.max(1)) as u8,
+            140,
+            255,
+        ])
+    });
+    image.save(&path).expect("fixture PNG written");
+    path
+}
+
+fn cleanup_transcript_photo(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+}
+
+fn settle_photos(app: &AppContext) {
+    assert!(
+        app.wait_for_image_decodes(std::time::Duration::from_secs(10)),
+        "the shared image decode worker answered"
+    );
+}
+
+fn drawn_images(commands: &[RenderCommand]) -> Vec<(crate::geometry::RectF, String)> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage {
+                rect, source, data, ..
+            } => {
+                assert!(!data.is_empty());
+                Some((*rect, source.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn click_event_at(
+    view: &mut Box<dyn Element>,
+    app: &AppContext,
+    position: Vector2F,
+) -> bool {
+    let mut ctx = crate::elements::EventContext::default();
+    let down = view.dispatch_event(
+        &DispatchedEvent::MouseDown {
+            position,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    let up = view.dispatch_event(
+        &DispatchedEvent::MouseUp {
+            position,
+            button: 0,
+        },
+        &mut ctx,
+        app,
+    );
+    down || up
+}
+
+/// A user message with a photo attachment draws the actual decoded photo as a
+/// rounded frame ABOVE its text bubble, with no raw `Attached files:` path text
+/// duplicated inside the bubble. The first frame is a placeholder; the decode
+/// lands asynchronously.
+#[test]
+fn a_transcript_user_photo_draws_above_the_bubble() {
+    let photo = transcript_photo_fixture("shot.png", 200, 100);
+    let path = photo.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Look at this")])
+        .with_photo_attachments(vec![path.clone()]);
+    let mut view = ChatView::new().with_messages(vec![message]).finish();
+
+    let first = render_chat_with_layer(&mut view, vec2f(600.0, 640.0), &app);
+    assert!(
+        drawn_images(&first).is_empty(),
+        "the first frame shows the calm loading placeholder, not a blocking decode"
+    );
+    assert!(
+        first.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Loading image…"
+        )),
+        "the transcript placeholder names the pending image"
+    );
+    settle_photos(&app);
+    let commands = render_chat_with_layer(&mut view, vec2f(600.0, 640.0), &app);
+    let images = drawn_images(&commands);
+    assert_eq!(images.len(), 1, "the real photo draws after decoding");
+    assert_eq!(images[0].1, path);
+    let image_rect = images[0].0;
+    let bubble = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                && (*corner_radius - crate::elements::chat_typography::USER_BUBBLE_RADIUS).abs()
+                    < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the user's text bubble is drawn");
+    assert!(
+        image_rect.max_y() <= bubble.min_y() - 4.0,
+        "the photo frame is above the bubble: {:?} vs {:?}",
+        image_rect,
+        bubble
+    );
+    assert!(
+        image_rect.min_x() >= bubble.min_x() - 0.5 || image_rect.max_x() >= bubble.max_x(),
+        "the photo frame stays inside the transcript lane"
+    );
+    let texts: Vec<String> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text.contains("Look at this")));
+    assert!(
+        !texts.iter().any(|text| text.contains("shot.png")),
+        "the image path is not duplicated as bubble text: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("Attached files")),
+        "the raw attachment header is not drawn: {texts:?}"
+    );
+    cleanup_transcript_photo(&photo);
+}
+
+/// Non-image transcript attachments draw as icon+basename tags above the user
+/// message bubble, matching the composer tag: no raw filesystem path is visible
+/// in the chat and each tag carries its real file-type icon.
+#[test]
+fn transcript_file_attachments_draw_basename_tags_with_real_icons_above_the_bubble() {
+    use crate::render::RenderCommand;
+    use crate::test_util::render_element;
+
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Read these files")])
+        .with_file_attachments(vec![
+            "/tmp/workspace/notes.md".to_string(),
+            "/tmp/workspace/main.rs".to_string(),
+            "/tmp/workspace/report.pdf".to_string(),
+        ]);
+    let mut view = ChatView::new().with_messages(vec![message]).finish();
+    let commands = render_element(&mut view, vec2f(760.0, 640.0), &app);
+    let texts: Vec<(&str, Vector2F)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawText { text, origin, .. } => Some((text.as_str(), *origin)),
+            _ => None,
+        })
+        .collect();
+    for name in ["notes.md", "main.rs", "report.pdf"] {
+        assert!(
+            texts.iter().any(|(text, _)| *text == name),
+            "the tag draws the basename {name}: {texts:?}"
+        );
+    }
+    assert!(
+        texts
+            .iter()
+            .all(|(text, _)| !text.contains("/tmp") && !text.contains('/')),
+        "no filesystem path is visible in the chat: {texts:?}"
+    );
+    for icon in ["file-type:file-markdown", "file-type:file-rust", "file-type:file-pdf"] {
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawImage { source, .. } if source == icon
+            )),
+            "the real file-type icon {icon} paints"
+        );
+    }
+    let tags_bottom = texts
+        .iter()
+        .filter(|(text, _)| *text == "notes.md" || *text == "main.rs" || *text == "report.pdf")
+        .map(|(_, origin)| origin.y)
+        .fold(0.0_f32, f32::max);
+    let bubble = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                && (*corner_radius - crate::elements::chat_typography::USER_BUBBLE_RADIUS).abs()
+                    < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the user bubble is drawn");
+    assert!(
+        tags_bottom < bubble.min_y(),
+        "the file tags sit above the user message bubble: {tags_bottom} vs {:?}",
+        bubble
+    );
+}
+
+/// Both transcript file tags — the file attachments above a user bubble and
+/// assistant inline-code file mentions — rest as plain icon+basename text with
+/// no chip container, paint the compact chip on hover without shifting layout,
+/// carry the full path only in the tooltip, and open on click (mentions at
+/// their `:line`).
+#[test]
+fn transcript_file_tags_rest_plain_paint_chip_on_hover_and_open_on_click() {
+    use crate::elements::chat_content::ChatAction;
+    use crate::elements::{FILE_ATTACHMENT_TAG_RADIUS, HoverChipLayer, PaintContext};
+    use crate::render::Renderer;
+    use crate::test_util::render_element;
+
+    for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let opened = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+        let sink = opened.clone();
+        let messages = vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Read this report")])
+                .with_file_attachments(vec!["/tmp/workspace/report.pdf".to_string()]),
+            ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "Updated `crates/goble-ui/src/lib.rs:42` and `docs/design/notes.md`.",
+            ),
+        ];
+        let mut view = ChatView::new()
+            .with_messages(messages)
+            .with_on_action(move |action| sink.borrow_mut().push(action))
+            .finish();
+        let size = vec2f(760.0, 640.0);
+        let rest = render_element(&mut view, size, &app);
+        let rest_size = view.size().expect("view measured");
+        let rest_texts: Vec<String> = rest
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for label in ["report.pdf", "lib.rs", "notes.md"] {
+            assert!(
+                rest_texts.iter().any(|text| text == label),
+                "{}: {label} draws as the visible tag name: {rest_texts:?}",
+                app.theme.name
+            );
+        }
+        assert!(
+            rest_texts
+                .iter()
+                .all(|text| !text.contains("/tmp/workspace") && !text.contains("crates/goble-ui")),
+            "{}: no full path is prose: {rest_texts:?}",
+            app.theme.name
+        );
+        let chip_fill = app.theme.color(ColorToken::Hover);
+        assert!(
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    ..
+                } if *color == chip_fill
+                    && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
+            )),
+            "{}: file tags rest with no chip fill",
+            app.theme.name
+        );
+        let icon_center = |commands: &[RenderCommand], source: &str| -> Vector2F {
+            let rect = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawImage {
+                        source: found,
+                        rect,
+                        ..
+                    } if found == source => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: {source} draws", app.theme.name));
+            let center = rect.center();
+            vec2f(center.x, center.y)
+        };
+        let mention_point = icon_center(&rest, "file-type:file-rust");
+        let attachment_point = icon_center(&rest, "file-type:file-pdf");
+
+        // Hover each tag: chip fill paints, the layout stays identical, and the
+        // hovered mention queues its full path tooltip.
+        for (name, point) in [
+            ("mention", mention_point),
+            ("attachment", attachment_point),
+        ] {
+            let mut ctx = PaintContext::new(Renderer::new());
+            ctx.cursor_inside = true;
+            ctx.cursor_position = point;
+            view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+            assert_eq!(
+                view.size(),
+                Some(rest_size),
+                "{}: hovering the {name} changes no layout",
+                app.theme.name
+            );
+            let hovered = ctx
+                .renderer
+                .take()
+                .map(|renderer| renderer.commands().to_vec())
+                .unwrap_or_default();
+            assert!(
+                hovered.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == chip_fill
+                        && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
+                        && rect.contains(crate::geometry::PointF::new(point.x, point.y))
+                )),
+                "{}: hovering the {name} paints its compact chip",
+                app.theme.name
+            );
+            if name == "mention" {
+                let mut layer_ctx = PaintContext::default();
+                layer_ctx.cursor_inside = true;
+                layer_ctx.cursor_position = point;
+                HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+                let layer = layer_ctx
+                    .renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default();
+                assert!(
+                    layer.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawText { text, .. }
+                            if text == "crates/goble-ui/src/lib.rs:42"
+                    )),
+                    "{}: the mention tooltip carries the full path and line",
+                    app.theme.name
+                );
+            }
+        }
+
+        // Click both tags: each opens its full target, mention with its line.
+        let mut ctx = crate::elements::EventContext::default();
+        for point in [mention_point, attachment_point] {
+            view.dispatch_event(
+                &DispatchedEvent::MouseDown {
+                    position: point,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+            view.dispatch_event(
+                &DispatchedEvent::MouseUp {
+                    position: point,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+        }
+        assert_eq!(
+            *opened.borrow(),
+            vec![
+                ChatAction::OpenFile("crates/goble-ui/src/lib.rs:42".to_string()),
+                ChatAction::OpenFile("/tmp/workspace/report.pdf".to_string()),
+            ],
+            "{}: both transcript file tags open their full file targets",
+            app.theme.name
+        );
+    }
+}
+
+/// Assistant file mentions render from stored markdown history exactly as they
+/// do once a streamed reply has finalized its closing inline-code marker.
+#[test]
+fn assistant_file_mentions_render_in_history_and_after_stream_finalization() {
+    use crate::test_util::render_element;
+    let app = AppContext::default();
+    let history = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "See `crates/goble-ui/src/lib.rs:42` for the seam.",
+    );
+    let mut view = ChatView::new().with_messages(vec![history]).finish();
+    let commands = render_element(&mut view, vec2f(620.0, 420.0), &app);
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawImage { source, .. } if source == "file-type:file-rust"
+    )));
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawText { text, .. } if text == "lib.rs"
+    )));
+
+    // Mid-stream: the closing backtick has not arrived yet, so the path is
+    // still prose and no mention tag is painted.
+    let partial = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "See `crates/goble-ui/src/lib.rs",
+    );
+    assert!(partial.fragments.iter().all(|fragment| !matches!(
+        fragment.kind,
+        crate::elements::chat_content::ChatFragmentKind::Code(_)
+    )));
+    let mut partial_view = ChatView::new().with_messages(vec![partial]).finish();
+    let partial_commands = render_element(&mut partial_view, vec2f(620.0, 420.0), &app);
+    assert!(
+        !partial_commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")
+        )),
+        "an unfinished inline-code mention is not a tag yet"
+    );
+
+    // The final delta closes the marker: the complete markdown reparses into a
+    // Code fragment, and the same rendering path paints the tag.
+    let complete = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "See `crates/goble-ui/src/lib.rs:42` for the seam.",
+    );
+    assert!(complete.fragments.iter().any(|fragment| matches!(
+        &fragment.kind,
+        crate::elements::chat_content::ChatFragmentKind::Code(code)
+            if code == "crates/goble-ui/src/lib.rs:42"
+    )));
+    let mut complete_view = ChatView::new().with_messages(vec![complete]).finish();
+    let complete_commands = render_element(&mut complete_view, vec2f(620.0, 420.0), &app);
+    assert!(complete_commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawImage { source, .. } if source == "file-type:file-rust"
+    )));
+}
+
+/// Multiple photos keep their order; a wide lane keeps them side by side and a
+/// narrow lane wraps the next photo onto a new run. An attachment-only message
+/// draws its photos without an empty text bubble.
+#[test]
+fn multiple_transcript_photos_wrap_and_preserve_order() {
+    let first = transcript_photo_fixture("one.png", 160, 120);
+    let second = transcript_photo_fixture("two.png", 160, 120);
+    let first_path = first.to_string_lossy().to_string();
+    let second_path = second.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let message = ChatMessage::new(ChatRole::User, Vec::new())
+        .with_photo_attachments(vec![first_path.clone(), second_path.clone()]);
+    let mut view = ChatView::new().with_messages(vec![message]).finish();
+    let _ = render_chat_with_layer(&mut view, vec2f(700.0, 640.0), &app);
+    settle_photos(&app);
+
+    let wide = render_chat_with_layer(&mut view, vec2f(700.0, 640.0), &app);
+    let images = drawn_images(&wide);
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].1, first_path);
+    assert_eq!(images[1].1, second_path);
+    assert!(
+        (images[0].0.min_y() - images[1].0.min_y()).abs() < 0.5,
+        "both photos fit one row on a wide lane: {:?} / {:?}",
+        images[0].0,
+        images[1].0
+    );
+    assert!(images[1].0.min_x() > images[0].0.max_x());
+    let composer_card = wide
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("composer card");
+    let bubble_fills = wide
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                    && (*corner_radius
+                        - crate::elements::chat_typography::USER_BUBBLE_RADIUS)
+                        .abs()
+                        < 0.01
+                    && rect.max_y() <= composer_card.min_y()
+            )
+        })
+        .count();
+    assert_eq!(bubble_fills, 0, "an attachment-only message draws no empty bubble");
+
+    let narrow = render_chat_with_layer(&mut view, vec2f(360.0, 640.0), &app);
+    let wrapped = drawn_images(&narrow);
+    assert_eq!(wrapped.len(), 2);
+    assert_eq!(wrapped[0].1, first_path);
+    assert_eq!(wrapped[1].1, second_path);
+    assert!(
+        wrapped[1].0.min_y() > wrapped[0].0.max_y(),
+        "the second photo wraps onto a new run at narrow width: {:?} / {:?}",
+        wrapped[0].0,
+        wrapped[1].0
+    );
+    cleanup_transcript_photo(&first);
+    cleanup_transcript_photo(&second);
+}
+
+/// Clicking a transcript photo opens the larger preview overlay; its visible X
+/// button, Escape and a backdrop press all close it again.
+#[test]
+fn clicking_a_transcript_photo_opens_the_preview_and_close_paths_dismiss_it() {
+    use crate::elements::photo_attachment::{PHOTO_PREVIEW_CLOSE_INSET, PHOTO_PREVIEW_IMAGE_INSET};
+    use crate::test_util::render_element;
+
+    let photo = transcript_photo_fixture("preview.png", 320, 180);
+    let path = photo.to_string_lossy().to_string();
+    let app = AppContext::default();
+    let preview_state: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let message = ChatMessage::new(ChatRole::User, vec![ChatFragment::text("See this")])
+        .with_photo_attachments(vec![path.clone()]);
+    let mut view = ChatView::new()
+        .with_messages(vec![message])
+        .with_photo_preview_state(Rc::clone(&preview_state))
+        .finish();
+    let _ = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let frame = render_chat_with_layer(&mut view, vec2f(900.0, 720.0), &app);
+    let thumb = drawn_images(&frame)[0].0;
+    let center = vec2f(
+        thumb.min_x() + thumb.width() * 0.5,
+        thumb.min_y() + thumb.height() * 0.5,
+    );
+    assert!(click_event_at(&mut view, &app, center));
+    assert_eq!(*preview_state.borrow(), Some(path.clone()));
+
+    // The enlarged preview itself is a root/top-layer lightbox; ChatView only
+    // records the clicked path. Render and drive the real modal element here.
+    let open_lightbox = |state: Rc<RefCell<Option<String>>>| -> Box<dyn Element> {
+        let on_close = Rc::new(RefCell::new(move || *state.borrow_mut() = None))
+            as Rc<RefCell<dyn FnMut()>>;
+        crate::elements::photo_lightbox(&path, &app, on_close)
+    };
+    let close_state: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(Some(path.clone())));
+    let mut lightbox = open_lightbox(Rc::clone(&close_state));
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let opened = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    let scrim_index = opened
+        .iter()
+        .position(|command| matches!(
+            command,
+            RenderCommand::FillRect { color, .. }
+                if *color == crate::color::ColorU::new(0, 0, 0, 110)
+        ))
+        .expect("the preview paints its dimmed backdrop");
+    let scrim = match &opened[scrim_index] {
+        RenderCommand::FillRect { rect, .. } => *rect,
+        _ => unreachable!(),
+    };
+    assert!(scrim.width() >= 899.0 && scrim.height() >= 719.0);
+    let overlay = &opened[scrim_index + 1..];
+    let preview_image = overlay
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage {
+                rect, source, data, ..
+            } => {
+                assert!(!data.is_empty());
+                Some((*rect, source.clone()))
+            }
+            _ => None,
+        })
+        .next()
+        .expect("the enlarged preview draws the decoded photo");
+    assert_eq!(preview_image.1, path);
+    assert!(
+        preview_image.0.width() > thumb.width(),
+        "the preview is larger than the thumbnail"
+    );
+    assert!(
+        overlay.iter().all(|command| !matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text.contains("preview.png")
+        )),
+        "the backdrop-only preview draws no filename/header row"
+    );
+    // Only the close X may paint a fill/stroke after the scrim: no rounded
+    // panel, no card background and no border around the photo.
+    let overlay_fills: Vec<(crate::geometry::RectF, f32)> = overlay
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                corner_radius,
+                ..
+            } => Some((*rect, *corner_radius)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        overlay_fills.len(),
+        1,
+        "the preview paints no card/panel fill behind the photo: {overlay_fills:?}"
+    );
+    let (close_button, close_radius) = overlay_fills[0];
+    assert!(
+        close_radius >= 13.5
+            && close_button.width() <= 30.0
+            && close_button.height() <= 30.0,
+        "the only overlay fill is the 28 pt circular close control: {close_button:?}"
+    );
+    assert!(
+        overlay.iter().all(|command| match command {
+            RenderCommand::StrokeRect { rect, .. } => rect.width() <= 30.0 && rect.height() <= 30.0,
+            _ => true,
+        }),
+        "no border traces the photo or a panel around it"
+    );
+    assert!(
+        (close_button.max_x() - (scrim.max_x() - PHOTO_PREVIEW_CLOSE_INSET)).abs() < 0.6
+            && (close_button.min_y() - (scrim.min_y() + PHOTO_PREVIEW_CLOSE_INSET)).abs() < 0.6,
+        "the X sits at the absolute top-right corner of the viewport: {close_button:?} in {scrim:?}"
+    );
+    assert!(
+        preview_image.0.width() <= scrim.width() - PHOTO_PREVIEW_IMAGE_INSET * 2.0 + 1.0
+            && preview_image.0.height() <= scrim.height() - PHOTO_PREVIEW_IMAGE_INSET * 2.0 + 1.0,
+        "the photo is aspect-fit constrained to the viewport: {:?} in {scrim:?}",
+        preview_image.0
+    );
+    assert!(
+        ((preview_image.0.width() / preview_image.0.height()) - (320.0 / 180.0)).abs() < 0.02,
+        "the preview keeps the photo's aspect ratio"
+    );
+    assert!(
+        !(preview_image.0.max_x() > close_button.min_x()
+            && preview_image.0.min_x() < close_button.max_x()
+            && preview_image.0.max_y() > close_button.min_y()
+            && preview_image.0.min_y() < close_button.max_y()),
+        "the absolute X never covers the photo: image {:?}, X {close_button:?}",
+        preview_image.0
+    );
+    let close_center = vec2f(
+        close_button.min_x() + close_button.width() * 0.5,
+        close_button.min_y() + close_button.height() * 0.5,
+    );
+    assert!(click_event_at(&mut lightbox, &app, close_center));
+    assert_eq!(*close_state.borrow(), None, "the X close button closes it");
+
+    // Escape closes it again.
+    *close_state.borrow_mut() = Some(path.clone());
+    let mut lightbox = open_lightbox(Rc::clone(&close_state));
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    let escape = DispatchedEvent::KeyDown {
+        key: "Escape".to_string(),
+        modifiers: crate::event::ModifiersState::none(),
+    };
+    assert!(lightbox.dispatch_event(
+        &escape,
+        &mut crate::elements::EventContext::default(),
+        &app
+    ));
+    assert_eq!(*close_state.borrow(), None, "Escape closes the preview");
+
+    // A backdrop press closes it too.
+    *close_state.borrow_mut() = Some(path.clone());
+    let mut lightbox = open_lightbox(Rc::clone(&close_state));
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    settle_photos(&app);
+    let _ = render_element(&mut lightbox, vec2f(900.0, 720.0), &app);
+    assert!(click_event_at(&mut lightbox, &app, vec2f(4.0, 4.0)));
+    assert_eq!(*close_state.borrow(), None, "a backdrop press closes the preview");
+    cleanup_transcript_photo(&photo);
+}
+
+/// The enlarged preview is backdrop-only in both themes: no panel, card,
+/// border, header or filename row, and the visible X sits at the absolute
+/// top-right of the viewport (clear of an aspect-fit photo).
+#[test]
+fn photo_preview_is_backdrop_only_with_absolute_top_right_x_in_dark_and_light() {
+    use crate::elements::photo_attachment::PHOTO_PREVIEW_CLOSE_INSET;
+    use crate::test_util::render_element;
+    use crate::theme::Theme;
+
+    let photo = transcript_photo_fixture("frameless-preview.png", 320, 180);
+    let path = photo.to_string_lossy().to_string();
+    for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, size) in [("wide", vec2f(900.0, 720.0)), ("narrow", vec2f(360.0, 640.0))] {
+            let app = AppContext {
+                theme: theme.clone(),
+                ..AppContext::default()
+            };
+            let state: Rc<RefCell<Option<String>>> =
+                Rc::new(RefCell::new(Some(path.clone())));
+            let on_close = Rc::new(RefCell::new(move || {
+                *state.borrow_mut() = None;
+            })) as Rc<RefCell<dyn FnMut()>>;
+            let mut lightbox = crate::elements::photo_lightbox(&path, &app, on_close);
+            let _ = render_element(&mut lightbox, size, &app);
+            settle_photos(&app);
+            let commands = render_element(&mut lightbox, size, &app);
+            let scrim_index = commands
+                .iter()
+                .position(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, .. }
+                        if *color == crate::color::ColorU::new(0, 0, 0, 110)
+                ))
+                .unwrap_or_else(|| panic!("{theme_name}/{name}: dimmed backdrop"));
+            let scrim = match &commands[scrim_index] {
+                RenderCommand::FillRect { rect, .. } => *rect,
+                _ => unreachable!(),
+            };
+            let overlay = &commands[scrim_index + 1..];
+            let image = overlay
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawImage { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{theme_name}/{name}: decoded preview photo"));
+            let close_button = overlay
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == app.theme.color(ColorToken::Bg)
+                        && *corner_radius >= 13.5
+                        && rect.width() <= 30.0
+                        && rect.height() <= 30.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{theme_name}/{name}: visible close button"));
+            assert!(
+                overlay.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::DrawIcon { name, color, .. }
+                        if name == "x-close" && *color == app.theme.color(ColorToken::Text)
+                )),
+                "{theme_name}/{name}: close icon uses the theme text ink"
+            );
+            assert!(
+                overlay.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { color, .. }
+                        if *color == app.theme.color(ColorToken::Border)
+                )),
+                "{theme_name}/{name}: close button keeps its visible hairline"
+            );
+            let overlay_fills = overlay
+                .iter()
+                .filter(|command| matches!(command, RenderCommand::FillRect { .. }))
+                .count();
+            assert_eq!(
+                overlay_fills, 1,
+                "{theme_name}/{name}: no panel/card fill behind the photo"
+            );
+            assert!(
+                (close_button.max_x() - (scrim.max_x() - PHOTO_PREVIEW_CLOSE_INSET)).abs() < 0.6
+                    && (close_button.min_y() - (scrim.min_y() + PHOTO_PREVIEW_CLOSE_INSET)).abs()
+                        < 0.6,
+                "{theme_name}/{name}: X at absolute viewport top-right: {close_button:?} in {scrim:?}"
+            );
+            assert!(
+                image.min_x() >= scrim.min_x()
+                    && image.max_x() <= scrim.max_x()
+                    && image.min_y() >= scrim.min_y()
+                    && image.max_y() <= scrim.max_y(),
+                "{theme_name}/{name}: photo stays inside the viewport: {image:?} in {scrim:?}"
+            );
+            assert!(
+                !(image.max_x() > close_button.min_x()
+                    && image.min_x() < close_button.max_x()
+                    && image.max_y() > close_button.min_y()
+                    && image.min_y() < close_button.max_y()),
+                "{theme_name}/{name}: X does not cover the photo"
+            );
+            assert!(
+                overlay.iter().all(|command| !matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. } if text.contains("frameless-preview")
+                )),
+                "{theme_name}/{name}: no filename/header row is drawn"
+            );
+        }
+    }
+    cleanup_transcript_photo(&photo);
+}
+
+/// At a narrow pane width the composer's photo strip wraps the third photo
+/// onto another run, stays inside the card, and keeps every close control
+/// visible and clickable without clipping.
+#[test]
+fn narrow_composer_photo_strip_wraps_and_stays_inside_the_card() {
+    let first = transcript_photo_fixture("narrow-a.png", 120, 80);
+    let second = transcript_photo_fixture("narrow-b.png", 80, 120);
+    let third = transcript_photo_fixture("narrow-c.png", 100, 100);
+    let paths = vec![
+        first.to_string_lossy().to_string(),
+        second.to_string_lossy().to_string(),
+        third.to_string_lossy().to_string(),
+    ];
+    let app = AppContext::default();
+    let removed: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&removed);
+    let mut view = ChatView::new()
+        .with_messages(vec![ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text("Ready")],
+        )])
+        .with_composer_focused(true)
+        .with_composer_attachments(paths)
+        .with_composer_photo_focus(Rc::new(RefCell::new(None)))
+        .with_composer_on_remove_attachment(move |index| log.borrow_mut().push(index))
+        .finish();
+    let size = vec2f(280.0, 700.0);
+    let _ = render_chat_with_layer(&mut view, size, &app);
+    settle_photos(&app);
+    let commands = render_chat_with_layer(&mut view, size, &app);
+    let images = drawn_images(&commands);
+    assert_eq!(images.len(), 3, "all three real photos draw");
+    let closes: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Bg)
+                && (*corner_radius - crate::elements::COMPOSER_PHOTO_CLOSE_SIZE * 0.5).abs()
+                    < 0.01
+                && rect.width() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5
+                && rect.height() <= crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closes.len(), 3, "every wrapped photo keeps its X control");
+    let close_limit = crate::elements::COMPOSER_PHOTO_CLOSE_SIZE + 1.0;
+    let framed = commands
+        .iter()
+        .filter(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } => {
+                *color == app.theme.color(ColorToken::Bg)
+                    && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                    && (rect.width() > close_limit || rect.height() > close_limit)
+            }
+            RenderCommand::StrokeRect {
+                rect,
+                color,
+                corner_radius,
+                ..
+            } => {
+                *color == app.theme.color(ColorToken::Border)
+                    && (*corner_radius - crate::elements::COMPOSER_PHOTO_RADIUS).abs() < 0.01
+                    && (rect.width() > close_limit || rect.height() > close_limit)
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(
+        framed, 0,
+        "composer thumbnails are frameless: no card fill or border around the images"
+    );
+    let tiles: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::ClipRect(rect)
+                if (rect.width() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5
+                    && (rect.height() - crate::elements::COMPOSER_PHOTO_SIZE).abs() < 0.5 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tiles.len(),
+        3,
+        "three frameless 72pt thumbnail slots draw"
+    );
+    assert!(
+        (tiles[0].min_y() - tiles[1].min_y()).abs() < 0.5,
+        "the first two thumbnails share the first run: {:?} / {:?}",
+        tiles[0],
+        tiles[1]
+    );
+    assert!(
+        tiles[2].min_y() > tiles[0].max_y(),
+        "the third thumbnail wraps to a second run at this narrow width: {:?} / {:?}",
+        tiles[0],
+        tiles[2]
+    );
+    let composer_card = commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::FillRect {
+                rect,
+                color,
+                corner_radius,
+            } if *color == app.theme.color(ColorToken::Surface)
+                && (*corner_radius - crate::elements::COMPOSER_CARD_RADIUS).abs() < 0.01 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("composer card");
+    for ((rect, _), tile) in images.iter().zip(tiles.iter()) {
+        assert!(
+            rect.min_x() <= tile.min_x() + 0.5
+                && rect.max_x() >= tile.max_x() - 0.5
+                && rect.min_y() <= tile.min_y() + 0.5
+                && rect.max_y() >= tile.max_y() - 0.5,
+            "the cover-cropped photo fills its frameless thumbnail slot: {rect:?} in {tile:?}"
+        );
+        assert!(
+            tile.min_x() >= composer_card.min_x()
+                && tile.max_x() <= composer_card.max_x()
+                && tile.max_y() <= composer_card.max_y(),
+            "the wrapped thumbnail stays clipped-free inside the card: {tile:?} in {composer_card:?}"
+        );
+    }
+    for (close, tile) in closes.iter().zip(tiles.iter()) {
+        assert!(
+            close.min_x() >= tile.min_x() + 40.0
+                && close.max_x() <= tile.max_x() + 0.5
+                && close.min_y() >= tile.min_y() + 1.5
+                && close.max_y() <= tile.max_y(),
+            "each X overlays its thumbnail's top-right corner: {close:?} in {tile:?}"
+        );
+    }
+    let target = closes[2];
+    assert!(click_event_at(
+        &mut view,
+        &app,
+        vec2f(
+            target.min_x() + target.width() * 0.5,
+            target.min_y() + target.height() * 0.5
+        )
+    ));
+    assert_eq!(
+        *removed.borrow(),
+        vec![2],
+        "the wrapped third photo's X removes exactly its own index"
+    );
+    cleanup_transcript_photo(&first);
+    cleanup_transcript_photo(&second);
+    cleanup_transcript_photo(&third);
+}
+
+/// The first user message opens with 50 px of breathing room — above the text
+/// bubble when it has none, above the photo frame(s) when it carries photos.
+/// Later user messages and the agent's first reply keep the normal row rhythm.
+mod first_user_top_gap {
+    use super::*;
+    use crate::elements::chat_typography::USER_BUBBLE_RADIUS;
+    use crate::elements::photo_attachment::TRANSCRIPT_PHOTO_RADIUS;
+    use crate::geometry::RectF;
+    use crate::theme::Theme;
+
+    const GAP: f32 = super::super::transcript::FIRST_USER_TOP_GAP;
+
+    fn assert_close(what: &str, got: f32, want: f32) {
+        assert!(
+            (got - want).abs() < 0.05,
+            "{what}: got {got}, want {want}"
+        );
+    }
+
+    /// First turn plus enough filler rows that the transcript overflows every
+    /// test viewport, so scroll offset zero puts the content at the top edge.
+    fn messages(first_photos: Option<Vec<String>>) -> Vec<ChatMessage> {
+        let mut first = ChatMessage::new(
+            ChatRole::User,
+            vec![ChatFragment::text("First prompt")],
+        );
+        if let Some(photos) = first_photos {
+            first = first.with_photo_attachments(photos);
+        }
+        let mut rows = vec![
+            first,
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("First reply")],
+            ),
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Second prompt")],
+            ),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("Second reply")],
+            ),
+            ChatMessage::new(
+                ChatRole::User,
+                vec![ChatFragment::text("Third prompt")],
+            ),
+            ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text("Third reply")],
+            ),
+        ];
+        for index in 0..30 {
+            rows.push(ChatMessage::new(
+                ChatRole::Assistant,
+                vec![ChatFragment::text(format!("filler line {index}"))],
+            ));
+        }
+        rows
+    }
+
+    fn transcript_view(messages: Vec<ChatMessage>, side_panel: bool) -> Box<dyn Element> {
+        let scroll = Rc::new(RefCell::new(ScrollState::default()));
+        ChatView::new()
+            .with_messages(messages)
+            .with_scroll_state(scroll)
+            .with_context_row(!side_panel)
+            .with_composer_focused(true)
+            .finish()
+    }
+
+    fn viewport(commands: &[RenderCommand]) -> RectF {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::ClipRect(rect) => Some(*rect),
+                _ => None,
+            })
+            .expect("the transcript clips to its viewport")
+    }
+
+    fn text_origin(commands: &[RenderCommand], label: &str) -> Vector2F {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { origin, text, .. } if text == label => Some(*origin),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} is drawn"))
+    }
+
+    fn bubble_for(commands: &[RenderCommand], app: &AppContext, label: &str) -> RectF {
+        let origin = text_origin(commands, label);
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::FillRect {
+                    rect,
+                    color,
+                    corner_radius,
+                } if *color == app.theme.color(ColorToken::SurfaceRaised)
+                    && (*corner_radius - USER_BUBBLE_RADIUS).abs() < 0.01
+                    && origin.x >= rect.min_x()
+                    && origin.x <= rect.max_x()
+                    && origin.y >= rect.min_y()
+                    && origin.y <= rect.max_y() =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} paints its right-aligned bubble"))
+    }
+
+    fn photo_frame(commands: &[RenderCommand]) -> RectF {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::StrokeRect {
+                    rect,
+                    corner_radius,
+                    ..
+                } if (*corner_radius - TRANSCRIPT_PHOTO_RADIUS).abs() < 0.01 => Some(*rect),
+                _ => None,
+            })
+            .expect("the transcript photo frame paints its outline")
+    }
+
+    #[test]
+    fn first_user_bubble_sits_fifty_px_below_the_viewport_top_and_later_rows_keep_their_rhythm() {
+        let cases = [
+            ("main", 920.0_f32, 520.0_f32, false),
+            ("narrow", 360.0, 520.0, false),
+            ("side panel", 420.0, 520.0, true),
+        ];
+        for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            for (name, width, height, side_panel) in cases {
+                let app = AppContext {
+                    theme: theme.clone(),
+                    ..AppContext::default()
+                };
+                let mut view = transcript_view(messages(None), side_panel);
+                let commands = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+                let viewport = viewport(&commands);
+                let first = bubble_for(&commands, &app, "First prompt");
+                assert_close(
+                    &format!("{name}/{theme_name}: first user bubble offset from viewport top"),
+                    first.min_y() - viewport.min_y(),
+                    GAP,
+                );
+
+                let reply_first = text_origin(&commands, "First reply");
+                let second = bubble_for(&commands, &app, "Second prompt");
+                let reply_second = text_origin(&commands, "Second reply");
+                let third = bubble_for(&commands, &app, "Third prompt");
+
+                // The agent's first reply gets the same normal gap under its
+                // user bubble as every later reply; no extra 50 px there.
+                assert_close(
+                    &format!("{name}/{theme_name}: first reply keeps the normal gap"),
+                    reply_first.y - first.max_y(),
+                    reply_second.y - second.max_y(),
+                );
+                // Later user messages keep the normal gap under the reply
+                // above them too.
+                assert_close(
+                    &format!("{name}/{theme_name}: later user keeps the normal gap"),
+                    second.min_y() - reply_first.y,
+                    third.min_y() - reply_second.y,
+                );
+                assert!(
+                    (reply_first.y - first.max_y()) < GAP,
+                    "{name}/{theme_name}: the first reply is not pushed down by the \
+                     first-message breathing room: {}",
+                    reply_first.y - first.max_y()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_user_photo_frame_sits_fifty_px_below_the_viewport_top_before_and_after_decode() {
+        let photo = transcript_photo_fixture("first-gap.png", 160, 120);
+        let path = photo.to_string_lossy().to_string();
+        let cases = [
+            ("main", 920.0_f32, 520.0_f32, false),
+            ("narrow", 360.0, 520.0, false),
+            ("side panel", 420.0, 520.0, true),
+        ];
+        for (theme_name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            for (name, width, height, side_panel) in cases {
+                // A fresh app context keeps the shared image cache cold, so the
+                // first frame is the placeholder and the next one the decode.
+                let app = AppContext {
+                    theme: theme.clone(),
+                    ..AppContext::default()
+                };
+                let mut view =
+                    transcript_view(messages(Some(vec![path.clone()])), side_panel);
+                let placeholder = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+                let placeholder_viewport = viewport(&placeholder);
+                let placeholder_frame = photo_frame(&placeholder);
+                assert_close(
+                    &format!("{name}/{theme_name}: placeholder photo frame top"),
+                    placeholder_frame.min_y() - placeholder_viewport.min_y(),
+                    GAP,
+                );
+                assert!(
+                    drawn_images(&placeholder).is_empty(),
+                    "{name}/{theme_name}: the placeholder frame carries no decoded pixels yet"
+                );
+
+                settle_photos(&app);
+                let decoded = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+                let decoded_viewport = viewport(&decoded);
+                let images = drawn_images(&decoded);
+                assert_eq!(images.len(), 1, "{name}/{theme_name}: one decoded photo");
+                let photo_rect = images[0].0;
+                assert_close(
+                    &format!("{name}/{theme_name}: decoded photo top"),
+                    photo_rect.min_y() - decoded_viewport.min_y(),
+                    GAP,
+                );
+                assert_close(
+                    &format!("{name}/{theme_name}: photo top does not jump on decode"),
+                    photo_rect.min_y(),
+                    placeholder_frame.min_y(),
+                );
+                let bubble = bubble_for(&decoded, &app, "First prompt");
+                assert!(
+                    bubble.min_y() > photo_rect.max_y() + 4.0,
+                    "{name}/{theme_name}: the bubble sits below the photo: {:?} vs {:?}",
+                    bubble,
+                    photo_rect
+                );
+            }
+        }
+        cleanup_transcript_photo(&photo);
+    }
+
+    #[test]
+    fn first_user_gap_is_stable_while_streaming_and_when_older_history_prepends() {
+        let app = AppContext::default();
+        let width = 720.0;
+        let height = 520.0;
+        let scroll = Rc::new(RefCell::new(ScrollState::default()));
+        let mut view = ChatView::new()
+            .with_messages(messages(None))
+            .with_scroll_state(scroll)
+            .with_composer_focused(true)
+            .finish();
+        let first = render_chat_with_layer(&mut view, vec2f(width, height), &app);
+        let first_bubble = bubble_for(&first, &app, "First prompt");
+        let first_top = first_bubble.min_y() - viewport(&first).min_y();
+        assert_close("baseline first-user gap", first_top, GAP);
+
+        // Streaming: the tail reply grows while the reader stays at the top.
+        let mut streamed_messages = messages(None);
+        streamed_messages.push(ChatMessage::new(
+            ChatRole::Assistant,
+            vec![ChatFragment::text(
+                "streamed line\n\n".repeat(80),
+            )],
+        ));
+        let mut streamed_view = ChatView::new()
+            .with_messages(streamed_messages)
+            .with_scroll_state(Rc::new(RefCell::new(ScrollState::default())))
+            .with_composer_focused(true)
+            .finish();
+        let streamed = render_chat_with_layer(&mut streamed_view, vec2f(width, height), &app);
+        assert_close(
+            "first-user gap stays at 50 while streaming",
+            bubble_for(&streamed, &app, "First prompt").min_y() - viewport(&streamed).min_y(),
+            GAP,
+        );
+
+        // Paging: an older page prepends rows above the current first turn; the
+        // new first user message takes the 50 px top gap, still at the top of
+        // the transcript with no double gap.
+        let mut paged = vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Older prompt")]),
+            ChatMessage::new(ChatRole::Assistant, vec![ChatFragment::text("Older reply")]),
+        ];
+        paged.extend(messages(None));
+        let mut paged_view = ChatView::new()
+            .with_messages(paged)
+            .with_scroll_state(Rc::new(RefCell::new(ScrollState::default())))
+            .with_composer_focused(true)
+            .finish();
+        let paged_commands = render_chat_with_layer(&mut paged_view, vec2f(width, height), &app);
+        assert_close(
+            "prepended first user takes the 50 px gap",
+            bubble_for(&paged_commands, &app, "Older prompt").min_y()
+                - viewport(&paged_commands).min_y(),
+            GAP,
+        );
     }
 }

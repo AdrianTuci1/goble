@@ -116,6 +116,9 @@ pub struct ScrollState {
     /// the reader was on still under the pointer (no jump when older messages
     /// arrive above).
     pending_prepend: Option<f32>,
+    /// A jump target applied after the next layout measures the content, so a
+    /// caller can open a file at a line before the viewport has a scroll range.
+    pending_offset: Option<f32>,
 }
 
 impl ScrollState {
@@ -290,6 +293,7 @@ impl ScrollState {
         self.painted = self.offset;
         self.ease = None;
         self.scroll_ease = None;
+        self.pending_offset = None;
         if self.follow {
             self.pinned = self.offset >= max - END_EPSILON;
         }
@@ -305,6 +309,7 @@ impl ScrollState {
             self.scroll_by(delta);
             return;
         }
+        self.pending_offset = None;
         let max = self.max_offset();
         let target = match self.scroll_ease {
             Some(ease) => ease.target,
@@ -359,6 +364,7 @@ impl ScrollState {
         self.painted = self.offset;
         self.ease = None;
         self.scroll_ease = None;
+        self.pending_offset = None;
         self.laid_out = false;
     }
 
@@ -366,6 +372,25 @@ impl ScrollState {
     /// observability for the anchor contract; not read by the app.
     pub fn prepend_pending(&self) -> bool {
         self.pending_prepend.is_some()
+    }
+
+    /// Jump to `offset` as soon as the content is measured, clamped to the
+    /// real scroll range at that layout. A caller that opens a file at a
+    /// mentioned line sets this before the file view has laid out its body, so
+    /// the first measured layout still lands on the line instead of clamping to
+    /// the not-yet-known maximum of zero.
+    pub fn scroll_to(&mut self, offset: f32) {
+        let offset = if offset.is_finite() {
+            offset.max(0.0)
+        } else {
+            0.0
+        };
+        self.offset = offset;
+        self.painted = offset;
+        self.ease = None;
+        self.scroll_ease = None;
+        self.pinned = false;
+        self.pending_offset = Some(offset);
     }
 
     /// Return to the top/left of the content (a following region stops
@@ -376,6 +401,7 @@ impl ScrollState {
         self.ease = None;
         self.scroll_ease = None;
         self.pinned = false;
+        self.pending_offset = None;
     }
 
     /// Record what the last layout measured and re-clamp the offset. A pinned
@@ -400,6 +426,14 @@ impl ScrollState {
                     self.scroll_ease = None;
                 }
             }
+        }
+        if let Some(target) = self.pending_offset.take() {
+            self.offset = target.clamp(0.0, max);
+            self.painted = self.offset;
+            self.ease = None;
+            self.scroll_ease = None;
+            self.laid_out = true;
+            return;
         }
         if self.pinned {
             // Following owns the paint while it is pinned; a wheel ease would
@@ -911,6 +945,46 @@ mod tests {
         assert_eq!(state.borrow().offset(), 500.0, "clamped to the content");
         state.borrow_mut().scroll_by(-1000.0);
         assert_eq!(state.borrow().offset(), 0.0, "clamped at the top");
+    }
+
+    /// A line jump set before the first layout is held until the content is
+    /// measured, then lands on that line (clamped to the real range).
+    #[test]
+    fn scroll_to_before_layout_lands_on_the_target_line() {
+        let app = AppContext::default();
+        let state = Rc::new(std::cell::RefCell::new(ScrollState::default()));
+        let mut scrollable = Scrollable::new(
+            Empty::new().with_size(vec2f(100.0, 800.0)).finish(),
+            Axis::Vertical,
+        )
+        .with_state(Rc::clone(&state));
+        state.borrow_mut().scroll_to(340.0);
+        assert_eq!(state.borrow().offset(), 340.0);
+        scrollable.layout(
+            SizeConstraint::loose(vec2f(300.0, 300.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert_eq!(
+            state.borrow().offset(),
+            340.0,
+            "the first measured layout keeps the target inside the real 500pt range"
+        );
+
+        // A target past the measured range clamps to the end, not the start.
+        let state = Rc::new(std::cell::RefCell::new(ScrollState::default()));
+        let mut scrollable = Scrollable::new(
+            Empty::new().with_size(vec2f(100.0, 400.0)).finish(),
+            Axis::Vertical,
+        )
+        .with_state(Rc::clone(&state));
+        state.borrow_mut().scroll_to(900.0);
+        scrollable.layout(
+            SizeConstraint::loose(vec2f(300.0, 100.0)),
+            &mut LayoutContext::default(),
+            &app,
+        );
+        assert_eq!(state.borrow().offset(), 300.0);
     }
 
     #[test]

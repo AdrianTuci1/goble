@@ -188,6 +188,10 @@ impl Element for ChatView {
         ctx: &mut crate::elements::EventContext,
         app: &AppContext,
     ) -> bool {
+        // The enlarged photo preview is rendered by the window's root view on
+        // the root/top overlay layer, so it covers the whole app window
+        // (including the general topbar) and owns the pointer/keyboard there.
+        // This pane itself is no longer modal for the preview.
         // The slash-command card is painted by the frame's last layer, outside
         // this tree, and it hangs over the transcript. Route a pointer event on
         // the card to it before the transcript's rows behind it get a chance: a

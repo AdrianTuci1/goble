@@ -368,6 +368,7 @@ pub fn build_agent_chat(
     let on_diff_panel = actions.on_diff_panel.clone();
     let on_send_message = actions.on_send_message.clone();
     let on_attach = actions.on_attach.clone();
+    let on_remove_composer_attachment = actions.on_remove_composer_attachment.clone();
     let on_voice = actions.on_voice.clone();
     let on_select_model = actions.on_select_model.clone();
     let on_select_approval_mode = actions.on_select_approval_mode.clone();
@@ -683,14 +684,7 @@ pub fn build_agent_chat(
             let open = actions.on_open_file_from_chat.clone();
             let cwd = session.composer_path.clone();
             move |path: String| {
-                let resolved = if std::path::Path::new(&path).is_absolute() {
-                    path
-                } else {
-                    std::path::Path::new(&cwd)
-                        .join(&path)
-                        .to_string_lossy()
-                        .to_string()
-                };
+                let resolved = super::resolve_chat_file_target(&cwd, &path);
                 (open.borrow_mut())(resolved);
             }
         })
@@ -738,14 +732,7 @@ pub fn build_agent_chat(
                 let open = actions.on_open_file_from_chat.clone();
                 let cwd = session.composer_path.clone();
                 Rc::new(std::cell::RefCell::new(move |path: String| {
-                    let resolved = if std::path::Path::new(&path).is_absolute() {
-                        path
-                    } else {
-                        std::path::Path::new(&cwd)
-                            .join(&path)
-                            .to_string_lossy()
-                            .to_string()
-                    };
+                    let resolved = super::resolve_chat_file_target(&cwd, &path);
                     (open.borrow_mut())(resolved);
                 })) as Rc<std::cell::RefCell<dyn FnMut(String)>>
             },
@@ -763,6 +750,8 @@ pub fn build_agent_chat(
         // never wired here.
         .with_composer_caret(controls.caret.clone())
         .with_composer_anchor(controls.selection_anchor.clone())
+        .with_composer_photo_focus(controls.photo_focus.clone())
+        .with_photo_preview_state(controls.photo_preview.clone())
         // The clipboard is the pane's own: a copy, a cut and a paste in the
         // rich input read it, and the vim registers share the same handle.
         .with_composer_clipboard(actions.clipboard.clone())
@@ -794,6 +783,13 @@ pub fn build_agent_chat(
         .with_composer_on_attach(in_pane(&on_pane_activate, pane_id, move || {
             (on_attach.borrow_mut())()
         }))
+        .with_composer_on_remove_attachment(in_pane_with(
+            &on_pane_activate,
+            pane_id,
+            move |index: usize| {
+                (on_remove_composer_attachment.borrow_mut())(index);
+            },
+        ))
         .with_composer_on_voice(move || (on_voice.borrow_mut())())
         .with_composer_on_select_model(move || (on_select_model.borrow_mut())())
         .with_composer_on_stop(in_pane(&on_pane_activate, pane_id, move || {

@@ -91,6 +91,15 @@ pub struct ChatMessage {
     /// disclosure card instead of a plain user bubble. `false` on every other
     /// row, including the child's own replies.
     pub parent_message: bool,
+    /// Photo files the user attached to this message, in submission order.
+    /// Parsed from the stored `Attached files:` block (and also settable by a
+    /// live host); the transcript draws them as rounded frames ABOVE the user
+    /// bubble.
+    pub photo_attachments: Vec<String>,
+    /// Non-image files the user attached to this message, in submission order.
+    /// Drawn as icon+basename tags above the user bubble so the raw filesystem
+    /// path is never shown in chat.
+    pub file_attachments: Vec<String>,
 }
 
 impl ChatMessage {
@@ -109,6 +118,8 @@ impl ChatMessage {
             work_started_at: None,
             work_finished_at: None,
             parent_message: false,
+            photo_attachments: Vec::new(),
+            file_attachments: Vec::new(),
         }
     }
 
@@ -183,6 +194,18 @@ impl ChatMessage {
     /// The child transcript draws it as the `Message from Parent Agent` card.
     pub fn with_parent_message(mut self, parent_message: bool) -> Self {
         self.parent_message = parent_message;
+        self
+    }
+
+    /// Photo files attached to this user message, in submission order.
+    pub fn with_photo_attachments(mut self, photos: Vec<String>) -> Self {
+        self.photo_attachments = photos;
+        self
+    }
+
+    /// Non-image files attached to this user message, in submission order.
+    pub fn with_file_attachments(mut self, files: Vec<String>) -> Self {
+        self.file_attachments = files;
         self
     }
 

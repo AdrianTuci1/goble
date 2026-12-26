@@ -86,6 +86,12 @@ pub use dropdown_menu::{DropdownItem, DropdownMenu};
 pub use edge_fade::{EdgeFade, EdgeFadeEdge, CHAT_EDGE_FADE_HEIGHT};
 pub use empty::Empty;
 pub use expanded::Expanded;
+pub use file_attachment::{
+    attachment_basename, FileAttachmentRow, FileAttachmentTag, FILE_ATTACHMENT_TAG_FONT_SIZE,
+    FILE_ATTACHMENT_TAG_GAP, FILE_ATTACHMENT_TAG_HEIGHT, FILE_ATTACHMENT_TAG_ICON_GAP,
+    FILE_ATTACHMENT_TAG_ICON_SIZE, FILE_ATTACHMENT_TAG_LINE_HEIGHT,
+    FILE_ATTACHMENT_TAG_MAX_WIDTH, FILE_ATTACHMENT_TAG_PAD_X, FILE_ATTACHMENT_TAG_RADIUS,
+};
 pub use file_icon::{file_icon, file_icon_name, FileTypeIcon};
 pub use flex::Flex;
 pub use header::Header;
@@ -116,6 +122,12 @@ pub use model_tray::{
 pub use open_menu::{MenuClose, MenuId, MenuPointer, OpenMenus, DEFAULT_MENU_ID};
 pub use padding::Padding;
 pub use page::Page;
+pub use photo_attachment::{
+    composer_photo_tile, is_photo_attachment, photo_display_name, photo_lightbox, PhotoCloseButton,
+    PhotoFrame, PhotoGrid, COMPOSER_PHOTO_CLOSE_SIZE, COMPOSER_PHOTO_GAP, COMPOSER_PHOTO_RADIUS,
+    COMPOSER_PHOTO_SIZE, TRANSCRIPT_PHOTO_GAP, TRANSCRIPT_PHOTO_MAX_HEIGHT,
+    TRANSCRIPT_PHOTO_MAX_WIDTH, TRANSCRIPT_PHOTO_RADIUS,
+};
 pub use pinned_scroll::PinnedScrollBody;
 pub use pointer_menu::PointerMenu;
 pub use popup_menu::{
@@ -181,7 +193,7 @@ pub use thread_list_item::ThreadListItem;
 pub use titlebar::TitleBar;
 pub use toggle_button::ToggleButton;
 pub use toolbar::Toolbar;
-pub use tooltip::{Tooltip, TooltipPosition};
+pub use tooltip::{queue_message_tooltip, Tooltip, TooltipPosition};
 pub use topbar::{Topbar, TopbarButton};
 pub use turn_status::{TurnActivity, TurnStatus, TurnStatusFooter, WorkKind, WorkKindCount};
 pub use wrap::Wrap;
@@ -932,6 +944,7 @@ pub mod drawer;
 pub mod dropdown_menu;
 pub mod empty;
 pub mod expanded;
+pub mod file_attachment;
 pub mod file_icon;
 pub mod flex;
 pub mod group_chat_message;
@@ -957,6 +970,7 @@ pub mod open_menu;
 pub mod padding;
 pub mod page;
 pub mod pinned_scroll;
+pub mod photo_attachment;
 pub mod pointer_menu;
 pub mod popover;
 pub mod popup_menu;

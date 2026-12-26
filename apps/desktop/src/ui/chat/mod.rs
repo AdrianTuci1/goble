@@ -71,6 +71,31 @@ fn chat_action_relay(
     }
 }
 
+/// Resolve a transcript file target against the pane's working directory,
+/// keeping any `:line` / `:line:col` mention position the action carried.
+/// Absolute paths are used as they are; relative paths resolve inside `cwd`.
+pub(crate) fn resolve_chat_file_target(cwd: &str, path: &str) -> String {
+    let (raw_path, position) = goble_ui::elements::chat_content::split_file_position(path);
+    let resolved = if std::path::Path::new(raw_path).is_absolute() {
+        raw_path.to_string()
+    } else {
+        std::path::Path::new(cwd)
+            .join(raw_path)
+            .to_string_lossy()
+            .to_string()
+    };
+    match position {
+        Some(goble_ui::elements::chat_content::FilePosition {
+            line,
+            column: Some(column),
+        }) => format!("{resolved}:{line}:{column}"),
+        Some(goble_ui::elements::chat_content::FilePosition { line, column: None }) => {
+            format!("{resolved}:{line}")
+        }
+        None => resolved,
+    }
+}
+
 /// This pane's own chat data, falling back to the global active view for a pane
 /// that somehow has no entry yet (so the first frame still reads sane values).
 pub(crate) fn pane_session_snapshot(state: &UiSnapshot, pane_id: u64) -> PaneChatSnapshot {
@@ -143,6 +168,22 @@ mod relay_tests {
     /// A file row's click reaches the pane's open-file handler, and a running
     /// command's Stop reaches the pane-bound stop handler: the transcript owns
     /// actions, never a second file/terminal implementation.
+    #[test]
+    fn a_chat_file_target_resolves_relative_paths_and_keeps_its_line_suffix() {
+        assert_eq!(
+            resolve_chat_file_target("/workspace", "crates/goble-ui/src/lib.rs:42"),
+            "/workspace/crates/goble-ui/src/lib.rs:42"
+        );
+        assert_eq!(
+            resolve_chat_file_target("/workspace", "/tmp/notes.md:7:3"),
+            "/tmp/notes.md:7:3"
+        );
+        assert_eq!(
+            resolve_chat_file_target("/workspace", "docs/notes.md"),
+            "/workspace/docs/notes.md"
+        );
+    }
+
     #[test]
     fn file_and_stop_actions_reach_the_apps_handlers() {
         let opened = Rc::new(RefCell::new(Vec::<String>::new()));

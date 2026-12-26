@@ -7,11 +7,14 @@ use super::hints_row::ComposerHintsRow;
 use super::proposal::CommandProposalUi;
 use super::proposal::DecisionOutcome;
 use crate::elements::conversation_list_item::truncate_with_ellipsis;
+use crate::elements::photo_attachment::{
+    composer_photo_tile, is_photo_attachment, COMPOSER_PHOTO_GAP,
+};
 use crate::elements::{
     harness_bar_mark, popover, AppContext, ApprovalMode, Border, ComposerButton, ComposerModelTray,
     ConstrainedBox, Container, ContextPill, ContextRing, ContextRingPopover, ContextUsage,
     CrossAxisAlignment, DiffSummary, EdgeInsets, Element,
-    Empty, EventContext, Expanded, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
+    Empty, EventContext, Expanded, FileAttachmentRow, Fill, Flex, Icon, LayoutContext, MainAxisAlignment,
     MainAxisSize, Padding, PaintContext, PanelScroll, PillTraySide, Point, PopupMenu,
     PopupMenuItem, PopupMenuPosition, PopupMenuStyle, ShortcutHint, SizeConstraint, SlashMenuItem,
     Spacer, Text, TextArea, Tooltip, TooltipPosition, Wrap, COMPOSER_CONTROL_RADIUS,
@@ -396,6 +399,12 @@ pub struct ChatComposer {
     on_select_variant: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_voice: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_image: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// A photo attachment's X close control names the attachment by its index
+    /// in the host-owned list, so the host removes exactly that one.
+    on_remove_attachment: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    /// Which photo close button currently holds keyboard focus (Tab cycles,
+    /// Enter/Space removes), app-owned so it survives the per-frame rebuild.
+    photo_focus: Rc<RefCell<Option<usize>>>,
     on_code: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_link: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
     on_stop: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
@@ -585,6 +594,8 @@ impl ChatComposer {
             on_select_variant: None,
             on_voice: None,
             on_image: None,
+            on_remove_attachment: None,
+            photo_focus: Rc::new(RefCell::new(None)),
             on_code: None,
             on_link: None,
             on_stop: None,
@@ -1025,6 +1036,70 @@ impl ChatComposer {
         }
     }
 
+    /// Keyboard access to the photo close controls: Tab / Shift+Tab cycles
+    /// the close buttons, Enter/Space removes the focused photo, Escape
+    /// clears the focus without touching the draft or the editor.
+    fn handle_photo_key(&mut self, event: &DispatchedEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        let photos: Vec<usize> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| is_photo_attachment(path))
+            .map(|(index, _)| index)
+            .collect();
+        if photos.is_empty() {
+            *self.photo_focus.borrow_mut() = None;
+            return false;
+        }
+        let DispatchedEvent::KeyDown { key, modifiers } = event else {
+            return false;
+        };
+        match key.as_str() {
+            "Tab"
+                if self.focused
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                    && !modifiers.alt =>
+            {
+                let current = *self.photo_focus.borrow();
+                let position = current.and_then(|index| photos.iter().position(|&i| i == index));
+                let next = match position {
+                    Some(position) if modifiers.shift => {
+                        (position + photos.len() - 1) % photos.len()
+                    }
+                    Some(position) => (position + 1) % photos.len(),
+                    None if modifiers.shift => photos.len() - 1,
+                    None => 0,
+                };
+                *self.photo_focus.borrow_mut() = Some(photos[next]);
+                true
+            }
+            "Enter" | " " | "Space" => {
+                let focused = *self.photo_focus.borrow();
+                let Some(index) = focused.filter(|index| photos.contains(index)) else {
+                    return false;
+                };
+                *self.photo_focus.borrow_mut() = None;
+                if let Some(cb) = self.on_remove_attachment.as_ref() {
+                    (cb.borrow_mut())(index);
+                }
+                true
+            }
+            "Escape" => {
+                if self.photo_focus.borrow().is_some() {
+                    *self.photo_focus.borrow_mut() = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// Cmd/Ctrl+Alt+Enter submits the draft to the cloud agent (warp-new's
     /// `⌘⌥⏎`). Taken before the editor sees it, like the menu's keys: the chord
     /// belongs to the host, which owns the routing the cloud means. Shift is
@@ -1109,7 +1184,7 @@ impl ChatComposer {
 
     /// Whether this frame draws the mini rather than the normal card.
     pub fn mini_active(&self) -> bool {
-        self.mini_eligible() && !self.focused
+        self.mini_eligible() && !self.focused && self.attachments.is_empty()
     }
 
     /// Whether this pane belongs to the mini state at all, focused or not. The
@@ -1342,6 +1417,20 @@ impl ChatComposer {
 
     pub fn with_on_image<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_image = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// The photo attachment's close control: receives the attachment's index
+    /// in the host-owned attachment list and removes only that one.
+    pub fn with_on_remove_attachment<F: FnMut(usize) + 'static>(mut self, callback: F) -> Self {
+        self.on_remove_attachment = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Share the composer photo close-button focus cell with the host so a
+    /// keyboard focus survives the per-frame rebuild.
+    pub fn with_photo_focus(mut self, focus: Rc<RefCell<Option<usize>>>) -> Self {
+        self.photo_focus = focus;
         self
     }
 
@@ -1624,33 +1713,65 @@ impl ChatComposer {
     /// The files the attach control picked, one quiet chip each. The same row
     /// rides over the normal editor and over the extended mini's strip, so an
     /// attachment stays visible in both states.
-    fn attachment_row(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        if self.attachments.is_empty() {
+    fn attachment_row(&self, _app: &AppContext) -> Option<Box<dyn Element>> {
+        let files: Vec<(usize, String)> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .filter(|(_, attachment)| !is_photo_attachment(attachment))
+            .map(|(index, attachment)| (index, attachment.clone()))
+            .collect();
+        if files.is_empty() {
             return None;
         }
-        let mut attachment_row = Wrap::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.0)
-            .with_run_spacing(6.0);
-        for attachment in &self.attachments {
-            // A chip is one more rounded control: 24pt tall, its own 1px
-            // outline, the raised fill, so it reads as part of the field it
-            // belongs to rather than as a loose label.
-            let chip = Container::new(
-                Text::new(attachment.clone())
-                    .with_theme_color(ColorToken::Text, app)
-                    .with_font_size(CONTROL_TEXT_SIZE)
-                    .with_max_lines(1)
-                    .finish(),
-            )
-            .with_background(Fill::Solid(app.theme.color(ColorToken::Hover)))
-            .with_border(Border::all(1.0).with_border_color(app.theme.color(ColorToken::Border)))
-            .with_corner_radius(COMPOSER_CONTROL_RADIUS)
-            .with_padding(EdgeInsets::new(8.0, 3.0, 8.0, 3.0))
-            .finish();
-            attachment_row = attachment_row.with_child(chip);
+        // Each file tag shows only its basename with the real file-type icon;
+        // the full path stays in the tooltip and the remove control removes
+        // that attachment by its original index in the host-owned list.
+        Some(FileAttachmentRow::new(files, self.on_remove_attachment.clone()).finish())
+    }
+
+    /// The photo strip over the editor: one fixed rounded thumbnail per image
+    /// attachment, each with its own top-right X close control. Multiple
+    /// photos wrap onto another run; non-image attachments stay in the file
+    /// chip row. The index passed to the remove callback is the attachment's
+    /// position in the host-owned list so only that photo is removed.
+    fn photo_strip(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let photos: Vec<(usize, &String)> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .filter(|(_, attachment)| is_photo_attachment(attachment))
+            .collect();
+        if photos.is_empty() {
+            return None;
         }
-        Some(attachment_row.finish())
+        let focused = *self.photo_focus.borrow();
+        let on_remove = self.on_remove_attachment.clone();
+        let focus_cell = self.photo_focus.clone();
+        let mut strip = Wrap::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(COMPOSER_PHOTO_GAP)
+            .with_run_spacing(COMPOSER_PHOTO_GAP);
+        for (index, path) in photos {
+            let callback = {
+                let on_remove = on_remove.clone();
+                let focus_cell = focus_cell.clone();
+                Rc::new(RefCell::new(move |removed: usize| {
+                    *focus_cell.borrow_mut() = None;
+                    if let Some(cb) = on_remove.as_ref() {
+                        (cb.borrow_mut())(removed);
+                    }
+                })) as Rc<RefCell<dyn FnMut(usize)>>
+            };
+            strip = strip.with_child(composer_photo_tile(
+                path,
+                index,
+                focused == Some(index),
+                Some(callback),
+            ));
+        }
+        let _ = app;
+        Some(strip.finish())
     }
 
     /// The quiet project/branch chips (and, for the normal row, the
@@ -2484,6 +2605,9 @@ impl ChatComposer {
         if let Some(chip) = &self.queued_insert {
             input = input.with_child(self.queued_insert_row(chip, app));
         }
+        if let Some(photos) = self.photo_strip(app) {
+            input = input.with_child(photos);
+        }
         if let Some(attachments) = self.attachment_row(app) {
             input = input.with_child(attachments);
         }
@@ -3007,6 +3131,9 @@ impl Element for ChatComposer {
                 }
                 _ => {}
             }
+        }
+        if self.handle_photo_key(event) {
+            return true;
         }
         if self.handle_send_to_cloud_key(event) {
             return true;

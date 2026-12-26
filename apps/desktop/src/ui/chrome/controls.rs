@@ -471,6 +471,9 @@ impl Element for OverviewPopover {
 /// for hit-testing and keyboard routing.
 pub(crate) struct TopLayer {
     inner: Rc<RefCell<Box<dyn Element>>>,
+    /// Paint on the frame's highest layer (after every ordinary hover chip
+    /// and the window border) instead of the ordinary chip layer.
+    highest: bool,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
@@ -479,6 +482,18 @@ impl TopLayer {
     pub(crate) fn new(inner: Box<dyn Element>) -> Self {
         Self {
             inner: Rc::new(RefCell::new(inner)),
+            highest: false,
+            size: None,
+            origin: None,
+        }
+    }
+
+    /// A layer that paints after every ordinary surface and the window edge,
+    /// for a full-window modal such as the enlarged photo preview.
+    pub(crate) fn highest(inner: Box<dyn Element>) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(inner)),
+            highest: true,
             size: None,
             origin: None,
         }
@@ -499,9 +514,12 @@ impl Element for TopLayer {
 
     fn paint(&mut self, origin: Vector2F, _ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        app.hover_chips
-            .borrow_mut()
-            .push_shared(origin, Rc::clone(&self.inner));
+        let mut chips = app.hover_chips.borrow_mut();
+        if self.highest {
+            chips.push_top_shared(origin, Rc::clone(&self.inner));
+        } else {
+            chips.push_shared(origin, Rc::clone(&self.inner));
+        }
     }
 
     fn size(&self) -> Option<Vector2F> {

@@ -260,14 +260,13 @@ fn attachment_block(paths: &[&Path]) -> String {
 
 /// A tight close-up around the inline mention line(s) painted with `sources`
 /// inside `pane_x` (window coordinates). The crop includes the whole prose
-/// line(s) carrying those mentions, plus room above for the hover tooltip when
-/// `tooltip_extra` is set, so a preview shows the normal word spacing and the
-/// text/icon alignment in context.
+/// line(s) carrying those mentions, so a preview shows the normal word spacing,
+/// text/icon alignment and the compact hover chip in context. File mentions
+/// never show a path tooltip, so no extra room is reserved above them.
 fn mention_closeup_crop(
     commands: &[RenderCommand],
     sources: &[&str],
     pane_x: (f32, f32),
-    tooltip_extra: f32,
     window: Vector2F,
 ) -> Option<RectF> {
     let icons: Vec<RectF> = commands
@@ -290,7 +289,7 @@ fn mention_closeup_crop(
     ) else {
         return None;
     };
-    let top = (min_icon_y - 17.0 - tooltip_extra).max(0.0);
+    let top = (min_icon_y - 17.0).max(0.0);
     let bottom = (max_icon_y + 13.0).min(window.y);
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -334,7 +333,7 @@ fn mention_closeup_crop(
     if !min_x.is_finite() || !max_x.is_finite() {
         return None;
     }
-    let pad_x = if tooltip_extra > 0.0 { 56.0 } else { 18.0 };
+    let pad_x = 18.0;
     let left = (min_x - pad_x).max(0.0).min(window.x);
     let right = (max_x + pad_x).min(window.x).max(left + 1.0);
     Some(rectf(left, top, right - left, (bottom - top).max(1.0)))
@@ -886,42 +885,36 @@ fn render_scene(
             &commands,
             &["file-type:file-rust"],
             (0.0, size.x),
-            0.0,
             size,
         ),
         Scene::AssistantMentionHover => mention_closeup_crop(
             &commands,
             &["file-type:file-rust"],
             (0.0, size.x),
-            72.0,
             size,
         ),
         Scene::UserFileTagRest => mention_closeup_crop(
             &commands,
             &["file-type:file-markdown"],
             (0.0, size.x),
-            0.0,
             size,
         ),
         Scene::UserFileTagHover => mention_closeup_crop(
             &commands,
             &["file-type:file-markdown"],
             (0.0, size.x),
-            72.0,
             size,
         ),
         Scene::AssistantMentionsMultiple => mention_closeup_crop(
             &commands,
             &["file-type:file-rust", "file-type:file-markdown"],
             (0.0, size.x),
-            0.0,
             size,
         ),
         Scene::AssistantMentionsSidePanel => mention_closeup_crop(
             &commands,
             &["file-type:file-rust", "file-type:file-markdown"],
             (size.x * 0.54, size.x),
-            0.0,
             size,
         ),
         _ => None,

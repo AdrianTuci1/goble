@@ -845,6 +845,16 @@ pub trait Element {
         None
     }
 
+    /// Optional accessible name a host can expose to assistive technology.
+    ///
+    /// This is never painted: hover/focus surfaces are visual chips and
+    /// tooltips, while a compact file mention or attachment tag may carry its
+    /// full path and line position here for screen readers without showing it
+    /// visibly.
+    fn accessibility_label(&self) -> Option<&str> {
+        None
+    }
+
     /// Whether the element has a reason to be redrawn without any new input: a
     /// live turn, a command still printing, a spinner. The platform keeps the
     /// frame clock running while anything answers `true` and lets the window

@@ -5,9 +5,8 @@ use crate::color::ColorU;
 use crate::elements::interactive::{handle_mouse_event, InteractiveState};
 use crate::elements::text_selection::{RunMetrics, SelectableText, SelectionRun};
 use crate::elements::{
-    chat_typography, queue_message_tooltip, AppContext, Element, EventContext, IconName,
-    LayoutContext, PaintContext, Point, SizeConstraint, TooltipPosition,
-    FILE_ATTACHMENT_TAG_ICON_GAP, FILE_ATTACHMENT_TAG_RADIUS,
+    chat_typography, AppContext, Element, EventContext, IconName, LayoutContext, PaintContext,
+    Point, SizeConstraint, FILE_ATTACHMENT_TAG_ICON_GAP, FILE_ATTACHMENT_TAG_RADIUS,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, Vector2F};
@@ -115,8 +114,9 @@ pub struct TextSpan {
     /// file mention tag. The mention is painted as one atomic inline tag with
     /// its basename, a plain resting state and a chip on hover/focus.
     pub file_icon: Option<IconName>,
-    /// The full workspace path a file mention shows in its tooltip and carries
-    /// to accessibility, never in visible prose.
+    /// The full workspace path a file mention carries as its accessibility
+    /// label (with any `:line` suffix), never in visible prose and never as a
+    /// visible hover tooltip.
     pub file_path: Option<String>,
     /// Whether this run (a file mention) has keyboard focus.
     pub focused: bool,
@@ -199,10 +199,17 @@ impl TextSpan {
         self
     }
 
-    /// Carry the mention's full workspace path for its tooltip/accessibility.
+    /// Carry the mention's full workspace path as its accessibility label.
+    /// It is never painted as a visible tooltip or prose.
     pub fn with_file_path(mut self, path: impl Into<String>) -> Self {
         self.file_path = Some(path.into());
         self
+    }
+
+    /// The accessible label of this run: the full path/line for a file
+    /// mention, `None` for ordinary prose. Never painted.
+    pub fn accessibility_label(&self) -> Option<&str> {
+        self.file_path.as_deref()
     }
 
     /// Paint the file mention as keyboard-focused (chip + focus ring).
@@ -851,16 +858,6 @@ impl Element for InlineText {
                 && (hovered || placed.state.hover);
             let focused = placed.span.focused;
             let active_mention = is_mention && (hovered || pressed || focused);
-            if hovered {
-                if let Some(path) = placed.span.file_path.clone() {
-                    queue_message_tooltip(
-                        app,
-                        mention_bounds,
-                        path,
-                        TooltipPosition::Above,
-                    );
-                }
-            }
             let Some(renderer) = ctx.renderer.as_mut() else {
                 continue;
             };
@@ -1039,6 +1036,15 @@ impl Element for InlineText {
 }
 
 impl InlineText {
+    /// The full-path accessibility label of every file mention run, in reading
+    /// order. None of these paths is painted or shown as a hover tooltip.
+    pub fn mention_accessibility_labels(&self) -> Vec<&str> {
+        self.spans
+            .iter()
+            .filter_map(|span| span.file_path.as_deref())
+            .collect()
+    }
+
     /// Append every visual row this flow laid out to the shared selection
     /// recording. Rows outside the clip are recorded too: the transcript's
     /// autoscroll reads them as they come into view, and the frozen copy a drag
@@ -1907,6 +1913,12 @@ mod tests {
             let mut inline = InlineText::new(mention_spans(mention, "See ", " for the seam"))
                 .with_font_size(font_size)
                 .with_line_height(line_height);
+            assert_eq!(
+                inline.mention_accessibility_labels(),
+                vec!["crates/goble-ui/src/lib.rs:42"],
+                "{}: the mention keeps its full path/line as an accessibility label",
+                app.theme.name
+            );
             let layout_size = inline.layout(
                 SizeConstraint::loose(vec2f(800.0, 200.0)),
                 &mut LayoutContext::default(),
@@ -1961,6 +1973,19 @@ mod tests {
                 &mut inline,
                 &app,
                 Some(vec2f(cursor.x, cursor.y)),
+            );
+            assert!(
+                app.hover_chips.borrow().is_empty(),
+                "{}: hovering a mention queues no path tooltip",
+                app.theme.name
+            );
+            assert!(
+                drawn_runs(&hover)
+                    .iter()
+                    .all(|(_, text, ..)| !text.contains("crates/goble-ui")
+                        && !text.contains(':')),
+                "{}: hover draws no path or line suffix: {hover:?}",
+                app.theme.name
             );
             let hover_icon = hover
                 .iter()

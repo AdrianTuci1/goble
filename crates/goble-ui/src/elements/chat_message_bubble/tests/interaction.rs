@@ -129,9 +129,8 @@ fn paint_bubble_with_cursor(
 }
 
 /// A file written as inline code is a mention tag: real file-type icon +
-/// basename only, plain at rest (no chip background), chip on hover/focus,
-/// tooltip carrying the full path, and a click opens the file at the mentioned
-/// line.
+/// basename only, plain at rest (no chip background), chip on hover/focus with
+/// no visible path tooltip, and a click opens the file at the mentioned line.
 #[test]
 fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
     use crate::elements::FILE_ATTACHMENT_TAG_RADIUS;
@@ -366,7 +365,8 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
             app.theme.name
         );
 
-        // The full path is in the hover tooltip, never in the prose.
+        // Hovering paints only the compact chip: no tooltip/path text is
+        // queued on the chip layer or drawn in the hovered frame.
         let layer_texts: Vec<&str> = layer
             .iter()
             .filter_map(|command| match command {
@@ -375,10 +375,23 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
             })
             .collect();
         assert!(
-            layer_texts
+            layer_texts.is_empty(),
+            "{}: hovering a mention queues no path tooltip: {layer_texts:?}",
+            app.theme.name
+        );
+        let hovered_texts: Vec<&str> = hovered
+            .iter()
+            .chain(layer.iter())
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            hovered_texts
                 .iter()
-                .any(|text| *text == "crates/goble-ui/src/lib.rs:42"),
-            "{}: tooltip names the full path: {layer_texts:?}",
+                .all(|text| !text.contains("crates/goble-ui") && !text.contains(":42")),
+            "{}: hover reveals no path or line suffix: {hovered_texts:?}",
             app.theme.name
         );
         // Clicking the mention opens the file at the mentioned line.
@@ -393,6 +406,22 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
             app.theme.name
         );
     }
+
+    // The mention keeps its full path/line as the accessibility label even
+    // though hover/focus never paints it as a visible tooltip.
+    let app = AppContext::default();
+    let span = crate::elements::chat_content::InlineSpan::code("crates/goble-ui/src/lib.rs:42");
+    let rendered = super::super::tool_call::to_text_span(
+        &span,
+        &app,
+        &None,
+        app.theme.color(ColorToken::ContentBg),
+    );
+    assert_eq!(
+        rendered.accessibility_label(),
+        Some("crates/goble-ui/src/lib.rs:42"),
+        "the mention's accessibility label carries the full path and line"
+    );
 
     // Keyboard focus paints the same chip and a focus ring on the mention.
     let app = AppContext::default();
@@ -410,6 +439,11 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
         &mut LayoutContext::default(),
         &app,
     );
+    assert_eq!(
+        inline.mention_accessibility_labels(),
+        vec!["crates/goble-ui/src/lib.rs:42"],
+        "focus keeps the full path/line as an accessibility label"
+    );
     let mut ctx = PaintContext::new(Renderer::new());
     inline.paint(vec2f(0.0, 0.0), &mut ctx, &app);
     let focused = ctx
@@ -424,6 +458,18 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
                 if *color == app.theme.color(ColorToken::Hover)
         )),
         "focus paints the chip fill"
+    );
+    assert!(
+        app.hover_chips.borrow().is_empty(),
+        "focus queues no path tooltip"
+    );
+    assert!(
+        focused.iter().all(|command| !matches!(
+            command,
+            RenderCommand::DrawText { text, .. }
+                if text.contains("crates/goble-ui") || text.contains(":42")
+        )),
+        "focus draws no path text: {focused:?}"
     );
     assert!(
         focused.iter().any(|command| matches!(

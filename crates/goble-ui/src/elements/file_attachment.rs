@@ -2,8 +2,8 @@
 //!
 //! A non-image attachment is shown as a compact tag that names only the file's
 //! basename and leads with its real file-type icon from the icon atlas. The full
-//! path stays in the tooltip (and therefore stays reachable by pointer hover)
-//! but never appears as visible tag text. Tags share one wrapping row so
+//! path stays in the tag's accessibility label for screen readers but never
+//! appears as visible tag text or as a hover tooltip. Tags share one wrapping row so
 //! multiple attachments keep their spacing and wrap cleanly in narrow lanes; a
 //! long basename ellipsizes inside its tag instead of pushing the row out.
 //!
@@ -23,7 +23,6 @@ use crate::elements::interactive::{handle_mouse_event, InteractiveState};
 use crate::elements::text::measure_text;
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
-    Tooltip, TooltipPosition,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, PointF, RectF, Vector2F};
@@ -77,8 +76,8 @@ fn close_dims(removable: bool) -> f32 {
 }
 
 /// One file attachment/mention tag: real file-type icon, basename only, optional
-/// remove control. The full path is carried by the wrapping [`Tooltip`] in
-/// [`FileAttachmentRow`], never by the visible label.
+/// remove control. The full path is carried by the tag's accessibility label
+/// (never by the visible label and never as a hover tooltip).
 pub struct FileAttachmentTag {
     path: String,
     label: String,
@@ -129,6 +128,14 @@ impl FileAttachmentTag {
     pub fn with_on_click<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_click = Some(Rc::new(RefCell::new(callback)));
         self
+    }
+
+    /// The accessible name of this tag: the attachment's full path.
+    ///
+    /// Screen readers receive the full path while the visible tag shows only
+    /// the basename; hovering never reveals the path as a tooltip.
+    pub fn accessibility_label(&self) -> &str {
+        &self.path
     }
 
     /// Draw no chip fill or border at rest; hover, press and keyboard focus
@@ -314,6 +321,10 @@ impl Element for FileAttachmentTag {
         self.origin
     }
 
+    fn accessibility_label(&self) -> Option<&str> {
+        Some(&self.path)
+    }
+
     fn dispatch_event(
         &mut self,
         event: &DispatchedEvent,
@@ -365,12 +376,14 @@ impl Element for FileAttachmentTag {
     }
 }
 
-/// A wrapping row of file attachment tags with a full-path tooltip on every tag.
+/// A wrapping row of file attachment tags.
 ///
 /// The row owns the same wrapping geometry as [`PhotoGrid`](crate::elements::PhotoGrid):
 /// tags flow left to right and wrap onto a new run when the available width is
 /// exhausted. Each tag is given at most the row's own width so a long basename
-/// ellipsizes inside its tag even in a narrow composer or side panel.
+/// ellipsizes inside its tag even in a narrow composer or side panel. Each tag
+/// carries its full path as an accessibility label only; hovering paints just
+/// the compact chip and never reveals the path visibly.
 pub struct FileAttachmentRow {
     items: Vec<(usize, String)>,
     on_remove: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
@@ -422,6 +435,15 @@ impl FileAttachmentRow {
         self
     }
 
+    /// The full-path accessibility label of every tag, in row order. None of
+    /// these paths is painted or shown as a hover tooltip.
+    pub fn accessibility_labels(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .map(|(_, path)| path.as_str())
+            .collect()
+    }
+
     pub fn with_spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing.max(0.0);
         self
@@ -449,9 +471,7 @@ impl FileAttachmentRow {
                     let path = path.clone();
                     tag = tag.with_on_click(move || (on_click.borrow_mut())(path.clone()));
                 }
-                Tooltip::new(tag.finish(), path.clone())
-                    .with_position(TooltipPosition::Above)
-                    .finish()
+                tag.finish()
             })
             .collect();
     }
@@ -624,12 +644,18 @@ mod tests {
                 theme: base,
                 ..AppContext::default()
             };
-            let mut row = FileAttachmentRow::new(
+            let row = FileAttachmentRow::new(
                 vec![(0, "/tmp/workspace/notes.md".to_string())],
                 None,
             )
-            .with_plain_at_rest(true)
-            .finish();
+            .with_plain_at_rest(true);
+            assert_eq!(
+                row.accessibility_labels(),
+                vec!["/tmp/workspace/notes.md"],
+                "{}: the tag keeps its full path as an accessibility label",
+                app.theme.name
+            );
+            let mut row = row.finish();
             row.layout(
                 SizeConstraint::loose(vec2f(400.0, 80.0)),
                 &mut LayoutContext::default(),
@@ -694,19 +720,40 @@ mod tests {
                 "{}: hover paints the chip border",
                 app.theme.name
             );
+            assert!(
+                app.hover_chips.borrow().is_empty(),
+                "{}: hovering a file tag queues no tooltip",
+                app.theme.name
+            );
+            assert!(
+                hovered.iter().all(|command| !matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. }
+                        if text.contains('/') || text.contains("tmp")
+                )),
+                "{}: hover paints no path text",
+                app.theme.name
+            );
 
-            // Keyboard focus paints the same chip and a Focus ring.
-            let mut focused_tag = FileAttachmentTag::new("/tmp/workspace/notes.md")
+            // Keyboard focus paints the same chip and a Focus ring, with no
+            // path tooltip either.
+            let focused_tag = FileAttachmentTag::new("/tmp/workspace/notes.md")
                 .with_chip_at_rest(false)
                 .with_focused(true);
-            focused_tag.layout(
-                SizeConstraint::loose(vec2f(400.0, 80.0)),
-                &mut LayoutContext::default(),
-                &app,
+            assert_eq!(
+                focused_tag.accessibility_label(),
+                "/tmp/workspace/notes.md",
+                "{}: the focused tag keeps the full-path accessibility label",
+                app.theme.name
             );
-            let mut focused_row: Box<dyn Element> =
-                Tooltip::new(focused_tag.finish(), "/tmp/workspace/notes.md").finish();
-            let focused = painted_at(&mut focused_row, &app, None);
+            assert_eq!(
+                Element::accessibility_label(&focused_tag),
+                Some("/tmp/workspace/notes.md"),
+                "{}: the element accessibility API carries the full path",
+                app.theme.name
+            );
+            let mut focused_element: Box<dyn Element> = focused_tag.finish();
+            let focused = painted_at(&mut focused_element, &app, None);
             assert!(
                 focused.iter().any(|command| matches!(
                     command,
@@ -724,11 +771,115 @@ mod tests {
                 "{}: focus paints the focus ring",
                 app.theme.name
             );
+            assert!(
+                app.hover_chips.borrow().is_empty(),
+                "{}: focusing a file tag queues no tooltip",
+                app.theme.name
+            );
+            assert!(
+                focused.iter().all(|command| !matches!(
+                    command,
+                    RenderCommand::DrawText { text, .. }
+                        if text.contains('/') || text.contains("tmp")
+                )),
+                "{}: focus paints no path text",
+                app.theme.name
+            );
+        }
+    }
+
+    /// Hovering a composer or transcript tag paints only its compact chip: no
+    /// path tooltip is queued on the frame's chip layer and no path text is
+    /// drawn anywhere. The full path remains available via accessibility only.
+    #[test]
+    fn hovering_a_file_tag_paints_only_the_chip_and_never_a_path_tooltip() {
+        use crate::elements::HoverChipLayer;
+
+        for base in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+            let app = AppContext {
+                theme: base,
+                ..AppContext::default()
+            };
+            for plain_at_rest in [false, true] {
+                let row = FileAttachmentRow::new(
+                    vec![(0, "/tmp/workspace/report.pdf".to_string())],
+                    None,
+                )
+                .with_plain_at_rest(plain_at_rest);
+                assert_eq!(
+                    row.accessibility_labels(),
+                    vec!["/tmp/workspace/report.pdf"],
+                    "{}: full path is kept for screen readers",
+                    app.theme.name
+                );
+                let mut element = row.finish();
+                let rest = painted_at(&mut element, &app, None);
+                let icon = rest
+                    .iter()
+                    .find_map(|command| match command {
+                        RenderCommand::DrawImage { source, rect, .. }
+                            if source == "file-type:file-pdf" =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("the pdf icon draws");
+                let icon_center = icon.center();
+                let cursor = vec2f(icon_center.x, icon_center.y);
+                let hovered = painted_at(&mut element, &app, Some(cursor));
+                assert!(
+                    hovered.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::FillRect {
+                            rect,
+                            color,
+                            corner_radius,
+                        } if *color == app.theme.color(ColorToken::Hover)
+                            && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
+                            && rect.contains(crate::geometry::PointF::new(cursor.x, cursor.y))
+                    )),
+                    "{}: hover paints the compact chip (plain_at_rest={plain_at_rest})",
+                    app.theme.name
+                );
+                assert!(
+                    app.hover_chips.borrow().is_empty(),
+                    "{}: hover queues no path tooltip (plain_at_rest={plain_at_rest})",
+                    app.theme.name
+                );
+                let mut layer_ctx = PaintContext::default();
+                layer_ctx.cursor_inside = true;
+                layer_ctx.cursor_position = cursor;
+                HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+                let layer = layer_ctx
+                    .renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default();
+                let all_texts: Vec<&str> = hovered
+                    .iter()
+                    .chain(layer.iter())
+                    .filter_map(|command| match command {
+                        RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    layer.is_empty(),
+                    "{}: the hover chip layer draws no path popup: {layer:?}",
+                    app.theme.name
+                );
+                assert!(
+                    all_texts.iter().all(|text| *text == "report.pdf"),
+                    "{}: hover shows only the basename, no path: {all_texts:?}",
+                    app.theme.name
+                );
+            }
         }
     }
 
     /// Clicking a transcript tag invokes its click callback with the full path
-    /// (the tooltip/accessibility path, never the visible label).
+    /// (the accessibility label, never the visible label or a hover tooltip).
     #[test]
     fn a_transcript_tag_click_opens_its_full_path() {
         let app = AppContext::default();

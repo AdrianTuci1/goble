@@ -1725,8 +1725,9 @@ impl ChatComposer {
             return None;
         }
         // Each file tag shows only its basename with the real file-type icon;
-        // the full path stays in the tooltip and the remove control removes
-        // that attachment by its original index in the host-owned list.
+        // the full path stays in its accessibility label (never a hover
+        // tooltip) and the remove control removes that attachment by its
+        // original index in the host-owned list.
         Some(FileAttachmentRow::new(files, self.on_remove_attachment.clone()).finish())
     }
 

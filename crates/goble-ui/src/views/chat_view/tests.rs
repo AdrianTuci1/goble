@@ -9198,8 +9198,8 @@ fn transcript_file_attachments_draw_basename_tags_with_real_icons_above_the_bubb
 /// Both transcript file tags — the file attachments above a user bubble and
 /// assistant inline-code file mentions — rest as plain icon+basename text with
 /// no chip container, paint the compact chip on hover without shifting layout,
-/// carry the full path only in the tooltip, and open on click (mentions at
-/// their `:line`).
+/// never show the full path as a visible tooltip, and open on click (mentions
+/// at their `:line`).
 #[test]
 fn transcript_file_tags_rest_plain_paint_chip_on_hover_and_open_on_click() {
     use crate::elements::chat_content::ChatAction;
@@ -9282,8 +9282,8 @@ fn transcript_file_tags_rest_plain_paint_chip_on_hover_and_open_on_click() {
         let mention_point = icon_center(&rest, "file-type:file-rust");
         let attachment_point = icon_center(&rest, "file-type:file-pdf");
 
-        // Hover each tag: chip fill paints, the layout stays identical, and the
-        // hovered mention queues its full path tooltip.
+        // Hover each tag: chip fill paints, the layout stays identical, no
+        // path tooltip is queued, and no path text appears on screen.
         for (name, point) in [
             ("mention", mention_point),
             ("attachment", attachment_point),
@@ -9317,26 +9317,35 @@ fn transcript_file_tags_rest_plain_paint_chip_on_hover_and_open_on_click() {
                 "{}: hovering the {name} paints its compact chip",
                 app.theme.name
             );
-            if name == "mention" {
-                let mut layer_ctx = PaintContext::default();
-                layer_ctx.cursor_inside = true;
-                layer_ctx.cursor_position = point;
-                HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
-                let layer = layer_ctx
-                    .renderer
-                    .take()
-                    .map(|renderer| renderer.commands().to_vec())
-                    .unwrap_or_default();
-                assert!(
-                    layer.iter().any(|command| matches!(
-                        command,
-                        RenderCommand::DrawText { text, .. }
-                            if text == "crates/goble-ui/src/lib.rs:42"
-                    )),
-                    "{}: the mention tooltip carries the full path and line",
-                    app.theme.name
-                );
-            }
+            let mut layer_ctx = PaintContext::default();
+            layer_ctx.cursor_inside = true;
+            layer_ctx.cursor_position = point;
+            HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+            let layer = layer_ctx
+                .renderer
+                .take()
+                .map(|renderer| renderer.commands().to_vec())
+                .unwrap_or_default();
+            let hovered_texts: Vec<&str> = hovered
+                .iter()
+                .chain(layer.iter())
+                .filter_map(|command| match command {
+                    RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                layer.is_empty(),
+                "{}: hovering the {name} queues no path tooltip: {layer:?}",
+                app.theme.name
+            );
+            assert!(
+                hovered_texts.iter().all(|text| !text.contains("/tmp/workspace")
+                    && !text.contains("crates/goble-ui")
+                    && !text.contains(":42")),
+                "{}: hovering the {name} reveals no path or line text: {hovered_texts:?}",
+                app.theme.name
+            );
         }
 
         // Click both tags: each opens its full target, mention with its line.

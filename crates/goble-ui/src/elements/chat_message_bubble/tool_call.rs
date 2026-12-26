@@ -69,9 +69,10 @@ pub(super) fn to_text_span(
     let is_link = matches!(span.style, InlineStyle::Link(_));
     // Inline code that names a workspace file is a file mention tag: real
     // file-type icon + basename only, plain at rest and chip-shaped under the
-    // pointer/focus, with the full path in its tooltip. The raw mention
-    // (including any `:line` suffix) rides the click action so the app opens
-    // the file at the mentioned position.
+    // pointer/focus. The full path stays in its accessibility label for screen
+    // readers, never in a visible tooltip; the raw mention (including any
+    // `:line` suffix) rides the click action so the app opens the file at the
+    // mentioned position.
     if is_code {
         if let Some(mention) = crate::elements::chat_content::inline_code_file_mention(&text) {
             let label = attachment_basename(mention.path);

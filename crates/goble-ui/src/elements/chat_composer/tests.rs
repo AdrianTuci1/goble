@@ -4876,6 +4876,70 @@ fn composer_photo_removal_keeps_non_image_file_chips() {
     cleanup_photo_fixture(&photo);
 }
 
+/// Hovering a composer file tag paints only its compact chip: the full path
+/// never appears in a hover tooltip or any visible text.
+#[test]
+fn composer_file_tag_hover_never_shows_a_path_tooltip() {
+    use crate::render::RenderCommand;
+
+    for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let mut composer = ChatComposer::new()
+            .with_focused(true)
+            .with_attachments(vec!["/tmp/workspace/notes.md".to_string()]);
+        let window = vec2f(600.0, 500.0);
+        let rest = paint_composer_with_pointer(&app, &mut composer, window, None);
+        let icon_center = rest
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawImage { source, rect, .. }
+                    if source == "file-type:file-markdown" =>
+                {
+                    let center = rect.center();
+                    Some(vec2f(center.x, center.y))
+                }
+                _ => None,
+            })
+            .expect("the composer file tag draws its markdown icon");
+        let hovered = paint_composer_with_pointer(&app, &mut composer, window, Some(icon_center));
+        assert!(
+            app.hover_chips.borrow().is_empty(),
+            "{}: hover queues no path tooltip",
+            app.theme.name
+        );
+        let mut layer_ctx = crate::elements::PaintContext::default();
+        layer_ctx.cursor_inside = true;
+        layer_ctx.cursor_position = icon_center;
+        crate::elements::HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+        let layer = layer_ctx
+            .renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default();
+        assert!(
+            layer.is_empty(),
+            "{}: the hover chip layer draws no path popup: {layer:?}",
+            app.theme.name
+        );
+        let texts = drawn_texts(&hovered);
+        assert!(
+            texts.iter().any(|text| text == "notes.md"),
+            "{}: the tag keeps its basename: {texts:?}",
+            app.theme.name
+        );
+        assert!(
+            texts
+                .iter()
+                .all(|text| !text.contains("/tmp") && !text.contains('/')),
+            "{}: hover reveals no filesystem path: {texts:?}",
+            app.theme.name
+        );
+    }
+}
+
 /// The close control is keyboard reachable (Tab cycles, Enter activates) and
 /// paints its hover, focus and pressed states with the theme tokens in both
 /// dark and light palettes.

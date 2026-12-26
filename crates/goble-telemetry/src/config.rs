@@ -6,11 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::features::Feature;
+use crate::upload::Uploader;
 
 /// The name of the switch that turns uploading on or off.
 pub const ENV_ENABLED: &str = "GOBLE_TELEMETRY";
@@ -163,6 +165,15 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
+/// Read the explicit `[app] telemetry = true/false` an older Settings page
+/// wrote into `config.toml`. A missing or unreadable file is not an error: it
+/// just means there is nothing to migrate.
+fn legacy_upload_from_config(path: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let document: toml::Value = toml::from_str(&text).ok()?;
+    document.get("app")?.get("telemetry")?.as_bool()
+}
+
 /// Where telemetry keeps its files inside the Goble home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryPaths {
@@ -193,6 +204,12 @@ impl TelemetryPaths {
     /// Install id, channel choice and the user's telemetry setting.
     pub fn state_path(&self) -> PathBuf {
         self.root.join("telemetry.json")
+    }
+
+    /// The settings file older builds wrote `[app] telemetry` into. Read only
+    /// for the one-time consent migration; the telemetry layer never writes it.
+    pub fn legacy_config_path(&self) -> PathBuf {
+        self.root.join("config.toml")
     }
 
     /// Create the directories telemetry writes to.
@@ -250,6 +267,24 @@ impl TelemetryState {
         let temporary = path.with_extension("json.tmp");
         std::fs::write(&temporary, text)?;
         std::fs::rename(&temporary, path)
+    }
+
+    /// Adopt a legacy `[app] telemetry` value as the stored choice when this
+    /// installation has never recorded one. An existing choice always wins, and
+    /// a missing legacy value adopts nothing. Returns whether a value was
+    /// adopted.
+    pub fn adopt_legacy_upload(&mut self, path: &Path, legacy: Option<bool>) -> bool {
+        if self.upload.is_some() {
+            return false;
+        }
+        let Some(upload) = legacy else {
+            return false;
+        };
+        self.upload = Some(upload);
+        if let Err(err) = self.store(path) {
+            log::warn!("could not persist migrated telemetry consent: {err}");
+        }
+        true
     }
 
     /// The install id, generating and storing one on first use.
@@ -365,6 +400,8 @@ pub struct TelemetryConfig {
     pub sample_rates: BTreeMap<Feature, f64>,
     /// Overrides the locale sent with `AppStarted`.
     pub locale: Option<String>,
+    /// An injected uploader for tests; `None` builds the real HTTP client.
+    pub uploader: Option<Arc<dyn Uploader>>,
 }
 
 impl TelemetryConfig {
@@ -394,6 +431,7 @@ impl TelemetryConfig {
             link_id: None,
             sample_rates: BTreeMap::new(),
             locale: None,
+            uploader: None,
         }
     }
 
@@ -408,8 +446,11 @@ impl TelemetryConfig {
         if let Some(role) = env.var(ENV_ROLE) {
             self.role = Role::parse(&role);
         }
-        let stored = TelemetryState::load(&self.paths.state_path()).upload;
-        self.consent = Consent::resolve(self.channel, stored, env);
+        let state_path = self.paths.state_path();
+        let mut state = TelemetryState::load(&state_path);
+        let legacy = legacy_upload_from_config(&self.paths.legacy_config_path());
+        state.adopt_legacy_upload(&state_path, legacy);
+        self.consent = Consent::resolve(self.channel, state.upload, env);
         self
     }
 
@@ -434,6 +475,12 @@ impl TelemetryConfig {
 
     pub fn with_consent(mut self, consent: Consent) -> Self {
         self.consent = consent;
+        self
+    }
+
+    /// Use a test uploader instead of the HTTP one.
+    pub fn with_uploader(mut self, uploader: Arc<dyn Uploader>) -> Self {
+        self.uploader = Some(uploader);
         self
     }
 
@@ -562,5 +609,72 @@ mod tests {
         let path = TelemetryPaths::under(dir.path()).state_path();
         std::fs::write(&path, "{ this is not json").unwrap();
         assert_eq!(TelemetryState::load(&path), TelemetryState::default());
+    }
+
+    #[test]
+    fn a_legacy_config_choice_is_adopted_only_when_no_choice_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = TelemetryPaths::under(dir.path());
+        std::fs::write(paths.legacy_config_path(), "[app]\ntelemetry = true\n").unwrap();
+
+        let config = TelemetryConfig::new("1.0.0", Channel::Dev, paths.clone())
+            .resolved(&FakeEnv::default());
+        assert!(config.consent.upload, "the old Settings value is adopted");
+        assert_eq!(config.consent.source, ConsentSource::UserSetting);
+        assert_eq!(TelemetryState::load(&paths.state_path()).upload, Some(true));
+
+        // An existing choice in telemetry.json always beats the legacy file.
+        let mut state = TelemetryState::load(&paths.state_path());
+        state.upload = Some(false);
+        state.store(&paths.state_path()).unwrap();
+        let config = TelemetryConfig::new("1.0.0", Channel::Stable, paths)
+            .resolved(&FakeEnv::default());
+        assert!(!config.consent.upload);
+        assert_eq!(config.consent.source, ConsentSource::UserSetting);
+    }
+
+    #[test]
+    fn env_overrides_still_win_over_a_migrated_legacy_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = TelemetryPaths::under(dir.path());
+        std::fs::write(paths.legacy_config_path(), "[app]\ntelemetry = true\n").unwrap();
+        let env = FakeEnv::with(&[(ENV_ENABLED, "0")]);
+
+        let config =
+            TelemetryConfig::new("1.0.0", Channel::Stable, paths.clone()).resolved(&env);
+        assert!(!config.consent.upload);
+        assert_eq!(config.consent.source, ConsentSource::Environment);
+        assert_eq!(
+            TelemetryState::load(&paths.state_path()).upload,
+            Some(true),
+            "the migrated preference is still recorded for a later launch"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = TelemetryPaths::under(dir.path());
+        std::fs::write(paths.legacy_config_path(), "[app]\ntelemetry = true\n").unwrap();
+        let env = FakeEnv::with(&[(ENV_DO_NOT_TRACK, "1")]);
+        let config = TelemetryConfig::new("1.0.0", Channel::Stable, paths).resolved(&env);
+        assert!(!config.consent.upload);
+        assert_eq!(config.consent.source, ConsentSource::DoNotTrack);
+    }
+
+    #[test]
+    fn a_missing_or_invalid_legacy_consent_falls_back_to_the_channel_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = TelemetryPaths::under(dir.path());
+        std::fs::write(paths.legacy_config_path(), "[app]\ntelemetry = \"yes\"\n").unwrap();
+        let config = TelemetryConfig::new("1.0.0", Channel::Stable, paths.clone())
+            .resolved(&FakeEnv::default());
+        assert!(config.consent.upload);
+        assert_eq!(config.consent.source, ConsentSource::Default);
+        assert_eq!(TelemetryState::load(&paths.state_path()).upload, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = TelemetryPaths::under(dir.path());
+        let config = TelemetryConfig::new("1.0.0", Channel::Dev, paths)
+            .resolved(&FakeEnv::default());
+        assert!(!config.consent.upload);
+        assert_eq!(config.consent.source, ConsentSource::Default);
     }
 }

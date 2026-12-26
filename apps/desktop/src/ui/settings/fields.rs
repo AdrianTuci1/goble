@@ -14,6 +14,7 @@
 use goble_core::config::{
     AppView, ConfigOp, ConfigValue, RemoteView, ThemeView, APPROVAL_MODES, FIELDS,
 };
+use goble_telemetry::{Consent, ConsentSource};
 use goble_ui::theme::ThemePreset;
 
 use super::state::{ConversationWidth, InterfaceLayout, SettingsUiState};
@@ -73,12 +74,41 @@ pub fn remote(state: &SettingsUiState) -> RemoteView {
         .unwrap_or_default()
 }
 
+/// The live telemetry consent in force. The Settings projection carries the
+/// value the app last read from the telemetry handle; a state built outside the
+/// app (a page unit test) falls back to the process handle and then to "off".
+pub fn telemetry_consent(state: &SettingsUiState) -> Consent {
+    state
+        .telemetry_consent
+        .or_else(|| goble_telemetry::global().map(|telemetry| telemetry.consent()))
+        .unwrap_or(Consent {
+            upload: false,
+            source: ConsentSource::Default,
+        })
+}
+
+/// A row status when an environment variable controls telemetry, so the page
+/// says why the switch will not move uploads.
+pub fn telemetry_environment_status(state: &SettingsUiState) -> Option<&'static str> {
+    match telemetry_consent(state).source {
+        ConsentSource::DoNotTrack => {
+            Some("DO_NOT_TRACK is set in the environment; uploads stay off.")
+        }
+        ConsentSource::Environment => {
+            Some("GOBLE_TELEMETRY is set in the environment; it controls uploads.")
+        }
+        _ => None,
+    }
+}
+
 pub fn app_bool(state: &SettingsUiState, key: &str, default: bool) -> bool {
+    if key == "telemetry" {
+        return telemetry_consent(state).upload;
+    }
     let Some(app) = state.config.as_ref().map(|view| &view.sections.app) else {
         return default;
     };
     match key {
-        "telemetry" => app.telemetry.unwrap_or(default),
         "in_app_notifications" => app.in_app_notifications.unwrap_or(default),
         "agent_notifications" => app.agent_notifications.unwrap_or(default),
         "agent_sounds" => app.agent_sounds.unwrap_or(default),
@@ -335,6 +365,18 @@ pub fn schema_copy(path: &str) -> Option<(&'static str, &'static str)> {
 /// Whether the stored value is the effective default, so the reset affordance
 /// is offered only when there is something to reset.
 pub fn is_default(state: &SettingsUiState, path: &str) -> bool {
+    if path == "app.telemetry" {
+        // Reset restores the build's channel default in telemetry.json, so it is
+        // offered whenever a user preference is in force or the old config key
+        // still exists.
+        let user_setting = telemetry_consent(state).source == ConsentSource::UserSetting;
+        let config_key = state
+            .config
+            .as_ref()
+            .and_then(|view| view.sections.app.telemetry)
+            .is_some();
+        return !user_setting && !config_key;
+    }
     let Some(default) = schema_default(path) else {
         return false;
     };

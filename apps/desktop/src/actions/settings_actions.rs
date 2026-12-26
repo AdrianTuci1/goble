@@ -477,6 +477,10 @@ fn handle(
                 }
                 return;
             }
+            if path == "app.telemetry" {
+                handle_telemetry_toggle(state, desktop, value);
+                return;
+            }
             let Some(desktop) = desktop else {
                 no_service(state);
                 return;
@@ -516,6 +520,10 @@ fn handle(
             if path == "env_new_group" {
                 state.settings.env_new_group.clear();
                 state.settings.clear_draft("env_new_group");
+                return;
+            }
+            if path == "app.telemetry" {
+                handle_telemetry_reset(state, desktop);
                 return;
             }
             let Some(desktop) = desktop else {
@@ -2508,6 +2516,112 @@ fn set_select(state: &mut UiState, desktop: Option<&Arc<DesktopState>>, path: &s
     };
     let op = fields::select_op(path, Some(&value));
     write_ops(state, desktop, ConfigFile::Config, vec![op]);
+}
+
+/// The telemetry row's toggle is the real consent switch, not a config write:
+/// it stores the choice in `~/.goble/telemetry.json`, moves the upload worker
+/// immediately, and mirrors the value actually in force into `config.toml`.
+fn handle_telemetry_toggle(
+    state: &mut UiState,
+    desktop: Option<&Arc<DesktopState>>,
+    enabled: bool,
+) {
+    let Some(telemetry) = state.telemetry_handle() else {
+        state.settings.set_status(
+            StatusKind::Warning,
+            "Telemetry is not running in this process, so uploads could not be changed.",
+        );
+        return;
+    };
+    telemetry.set_upload_consent(enabled);
+    let consent = telemetry.consent();
+    state.apply_telemetry_consent(consent);
+    let status = telemetry_status(
+        consent,
+        format!(
+            "Anonymous usage data sharing is {}.",
+            if consent.upload { "on" } else { "off" }
+        ),
+        "Your preference was saved for later.",
+    );
+    match desktop {
+        Some(desktop) => {
+            // Mirror the actual value (the environment may have overridden the
+            // user's request), never the value the toggle asked for.
+            if write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![fields::bool_op("app.telemetry", consent.upload)],
+            )
+            .is_ok()
+            {
+                state.settings.set_status(status.0, status.1);
+            }
+        }
+        None => state.settings.set_status(status.0, status.1),
+    }
+}
+
+/// Resetting the telemetry row clears the stored user preference in
+/// `~/.goble/telemetry.json` and returns to the channel default, keeping the
+/// environment's precedence. The stale `[app] telemetry` key is unset.
+fn handle_telemetry_reset(state: &mut UiState, desktop: Option<&Arc<DesktopState>>) {
+    let Some(telemetry) = state.telemetry_handle() else {
+        state.settings.set_status(
+            StatusKind::Warning,
+            "Telemetry is not running in this process, so uploads could not be reset.",
+        );
+        return;
+    };
+    let consent = telemetry.reset_upload_consent();
+    state.apply_telemetry_consent(consent);
+    let status = telemetry_status(
+        consent,
+        format!(
+            "Reset to the channel default: sharing is {}.",
+            if consent.upload { "on" } else { "off" }
+        ),
+        "The stored preference was cleared; the environment still controls uploads.",
+    );
+    match desktop {
+        Some(desktop) => {
+            if write_ops_result(
+                state,
+                desktop,
+                ConfigFile::Config,
+                vec![fields::reset_op("app.telemetry")],
+            )
+            .is_ok()
+            {
+                state.settings.set_status(status.0, status.1);
+            }
+        }
+        None => state.settings.set_status(status.0, status.1),
+    }
+}
+
+/// The status line for a telemetry change: honest about an environment override,
+/// which wins for the process even at the same time as the preference is saved.
+fn telemetry_status(
+    consent: goble_telemetry::Consent,
+    normal: String,
+    env_tail: &str,
+) -> (StatusKind, String) {
+    match consent.source {
+        goble_telemetry::ConsentSource::DoNotTrack => (
+            StatusKind::Warning,
+            format!("DO_NOT_TRACK is set in the environment, so uploads stay off. {env_tail}"),
+        ),
+        goble_telemetry::ConsentSource::Environment => (
+            StatusKind::Warning,
+            format!(
+                "GOBLE_TELEMETRY is set in the environment, so uploads stay {}. {env_tail}",
+                if consent.upload { "on" } else { "off" }
+            ),
+        ),
+        _ => (StatusKind::Success, normal),
+    }
 }
 
 fn write_ops(

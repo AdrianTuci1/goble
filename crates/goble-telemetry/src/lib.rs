@@ -114,28 +114,32 @@ pub const RETRY_CEILING: Duration = Duration::from_secs(10 * 60);
 /// Build the upload thread from the collector settings. A client that cannot
 /// be built leaves uploading off for this run rather than failing startup.
 fn upload_worker(config: &TelemetryConfig, queue: &Arc<CrashQueue>) -> Option<UploadWorker> {
-    match HttpUploader::new(
-        format!("goble/{}", config.app_version),
-        config.request_timeout,
-    ) {
-        Ok(uploader) => Some(UploadWorker::spawn(
-            Arc::clone(queue),
-            Arc::new(uploader),
-            UploadConfig {
-                base: config.collector().to_owned(),
-                max_attempts: config.max_attempts,
-                max_batch: config.max_batch,
-                min_batch: MIN_BATCH,
-                max_wait: MAX_WAIT,
-                backoff: RETRY_CEILING,
-                interval: DRAIN_INTERVAL,
-            },
-        )),
-        Err(err) => {
-            log::warn!("telemetry upload is off: {err}");
-            None
-        }
-    }
+    let uploader: Arc<dyn Uploader> = match &config.uploader {
+        Some(uploader) => Arc::clone(uploader),
+        None => match HttpUploader::new(
+            format!("goble/{}", config.app_version),
+            config.request_timeout,
+        ) {
+            Ok(uploader) => Arc::new(uploader),
+            Err(err) => {
+                log::warn!("telemetry upload is off: {err}");
+                return None;
+            }
+        },
+    };
+    Some(UploadWorker::spawn(
+        Arc::clone(queue),
+        uploader,
+        UploadConfig {
+            base: config.collector().to_owned(),
+            max_attempts: config.max_attempts,
+            max_batch: config.max_batch,
+            min_batch: MIN_BATCH,
+            max_wait: MAX_WAIT,
+            backoff: RETRY_CEILING,
+            interval: DRAIN_INTERVAL,
+        },
+    ))
 }
 
 /// Everything that could go wrong while starting telemetry.
@@ -368,7 +372,9 @@ impl Telemetry {
             state.notice_shown = true;
             // Best effort: the in-memory switch below still applies when the
             // file cannot be written.
-            let _ = state.store(&self.state_path);
+            if let Err(err) = state.store(&self.state_path) {
+                log::warn!("could not persist telemetry consent: {err}");
+            }
         }
 
         let current = self.consent();
@@ -379,28 +385,85 @@ impl Telemetry {
             return current.upload;
         }
 
-        let next = Consent {
+        self.apply_consent(Consent {
             upload: enabled,
             source: ConsentSource::UserSetting,
-        };
-        if let Ok(mut consent) = self.consent.write() {
-            *consent = next;
-        }
+        })
+        .upload
+    }
 
-        // Start or stop the upload thread with the switch. Taking the worker
-        // out before shutting it down keeps the join off the lock.
-        let stopped = self.worker.lock().ok().and_then(|mut worker| worker.take());
-        if let Some(worker) = stopped {
-            worker.shutdown(Duration::from_secs(2));
-        }
-        if enabled {
-            if let Ok(mut worker) = self.worker.lock() {
-                if worker.is_none() {
-                    *worker = upload_worker(&self.config, &self.queue);
+    /// Forget the user's stored choice and return to the build's channel
+    /// default (stable/beta on, dev off), starting or stopping the uploader to
+    /// match. `DO_NOT_TRACK` and `GOBLE_TELEMETRY` still win: the preference is
+    /// cleared, but the environment-controlled switch stays where it is.
+    pub fn reset_upload_consent(&self) -> Consent {
+        if let Ok(mut state) = self.state.lock() {
+            if state.upload.take().is_some() {
+                // Atomic write: the preference is gone on disk too, so the next
+                // launch resolves the channel default.
+                if let Err(err) = state.store(&self.state_path) {
+                    log::warn!("could not persist telemetry state: {err}");
                 }
             }
         }
-        enabled
+
+        let current = self.consent();
+        if matches!(
+            current.source,
+            ConsentSource::Environment | ConsentSource::DoNotTrack
+        ) {
+            return current;
+        }
+
+        self.apply_consent(Consent {
+            upload: self.config.channel.reports_by_default(),
+            source: ConsentSource::Default,
+        })
+    }
+
+    /// Install `next` as the switch in force and move the upload worker with it.
+    /// The worker is taken out of its lock before it is shut down so joining it
+    /// never holds the lock.
+    fn apply_consent(&self, next: Consent) -> Consent {
+        let previous = {
+            let mut slot = match self.consent.write() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let previous = *slot;
+            *slot = next;
+            previous
+        };
+        if previous.upload == next.upload {
+            return next;
+        }
+
+        let stopped = match self.worker.lock() {
+            Ok(mut worker) => worker.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(worker) = stopped {
+            worker.shutdown(Duration::from_secs(2));
+        }
+        if next.upload {
+            let mut worker = match self.worker.lock() {
+                Ok(worker) => worker,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if worker.is_none() {
+                *worker = upload_worker(&self.config, &self.queue);
+            }
+        }
+        next
+    }
+
+    /// Whether the background upload worker is currently running. A test seam
+    /// for the start/stop behavior of the consent switches.
+    pub fn upload_worker_running(&self) -> bool {
+        match self.worker.lock() {
+            Ok(worker) => worker.is_some(),
+            Err(poisoned) => poisoned.into_inner().is_some(),
+        }
     }
 
     pub fn breadcrumbs(&self) -> &Arc<Breadcrumbs> {
@@ -1102,6 +1165,195 @@ mod tests {
             QueuedItem::Crash(_) => false,
         });
         assert!(exited, "the shutdown event reached disk before the drain: {entries:?}");
+    }
+
+    #[derive(Debug)]
+    struct TestEnv(Vec<(&'static str, &'static str)>);
+
+    impl Environment for TestEnv {
+        fn var(&self, name: &str) -> Option<String> {
+            self.0
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct RecordingUploader {
+        uploaded: Mutex<Vec<QueuedItem>>,
+    }
+
+    impl RecordingUploader {
+        fn count(&self) -> usize {
+            self.uploaded.lock().unwrap().len()
+        }
+    }
+
+    impl Uploader for RecordingUploader {
+        fn upload(&self, _base: &str, item: &QueuedItem) -> Result<(), UploadError> {
+            self.uploaded.lock().unwrap().push(item.clone());
+            Ok(())
+        }
+
+        fn upload_events(
+            &self,
+            _base: &str,
+            items: &[QueuedItem],
+        ) -> Result<(), UploadError> {
+            self.uploaded.lock().unwrap().extend_from_slice(items);
+            Ok(())
+        }
+    }
+
+    fn channel_config(dir: &Path, channel: Channel) -> TelemetryConfig {
+        let mut config = TelemetryConfig::new("1.0.0", channel, TelemetryPaths::under(dir));
+        config.endpoint = "http://127.0.0.1:9".into();
+        config.request_timeout = Duration::from_millis(50);
+        config.consent = Consent::resolve(channel, None, &TestEnv(vec![]));
+        config
+    }
+
+    #[test]
+    fn reset_upload_consent_returns_to_the_channel_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = Telemetry::start(channel_config(dir.path(), Channel::Stable)).unwrap();
+        assert!(telemetry.consent().upload);
+        assert_eq!(telemetry.consent().source, ConsentSource::Default);
+        assert!(telemetry.upload_worker_running());
+
+        assert!(!telemetry.set_upload_consent(false));
+        assert_eq!(telemetry.consent().source, ConsentSource::UserSetting);
+        assert_eq!(
+            TelemetryState::load(&telemetry.config.paths.state_path()).upload,
+            Some(false)
+        );
+        assert!(!telemetry.upload_worker_running());
+
+        let consent = telemetry.reset_upload_consent();
+        assert!(consent.upload, "a stable build defaults to sharing");
+        assert_eq!(consent.source, ConsentSource::Default);
+        assert_eq!(telemetry.consent(), consent);
+        assert_eq!(
+            TelemetryState::load(&telemetry.config.paths.state_path()).upload,
+            None,
+            "the stored preference is cleared"
+        );
+        assert!(telemetry.upload_worker_running(), "the worker restarts");
+        telemetry.shutdown(Duration::from_millis(50));
+        drop(telemetry);
+
+        // A later launch resolves the channel default from the cleared state.
+        let restarted = Telemetry::start(channel_config(dir.path(), Channel::Stable)).unwrap();
+        assert!(restarted.consent().upload);
+        assert_eq!(restarted.consent().source, ConsentSource::Default);
+        restarted.shutdown(Duration::from_millis(50));
+
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = Telemetry::start(channel_config(dir.path(), Channel::Dev)).unwrap();
+        assert!(!telemetry.consent().upload);
+        assert!(!telemetry.upload_worker_running());
+        assert!(telemetry.set_upload_consent(true));
+        assert!(telemetry.upload_worker_running());
+        let consent = telemetry.reset_upload_consent();
+        assert!(!consent.upload, "a dev build defaults to off");
+        assert_eq!(consent.source, ConsentSource::Default);
+        assert_eq!(
+            TelemetryState::load(&telemetry.config.paths.state_path()).upload,
+            None
+        );
+        assert!(!telemetry.upload_worker_running());
+        telemetry.shutdown(Duration::from_millis(50));
+    }
+
+    #[test]
+    fn reset_upload_consent_keeps_environment_precedence_and_clears_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = TestEnv(vec![(ENV_ENABLED, "0")]);
+        let config = TelemetryConfig::new(
+            "1.0.0",
+            Channel::Stable,
+            TelemetryPaths::under(dir.path()),
+        )
+        .with_endpoint("http://127.0.0.1:9")
+        .resolved(&env);
+        let telemetry = Telemetry::start(config).unwrap();
+        assert!(!telemetry.consent().upload);
+        assert_eq!(telemetry.consent().source, ConsentSource::Environment);
+        assert!(!telemetry.upload_worker_running());
+
+        // The preference is still recorded, but the environment wins.
+        assert!(!telemetry.set_upload_consent(true));
+        assert_eq!(telemetry.consent().source, ConsentSource::Environment);
+        assert!(!telemetry.consent().upload);
+        assert!(
+            !telemetry.upload_worker_running(),
+            "the environment keeps the uploader off"
+        );
+        assert_eq!(
+            TelemetryState::load(&telemetry.config.paths.state_path()).upload,
+            Some(true)
+        );
+
+        let consent = telemetry.reset_upload_consent();
+        assert!(!consent.upload);
+        assert_eq!(consent.source, ConsentSource::Environment);
+        assert_eq!(
+            TelemetryState::load(&telemetry.config.paths.state_path()).upload,
+            None,
+            "reset still forgets the stored preference"
+        );
+        assert!(!telemetry.upload_worker_running());
+        telemetry.shutdown(Duration::from_millis(50));
+    }
+
+    #[test]
+    fn toggling_and_resetting_start_and_stop_the_upload_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploader = Arc::new(RecordingUploader::default());
+        let mut config = channel_config(dir.path(), Channel::Dev);
+        config.uploader = Some(uploader.clone());
+        let telemetry = Telemetry::start(config).unwrap();
+        assert!(!telemetry.upload_worker_running());
+        assert!(telemetry.flush(Duration::from_millis(50)).is_none());
+
+        assert!(telemetry.set_upload_consent(true));
+        assert!(telemetry.upload_worker_running());
+        telemetry.app_started(None);
+        assert!(telemetry.flush_queue(Duration::from_secs(5)));
+        let outcome = telemetry
+            .flush(Duration::from_secs(5))
+            .expect("the worker started with the switch");
+        assert_eq!(outcome.uploaded, 1);
+        assert_eq!(uploader.count(), 1);
+
+        assert!(!telemetry.set_upload_consent(false));
+        assert!(!telemetry.upload_worker_running());
+        assert!(telemetry.flush(Duration::from_millis(50)).is_none());
+        telemetry.feature(Feature::TerminalCommandRun, Outcome::Success, None);
+        assert!(telemetry.flush_queue(Duration::from_secs(5)));
+        assert!(telemetry.queue().is_empty(), "nothing is captured while off");
+        assert_eq!(uploader.count(), 1, "nothing new was uploaded while off");
+
+        let consent = telemetry.reset_upload_consent();
+        assert!(!consent.upload, "dev default is off");
+        assert!(!telemetry.upload_worker_running());
+        telemetry.shutdown(Duration::from_millis(50));
+        drop(telemetry);
+
+        // A stable build's reset turns the worker back on after a user opted out.
+        let dir = tempfile::tempdir().unwrap();
+        let uploader = Arc::new(RecordingUploader::default());
+        let mut config = channel_config(dir.path(), Channel::Stable);
+        config.uploader = Some(uploader);
+        let telemetry = Telemetry::start(config).unwrap();
+        assert!(telemetry.upload_worker_running());
+        assert!(!telemetry.set_upload_consent(false));
+        assert!(!telemetry.upload_worker_running());
+        let consent = telemetry.reset_upload_consent();
+        assert!(consent.upload);
+        assert!(telemetry.upload_worker_running());
+        telemetry.shutdown(Duration::from_millis(50));
     }
 
 }

@@ -138,6 +138,7 @@ impl UiState {
             onboarding_name: String::new(),
             onboarding_share: false,
             share_telemetry: false,
+            telemetry_override: None,
             settings_default_model: "goble-agent".to_string(),
             right_sidebar_open: false,
             fullscreen: false,

@@ -220,6 +220,9 @@ impl UiState {
     pub fn refresh_settings(&mut self, desktop: &DesktopState) {
         self.refresh_settings_theme(desktop);
         self.refresh_settings_files(desktop);
+        // The General row draws the real telemetry consent, not the stale key in
+        // config.toml, so keep the app copy in step on every refresh.
+        self.sync_telemetry_consent();
         self.send_immediately =
             crate::ui::settings::fields::app_bool(&self.settings, "send_immediately", false);
         self.send_with_cmd_enter =

@@ -1106,6 +1106,13 @@ pub struct PaneControls {
     /// index into the draft. App-owned because the composer element is rebuilt
     /// every frame and would otherwise lose the position on each one.
     pub caret: Rc<RefCell<usize>>,
+    /// Keyboard focus among the composer photo frames' close controls
+    /// (Tab/Shift+Tab cycles, Enter/Space removes), app-owned so it survives
+    /// the per-frame rebuild.
+    pub photo_focus: Rc<RefCell<Option<usize>>>,
+    /// The transcript photo open in this pane's enlarged preview overlay, or
+    /// `None` while closed. App-owned so the overlay survives the rebuild.
+    pub photo_preview: Rc<RefCell<Option<String>>>,
     /// Where this pane's shift-selection began, `None` when nothing is
     /// selected. App-owned for the same reason as the caret: a copy takes what
     /// is between this index and the beam.
@@ -1196,6 +1203,8 @@ impl PaneControls {
             diff_git_result: Arc::new(Mutex::new(None)),
             diff_refresh: Rc::new(RefCell::new(0)),
             caret: Rc::new(RefCell::new(0)),
+            photo_focus: Rc::new(RefCell::new(None)),
+            photo_preview: Rc::new(RefCell::new(None)),
             selection_anchor: Rc::new(RefCell::new(None)),
             vim: Rc::new(RefCell::new(VimState::new())),
             slash_index: Rc::new(RefCell::new(0)),

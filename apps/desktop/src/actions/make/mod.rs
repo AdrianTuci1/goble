@@ -116,6 +116,7 @@ pub fn make_actions(
         on_composer_insert: chat.on_composer_insert,
         on_composer_insert_block: chat.on_composer_insert_block,
         on_attach: chat.on_attach,
+        on_remove_composer_attachment: chat.on_remove_composer_attachment,
         on_voice: chat.on_voice,
         on_select_model: chat.on_select_model,
         on_model_select: chat.on_model_select,

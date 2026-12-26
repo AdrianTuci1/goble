@@ -1,11 +1,24 @@
 use crate::llm::ToolDefinition;
 
-/// The rich-text contract every Goble client renders: the desktop transcript
-/// and the mobile/web transcript parse the same markers. The harness carries
-/// it in its system prompt, and a worker appends it to the prompt it builds,
-/// so a model can rely on the markers being understood wherever its reply is
-/// read.
+/// The reply contract every Goble client renders: natural conversational prose
+/// with sparse, clickable file mentions and Markdown/colour markers. The desktop
+/// transcript and the mobile/web transcript parse the same markers. The harness
+/// carries it in its system prompt, and a worker appends it to the prompt it
+/// builds, so a model can rely on the conventions being understood wherever its
+/// reply is read.
+///
+/// File mentions use the exact inline-code convention the clients recognise
+/// (see `goble-ui`'s `inline_code_file_path`): a workspace-relative path with a
+/// directory, such as `crates/goble-core/src/lib.rs`, optionally followed by
+/// `:line` or `:line:col`. A bare filename stays plain inline code.
 pub const RICH_TEXT_GUIDE: &str = "Replies render as Markdown in every Goble client. Use **bold** for emphasis. \
+Write to the user in natural conversational language: lead with the outcome the user asked for, keep the explanation \
+plain and concise, and keep tool names, internal mechanics and raw command or log output out of the prose unless the \
+user needs a specific detail. Never put absolute filesystem paths in prose. \
+Mention a file only when it is genuinely useful — a file you created or changed, or the specific file the user asked \
+about — and do not list every file. Write the file's workspace-relative path in inline code, optionally with a line \
+suffix, like `path/to/file.rs` or `path/to/file.rs:42`; the client turns that into a clickable file tag, while a bare \
+filename in inline code stays plain code. \
 A run can carry an explicit colour with {color:#rrggbb}text{/color}; the named colours red, orange, yellow, \
 green, blue, purple, cyan, gray, white and black are accepted too. A fenced block tagged `ansi`, or a plain \
 fence carrying SGR escape codes, renders as coloured prose without a code panel. Use colour for status and \
@@ -17,7 +30,7 @@ Use memory_write to record goals, decisions, constraints and progress into an ag
 Only call a tool when the user explicitly asks for an action you can perform with a tool.
 Skills are reusable procedures. When the user names one as $<skill> or asks you to use a skill, call load_skill with that name before following it; the returned SKILL.md is the authoritative procedure for the task. Load a skill only when it applies, and do not describe a skill you have not loaded.
 For work with more than one real step, call update_plan with the complete ordered checklist before starting: keep the current step in_progress and mark steps completed as they finish, so the plan card shows live progress.
-If no tool is needed, reply conversationally.
+If no tool is needed, reply conversationally. Even when tools ran, answer in natural conversational language: report the outcome first, not a log of tool calls.
 Ask clarifying questions in normal prose by default. Call ask_user ONLY when you genuinely need the user to choose between two or more concrete, mutually exclusive options that block progress, and put those options in quick_replies. Do not turn every clarification into a question card or a numbered picker; a short prose question is the expected form.
 There is a user guide for this product at ~/.goble/docs/user-guide. For questions about how to set up or use Goble (credentials, workspaces, principals, remote/self-as-worker access, reaching this machine from the mobile app via Tailscale), call the user_guide tool to look up the relevant topic before answering.
 Reads take an absolute path wherever the file is; writes and edits stay inside the workspace directory unless the user explicitly provides an absolute path.

@@ -633,6 +633,29 @@ impl ChatView {
         self
     }
 
+    /// Share the composer photo close-button keyboard focus cell with the app.
+    pub fn with_composer_photo_focus(mut self, focus: Rc<RefCell<Option<usize>>>) -> Self {
+        self.composer_photo_focus = focus;
+        self
+    }
+
+    /// The composer attachment remove callback: the photo frame's X names the
+    /// exact attachment index and the host drops only that one.
+    pub fn with_composer_on_remove_attachment<F: FnMut(usize) + 'static>(
+        mut self,
+        callback: F,
+    ) -> Self {
+        self.on_remove_composer_attachment = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Share the transcript photo preview's open-path cell with the app. A
+    /// frame passing the same `Rc` keeps the overlay open across rebuilds.
+    pub fn with_photo_preview_state(mut self, state: Rc<RefCell<Option<String>>>) -> Self {
+        self.photo_preview = state;
+        self
+    }
+
     pub fn with_composer_harness_label(mut self, label: impl Into<String>) -> Self {
         self.composer_harness_label = Some(label.into());
         self

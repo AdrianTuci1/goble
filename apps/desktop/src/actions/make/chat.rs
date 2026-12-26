@@ -27,6 +27,7 @@ pub(super) struct ChatBindings {
     pub on_composer_insert: Rc<RefCell<dyn FnMut(String)>>,
     pub on_composer_insert_block: Rc<RefCell<dyn FnMut(Option<String>, String)>>,
     pub on_attach: Rc<RefCell<dyn FnMut()>>,
+    pub on_remove_composer_attachment: Rc<RefCell<dyn FnMut(usize)>>,
     pub on_voice: Rc<RefCell<dyn FnMut()>>,
     pub on_select_model: Rc<RefCell<dyn FnMut()>>,
     pub on_model_select: Rc<RefCell<dyn FnMut(u64, String)>>,
@@ -101,6 +102,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let on_cmd_enter = Rc::clone(&state);
     let on_send_to_cloud = Rc::clone(&state);
     let on_attach = Rc::clone(&state);
+    let on_remove_composer_attachment = Rc::clone(&state);
     let on_voice = Rc::clone(&state);
     let on_model_select = Rc::clone(&state);
     let on_select_harness_state = Rc::clone(&state);
@@ -610,6 +612,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                         state.attach_pane_file(pane_id, path);
                     }
                 }
+                SideChatAction::RemoveAttachment(index) => {
+                    state.remove_pane_attachment(pane_id, index);
+                }
                 SideChatAction::Send(text) => {
                     let attachments = state.pane_attachments(pane_id);
                     if text.trim().is_empty() && attachments.is_empty() {
@@ -977,6 +982,11 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             if let Some(path) = goble_ui::platform::current::pick_file() {
                 state.attach_pane_file(pane_id, path);
             }
+        })),
+        on_remove_composer_attachment: Rc::new(RefCell::new(move |index: usize| {
+            let mut state = on_remove_composer_attachment.borrow_mut();
+            let pane_id = state.active_pane_id;
+            state.remove_pane_attachment(pane_id, index);
         })),
         on_voice: Rc::new(RefCell::new(move || {
             on_voice

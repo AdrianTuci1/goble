@@ -373,6 +373,11 @@ pub fn build_side_panel(
                 side_actions.on_attach = Rc::new(RefCell::new(move || {
                     (on_side_attach.borrow_mut())(SideChatAction::Attach)
                 }));
+                let on_side_remove = on_side.clone();
+                side_actions.on_remove_composer_attachment =
+                    Rc::new(RefCell::new(move |index: usize| {
+                        (on_side_remove.borrow_mut())(SideChatAction::RemoveAttachment(index));
+                    }));
                 let on_side_focus = on_side;
                 side_actions.on_composer_focus_change =
                     Rc::new(RefCell::new(move |focused: bool| {

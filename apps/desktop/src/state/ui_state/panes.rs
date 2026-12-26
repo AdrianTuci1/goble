@@ -316,6 +316,22 @@ impl UiState {
         }
     }
 
+    /// Remove exactly one attached file from `pane_id`'s rich input (a photo
+    /// frame's X close button). Out-of-range indices are a no-op; removing the
+    /// last attachment clears the pane's entry.
+    pub fn remove_pane_attachment(&mut self, pane_id: u64, index: usize) {
+        let remove_entry = match self.pane_attachments.get_mut(&pane_id) {
+            Some(files) if index < files.len() => {
+                files.remove(index);
+                files.is_empty()
+            }
+            _ => false,
+        };
+        if remove_entry {
+            self.pane_attachments.remove(&pane_id);
+        }
+    }
+
     /// The files `pane_id`'s rich input carries, for whatever draws them.
     pub fn pane_attachments(&self, pane_id: u64) -> Vec<String> {
         self.pane_attachments

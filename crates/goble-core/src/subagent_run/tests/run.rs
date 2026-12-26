@@ -283,6 +283,16 @@ async fn a_child_refused_for_its_body_size_compacts_and_retries_once() {
         retry[0].content
     );
     assert!(
+        retry[0].content.contains("natural conversational language"),
+        "the child inherits the natural-language guidance: {:?}",
+        retry[0].content
+    );
+    assert!(
+        retry[0].content.contains("`path/to/file.rs:42`"),
+        "the child inherits the inline-code file-mention convention: {:?}",
+        retry[0].content
+    );
+    assert!(
         retry[1].content.contains("Summary of the earlier turns"),
         "the retry reads the compaction's summary: {:?}",
         retry[1].content

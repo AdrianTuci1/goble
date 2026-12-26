@@ -43,6 +43,11 @@ pub fn file_icon_name(name: &str) -> IconName {
         "java" => "file-java",
         "rb" => "file-ruby",
         "swift" => "file-swift",
+        "txt" | "text" | "log" | "csv" | "tsv" | "doc" | "docx" | "rtf" | "odt"
+        | "pages" => "file-text",
+        "pdf" => "file-pdf",
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "lz4"
+        | "war" | "jar" => "file-archive",
         _ => "file",
     }
 }
@@ -164,6 +169,10 @@ mod tests {
         assert_eq!(file_icon_name("scripts/release.sh"), "file-shell");
         assert_eq!(file_icon_name("index.html"), "file-html");
         assert_eq!(file_icon_name("theme.css"), "file-css");
+        assert_eq!(file_icon_name("notes.md"), "file-markdown");
+        assert_eq!(file_icon_name("notes.txt"), "file-text");
+        assert_eq!(file_icon_name("report.pdf"), "file-pdf");
+        assert_eq!(file_icon_name("archive.tar.gz"), "file-archive");
     }
 
     #[test]
@@ -171,9 +180,8 @@ mod tests {
         for name in [
             "Makefile",
             "LICENSE",
-            "archive.tar.gz",
-            "notes.txt",
             ".gitignore",
+            "notes.unknownext",
         ] {
             assert_eq!(file_icon_name(name), "file", "{name}");
         }
@@ -202,6 +210,9 @@ mod tests {
             "a.html",
             "a.css",
             "a.json",
+            "a.pdf",
+            "a.txt",
+            "a.zip",
             "a.unknown",
         ] {
             let icon_name = file_icon_name(name);
@@ -263,6 +274,10 @@ mod tests {
             "a.java",
             "a.rb",
             "a.swift",
+            "a.md",
+            "a.txt",
+            "a.pdf",
+            "a.zip",
             "a.unknown",
         ] {
             let icon = file_icon_name(name);

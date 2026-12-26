@@ -11,6 +11,9 @@ mod raster;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use goble_ui::elements::{
     AppContext, Container, CrossAxisAlignment, Divider, EdgeInsets, Element, Expanded, Fill, Flex,
     MainAxisSize, Padding, Stack,
@@ -366,7 +369,15 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         .spaces
         .get(state.active_space)
         .and_then(|space| panes::build_floating_overlay(app, state, actions, space));
-    let modal_open = state.settings_overlay_open || state.new_project.open;
+    // The enlarged transcript photo preview is a window-level modal: its
+    // backdrop, aspect-fit photo and absolute top-right close control cover the
+    // whole app window, including the general topbar/chrome, and it owns the
+    // pointer/keyboard while open. The cell is the same app-owned
+    // `PaneControls::photo_preview` the transcript writes when a photo is
+    // clicked, so the overlay survives the per-frame rebuild.
+    let photo_preview = photo_preview_from_snapshot(state);
+    let modal_open =
+        state.settings_overlay_open || state.new_project.open || photo_preview.is_some();
     let mut children = vec![ModalHoverGate::new(shell_col.finish(), modal_open).finish()];
     if let Some(floating) = floating_overlay {
         children.push(floating);
@@ -502,7 +513,37 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
         .unwrap_or(state.fullscreen);
     stack = stack.with_overlay(build_window_border(app, fullscreen), vec2f(0.0, 0.0));
 
+    // The modal photo preview is mounted above everything, on the frame's
+    // highest layer: above the topbar, panels, sheets, menus, tooltips and the
+    // window edge alike. No strip of the topbar or chrome is left uncovered.
+    if let Some((path, cell)) = photo_preview {
+        let close_cell = cell;
+        let on_close = Rc::new(RefCell::new(move || {
+            *close_cell.borrow_mut() = None;
+        })) as Rc<RefCell<dyn FnMut()>>;
+        let overlay = goble_ui::elements::photo_lightbox(&path, app, on_close);
+        stack = stack.with_overlay(
+            chrome::TopLayer::highest(overlay).finish(),
+            vec2f(0.0, 0.0),
+        );
+    }
+
     Container::new(stack.finish())
         .with_background(Fill::Solid(app.theme.color(ColorToken::Bg)))
         .finish()
+}
+
+/// The open transcript photo preview path and its shared app-owned cell.
+fn photo_preview_from_snapshot(
+    state: &UiSnapshot,
+) -> Option<(String, Rc<RefCell<Option<String>>>)> {
+    let from_controls = |controls: &crate::state::PaneControls| {
+        let path = controls.photo_preview.borrow().clone()?;
+        Some((path, Rc::clone(&controls.photo_preview)))
+    };
+    state
+        .pane_controls
+        .get(&state.active_pane_id)
+        .and_then(from_controls)
+        .or_else(|| state.pane_controls.values().find_map(from_controls))
 }

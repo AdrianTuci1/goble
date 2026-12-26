@@ -33,7 +33,9 @@ pub use cards::{
     Question, QuestionsCard, TerminalCommandCard, WorkStep, WorkStepStatus, WorkThread,
 };
 pub use changed_files::{changed_files_for_message, ChangedFile, ChangedFiles};
-pub use file_mention::inline_code_file_path;
+pub use file_mention::{
+    inline_code_file_mention, inline_code_file_path, split_file_position, FileMention, FilePosition,
+};
 pub use fragment::{ChatFragment, ChatFragmentKind, ListItem};
 pub use message::{ChatAction, ChatMessage, ChatRole};
 pub use plan::{ChatPlan, PlanStep, PlanStepStatus};

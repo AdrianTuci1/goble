@@ -10,6 +10,24 @@ use goble_ui::{
 
 use super::RootView;
 
+impl RootView {
+    /// The shared cell of the pane whose transcript currently has the enlarged
+    /// photo preview open, if any. The active pane wins, then the side panel or
+    /// any other pane's open preview.
+    fn open_photo_preview_cell(&self) -> Option<std::rc::Rc<std::cell::RefCell<Option<String>>>> {
+        let state = self.state.borrow();
+        let from_controls = |controls: &crate::state::PaneControls| {
+            let open = controls.photo_preview.borrow().is_some();
+            open.then(|| std::rc::Rc::clone(&controls.photo_preview))
+        };
+        state
+            .pane_controls
+            .get(&state.active_pane_id)
+            .and_then(from_controls)
+            .or_else(|| state.pane_controls.values().find_map(from_controls))
+    }
+}
+
 impl Element for RootView {
     fn layout(
         &mut self,
@@ -262,6 +280,47 @@ impl Element for RootView {
         // key lands in already draws the hints, and tracked whatever the tree
         // does with the event below.
         self.track_chord_modifier(event);
+        // The enlarged transcript photo preview is a full-window modal on the
+        // root/top overlay layer. While it is open it owns every pointer and
+        // keyboard event: the topbar and panels behind it cannot be clicked
+        // through, Escape closes it, and global shortcuts do not fire behind
+        // it. The overlay element itself handles the close X and backdrop.
+        if let Some(preview_cell) = self.open_photo_preview_cell() {
+            if let DispatchedEvent::KeyDown { key, modifiers } = event {
+                if key == "Escape"
+                    && !modifiers.command
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.shift
+                {
+                    *preview_cell.borrow_mut() = None;
+                    self.redraw_requested = true;
+                    return true;
+                }
+            }
+            let handled = self.element.dispatch_event(event, ctx, app);
+            if handled {
+                self.redraw_requested = true;
+            }
+            let modal_event = matches!(
+                event,
+                DispatchedEvent::KeyDown { .. }
+                    | DispatchedEvent::MouseDown { .. }
+                    | DispatchedEvent::MouseUp { .. }
+                    | DispatchedEvent::MouseMove { .. }
+                    | DispatchedEvent::Scroll { .. }
+            );
+            return handled || modal_event;
+        }
+        // A backdrop press that dismissed a modal (the photo preview or a
+        // dialog) swallows its matching release even if the modal's frame has
+        // already rebuilt closed, so the release cannot activate the control
+        // that sat behind the scrim.
+        if matches!(event, DispatchedEvent::MouseUp { .. })
+            && app.modal_dismiss_press.replace(false)
+        {
+            return true;
+        }
         // The open menu has the window's pointer and Escape before any element
         // behind it does: a press outside it is the one dismiss path for every
         // menu, and a move over its surface is not a move over what it covers.

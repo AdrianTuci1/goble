@@ -5,7 +5,7 @@ use crate::elements::{
     Point, SizeConstraint,
 };
 use crate::event::DispatchedEvent;
-use crate::geometry::{rectf, vec2f, Vector2F};
+use crate::geometry::{rectf, vec2f, RectF, Vector2F};
 use crate::theme::ColorToken;
 
 const TOOLTIP_FONT_SIZE: f32 = 12.0;
@@ -49,6 +49,79 @@ pub struct Tooltip {
     panel_size: Option<Vector2F>,
     size: Option<Vector2F>,
     origin: Option<Point>,
+}
+
+/// Build a tooltip panel for `message` and queue it above/below `anchor` on the
+/// frame's last-painted chip layer.
+///
+/// Inline elements that paint their own runs (a file mention inside a
+/// paragraph) cannot wrap each run in a [`Tooltip`], so they call this while
+/// painting a hovered target. The panel uses the same surface, padding,
+/// placement rule and layer as a wrapped tooltip.
+pub fn queue_message_tooltip(
+    app: &AppContext,
+    anchor: RectF,
+    message: impl Into<String>,
+    position: TooltipPosition,
+) {
+    let message = message.into();
+    if message.is_empty() {
+        return;
+    }
+    let max_width = app
+        .window_size()
+        .map(|window| {
+            (window.x - popover::EDGE_MARGIN * 2.0)
+                .max(0.0)
+                .min(TOOLTIP_MAX_WIDTH)
+        })
+        .unwrap_or(TOOLTIP_MAX_WIDTH);
+    let text = Text::new(message)
+        .with_font_size(TOOLTIP_FONT_SIZE)
+        .with_theme_color(ColorToken::Text, app)
+        .finish();
+    let mut panel = Container::new(text)
+        .with_padding(EdgeInsets::new(
+            TOOLTIP_PADDING_H,
+            TOOLTIP_PADDING_V,
+            TOOLTIP_PADDING_H,
+            TOOLTIP_PADDING_V,
+        ))
+        .with_corner_radius(4.0)
+        .with_background(Fill::Solid(app.theme.color(ColorToken::SurfaceRaised)))
+        .finish();
+    let panel_size = panel.layout(
+        SizeConstraint::loose(vec2f(max_width, 200.0)),
+        &mut LayoutContext::default(),
+        app,
+    );
+    let at = match app.window_size() {
+        Some(window) => {
+            let preferred = match position {
+                TooltipPosition::Above => popover::PlacementSide::Above,
+                TooltipPosition::Below => popover::PlacementSide::Below,
+            };
+            let placed = popover::place(
+                anchor,
+                panel_size,
+                rectf(0.0, 0.0, window.x, window.y),
+                preferred,
+                popover::PlacementAlign::Center,
+                TOOLTIP_GAP,
+            );
+            vec2f(placed.rect.min_x(), placed.rect.min_y())
+        }
+        None => {
+            let x = (anchor.min_x() + (anchor.width() - panel_size.x) / 2.0).max(0.0);
+            let y = match position {
+                TooltipPosition::Above => anchor.min_y() - panel_size.y - TOOLTIP_GAP,
+                TooltipPosition::Below => anchor.max_y() + TOOLTIP_GAP,
+            }
+            .max(0.0);
+            vec2f(x, y)
+        }
+    };
+    app.hover_chips.borrow_mut().push(at, panel);
 }
 
 impl Tooltip {

@@ -131,14 +131,19 @@ pub(crate) fn build_fullscreen_panel_composer(
     let on_side_change = on_side.clone();
     let on_side_focus = on_side.clone();
     let on_side_attach = on_side.clone();
+    let on_side_remove = on_side.clone();
     let on_side_send = on_side.clone();
     let on_side_cmd_enter = on_side;
+    let side_photo_focus = side_controls
+        .map(|controls| controls.photo_focus.clone())
+        .unwrap_or_default();
     let on_select_model = actions.on_select_model.clone();
     let on_select_approval = actions.on_select_approval_mode.clone();
 
     let mut composer = ChatComposer::new()
         .with_value(session.composer_draft.clone())
         .with_attachments(session.composer_attachments.clone())
+        .with_photo_focus(side_photo_focus)
         .with_focused(state.side_composer_focused)
         // The floating panel composer must rest as the small unfocused pill
         // too; without this it always drew the full card even while blurred.
@@ -165,6 +170,9 @@ pub(crate) fn build_fullscreen_panel_composer(
         })
         .with_on_attach(move || {
             (on_side_attach.borrow_mut())(SideChatAction::Attach);
+        })
+        .with_on_remove_attachment(move |index| {
+            (on_side_remove.borrow_mut())(SideChatAction::RemoveAttachment(index));
         })
         .with_on_send(move |text| {
             (on_side_send.borrow_mut())(SideChatAction::Send(text));

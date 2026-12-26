@@ -56,7 +56,7 @@ const IMAGE_CACHE_LIMIT: usize = 16;
 
 /// What an authored image destination resolves to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ImageTarget {
+pub(crate) enum ImageTarget {
     /// A local file the element may read.
     Local(PathBuf),
     /// A network-style URL. It is never fetched and always falls back to the
@@ -68,7 +68,7 @@ impl ImageTarget {
     /// The action a click on the image or its fallback chip dispatches: a
     /// local file opens in a file pane, any other URL through the guarded
     /// external opener.
-    pub(super) fn action(&self) -> ChatAction {
+    pub(crate) fn action(&self) -> ChatAction {
         match self {
             Self::Local(path) => ChatAction::OpenFile(path.to_string_lossy().into_owned()),
             Self::Remote(url) => ChatAction::OpenUrl(url.clone()),
@@ -263,7 +263,7 @@ pub struct ImageCacheStats {
 }
 
 /// What an image reference resolves to right now on the UI thread.
-pub(super) enum ImageLookup {
+pub(crate) enum ImageLookup {
     Ready(Arc<DecodedImage>),
     /// A local file exists and its decode is queued; draw a placeholder.
     Pending,
@@ -540,7 +540,7 @@ impl Drop for ImageRuntime {
 
 /// The lookup result for a local image, plus the shared worker path. Kept as a
 /// function over `AppContext` so every caller resolves the same cache.
-pub(super) fn lookup_image(target: &ImageTarget, app: &AppContext) -> ImageLookup {
+pub(crate) fn lookup_image(target: &ImageTarget, app: &AppContext) -> ImageLookup {
     let path = match target {
         ImageTarget::Local(path) => path,
         ImageTarget::Remote(_) => return ImageLookup::Remote,
@@ -568,6 +568,14 @@ pub(super) fn lookup_image(target: &ImageTarget, app: &AppContext) -> ImageLooku
     app.image_runtime()
         .borrow_mut()
         .lookup(key, path, modified, length)
+}
+
+/// Look up one local photo path through the shared LRU and off-thread decode
+/// worker. The composer, transcript attachment photos and the lightbox all use
+/// this one path so an image decoded for a thumbnail is already warm for the
+/// larger preview.
+pub(crate) fn lookup_local_image(path: &str, app: &AppContext) -> ImageLookup {
+    lookup_image(&ImageTarget::Local(PathBuf::from(path)), app)
 }
 
 /// Wait until every decode requested on `app` has folded into its cache or
@@ -1077,7 +1085,7 @@ impl Element for ChatImage {
 /// the band with the background the image sits on. The renderer strokes inward
 /// from the given rectangle's edge, so the band lands exactly outside the
 /// image's rounded path and only shows at the four corners.
-fn paint_corner_cut(renderer: &mut Renderer, image: RectF, radius: f32, backdrop: ColorU) {
+pub(crate) fn paint_corner_cut(renderer: &mut Renderer, image: RectF, radius: f32, backdrop: ColorU) {
     let band = CORNER_CUT_BAND
         .min(image.width() * 0.5)
         .min(image.height() * 0.5)
@@ -1563,7 +1571,7 @@ impl Element for ImagePreview {
 
 /// Paint the neutral checkerboard behind a transparent image. Its square size
 /// is fixed in points, so the pattern stays put while the picture zooms.
-fn paint_checkerboard(renderer: &mut Renderer, rect: RectF, light: ColorU, dark: ColorU) {
+pub(crate) fn paint_checkerboard(renderer: &mut Renderer, rect: RectF, light: ColorU, dark: ColorU) {
     const SQUARE: f32 = 10.0;
     renderer.fill_rect(rect, light);
     let columns = (rect.width() / SQUARE).ceil() as i32;

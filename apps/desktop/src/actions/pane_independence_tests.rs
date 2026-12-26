@@ -1330,6 +1330,88 @@ fn the_attach_control_opens_the_file_picker_and_writes_no_message() {
     );
 }
 
+/// A photo frame's X removes only that attachment from its own pane: the other
+/// attached photo/file stays, the pane's snapshot updates at once, and the
+/// side panel's composer removes from the side pane, never the active pane.
+#[test]
+fn removing_one_attachment_updates_the_pane_and_side_panel_state() {
+    use crate::state::SIDE_AGENT_PANE_ID;
+    use crate::ui::SideChatAction;
+
+    let (desktop, _dir) = desktop_state();
+    let (state, actions, _media) = build(&desktop);
+    let pane = state.borrow().active_pane_id;
+    {
+        let mut s = state.borrow_mut();
+        s.attach_pane_file(pane, "/tmp/one.png".to_string());
+        s.attach_pane_file(pane, "/tmp/notes.md".to_string());
+        s.attach_pane_file(pane, "/tmp/two.jpg".to_string());
+    }
+    // The main composer's X names the second photo's original index.
+    (actions.on_remove_composer_attachment.borrow_mut())(2);
+    assert_eq!(
+        state.borrow().pane_attachments(pane),
+        vec!["/tmp/one.png".to_string(), "/tmp/notes.md".to_string()],
+        "only the clicked photo leaves the active pane"
+    );
+    assert_eq!(
+        state
+            .borrow()
+            .pane_chat_snapshot()
+            .get(&pane)
+            .map(|snapshot| snapshot.composer_attachments.clone())
+            .unwrap_or_default(),
+        vec!["/tmp/one.png".to_string(), "/tmp/notes.md".to_string()],
+        "the very next frame's snapshot drops the removed photo immediately"
+    );
+    (actions.on_remove_composer_attachment.borrow_mut())(1);
+    assert_eq!(
+        state.borrow().pane_attachments(pane),
+        vec!["/tmp/one.png".to_string()],
+        "removing the non-image file keeps the remaining photo"
+    );
+    (actions.on_remove_composer_attachment.borrow_mut())(0);
+    assert!(
+        state.borrow().pane_attachments(pane).is_empty(),
+        "removing the last attachment clears the pane"
+    );
+
+    // The side panel's own composer names the reserved side pane.
+    state
+        .borrow_mut()
+        .attach_pane_file(SIDE_AGENT_PANE_ID, "/tmp/side-one.png".to_string());
+    state
+        .borrow_mut()
+        .attach_pane_file(SIDE_AGENT_PANE_ID, "/tmp/side-two.webp".to_string());
+    (actions.on_side_chat.borrow_mut())(SideChatAction::RemoveAttachment(0));
+    assert_eq!(
+        state.borrow().pane_attachments(SIDE_AGENT_PANE_ID),
+        vec!["/tmp/side-two.webp".to_string()],
+        "the side composer removes only its own clicked attachment"
+    );
+    assert!(
+        state.borrow().pane_attachments(pane).is_empty(),
+        "the main pane's composer is untouched"
+    );
+    // Out-of-range indices are inert.
+    (actions.on_side_chat.borrow_mut())(SideChatAction::RemoveAttachment(9));
+    assert_eq!(
+        state.borrow().pane_attachments(SIDE_AGENT_PANE_ID),
+        vec!["/tmp/side-two.webp".to_string()]
+    );
+    let (state, actions, _media) = build(&desktop);
+    let pane = state.borrow().active_pane_id;
+    state
+        .borrow_mut()
+        .attach_pane_file(pane, "/tmp/active.png".to_string());
+    (actions.on_side_chat.borrow_mut())(SideChatAction::RemoveAttachment(0));
+    assert_eq!(
+        state.borrow().pane_attachments(pane),
+        vec!["/tmp/active.png".to_string()],
+        "a side action cannot remove the active pane's attachment"
+    );
+}
+
 /// Q: the composer's diff control opens Review as a side-panel tab — no diff
 /// pane split, no second file rail — and asking again reselects the file and
 /// keeps a single Review tab.
@@ -1693,6 +1775,75 @@ fn a_draft_with_attachments_sends_a_turn_carrying_them() {
     assert!(
         state.borrow().pane_attachments(1).is_empty(),
         "the turn spends the chips"
+    );
+}
+
+/// A photo draft sends its real path exactly as before (the model still gets
+/// the `Attached files:` block) while the transcript parses it into a photo
+/// above the bubble and the composer clears the photo attachment on send.
+#[test]
+fn a_photo_draft_keeps_the_model_path_and_clears_the_attachment_on_send() {
+    let (desktop, _dir) = desktop_state();
+    let chat_id = desktop
+        .create_chat("Initial", None, None)
+        .expect("create chat");
+    let (state, actions, _media) = build(&desktop);
+    state
+        .borrow_mut()
+        .bind_active_pane_conversation(chat_id.clone(), Some(&desktop));
+
+    let files = tempfile::tempdir().expect("files");
+    let photo = files.path().join("photo.png");
+    ::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([200, 80, 120, 255]))
+        .save(&photo)
+        .expect("write real png");
+    let photo_path = photo.to_string_lossy().to_string();
+    {
+        let mut s = state.borrow_mut();
+        s.attach_pane_file(1, photo_path.clone());
+        s.set_active_pane_draft("look at this".to_string());
+    }
+
+    let rt = configured(&state);
+    let _guard = rt.enter();
+    (actions.on_send_message.borrow_mut())("look at this".to_string());
+    wait_for_messages(&desktop, &chat_id, 2);
+
+    let messages = desktop.list_chat_messages(&chat_id).expect("list messages");
+    let user = messages
+        .iter()
+        .find(|message| message.role == "user")
+        .expect("persisted user row");
+    assert!(
+        user.content.contains("Attached files:")
+            && user.content.contains(&photo_path),
+        "the model still receives the real path in the payload: {user:?}"
+    );
+    assert!(
+        state.borrow().pane_attachments(1).is_empty(),
+        "the photo attachment is cleared from the composer when sent"
+    );
+    state.borrow_mut().refresh_messages(&desktop);
+    let parsed = state
+        .borrow()
+        .pane_runtime
+        .get(&1)
+        .map(|runtime| runtime.messages.clone())
+        .unwrap_or_default();
+    let user_message = parsed
+        .iter()
+        .find(|message| message.role == goble_ui::ChatRole::User)
+        .expect("parsed user message");
+    assert_eq!(
+        user_message.photo_attachments,
+        vec![photo_path.clone()],
+        "the transcript carries the parsed photo path for its frame"
+    );
+    let visible = format!("{:?}", user_message.fragments);
+    assert!(visible.contains("look at this"), "{visible}");
+    assert!(
+        !visible.contains(&photo_path),
+        "the image path is not duplicated as bubble text: {visible}"
     );
 }
 

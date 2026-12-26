@@ -5,6 +5,9 @@
 //! mention: a chip with the file's type icon that opens the file. A bare word
 //! in code (`main.rs`, `package.json`) stays a code chip, because a file name
 //! with no directory and no line number is as likely to be prose.
+//!
+//! `goble_core::harness::RICH_TEXT_GUIDE` tells the model this same convention
+//! (`path/to/file.rs`, optional `:line`), so keep the two in sync.
 
 /// The workspace path an inline code run names, when it names one.
 ///

@@ -40,6 +40,67 @@ fn the_system_prompt_keeps_a_found_secret_out_of_the_reply() {
     assert!(!prompt.contains("{{{{credential"), "{prompt}");
 }
 
+/// A reply is for the user, not a transcript of the harness: the prompt asks
+/// for natural conversational prose with the outcome first and no internal
+/// jargon, raw logs or absolute paths.
+#[test]
+fn the_system_prompt_asks_for_natural_user_facing_language() {
+    let prompt = harness_system_prompt();
+    for needle in [
+        "natural conversational language",
+        "lead with the outcome",
+        "plain and concise",
+        "tool names",
+        "raw command or log output",
+        "absolute filesystem paths",
+    ] {
+        assert!(prompt.contains(needle), "missing {needle:?}: {prompt}");
+    }
+}
+
+/// File mentions are a clickable tag, not a file dump: the prompt keeps them
+/// sparse and names the exact inline-code convention the clients recognise
+/// (a workspace-relative path, optionally with a `:line` suffix).
+#[test]
+fn the_system_prompt_guides_sparse_inline_code_file_mentions() {
+    let prompt = harness_system_prompt();
+    for needle in [
+        "Mention a file only when it is genuinely useful",
+        "do not list every file",
+        "workspace-relative path in inline code",
+        "`path/to/file.rs`",
+        "`path/to/file.rs:42`",
+        "clickable file tag",
+        "bare filename in inline code stays plain code",
+    ] {
+        assert!(prompt.contains(needle), "missing {needle:?}: {prompt}");
+    }
+    // The worker appends RICH_TEXT_GUIDE on its own, so the contract cannot
+    // rely on HARNESS_BASE_PROMPT to carry the mention syntax.
+    assert!(RICH_TEXT_GUIDE.contains("`path/to/file.rs`"));
+    assert!(RICH_TEXT_GUIDE.contains("`path/to/file.rs:42`"));
+    assert!(RICH_TEXT_GUIDE.contains("Mention a file only when it is genuinely useful"));
+    assert!(!prompt.contains("goble-file:"), "{prompt}");
+}
+
+/// The new conversational guidance sits alongside the existing rules rather
+/// than replacing them: tools, plan cards, prose clarifications, secrets and
+/// the rich-text markers all stay in the system prompt.
+#[test]
+fn the_natural_language_prompt_keeps_existing_rules() {
+    let prompt = harness_system_prompt();
+    for needle in [
+        "Only call a tool when the user explicitly asks",
+        "update_plan",
+        "Ask clarifying questions in normal prose by default",
+        "Never print a secret",
+        "**bold**",
+        "{color:#rrggbb}",
+    ] {
+        assert!(prompt.contains(needle), "missing {needle:?}: {prompt}");
+    }
+}
+
 /// The plan tool is what makes the plan card executable rather than a preview:
 /// the model gets the schema, calls it, and dispatch accepts the call.
 #[test]

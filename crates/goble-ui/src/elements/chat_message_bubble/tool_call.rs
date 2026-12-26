@@ -13,10 +13,10 @@ use crate::elements::chat_content::{
 };
 use crate::elements::chat_typography;
 use crate::elements::{
-    file_icon_name, resolve_inline_span, Chip, ConstrainedBox, Container, CrossAxisAlignment,
-    EdgeInsets, Element, Empty, EventContext, Expanded, FileTypeIcon, Fill, Flex, HoverRow, Icon,
-    InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point, SizeConstraint, Text,
-    TextSpan, Tooltip, TooltipPosition, TurnActivity, SPINNER_FRAMES,
+    attachment_basename, file_icon_name, resolve_inline_span, Chip, ConstrainedBox, Container,
+    CrossAxisAlignment, EdgeInsets, Element, Empty, EventContext, Expanded, FileTypeIcon, Fill,
+    Flex, HoverRow, Icon, InlineText, LayoutContext, MainAxisSize, Padding, PaintContext, Point,
+    SizeConstraint, Text, TextSpan, Tooltip, TooltipPosition, TurnActivity, SPINNER_FRAMES,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, RectF, Vector2F};
@@ -67,6 +67,38 @@ pub(super) fn to_text_span(
     };
     let is_code = matches!(span.style, InlineStyle::Code);
     let is_link = matches!(span.style, InlineStyle::Link(_));
+    // Inline code that names a workspace file is a file mention tag: real
+    // file-type icon + basename only, plain at rest and chip-shaped under the
+    // pointer/focus, with the full path in its tooltip. The raw mention
+    // (including any `:line` suffix) rides the click action so the app opens
+    // the file at the mentioned position.
+    if is_code {
+        if let Some(mention) = crate::elements::chat_content::inline_code_file_mention(&text) {
+            let label = attachment_basename(mention.path);
+            let icon = file_icon_name(&label);
+            let mut mention_span = TextSpan::plain(label)
+                .with_family(chat_typography::chat_font(app))
+                .with_color(
+                    span.color
+                        .unwrap_or_else(|| app.theme.color(ColorToken::Text)),
+                )
+                .with_weight(if bold {
+                    FontWeight::Bold
+                } else {
+                    FontWeight::Regular
+                })
+                .with_italic(italic)
+                .with_file_icon(icon)
+                .with_file_path(mention.raw.to_string());
+            if let Some(on_action) = on_action.clone() {
+                let target = mention.open_target();
+                mention_span = mention_span.with_on_click(move || {
+                    (on_action.borrow_mut())(ChatAction::OpenFile(target.clone()));
+                });
+            }
+            return mention_span;
+        }
+    }
     let mut resolved = resolve_inline_span(text.clone(), bold, italic, is_code, is_link, app);
     if is_code {
         // The tint belongs to the surface the bubble is drawn on: the user's
@@ -85,20 +117,6 @@ pub(super) fn to_text_span(
     // colour.
     if let Some(color) = span.color {
         resolved = resolved.with_color(color);
-    }
-
-    // Inline code that names a workspace file still opens the file, but the
-    // run keeps DSH's plain code pill: no file-type icon leads it.
-    if is_code {
-        if let Some(path) = crate::elements::chat_content::inline_code_file_path(&text) {
-            let on_action = on_action.clone();
-            let path = path.to_string();
-            resolved = resolved.with_on_click(move || {
-                if let Some(cb) = on_action.as_ref() {
-                    (cb.borrow_mut())(ChatAction::OpenFile(path.clone()));
-                }
-            });
-        }
     }
     // A link keeps its own ink and underline-free run; DSH does not prefix a
     // destination with a glyph.

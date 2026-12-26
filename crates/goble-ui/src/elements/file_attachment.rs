@@ -7,6 +7,11 @@
 //! multiple attachments keep their spacing and wrap cleanly in narrow lanes; a
 //! long basename ellipsizes inside its tag instead of pushing the row out.
 //!
+//! Composer tags are chips at rest. Transcript tags (file attachments above a
+//! user bubble and assistant file mentions) rest as plain icon+basename text on
+//! the message background and only paint the chip surface while hovered,
+//! pressed or keyboard-focused; the box metrics never change between states.
+//!
 //! Photos keep their own thumbnail/photo-frame path (`photo_attachment`); this
 //! module is for every other attachment kind.
 
@@ -14,6 +19,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::elements::file_icon::file_icon_name;
+use crate::elements::interactive::{handle_mouse_event, InteractiveState};
 use crate::elements::text::measure_text;
 use crate::elements::{
     AppContext, Element, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
@@ -70,14 +76,21 @@ fn close_dims(removable: bool) -> f32 {
     }
 }
 
-/// One file attachment tag: real file-type icon, basename only, optional remove
-/// control. The full path is carried by the wrapping [`Tooltip`] in
+/// One file attachment/mention tag: real file-type icon, basename only, optional
+/// remove control. The full path is carried by the wrapping [`Tooltip`] in
 /// [`FileAttachmentRow`], never by the visible label.
 pub struct FileAttachmentTag {
     path: String,
     label: String,
     icon_name: &'static str,
     on_remove: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    on_click: Option<Rc<RefCell<dyn FnMut() + 'static>>>,
+    /// Whether the tag is a chip at rest (the composer's attachment strip) or
+    /// plain inline text that only paints its chip on hover/focus (the
+    /// transcript's file tags).
+    chip_at_rest: bool,
+    focused: bool,
+    state: InteractiveState,
     shown: String,
     label_width: f32,
     size: Option<Vector2F>,
@@ -96,6 +109,10 @@ impl FileAttachmentTag {
             label,
             icon_name,
             on_remove: None,
+            on_click: None,
+            chip_at_rest: true,
+            focused: false,
+            state: InteractiveState::default(),
             shown: String::new(),
             label_width: 0.0,
             size: None,
@@ -105,6 +122,25 @@ impl FileAttachmentTag {
 
     pub fn with_on_remove<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_remove = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Make the tag clickable as a whole (transcript file tags open their file).
+    pub fn with_on_click<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_click = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
+    /// Draw no chip fill or border at rest; hover, press and keyboard focus
+    /// paint the compact chip within the exact same box.
+    pub fn with_chip_at_rest(mut self, chip_at_rest: bool) -> Self {
+        self.chip_at_rest = chip_at_rest;
+        self
+    }
+
+    /// Paint the focused chip state (the keyboard is on this tag).
+    pub fn with_focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -187,8 +223,36 @@ impl Element for FileAttachmentTag {
             return;
         };
         let rect = rectf(origin.x, origin.y, size.x, size.y);
-        let fill = app.theme.color(ColorToken::Hover);
-        let border = app.theme.color(ColorToken::Border);
+        let hovered = ctx.hovered(rect);
+        let pressed = (self.state.pressed || app.pointer_down.get()) && hovered;
+        let show_chip = self.chip_at_rest || hovered || pressed || self.focused;
+        let close_rect = self.close_rect(origin);
+        let close_hovered = close_rect.is_some_and(|rect| ctx.hovered(rect));
+        let Some(renderer) = ctx.renderer.as_mut() else {
+            return;
+        };
+        if show_chip {
+            let fill = if pressed {
+                app.theme.color(ColorToken::Selected)
+            } else {
+                app.theme.color(ColorToken::Hover)
+            };
+            renderer.fill_rounded_rect(rect, fill, FILE_ATTACHMENT_TAG_RADIUS);
+            renderer.stroke_rect(
+                rect,
+                app.theme.color(ColorToken::Border),
+                1.0,
+                FILE_ATTACHMENT_TAG_RADIUS,
+            );
+            if self.focused {
+                renderer.stroke_rect(
+                    rect,
+                    app.theme.color(ColorToken::Focus),
+                    2.0,
+                    FILE_ATTACHMENT_TAG_RADIUS,
+                );
+            }
+        }
         let text_color = app.theme.color(ColorToken::Text);
         let muted = app.theme.color(ColorToken::Muted);
         let icon_rect = rectf(
@@ -201,13 +265,6 @@ impl Element for FileAttachmentTag {
             origin.x + FILE_ATTACHMENT_TAG_PAD_X + FILE_ATTACHMENT_TAG_ICON_SIZE + FILE_ATTACHMENT_TAG_ICON_GAP;
         let label_line = FILE_ATTACHMENT_TAG_FONT_SIZE * FILE_ATTACHMENT_TAG_LINE_HEIGHT;
         let label_origin = vec2f(label_x, origin.y + (size.y - label_line) * 0.5);
-        let close_rect = self.close_rect(origin);
-        let close_hovered = close_rect.is_some_and(|rect| ctx.hovered(rect));
-        let Some(renderer) = ctx.renderer.as_mut() else {
-            return;
-        };
-        renderer.fill_rounded_rect(rect, fill, FILE_ATTACHMENT_TAG_RADIUS);
-        renderer.stroke_rect(rect, border, 1.0, FILE_ATTACHMENT_TAG_RADIUS);
         if let Some(icon) = colored_icon_details(self.icon_name) {
             renderer.draw_image(
                 icon_rect,
@@ -263,34 +320,48 @@ impl Element for FileAttachmentTag {
         ctx: &mut EventContext,
         _app: &AppContext,
     ) -> bool {
-        let (Some(origin), Some(on_remove)) = (self.origin, self.on_remove.clone()) else {
+        let Some(origin) = self.origin else {
             return false;
         };
         let origin = origin.xy();
-        let Some(close_rect) = self.close_rect(origin) else {
-            return false;
-        };
-        let mut callback = move || (on_remove.borrow_mut())();
-        // The tag is display-only; only its remove control consumes pointer
-        // input, so a click elsewhere on the tag does not shift focus.
-        match event {
-            DispatchedEvent::MouseMove { .. } => false,
-            DispatchedEvent::MouseDown { position, button } => {
-                *button == crate::event::BUTTON_PRIMARY
-                    && close_rect.contains(PointF::new(position.x, position.y))
-            }
-            DispatchedEvent::MouseUp { position, button } => {
+        let primary = matches!(
+            event,
+            DispatchedEvent::MouseDown { button, .. } | DispatchedEvent::MouseUp { button, .. }
+                if *button == crate::event::BUTTON_PRIMARY
+        );
+        if let Some(close_rect) = self.close_rect(origin) {
+            if let DispatchedEvent::MouseUp { position, button } = event {
                 if *button == crate::event::BUTTON_PRIMARY
                     && close_rect.contains(PointF::new(position.x, position.y))
                 {
-                    callback();
-                    true
-                } else {
-                    false
+                    if let Some(on_remove) = self.on_remove.clone() {
+                        (on_remove.borrow_mut())();
+                    }
+                    return true;
                 }
             }
-            _ => false,
+            if primary {
+                if let DispatchedEvent::MouseDown { position, .. } = event {
+                    if close_rect.contains(PointF::new(position.x, position.y)) {
+                        return true;
+                    }
+                }
+            }
         }
+        if let Some(on_click) = self.on_click.clone() {
+            if let DispatchedEvent::KeyDown { key, .. } = event {
+                if self.focused && matches!(key.as_str(), "Enter" | "Space") {
+                    (on_click.borrow_mut())();
+                    return true;
+                }
+            }
+            let Some(bounds) = self.bounds() else {
+                return false;
+            };
+            let mut callback = move || (on_click.borrow_mut())();
+            return handle_mouse_event(&mut self.state, event, bounds, ctx, &mut callback);
+        }
+        false
     }
 }
 
@@ -301,6 +372,10 @@ impl Element for FileAttachmentTag {
 /// exhausted. Each tag is given at most the row's own width so a long basename
 /// ellipsizes inside its tag even in a narrow composer or side panel.
 pub struct FileAttachmentRow {
+    items: Vec<(usize, String)>,
+    on_remove: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
+    on_click: Option<Rc<RefCell<dyn FnMut(String) + 'static>>>,
+    chip_at_rest: bool,
     children: Vec<Box<dyn Element>>,
     spacing: f32,
     run_spacing: f32,
@@ -318,21 +393,12 @@ impl FileAttachmentRow {
         items: Vec<(usize, String)>,
         on_remove: Option<Rc<RefCell<dyn FnMut(usize) + 'static>>>,
     ) -> Self {
-        let children = items
-            .into_iter()
-            .map(|(index, path)| {
-                let mut tag = FileAttachmentTag::new(path.clone());
-                if let Some(on_remove) = on_remove.as_ref() {
-                    let on_remove = Rc::clone(on_remove);
-                    tag = tag.with_on_remove(move || (on_remove.borrow_mut())(index));
-                }
-                Tooltip::new(tag.finish(), path)
-                    .with_position(TooltipPosition::Above)
-                    .finish()
-            })
-            .collect();
         Self {
-            children,
+            items,
+            on_remove,
+            on_click: None,
+            chip_at_rest: true,
+            children: Vec::new(),
             spacing: FILE_ATTACHMENT_TAG_GAP,
             run_spacing: FILE_ATTACHMENT_TAG_GAP,
             offsets: Vec::new(),
@@ -340,6 +406,20 @@ impl FileAttachmentRow {
             size: None,
             origin: None,
         }
+    }
+
+    /// Leave the tags plain (no chip fill/border) at rest; hover, press and
+    /// focus paint the same compact chip with the same layout box. The composer's
+    /// attachment strip keeps the default chip-at-rest appearance.
+    pub fn with_plain_at_rest(mut self, plain: bool) -> Self {
+        self.chip_at_rest = !plain;
+        self
+    }
+
+    /// Make every tag clickable, handing the tag's full path to `callback`.
+    pub fn with_on_click<F: FnMut(String) + 'static>(mut self, callback: F) -> Self {
+        self.on_click = Some(Rc::new(RefCell::new(callback)));
+        self
     }
 
     pub fn with_spacing(mut self, spacing: f32) -> Self {
@@ -352,7 +432,32 @@ impl FileAttachmentRow {
         self
     }
 
-    pub fn finish(self) -> Box<dyn Element> {
+    fn build_children(&mut self) {
+        self.children = self
+            .items
+            .iter()
+            .map(|(index, path)| {
+                let mut tag = FileAttachmentTag::new(path.clone())
+                    .with_chip_at_rest(self.chip_at_rest);
+                if let Some(on_remove) = self.on_remove.as_ref() {
+                    let on_remove = Rc::clone(on_remove);
+                    let index = *index;
+                    tag = tag.with_on_remove(move || (on_remove.borrow_mut())(index));
+                }
+                if let Some(on_click) = self.on_click.as_ref() {
+                    let on_click = Rc::clone(on_click);
+                    let path = path.clone();
+                    tag = tag.with_on_click(move || (on_click.borrow_mut())(path.clone()));
+                }
+                Tooltip::new(tag.finish(), path.clone())
+                    .with_position(TooltipPosition::Above)
+                    .finish()
+            })
+            .collect();
+    }
+
+    pub fn finish(mut self) -> Box<dyn Element> {
+        self.build_children();
         Box::new(self)
     }
 }
@@ -364,6 +469,9 @@ impl Element for FileAttachmentRow {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
+        if self.children.is_empty() && !self.items.is_empty() {
+            self.build_children();
+        }
         let available = if constraint.max.x.is_finite() {
             constraint.max.x.max(0.0)
         } else {
@@ -444,7 +552,28 @@ impl Element for FileAttachmentRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::elements::{EventContext, LayoutContext, PaintContext};
+    use crate::render::{RenderCommand, Renderer};
     use crate::test_util::render_element;
+    use crate::theme::ColorToken;
+
+    fn painted_at(row: &mut Box<dyn Element>, app: &AppContext, cursor: Option<Vector2F>) -> Vec<RenderCommand> {
+        row.layout(
+            SizeConstraint::loose(vec2f(400.0, 80.0)),
+            &mut LayoutContext::default(),
+            app,
+        );
+        let mut ctx = PaintContext::new(Renderer::new());
+        if let Some(cursor) = cursor {
+            ctx.cursor_inside = true;
+            ctx.cursor_position = cursor;
+        }
+        row.paint(vec2f(0.0, 0.0), &mut ctx, app);
+        ctx.renderer
+            .take()
+            .map(|renderer| renderer.commands().to_vec())
+            .unwrap_or_default()
+    }
 
     #[test]
     fn attachment_basename_keeps_only_the_final_component() {
@@ -457,7 +586,6 @@ mod tests {
 
     #[test]
     fn a_short_tag_draws_basename_and_real_type_icon_without_a_path() {
-        use crate::render::RenderCommand;
         let app = AppContext::default();
         let row = FileAttachmentRow::new(
             vec![(0, "/tmp/workspace/notes.md".to_string())],
@@ -486,9 +614,173 @@ mod tests {
         );
     }
 
+    /// A transcript tag is plain icon+basename text at rest (no chip fill or
+    /// rounded container), paints the chip when hovered/focused, and keeps the
+    /// exact same layout box in both states.
+    #[test]
+    fn a_transcript_tag_is_plain_at_rest_and_paints_a_chip_on_hover_or_focus() {
+        for base in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+            let app = AppContext {
+                theme: base,
+                ..AppContext::default()
+            };
+            let mut row = FileAttachmentRow::new(
+                vec![(0, "/tmp/workspace/notes.md".to_string())],
+                None,
+            )
+            .with_plain_at_rest(true)
+            .finish();
+            row.layout(
+                SizeConstraint::loose(vec2f(400.0, 80.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let box_size = row.size().expect("row measured");
+            assert_eq!(box_size.y, FILE_ATTACHMENT_TAG_HEIGHT);
+
+            let chip_fill = app.theme.color(ColorToken::Hover);
+            let chip_border = app.theme.color(ColorToken::Border);
+            let rest = painted_at(&mut row, &app, None);
+            assert!(
+                !rest.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, .. } if *color == chip_fill
+                )),
+                "{}: no chip fill at rest",
+                app.theme.name
+            );
+            assert!(
+                !rest.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { color, .. } if *color == chip_border
+                )),
+                "{}: no chip border at rest",
+                app.theme.name
+            );
+            // No rounded container around the plain text.
+            assert!(
+                !rest.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { corner_radius, .. } if *corner_radius > 0.0
+                )),
+                "{}: no rounded chip container at rest",
+                app.theme.name
+            );
+
+            let hovered = painted_at(&mut row, &app, Some(vec2f(30.0, 12.0)));
+            assert_eq!(
+                row.size(),
+                Some(box_size),
+                "hovering must not change the tag's layout box"
+            );
+            assert!(
+                hovered.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect {
+                        color,
+                        corner_radius,
+                        ..
+                    } if *color == chip_fill
+                        && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
+                )),
+                "{}: hover paints the rounded chip fill",
+                app.theme.name
+            );
+            assert!(
+                hovered.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { color, .. } if *color == chip_border
+                )),
+                "{}: hover paints the chip border",
+                app.theme.name
+            );
+
+            // Keyboard focus paints the same chip and a Focus ring.
+            let mut focused_tag = FileAttachmentTag::new("/tmp/workspace/notes.md")
+                .with_chip_at_rest(false)
+                .with_focused(true);
+            focused_tag.layout(
+                SizeConstraint::loose(vec2f(400.0, 80.0)),
+                &mut LayoutContext::default(),
+                &app,
+            );
+            let mut focused_row: Box<dyn Element> =
+                Tooltip::new(focused_tag.finish(), "/tmp/workspace/notes.md").finish();
+            let focused = painted_at(&mut focused_row, &app, None);
+            assert!(
+                focused.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect { color, .. } if *color == chip_fill
+                )),
+                "{}: focus paints the chip fill",
+                app.theme.name
+            );
+            assert!(
+                focused.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::StrokeRect { color, .. }
+                        if *color == app.theme.color(ColorToken::Focus)
+                )),
+                "{}: focus paints the focus ring",
+                app.theme.name
+            );
+        }
+    }
+
+    /// Clicking a transcript tag invokes its click callback with the full path
+    /// (the tooltip/accessibility path, never the visible label).
+    #[test]
+    fn a_transcript_tag_click_opens_its_full_path() {
+        let app = AppContext::default();
+        let clicked = Rc::new(RefCell::new(Vec::<String>::new()));
+        let log = Rc::clone(&clicked);
+        let mut row = FileAttachmentRow::new(
+            vec![(0, "/tmp/workspace/notes.md".to_string())],
+            None,
+        )
+        .with_plain_at_rest(true)
+        .with_on_click(move |path| log.borrow_mut().push(path))
+        .finish();
+        let commands = painted_at(&mut row, &app, None);
+        let (origin, size) = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    font_size,
+                    line_height,
+                    ..
+                } if text == "notes.md" => Some((
+                    *origin,
+                    vec2f(40.0, *font_size * *line_height),
+                )),
+                _ => None,
+            })
+            .expect("tag label drawn");
+        let mut ctx = EventContext::default();
+        let pos = origin + vec2f(4.0, size.y * 0.5);
+        assert!(row.dispatch_event(
+            &DispatchedEvent::MouseDown {
+                position: pos,
+                button: 0,
+            },
+            &mut ctx,
+            &app
+        ));
+        assert!(row.dispatch_event(
+            &DispatchedEvent::MouseUp {
+                position: pos,
+                button: 0,
+            },
+            &mut ctx,
+            &app
+        ));
+        assert_eq!(*clicked.borrow(), vec!["/tmp/workspace/notes.md".to_string()]);
+    }
+
     #[test]
     fn a_long_basename_ellipsizes_inside_the_tag() {
-        use crate::render::RenderCommand;
         let app = AppContext::default();
         let long = format!("/tmp/workspace/{}.rs", "very_long_file_name_".repeat(8));
         let row = FileAttachmentRow::new(vec![(0, long)], None);
@@ -531,7 +823,7 @@ mod tests {
         let tag_rect = commands
             .iter()
             .filter_map(|command| match command {
-                crate::render::RenderCommand::FillRect {
+                RenderCommand::FillRect {
                     rect, corner_radius, ..
                 } if (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01 => Some(*rect),
                 _ => None,

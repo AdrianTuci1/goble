@@ -87,8 +87,10 @@ pub use edge_fade::{EdgeFade, EdgeFadeEdge, CHAT_EDGE_FADE_HEIGHT};
 pub use empty::Empty;
 pub use expanded::Expanded;
 pub use file_attachment::{
-    attachment_basename, FileAttachmentRow, FileAttachmentTag, FILE_ATTACHMENT_TAG_GAP,
-    FILE_ATTACHMENT_TAG_HEIGHT, FILE_ATTACHMENT_TAG_ICON_SIZE, FILE_ATTACHMENT_TAG_MAX_WIDTH,
+    attachment_basename, FileAttachmentRow, FileAttachmentTag, FILE_ATTACHMENT_TAG_FONT_SIZE,
+    FILE_ATTACHMENT_TAG_GAP, FILE_ATTACHMENT_TAG_HEIGHT, FILE_ATTACHMENT_TAG_ICON_GAP,
+    FILE_ATTACHMENT_TAG_ICON_SIZE, FILE_ATTACHMENT_TAG_LINE_HEIGHT,
+    FILE_ATTACHMENT_TAG_MAX_WIDTH, FILE_ATTACHMENT_TAG_PAD_X, FILE_ATTACHMENT_TAG_RADIUS,
 };
 pub use file_icon::{file_icon, file_icon_name, FileTypeIcon};
 pub use flex::Flex;
@@ -191,7 +193,7 @@ pub use thread_list_item::ThreadListItem;
 pub use titlebar::TitleBar;
 pub use toggle_button::ToggleButton;
 pub use toolbar::Toolbar;
-pub use tooltip::{Tooltip, TooltipPosition};
+pub use tooltip::{queue_message_tooltip, Tooltip, TooltipPosition};
 pub use topbar::{Topbar, TopbarButton};
 pub use turn_status::{TurnActivity, TurnStatus, TurnStatusFooter, WorkKind, WorkKindCount};
 pub use wrap::Wrap;

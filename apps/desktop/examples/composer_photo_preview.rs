@@ -68,6 +68,12 @@ enum Scene {
     TranscriptFirstGapPhoto,
     TranscriptFirstGapSidePanel,
     TranscriptFileTags,
+    AssistantMentionRest,
+    AssistantMentionHover,
+    UserFileTagRest,
+    UserFileTagHover,
+    AssistantMentionsMultiple,
+    AssistantMentionsSidePanel,
 }
 
 impl Scene {
@@ -92,6 +98,12 @@ impl Scene {
             Self::TranscriptFirstGapPhoto => "transcript-first-gap-photo",
             Self::TranscriptFirstGapSidePanel => "transcript-first-gap-side-panel",
             Self::TranscriptFileTags => "transcript-file-tags",
+            Self::AssistantMentionRest => "assistant-file-mention-rest",
+            Self::AssistantMentionHover => "assistant-file-mention-hover",
+            Self::UserFileTagRest => "user-file-tag-rest",
+            Self::UserFileTagHover => "user-file-tag-hover",
+            Self::AssistantMentionsMultiple => "assistant-file-mentions-multiple",
+            Self::AssistantMentionsSidePanel => "assistant-file-mentions-side-panel",
         }
     }
 
@@ -109,7 +121,13 @@ impl Scene {
             | Self::TranscriptFirstGapText
             | Self::TranscriptFirstGapPhoto
             | Self::TranscriptFirstGapSidePanel
-            | Self::TranscriptFileTags => vec2f(1280.0, 860.0),
+            | Self::TranscriptFileTags
+            | Self::AssistantMentionRest
+            | Self::AssistantMentionHover
+            | Self::UserFileTagRest
+            | Self::UserFileTagHover
+            | Self::AssistantMentionsMultiple
+            | Self::AssistantMentionsSidePanel => vec2f(1280.0, 860.0),
             _ => vec2f(1440.0, 900.0),
         }
     }
@@ -235,6 +253,20 @@ fn attachment_block(paths: &[&Path]) -> String {
     block
 }
 
+fn file_icon_center(commands: &[RenderCommand], source: &str) -> Option<Vector2F> {
+    commands.iter().find_map(|command| match command {
+        RenderCommand::DrawImage {
+            source: found,
+            rect,
+            ..
+        } if found == source => {
+            let center = rect.center();
+            Some(vec2f(center.x, center.y))
+        }
+        _ => None,
+    })
+}
+
 fn render_scene(
     assets: &raster::PreviewAssets,
     preview_dir: &Path,
@@ -349,7 +381,13 @@ fn render_scene(
             | Scene::TranscriptFirstGapText
             | Scene::TranscriptFirstGapPhoto
             | Scene::TranscriptFirstGapSidePanel
-            | Scene::TranscriptFileTags => {
+            | Scene::TranscriptFileTags
+            | Scene::AssistantMentionRest
+            | Scene::AssistantMentionHover
+            | Scene::UserFileTagRest
+            | Scene::UserFileTagHover
+            | Scene::AssistantMentionsMultiple
+            | Scene::AssistantMentionsSidePanel => {
                 s.composer_focused = false;
                 let chat = desktop.create_chat("Photo attachments", None, None)?;
                 let now = chrono::Utc::now().to_rfc3339();
@@ -456,6 +494,83 @@ fn render_scene(
                             None,
                             &now,
                         )?;
+                    }
+                    Scene::AssistantMentionRest | Scene::AssistantMentionHover => {
+                        insert_user(
+                            "user-mention",
+                            "Where does the file mention tag live?",
+                        )?;
+                        store.insert_chat_message(
+                            "assistant-mention",
+                            &chat,
+                            "assistant",
+                            "The tag renders from `crates/goble-ui/src/elements/chat_content/file_mention.rs:53` and opens the file at the mentioned line.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::UserFileTagRest | Scene::UserFileTagHover => {
+                        let mut content = String::from("Please read the attached note before editing.");
+                        content.push_str("\n\n");
+                        content.push_str(&attachment_block(&[Path::new(&notes)]));
+                        insert_user("user-file-tag", &content)?;
+                        store.insert_chat_message(
+                            "assistant-file-tag",
+                            &chat,
+                            "assistant",
+                            "I will open the note and keep its path out of the chat prose.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::AssistantMentionsMultiple | Scene::AssistantMentionsSidePanel => {
+                        insert_user(
+                            "user-mentions-multiple",
+                            "Show me the files involved in the mention tag work.",
+                        )?;
+                        store.insert_chat_message(
+                            "assistant-mentions-multiple",
+                            &chat,
+                            "assistant",
+                            "The work touches `crates/goble-ui/src/elements/file_attachment.rs`, `crates/goble-ui/src/elements/inline_text.rs`, `crates/goble-ui/src/elements/chat_content/file_mention.rs`, and `crates/goble-ui/src/views/chat_view/transcript.rs:2236`.",
+                            None,
+                            &now,
+                        )?;
+                        if scene == Scene::AssistantMentionsSidePanel {
+                            let side_chat = desktop.create_chat("Side question", None, None)?;
+                            let side_store = desktop.store_clone();
+                            side_store.insert_chat_message(
+                                "side-user-mentions",
+                                &side_chat,
+                                "user",
+                                "Which side-panel files render file tags too?",
+                                None,
+                                &now,
+                            )?;
+                            side_store.insert_chat_message(
+                                "side-assistant-mentions",
+                                &side_chat,
+                                "assistant",
+                                "The side panel shares the transcript renderer: `crates/goble-ui/src/views/chat_view/transcript.rs` and `crates/goble-ui/src/elements/file_attachment.rs` stay in sync with the main chat.",
+                                None,
+                                &now,
+                            )?;
+                            {
+                                let side_session = s
+                                    .pane_sessions
+                                    .entry(goble_app::state::SIDE_AGENT_PANE_ID)
+                                    .or_default();
+                                side_session.conversation_id = side_chat.clone();
+                                side_session.path = workspace.to_string_lossy().to_string();
+                            }
+                            s.right_sidebar_open = true;
+                            s.side_panel_maximized = false;
+                            s.side_split_ratio = 0.46;
+                            s.side_tabs = vec![SideTabKind::Agent];
+                            s.active_side_tab = 0;
+                            s.side_composer_focused = false;
+                            s.composer_focused = false;
+                        }
                     }
                     Scene::TranscriptFirstGapText
                     | Scene::TranscriptFirstGapPhoto
@@ -672,9 +787,36 @@ fn render_scene(
         .iter()
         .filter(|command| matches!(command, RenderCommand::DrawImage { .. }))
         .count();
+    let cursor = match scene {
+        Scene::AssistantMentionHover => file_icon_center(&commands, "file-type:file-rust"),
+        Scene::UserFileTagHover => file_icon_center(&commands, "file-type:file-markdown"),
+        _ => None,
+    };
     let theme = if dark { "dark" } else { "light" };
     let out = preview_dir.join(format!("{}-{theme}.png", scene.name()));
-    raster::render_element_to_png(&assets, &app, &mut root, size.x, size.y, SCALE, None, &out)?;
+    match cursor {
+        Some(cursor) => raster::render_element_to_png_at(
+            &assets,
+            &app,
+            &mut root,
+            size.x,
+            size.y,
+            SCALE,
+            cursor,
+            None,
+            &out,
+        )?,
+        None => raster::render_element_to_png(
+            &assets,
+            &app,
+            &mut root,
+            size.x,
+            size.y,
+            SCALE,
+            None,
+            &out,
+        )?,
+    }
     println!(
         "{} · {theme} · {texts} text runs · {images} images · {}",
         scene.name(),
@@ -717,9 +859,19 @@ fn main() -> anyhow::Result<()> {
         Scene::TranscriptFirstGapPhoto,
         Scene::TranscriptFirstGapSidePanel,
         Scene::TranscriptFileTags,
+        Scene::AssistantMentionRest,
+        Scene::AssistantMentionHover,
+        Scene::UserFileTagRest,
+        Scene::UserFileTagHover,
+        Scene::AssistantMentionsMultiple,
+        Scene::AssistantMentionsSidePanel,
     ];
+    let only: Vec<String> = std::env::args().skip(1).collect();
     for dark in [true, false] {
         for scene in scenes {
+            if !only.is_empty() && !only.iter().any(|name| name == scene.name()) {
+                continue;
+            }
             render_scene(&assets, &preview_dir, &workspace, &photos, scene, dark)?;
         }
     }

@@ -9195,6 +9195,242 @@ fn transcript_file_attachments_draw_basename_tags_with_real_icons_above_the_bubb
     );
 }
 
+/// Both transcript file tags — the file attachments above a user bubble and
+/// assistant inline-code file mentions — rest as plain icon+basename text with
+/// no chip container, paint the compact chip on hover without shifting layout,
+/// carry the full path only in the tooltip, and open on click (mentions at
+/// their `:line`).
+#[test]
+fn transcript_file_tags_rest_plain_paint_chip_on_hover_and_open_on_click() {
+    use crate::elements::chat_content::ChatAction;
+    use crate::elements::{FILE_ATTACHMENT_TAG_RADIUS, HoverChipLayer, PaintContext};
+    use crate::render::Renderer;
+    use crate::test_util::render_element;
+
+    for theme in [crate::theme::Theme::dark(), crate::theme::Theme::light()] {
+        let app = AppContext {
+            theme,
+            ..AppContext::default()
+        };
+        let opened = Rc::new(RefCell::new(Vec::<ChatAction>::new()));
+        let sink = opened.clone();
+        let messages = vec![
+            ChatMessage::new(ChatRole::User, vec![ChatFragment::text("Read this report")])
+                .with_file_attachments(vec!["/tmp/workspace/report.pdf".to_string()]),
+            ChatMessage::from_markdown(
+                ChatRole::Assistant,
+                "Updated `crates/goble-ui/src/lib.rs:42` and `docs/design/notes.md`.",
+            ),
+        ];
+        let mut view = ChatView::new()
+            .with_messages(messages)
+            .with_on_action(move |action| sink.borrow_mut().push(action))
+            .finish();
+        let size = vec2f(760.0, 640.0);
+        let rest = render_element(&mut view, size, &app);
+        let rest_size = view.size().expect("view measured");
+        let rest_texts: Vec<String> = rest
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for label in ["report.pdf", "lib.rs", "notes.md"] {
+            assert!(
+                rest_texts.iter().any(|text| text == label),
+                "{}: {label} draws as the visible tag name: {rest_texts:?}",
+                app.theme.name
+            );
+        }
+        assert!(
+            rest_texts
+                .iter()
+                .all(|text| !text.contains("/tmp/workspace") && !text.contains("crates/goble-ui")),
+            "{}: no full path is prose: {rest_texts:?}",
+            app.theme.name
+        );
+        let chip_fill = app.theme.color(ColorToken::Hover);
+        assert!(
+            !rest.iter().any(|command| matches!(
+                command,
+                RenderCommand::FillRect {
+                    color,
+                    corner_radius,
+                    ..
+                } if *color == chip_fill
+                    && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
+            )),
+            "{}: file tags rest with no chip fill",
+            app.theme.name
+        );
+        let icon_center = |commands: &[RenderCommand], source: &str| -> Vector2F {
+            let rect = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawImage {
+                        source: found,
+                        rect,
+                        ..
+                    } if found == source => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{}: {source} draws", app.theme.name));
+            let center = rect.center();
+            vec2f(center.x, center.y)
+        };
+        let mention_point = icon_center(&rest, "file-type:file-rust");
+        let attachment_point = icon_center(&rest, "file-type:file-pdf");
+
+        // Hover each tag: chip fill paints, the layout stays identical, and the
+        // hovered mention queues its full path tooltip.
+        for (name, point) in [
+            ("mention", mention_point),
+            ("attachment", attachment_point),
+        ] {
+            let mut ctx = PaintContext::new(Renderer::new());
+            ctx.cursor_inside = true;
+            ctx.cursor_position = point;
+            view.paint(vec2f(0.0, 0.0), &mut ctx, &app);
+            assert_eq!(
+                view.size(),
+                Some(rest_size),
+                "{}: hovering the {name} changes no layout",
+                app.theme.name
+            );
+            let hovered = ctx
+                .renderer
+                .take()
+                .map(|renderer| renderer.commands().to_vec())
+                .unwrap_or_default();
+            assert!(
+                hovered.iter().any(|command| matches!(
+                    command,
+                    RenderCommand::FillRect {
+                        rect,
+                        color,
+                        corner_radius,
+                    } if *color == chip_fill
+                        && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
+                        && rect.contains(crate::geometry::PointF::new(point.x, point.y))
+                )),
+                "{}: hovering the {name} paints its compact chip",
+                app.theme.name
+            );
+            if name == "mention" {
+                let mut layer_ctx = PaintContext::default();
+                layer_ctx.cursor_inside = true;
+                layer_ctx.cursor_position = point;
+                HoverChipLayer::new().paint(vec2f(0.0, 0.0), &mut layer_ctx, &app);
+                let layer = layer_ctx
+                    .renderer
+                    .take()
+                    .map(|renderer| renderer.commands().to_vec())
+                    .unwrap_or_default();
+                assert!(
+                    layer.iter().any(|command| matches!(
+                        command,
+                        RenderCommand::DrawText { text, .. }
+                            if text == "crates/goble-ui/src/lib.rs:42"
+                    )),
+                    "{}: the mention tooltip carries the full path and line",
+                    app.theme.name
+                );
+            }
+        }
+
+        // Click both tags: each opens its full target, mention with its line.
+        let mut ctx = crate::elements::EventContext::default();
+        for point in [mention_point, attachment_point] {
+            view.dispatch_event(
+                &DispatchedEvent::MouseDown {
+                    position: point,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+            view.dispatch_event(
+                &DispatchedEvent::MouseUp {
+                    position: point,
+                    button: 0,
+                },
+                &mut ctx,
+                &app,
+            );
+        }
+        assert_eq!(
+            *opened.borrow(),
+            vec![
+                ChatAction::OpenFile("crates/goble-ui/src/lib.rs:42".to_string()),
+                ChatAction::OpenFile("/tmp/workspace/report.pdf".to_string()),
+            ],
+            "{}: both transcript file tags open their full file targets",
+            app.theme.name
+        );
+    }
+}
+
+/// Assistant file mentions render from stored markdown history exactly as they
+/// do once a streamed reply has finalized its closing inline-code marker.
+#[test]
+fn assistant_file_mentions_render_in_history_and_after_stream_finalization() {
+    use crate::test_util::render_element;
+    let app = AppContext::default();
+    let history = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "See `crates/goble-ui/src/lib.rs:42` for the seam.",
+    );
+    let mut view = ChatView::new().with_messages(vec![history]).finish();
+    let commands = render_element(&mut view, vec2f(620.0, 420.0), &app);
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawImage { source, .. } if source == "file-type:file-rust"
+    )));
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawText { text, .. } if text == "lib.rs"
+    )));
+
+    // Mid-stream: the closing backtick has not arrived yet, so the path is
+    // still prose and no mention tag is painted.
+    let partial = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "See `crates/goble-ui/src/lib.rs",
+    );
+    assert!(partial.fragments.iter().all(|fragment| !matches!(
+        fragment.kind,
+        crate::elements::chat_content::ChatFragmentKind::Code(_)
+    )));
+    let mut partial_view = ChatView::new().with_messages(vec![partial]).finish();
+    let partial_commands = render_element(&mut partial_view, vec2f(620.0, 420.0), &app);
+    assert!(
+        !partial_commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawImage { source, .. } if source.starts_with("file-type:")
+        )),
+        "an unfinished inline-code mention is not a tag yet"
+    );
+
+    // The final delta closes the marker: the complete markdown reparses into a
+    // Code fragment, and the same rendering path paints the tag.
+    let complete = ChatMessage::from_markdown(
+        ChatRole::Assistant,
+        "See `crates/goble-ui/src/lib.rs:42` for the seam.",
+    );
+    assert!(complete.fragments.iter().any(|fragment| matches!(
+        &fragment.kind,
+        crate::elements::chat_content::ChatFragmentKind::Code(code)
+            if code == "crates/goble-ui/src/lib.rs:42"
+    )));
+    let mut complete_view = ChatView::new().with_messages(vec![complete]).finish();
+    let complete_commands = render_element(&mut complete_view, vec2f(620.0, 420.0), &app);
+    assert!(complete_commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::DrawImage { source, .. } if source == "file-type:file-rust"
+    )));
+}
+
 /// Multiple photos keep their order; a wide lane keeps them side by side and a
 /// narrow lane wraps the next photo onto a new run. An attachment-only message
 /// draws its photos without an empty text bubble.

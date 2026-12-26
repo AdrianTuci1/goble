@@ -250,6 +250,9 @@ impl UiState {
     /// context menu and viewer — so the second file from chat updates that
     /// same tab with the new file.
     pub fn open_file_from_chat(&mut self, path: String) {
+        let (file_path, position) =
+            goble_ui::elements::chat_content::split_file_position(&path);
+        let file_path = file_path.to_string();
         if let Some(index) = self
             .side_tabs
             .iter()
@@ -257,7 +260,19 @@ impl UiState {
         {
             self.close_side_tab(index);
         }
-        self.open_file_tab(path);
+        self.open_file_tab(file_path);
+        if let Some(position) = position {
+            // A mention's `:line` opens the file scrolled to that line. The
+            // scroll state stores the target until the file body is measured,
+            // then clamps it to the real scroll range.
+            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+            if let Some(scroll) = self.file_scroll.get(&super::SIDE_FILE_PANE_ID) {
+                let line = position.line.max(1) as f32;
+                scroll
+                    .borrow_mut()
+                    .scroll_to((line - 1.0) * crate::ui::file_view::LINE_BOX);
+            }
+        }
     }
 
     /// Open a Markdown artifact in the side panel's file tab, rendered as
@@ -2577,6 +2592,51 @@ mod tests {
         );
         assert_eq!(state.active_side_tab_kind(), SideTabKind::FileTab);
         assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/second.rs"));
+    }
+
+    /// A chat file mention carrying `:line` opens the path without the suffix
+    /// and stores the mentioned line's scroll position for the file view.
+    #[test]
+    fn opening_a_chat_file_mention_at_a_line_scrolls_to_that_line() {
+        let mut state = UiState::mock();
+        state.right_sidebar_open = false;
+        state.side_tabs = vec![SideTabKind::Agent];
+
+        state.open_file_from_chat("/tmp/chat/long.rs:120".to_string());
+        assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/long.rs"));
+        assert_eq!(state.side_file.as_deref(), Some("/tmp/chat/long.rs"));
+        assert_eq!(state.active_side_tab_kind(), SideTabKind::FileTab);
+        let scroll = state
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("opened file pane has its scroll state");
+        let expected = 119.0 * crate::ui::file_view::LINE_BOX;
+        assert!(
+            (scroll.borrow().offset() - expected).abs() < 0.01,
+            "the file opens at the mentioned line: {} vs {expected}",
+            scroll.borrow().offset()
+        );
+
+        // A plain path (no position) for a different file still opens at the
+        // top, while a column suffix on the same file jumps to that line.
+        state.open_file_from_chat("/tmp/chat/other.rs".to_string());
+        let scroll = state
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("scroll state");
+        assert_eq!(scroll.borrow().offset(), 0.0);
+        state.open_file_from_chat("/tmp/chat/long.rs:42:7".to_string());
+        assert_eq!(state.side_file_tab.as_deref(), Some("/tmp/chat/long.rs"));
+        let scroll = state
+            .file_scroll
+            .get(&crate::state::SIDE_FILE_PANE_ID)
+            .cloned()
+            .expect("scroll state");
+        assert!(
+            (scroll.borrow().offset() - 41.0 * crate::ui::file_view::LINE_BOX).abs() < 0.01
+        );
     }
 
     /// 832: collapsing the sidebar starts one app-owned transition and the

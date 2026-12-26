@@ -5,10 +5,14 @@ use crate::color::ColorU;
 use crate::elements::interactive::{handle_mouse_event, InteractiveState};
 use crate::elements::text_selection::{RunMetrics, SelectableText, SelectionRun};
 use crate::elements::{
-    AppContext, Element, EventContext, IconName, LayoutContext, PaintContext, Point, SizeConstraint,
+    queue_message_tooltip, AppContext, Element, EventContext, IconName, LayoutContext, PaintContext,
+    Point, SizeConstraint, TooltipPosition, FILE_ATTACHMENT_TAG_FONT_SIZE,
+    FILE_ATTACHMENT_TAG_ICON_GAP, FILE_ATTACHMENT_TAG_ICON_SIZE,
+    FILE_ATTACHMENT_TAG_LINE_HEIGHT, FILE_ATTACHMENT_TAG_PAD_X, FILE_ATTACHMENT_TAG_RADIUS,
 };
 use crate::event::DispatchedEvent;
 use crate::geometry::{rectf, vec2f, Vector2F};
+use crate::platform::icon_atlas::colored_icon_details;
 use crate::platform::text_atlas::{
     advance_width, advance_width_exact, measure_text_family, wrapped_lines, FontWeight,
 };
@@ -53,6 +57,15 @@ pub struct TextSpan {
     pub icon: Option<IconName>,
     /// The glyph's colour. `None` draws it in the run's own colour.
     pub icon_color: Option<ColorU>,
+    /// A full-colour file-type icon name (for example `file-rust`) leading a
+    /// file mention tag. The mention is painted as one atomic inline tag with
+    /// its basename, a plain resting state and a chip on hover/focus.
+    pub file_icon: Option<IconName>,
+    /// The full workspace path a file mention shows in its tooltip and carries
+    /// to accessibility, never in visible prose.
+    pub file_path: Option<String>,
+    /// Whether this run (a file mention) has keyboard focus.
+    pub focused: bool,
     /// When set, this run is a live hit target: a click on it invokes the
     /// callback. A link carries one so the span the app painted is the thing
     /// the click lands on, not just text styled as a link.
@@ -72,6 +85,9 @@ impl TextSpan {
             background: None,
             icon: None,
             icon_color: None,
+            file_icon: None,
+            file_path: None,
+            focused: false,
             on_click: None,
         }
     }
@@ -120,6 +136,24 @@ impl TextSpan {
     /// Draw the leading icon in its own colour instead of the run's.
     pub fn with_icon_color(mut self, color: impl Into<ColorU>) -> Self {
         self.icon_color = Some(color.into());
+        self
+    }
+
+    /// Make this run a full-colour file-type mention tag.
+    pub fn with_file_icon(mut self, icon: IconName) -> Self {
+        self.file_icon = Some(icon);
+        self
+    }
+
+    /// Carry the mention's full workspace path for its tooltip/accessibility.
+    pub fn with_file_path(mut self, path: impl Into<String>) -> Self {
+        self.file_path = Some(path.into());
+        self
+    }
+
+    /// Paint the file mention as keyboard-focused (chip + focus ring).
+    pub fn with_focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -269,6 +303,9 @@ fn same_style(a: &TextSpan, b: &TextSpan) -> bool {
         && a.background == b.background
         && a.icon == b.icon
         && a.icon_color == b.icon_color
+        && a.file_icon == b.file_icon
+        && a.file_path == b.file_path
+        && a.focused == b.focused
         && match (&a.on_click, &b.on_click) {
             (None, None) => true,
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -294,16 +331,20 @@ fn drawn_run_width(max_width: f32, cursor_x: f32, advance: f32) -> f32 {
 /// adjacent on the same line and styled alike. A line of one style then draws
 /// as one run — one underline, one colour — rather than one per word.
 fn push_chunk(placed: &mut Vec<PlacedSpan>, chunk: PlacedSpan, max_width: f32) {
-    // An inline glyph is its own placed run: merging a word into it would move
-    // the glyph's background and its click target onto the word.
-    if chunk.span.icon.is_some() {
+    // An inline glyph or a file mention tag is its own placed run: merging a
+    // word into it would move its background and its click target.
+    if chunk.span.icon.is_some() || chunk.span.file_icon.is_some() {
         placed.push(chunk);
         return;
     }
     if let Some(last) = placed.last_mut() {
         let adjacent =
             (last.y - chunk.y).abs() < 0.5 && (last.x + last.width - chunk.x).abs() < 0.5;
-        if adjacent && last.span.icon.is_none() && same_style(&last.span, &chunk.span) {
+        if adjacent
+            && last.span.icon.is_none()
+            && last.span.file_icon.is_none()
+            && same_style(&last.span, &chunk.span)
+        {
             last.span.text.push_str(&chunk.span.text);
             last.width += chunk.width;
             last.budget += chunk.budget;
@@ -343,6 +384,14 @@ fn align_after_last_run(
         || last.span.text.is_empty()
         || same_style(&last.span, next)
     {
+        return;
+    }
+    if last.span.file_icon.is_some() {
+        // The mention's placed width already includes its icon and padding;
+        // the following run starts at its supplied end, not at the end of the
+        // bare label glyphs.
+        *cursor_x = last.x + last.width;
+        *cursor_budget = last.x + last.budget;
         return;
     }
     let exact = advance_width_exact(
@@ -451,6 +500,26 @@ impl Element for InlineText {
                 continue;
             }
 
+            let is_mention = span.file_icon.is_some();
+            let mention_chrome = if is_mention {
+                FILE_ATTACHMENT_TAG_PAD_X * 2.0
+                    + FILE_ATTACHMENT_TAG_ICON_SIZE
+                    + FILE_ATTACHMENT_TAG_ICON_GAP
+            } else {
+                0.0
+            };
+            let mention_label_advance = if is_mention {
+                advance_width(
+                    &text,
+                    FILE_ATTACHMENT_TAG_FONT_SIZE,
+                    span.weight,
+                    span.family,
+                    span.italic,
+                )
+            } else {
+                advance
+            };
+            let mention_advance = mention_label_advance + mention_chrome;
             let gap = pending_space.as_ref().map(|(_, _, _, b)| *b).unwrap_or(0.0);
             let icon_advance = if pending_icons[index] {
                 self.font_size + ICON_GAP
@@ -460,8 +529,9 @@ impl Element for InlineText {
             // A single word wider than the paragraph is drawn wrapped inside it,
             // and the flow restarts under the lines that word took. What it then
             // occupies is those lines, not the one width it asked for.
-            let over_wide = budget > max_width;
-            if line_has_word && cursor_budget + gap + icon_advance + budget > max_width {
+            let wide_advance = if is_mention { mention_advance } else { budget };
+            let over_wide = !is_mention && budget > max_width;
+            if line_has_word && cursor_budget + gap + icon_advance + wide_advance > max_width {
                 // Break to a new line and drop the space that was held back.
                 cursor_y += line_h;
                 cursor_x = 0.0;
@@ -517,6 +587,42 @@ impl Element for InlineText {
                 );
                 cursor_x += icon_advance;
                 cursor_budget += icon_advance;
+            }
+
+            if is_mention {
+                let mut mention_span = span;
+                mention_span.text = text;
+                mention_span.icon = None;
+                mention_span.icon_color = None;
+                mention_span.background = None;
+                align_after_last_run(
+                    &mut placed,
+                    &mut cursor_x,
+                    &mut cursor_budget,
+                    cursor_y,
+                    self.font_size,
+                    &mention_span,
+                );
+                let run_width = drawn_run_width(max_width, cursor_x, mention_advance);
+                push_chunk(
+                    &mut placed,
+                    PlacedSpan {
+                        x: cursor_x,
+                        y: cursor_y,
+                        max_width: run_width,
+                        width: mention_advance,
+                        budget: mention_advance,
+                        over_wide: false,
+                        span: mention_span,
+                        state: InteractiveState::default(),
+                    },
+                    max_width,
+                );
+                cursor_x += mention_advance;
+                cursor_budget += mention_advance;
+                line_has_word = true;
+                bottom = cursor_y + line_h;
+                continue;
             }
 
             let (width, height) = if over_wide {
@@ -602,6 +708,7 @@ impl Element for InlineText {
             if last_on_line
                 && !run.over_wide
                 && run.span.icon.is_none()
+                && run.span.file_icon.is_none()
                 && !run.span.text.is_empty()
             {
                 run.width = advance_width_exact(
@@ -630,48 +737,85 @@ impl Element for InlineText {
         size
     }
 
-    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, _app: &AppContext) {
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
         self.origin = Some(Point::from_vec2f(origin, Default::default()));
-        let renderer = match ctx.renderer.as_mut() {
-            Some(r) => r,
-            None => {
+        let size = self.size.unwrap_or_default();
+        if let Some(renderer) = ctx.renderer.as_ref() {
+            // A flow scrolled out of its viewport paints nothing, and
+            // contributes nothing to the text atlas. Selection still records
+            // the rows so a drag that autoscrolls has them under the pointer
+            // before they are painted.
+            if !renderer.visible(crate::geometry::rectf(origin.x, origin.y, size.x, size.y)) {
                 self.record_selection(origin);
                 return;
             }
-        };
-        // A flow scrolled out of its viewport paints nothing, and contributes
-        // nothing to the text atlas. Each span is its own run there, so an
-        // off-screen block of terminal output is a row of large entries the
-        // window's chrome would have to compete with. Selection still records
-        // the rows: a drag that autoscrolls brings them into view and needs
-        // them under the pointer before they are painted.
-        let size = self.size.unwrap_or_default();
-        if !renderer.visible(crate::geometry::rectf(origin.x, origin.y, size.x, size.y)) {
+        } else {
             self.record_selection(origin);
             return;
         }
-        for placed in &self.placed {
+        let line_h = self.font_size * self.line_height;
+        for placed in &mut self.placed {
             let base = vec2f(origin.x + placed.x, origin.y + placed.y);
+            let is_mention = placed.span.file_icon.is_some();
+            let mention_bounds = rectf(base.x, base.y, placed.width.max(1.0), line_h);
+            let hovered = is_mention && ctx.hovered(mention_bounds);
+            let pressed = (placed.state.pressed || app.pointer_down.get())
+                && (hovered || placed.state.hover);
+            let focused = placed.span.focused;
+            let active_mention = is_mention && (hovered || pressed || focused);
+            if hovered {
+                if let Some(path) = placed.span.file_path.clone() {
+                    queue_message_tooltip(
+                        app,
+                        mention_bounds,
+                        path,
+                        TooltipPosition::Above,
+                    );
+                }
+            }
+            let Some(renderer) = ctx.renderer.as_mut() else {
+                continue;
+            };
+            if active_mention {
+                let chip_bounds = rectf(base.x, base.y, placed.width, line_h);
+                let fill = if pressed {
+                    app.theme.color(ColorToken::Selected)
+                } else {
+                    app.theme.color(ColorToken::Hover)
+                };
+                renderer.fill_rounded_rect(
+                    chip_bounds,
+                    fill,
+                    FILE_ATTACHMENT_TAG_RADIUS,
+                );
+                renderer.stroke_rect(
+                    chip_bounds,
+                    app.theme.color(ColorToken::Border),
+                    1.0,
+                    FILE_ATTACHMENT_TAG_RADIUS,
+                );
+                if focused {
+                    renderer.stroke_rect(
+                        chip_bounds,
+                        app.theme.color(ColorToken::Focus),
+                        2.0,
+                        FILE_ATTACHMENT_TAG_RADIUS,
+                    );
+                }
+            }
             if let Some(bg) = placed.span.background {
                 if self.cell_backgrounds {
-                    let height = self.font_size * self.line_height;
-                    renderer.fill_rect(rectf(base.x, base.y, placed.width, height), bg);
+                    renderer.fill_rect(rectf(base.x, base.y, placed.width, line_h), bg);
                 } else if !placed.span.text.trim().is_empty() || placed.span.icon.is_some() {
                     // Whitespace only pads a run out to the next word; it
                     // carries no box of its own. A glyph leads its run and sits
                     // inside the same box.
                     //
-                    // The chip is the text's own line box, not a padded band
-                    // around it: its top and bottom are the line's, so its
-                    // vertical centre is the line's centre and it can never
-                    // drop below the line the words beside it sit on. The two
-                    // sides take the same inset from the run's advance.
-                    // A snug chip, not the whole line box: the text's own
+                    // The chip is a snug box around the run: the text's own
                     // height (with a small optical margin) centred on the
                     // line, so it neither wraps past the glyphs nor drops
                     // below them.
-                    let line_box = self.font_size * self.line_height;
-                    let height = (self.font_size * 1.2).min(line_box);
+                    let height = (self.font_size * 1.2).min(line_h);
                     renderer.fill_rounded_rect(
                         rectf(
                             base.x - CODE_BG_PAD,
@@ -684,40 +828,79 @@ impl Element for InlineText {
                     );
                 }
             }
-            if let Some(icon) = placed.span.icon {
-                let size = self.font_size;
-                let glyph_y = base.y + (self.font_size * self.line_height - size) / 2.0;
+            if let Some(file_icon) = placed.span.file_icon {
+                let icon_size = FILE_ATTACHMENT_TAG_ICON_SIZE.min(line_h);
+                let icon_rect = rectf(
+                    base.x + FILE_ATTACHMENT_TAG_PAD_X,
+                    base.y + (line_h - icon_size) * 0.5,
+                    icon_size,
+                    icon_size,
+                );
+                if let Some(icon) = colored_icon_details(file_icon) {
+                    renderer.draw_image(
+                        icon_rect,
+                        format!("file-type:{}", file_icon),
+                        icon.width,
+                        icon.height,
+                        1,
+                        icon.data,
+                    );
+                }
+            } else if let Some(icon) = placed.span.icon {
+                let icon_size = self.font_size;
+                let glyph_y = base.y + (line_h - icon_size) / 2.0;
                 renderer.draw_icon(
                     vec2f(base.x, glyph_y),
                     crate::elements::icon_atlas_name(icon),
-                    size,
+                    icon_size,
                     placed.span.icon_color.unwrap_or(placed.span.color),
                 );
             }
+            let (text_origin, text_max_width, text_font_size, text_line_height) =
+                if is_mention {
+                    let label_x = base.x
+                        + FILE_ATTACHMENT_TAG_PAD_X
+                        + FILE_ATTACHMENT_TAG_ICON_SIZE
+                        + FILE_ATTACHMENT_TAG_ICON_GAP;
+                    let label_width = (placed.width
+                        - (FILE_ATTACHMENT_TAG_PAD_X * 2.0
+                            + FILE_ATTACHMENT_TAG_ICON_SIZE
+                            + FILE_ATTACHMENT_TAG_ICON_GAP))
+                        .max(1.0);
+                    let label_line = FILE_ATTACHMENT_TAG_FONT_SIZE * FILE_ATTACHMENT_TAG_LINE_HEIGHT;
+                    (
+                        vec2f(label_x, base.y + (line_h - label_line) * 0.5),
+                        label_width,
+                        FILE_ATTACHMENT_TAG_FONT_SIZE,
+                        FILE_ATTACHMENT_TAG_LINE_HEIGHT,
+                    )
+                } else {
+                    (base, placed.max_width, self.font_size, self.line_height)
+                };
             renderer.draw_text_with_font(
-                base,
+                text_origin,
                 placed.span.text.clone(),
-                self.font_size,
+                text_font_size,
                 placed.span.color,
-                placed.max_width,
-                self.line_height,
+                text_max_width,
+                text_line_height,
                 placed.span.weight,
                 placed.span.family,
                 placed.span.italic,
             );
             if placed.span.underline {
                 let thickness = 1.0;
-                let baseline = base.y + self.font_size * self.line_height - thickness;
+                let baseline = text_origin.y + text_font_size * text_line_height - thickness;
                 renderer.fill_rect(
-                    rectf(base.x, baseline, placed.width, thickness),
+                    rectf(text_origin.x, baseline, text_max_width, thickness),
                     placed.span.color,
                 );
             }
             if placed.span.strikeout {
                 let thickness = 1.0;
-                let middle = base.y + self.font_size * self.line_height * 0.55;
+                let middle = text_origin.y + text_font_size * text_line_height * 0.55;
                 renderer.fill_rect(
-                    rectf(base.x, middle, placed.width, thickness),
+                    rectf(text_origin.x, middle, text_max_width, thickness),
                     placed.span.color,
                 );
             }
@@ -750,6 +933,14 @@ impl Element for InlineText {
                 Some(callback) => callback,
                 None => continue,
             };
+            if placed.span.focused {
+                if let DispatchedEvent::KeyDown { key, .. } = event {
+                    if matches!(key.as_str(), "Enter" | "Space") {
+                        (callback.borrow_mut())();
+                        return true;
+                    }
+                }
+            }
             let bounds = rectf(
                 origin.x + placed.x,
                 origin.y + placed.y,
@@ -780,26 +971,54 @@ impl InlineText {
             if placed.span.text.is_empty() {
                 continue;
             }
+            let is_mention = placed.span.file_icon.is_some();
+            let (font_size, line_height) = if is_mention {
+                (
+                    FILE_ATTACHMENT_TAG_FONT_SIZE,
+                    FILE_ATTACHMENT_TAG_LINE_HEIGHT,
+                )
+            } else {
+                (self.font_size, self.line_height)
+            };
             let metrics = RunMetrics::new(
-                self.font_size,
-                self.line_height,
+                font_size,
+                line_height,
                 placed.span.family,
                 placed.span.weight,
                 placed.span.italic,
             );
+            let line_h = self.font_size * self.line_height;
+            let (run_x, run_y, run_width) = if is_mention {
+                let label_line = font_size * line_height;
+                (
+                    origin.x
+                        + placed.x
+                        + FILE_ATTACHMENT_TAG_PAD_X
+                        + FILE_ATTACHMENT_TAG_ICON_SIZE
+                        + FILE_ATTACHMENT_TAG_ICON_GAP,
+                    origin.y + placed.y + (line_h - label_line) * 0.5,
+                    (placed.width
+                        - (FILE_ATTACHMENT_TAG_PAD_X * 2.0
+                            + FILE_ATTACHMENT_TAG_ICON_SIZE
+                            + FILE_ATTACHMENT_TAG_ICON_GAP))
+                        .max(1.0),
+                )
+            } else {
+                (origin.x + placed.x, origin.y + placed.y, placed.max_width)
+            };
             let rows = wrapped_lines(
                 &placed.span.text,
-                self.font_size,
-                self.line_height,
-                placed.max_width,
+                font_size,
+                line_height,
+                run_width,
                 placed.span.weight,
                 placed.span.family,
                 placed.span.italic,
             );
             for row in rows {
                 selection.push_run(SelectionRun::new(
-                    origin.x + placed.x,
-                    origin.y + placed.y + row.top,
+                    run_x,
+                    run_y + row.top,
                     row.height,
                     row.text,
                     metrics,
@@ -866,6 +1085,9 @@ pub fn resolve_span(
         background,
         icon: None,
         icon_color: None,
+        file_icon: None,
+        file_path: None,
+        focused: false,
         on_click: None,
     }
 }

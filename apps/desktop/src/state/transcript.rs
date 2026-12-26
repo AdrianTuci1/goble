@@ -1267,6 +1267,55 @@ mod tests {
         assert_eq!(display, "look");
     }
 
+    /// An assistant file mention survives history parsing and becomes a real
+    /// mention when a streaming row receives its final delta.
+    #[test]
+    fn an_assistant_file_mention_reparses_when_the_stream_finalizes() {
+        use goble_ui::elements::chat_content::ChatFragmentKind;
+        let row = |content: &str| goble_desktop_service::ChatMessage {
+            id: "a-mention".to_string(),
+            role: "assistant".to_string(),
+            content: content.to_string(),
+            tool_calls: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let mut cache = MessageParseCache::default();
+        let partial_row = row("See `crates/goble-ui/src/lib.rs");
+        let partial = cache.resolve(std::slice::from_ref(&partial_row));
+        assert_eq!(partial.len(), 1);
+        assert!(
+            partial[0].fragments.iter().all(|fragment| !matches!(
+                fragment.kind,
+                ChatFragmentKind::Code(_)
+            )),
+            "an unfinished inline-code mention is not parsed as code yet"
+        );
+
+        let final_row = row("See `crates/goble-ui/src/lib.rs:42` for the seam.");
+        let finalized = cache.resolve(std::slice::from_ref(&final_row));
+        assert!(
+            finalized[0].fragments.iter().any(|fragment| matches!(
+                &fragment.kind,
+                ChatFragmentKind::Code(code) if code == "crates/goble-ui/src/lib.rs:42"
+            )),
+            "the final delta reparses the complete mention: {:?}",
+            finalized[0].fragments
+        );
+        assert_eq!(cache.parse_count(), 2, "the changed streaming row reparsed");
+
+        // History goes through the same parser and keeps the mention code run.
+        let stored = parse_chat_row(&final_row);
+        assert_eq!(stored.fragments, finalized[0].fragments);
+        assert_eq!(
+            stored.fragments,
+            goble_ui::elements::chat_content::ChatMessage::from_markdown(
+                goble_ui::elements::chat_content::ChatRole::Assistant,
+                "See `crates/goble-ui/src/lib.rs:42` for the seam."
+            )
+            .fragments
+        );
+    }
+
     /// A settled span measures start to finish, so a run's printed duration
     /// stops when it stopped rather than growing with the wall clock.
     #[test]

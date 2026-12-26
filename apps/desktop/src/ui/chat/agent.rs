@@ -684,14 +684,7 @@ pub fn build_agent_chat(
             let open = actions.on_open_file_from_chat.clone();
             let cwd = session.composer_path.clone();
             move |path: String| {
-                let resolved = if std::path::Path::new(&path).is_absolute() {
-                    path
-                } else {
-                    std::path::Path::new(&cwd)
-                        .join(&path)
-                        .to_string_lossy()
-                        .to_string()
-                };
+                let resolved = super::resolve_chat_file_target(&cwd, &path);
                 (open.borrow_mut())(resolved);
             }
         })
@@ -739,14 +732,7 @@ pub fn build_agent_chat(
                 let open = actions.on_open_file_from_chat.clone();
                 let cwd = session.composer_path.clone();
                 Rc::new(std::cell::RefCell::new(move |path: String| {
-                    let resolved = if std::path::Path::new(&path).is_absolute() {
-                        path
-                    } else {
-                        std::path::Path::new(&cwd)
-                            .join(&path)
-                            .to_string_lossy()
-                            .to_string()
-                    };
+                    let resolved = super::resolve_chat_file_target(&cwd, &path);
                     (open.borrow_mut())(resolved);
                 })) as Rc<std::cell::RefCell<dyn FnMut(String)>>
             },

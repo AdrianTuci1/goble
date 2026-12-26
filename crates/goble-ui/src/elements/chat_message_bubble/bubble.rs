@@ -727,7 +727,7 @@ impl ChatMessageBubble {
             && !parent_message
             && !self.file_attachments.is_empty())
         .then(|| {
-            FileAttachmentRow::new(
+            let mut row = FileAttachmentRow::new(
                 self.file_attachments
                     .iter()
                     .cloned()
@@ -736,7 +736,13 @@ impl ChatMessageBubble {
                     .collect(),
                 None,
             )
-            .finish()
+            .with_plain_at_rest(true);
+            if let Some(callback) = self.on_action.clone() {
+                row = row.with_on_click(move |path| {
+                    (callback.borrow_mut())(ChatAction::OpenFile(path));
+                });
+            }
+            row.finish()
         });
         let attachments = match (photos, files) {
             (None, None) => None,

@@ -144,9 +144,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-26 arm64 runners were unavailable (jobs cancelled after
-          # queueing); macos-15 is the arm64 image that is currently served.
-          - os: macos-15
+          # The arm64 macOS runners (macos-26, macos-15) were unavailable
+          # (jobs cancelled after queueing). The Intel image is available and
+          # its Xcode SDK cross-compiles the aarch64 target with rustup's
+          # aarch64-apple-darwin toolchain; the bundle/DMG scripts take the
+          # target directory and the --arch label, so they do not care which
+          # host produced the slice.
+          - os: macos-26-intel
             target: aarch64-apple-darwin
             label: macOS aarch64
             platform: macos

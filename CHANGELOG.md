@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-26
+
+### Added
+
+- **Real OS notifications**: the Notifications settings page now drives real operating-system alerts (action needed, turn finished, turn failed) with sounds and per-play volume; focus suppression, dedupe/throttle and click-to-open the conversation. Linux uses freedesktop `notify-send`/`paplay`/`pw-play`, with native macOS/Windows paths documented in `docs/notifications.md`.
+- **Photo attachments in chat**: attaching photos expands the composer with frameless thumbnails and an X close button; sent photos render above the user message bubble (live and after history reload) with a full-window backdrop-only preview and X in the top-right corner; the first user message gets 50px of breathing room above it.
+- **File tags and agent file mentions**: file attachments show the real file-type icon and basename only, with the chip appearing on hover; the agent can mention workspace files in chat with the same clickable tag (icon + name, optional `:line`), while the system prompt now asks for natural conversational replies and sparse, useful file mentions.
+- **Settings**: round accent-coloured action buttons in Models and Environment (`Add model`, `Scan PATH`, `Add secret`, `Add variable`); Agent CLIs shows four rows with Load more; Light/System/Dark theme toggle with Lucide icons from Appearance.
+- **Code view**: word wrap for diffs and standalone files, and a four-icon standalone-file topbar (`⋯` menu with Copy content, Download file, Copy path, Reveal in Finder; word-wrap toggle; refresh; sidebar toggle).
+- **Side-panel tabs**: radial close-X dissolve on selected and hovered tabs, clipped long labels, and a round add-tab button.
+- **Terminal cleanup**: removed the main-window terminal pane and custom composer; the terminal lives in the side panel and legacy layouts migrate to an agent view; natural command labels and "Worked for …" finished-run headers; Cmd+N opens a new conversation.
+
+### Changed
+
+- Process lifecycle hardening across shell commands, MCP clients, external harness CLIs, remote sandboxes, SSH windows, the goblin worker and PTY/CUA/WebView/update/telemetry shutdown.
+- Streaming refresh is scoped to the affected chat/pane; transcript and settings snapshots are shared; highlights, diff metrics, transcript resolve, artifact parses and terminal sections are cached; filesystem, git, settings, image and telemetry work moved off the frame path where safe.
+
+### Fixed
+
+- SQLite lookups trim trailing newlines from macOS `sqlite3` output.
+- Agent file mentions are normalized inline: normal word spacing, vertical alignment with prose, and a hover chip that paints without layout shift or a full-path tooltip.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

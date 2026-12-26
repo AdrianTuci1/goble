@@ -144,13 +144,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          # macos-26 arm64 runners were unavailable (jobs cancelled after
+          # queueing); macos-15 is the arm64 image that is currently served.
+          - os: macos-15
             target: aarch64-apple-darwin
             label: macOS aarch64
             platform: macos
             arch: arm64
-          # macos-26 is arm64; macos-26-intel is the native Intel image, so
-          # each macOS release target builds on its own architecture.
+          # macos-26-intel is the native Intel image, so the x86_64 release
+          # target builds on its own architecture.
           - os: macos-26-intel
             target: x86_64-apple-darwin
             label: macOS x86_64

@@ -24,11 +24,16 @@ use goble_app::state::{SideTabKind, UiState, SIDE_AGENT_PANE_ID};
 use goble_core::store::Store;
 use goble_desktop_service::{DesktopState, ThreadStore};
 use goble_ui::elements::{AppContext, Element, LayoutContext, PaintContext, SizeConstraint};
-use goble_ui::geometry::Vector2F;
+use goble_ui::geometry::{rectf, RectF, Vector2F};
+use goble_ui::platform::text_atlas::measure_text_family;
 use goble_ui::render::{RenderCommand, Renderer};
 use goble_ui::vec2f;
 
 const SCALE: f32 = 2.0;
+/// Close-up previews crop to the mention's prose line(s) and render at a
+/// higher scale than the full-window captures, so spacing and alignment are
+/// legible.
+const MENTION_CLOSEUP_SCALE: f32 = 4.0;
 
 const CONFIG: &str = r#"[app]
 friendly_name = "Ada"
@@ -251,6 +256,88 @@ fn attachment_block(paths: &[&Path]) -> String {
         ));
     }
     block
+}
+
+/// A tight close-up around the inline mention line(s) painted with `sources`
+/// inside `pane_x` (window coordinates). The crop includes the whole prose
+/// line(s) carrying those mentions, plus room above for the hover tooltip when
+/// `tooltip_extra` is set, so a preview shows the normal word spacing and the
+/// text/icon alignment in context.
+fn mention_closeup_crop(
+    commands: &[RenderCommand],
+    sources: &[&str],
+    pane_x: (f32, f32),
+    tooltip_extra: f32,
+    window: Vector2F,
+) -> Option<RectF> {
+    let icons: Vec<RectF> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawImage { source, rect, .. }
+                if sources.iter().any(|wanted| wanted == source)
+                    && rect.center().x >= pane_x.0
+                    && rect.center().x <= pane_x.1
+                    && rect.center().y > 60.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let (Some(min_icon_y), Some(max_icon_y)) = (
+        icons.iter().map(|rect| rect.min_y()).reduce(f32::min),
+        icons.iter().map(|rect| rect.max_y()).reduce(f32::max),
+    ) else {
+        return None;
+    };
+    let top = (min_icon_y - 17.0 - tooltip_extra).max(0.0);
+    let bottom = (max_icon_y + 13.0).min(window.y);
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    for rect in &icons {
+        min_x = min_x.min(rect.min_x());
+        max_x = max_x.max(rect.max_x());
+    }
+    for command in commands {
+        if let RenderCommand::DrawText {
+            origin,
+            text,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+            font_italic,
+            ..
+        } = command
+        {
+            if origin.x < pane_x.0 - 20.0
+                || origin.x > pane_x.1
+                || origin.y < top - 2.0
+                || origin.y > bottom
+            {
+                continue;
+            }
+            let measured = measure_text_family(
+                text,
+                *font_size,
+                *line_height,
+                *max_width,
+                *font_weight,
+                *font_family,
+                *font_italic,
+            );
+            min_x = min_x.min(origin.x);
+            max_x = max_x.max(origin.x + measured.x.min(*max_width));
+        }
+    }
+    if !min_x.is_finite() || !max_x.is_finite() {
+        return None;
+    }
+    let pad_x = if tooltip_extra > 0.0 { 56.0 } else { 18.0 };
+    let left = (min_x - pad_x).max(0.0).min(window.x);
+    let right = (max_x + pad_x).min(window.x).max(left + 1.0);
+    Some(rectf(left, top, right - left, (bottom - top).max(1.0)))
 }
 
 fn file_icon_center(commands: &[RenderCommand], source: &str) -> Option<Vector2F> {
@@ -794,28 +881,88 @@ fn render_scene(
     };
     let theme = if dark { "dark" } else { "light" };
     let out = preview_dir.join(format!("{}-{theme}.png", scene.name()));
-    match cursor {
-        Some(cursor) => raster::render_element_to_png_at(
+    let closeup = match scene {
+        Scene::AssistantMentionRest => mention_closeup_crop(
+            &commands,
+            &["file-type:file-rust"],
+            (0.0, size.x),
+            0.0,
+            size,
+        ),
+        Scene::AssistantMentionHover => mention_closeup_crop(
+            &commands,
+            &["file-type:file-rust"],
+            (0.0, size.x),
+            72.0,
+            size,
+        ),
+        Scene::UserFileTagRest => mention_closeup_crop(
+            &commands,
+            &["file-type:file-markdown"],
+            (0.0, size.x),
+            0.0,
+            size,
+        ),
+        Scene::UserFileTagHover => mention_closeup_crop(
+            &commands,
+            &["file-type:file-markdown"],
+            (0.0, size.x),
+            72.0,
+            size,
+        ),
+        Scene::AssistantMentionsMultiple => mention_closeup_crop(
+            &commands,
+            &["file-type:file-rust", "file-type:file-markdown"],
+            (0.0, size.x),
+            0.0,
+            size,
+        ),
+        Scene::AssistantMentionsSidePanel => mention_closeup_crop(
+            &commands,
+            &["file-type:file-rust", "file-type:file-markdown"],
+            (size.x * 0.54, size.x),
+            0.0,
+            size,
+        ),
+        _ => None,
+    };
+    if let Some(crop) = closeup {
+        raster::render_element_region_to_png(
             &assets,
             &app,
             &mut root,
             size.x,
             size.y,
-            SCALE,
+            MENTION_CLOSEUP_SCALE,
             cursor,
+            crop,
             None,
             &out,
-        )?,
-        None => raster::render_element_to_png(
-            &assets,
-            &app,
-            &mut root,
-            size.x,
-            size.y,
-            SCALE,
-            None,
-            &out,
-        )?,
+        )?;
+    } else {
+        match cursor {
+            Some(cursor) => raster::render_element_to_png_at(
+                &assets,
+                &app,
+                &mut root,
+                size.x,
+                size.y,
+                SCALE,
+                cursor,
+                None,
+                &out,
+            )?,
+            None => raster::render_element_to_png(
+                &assets,
+                &app,
+                &mut root,
+                size.x,
+                size.y,
+                SCALE,
+                None,
+                &out,
+            )?,
+        }
     }
     println!(
         "{} · {theme} · {texts} text runs · {images} images · {}",

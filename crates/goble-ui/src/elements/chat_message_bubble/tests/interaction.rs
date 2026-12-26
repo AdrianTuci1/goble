@@ -194,6 +194,102 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
             app.theme.name
         );
 
+        // The mention flows as inline prose: its icon and basename share the
+        // line's baseline/optical centre, and the spaces before and after it are
+        // the same normal word spaces as the surrounding sentence.
+        let text_run = |commands: &[RenderCommand], exact: &str| {
+            commands.iter().find_map(|command| match command {
+                RenderCommand::DrawText {
+                    origin,
+                    text,
+                    font_size,
+                    line_height,
+                    font_weight,
+                    font_family,
+                    font_italic,
+                    ..
+                } if text == exact => Some((
+                    *origin,
+                    *font_size,
+                    *line_height,
+                    *font_weight,
+                    *font_family,
+                    *font_italic,
+                )),
+                _ => None,
+            })
+        };
+        let (see_origin, prose_size, prose_lh, prose_weight, prose_family, prose_italic) =
+            text_run(&rest, "See ")
+                .unwrap_or_else(|| panic!("{}: leading prose draws", app.theme.name));
+        let (label_origin, label_size, label_lh, label_weight, label_family, label_italic) =
+            text_run(&rest, "lib.rs")
+                .unwrap_or_else(|| panic!("{}: mention basename draws", app.theme.name));
+        let (after_origin, ..) = text_run(&rest, " for the seam")
+            .unwrap_or_else(|| panic!("{}: trailing prose draws", app.theme.name));
+        assert!(
+            (label_origin.y - see_origin.y).abs() < 0.01
+                && (label_size - prose_size).abs() < 0.01
+                && (label_lh - prose_lh).abs() < 0.01,
+            "{}: basename shares the prose line top, size and line height",
+            app.theme.name
+        );
+        let optical = crate::elements::chat_typography::text_optical_centre(label_size);
+        assert!(
+            (icon_rect.center().y - (see_origin.y + optical)).abs() < 0.01,
+            "{}: mention icon is centred on the prose text's optical centre",
+            app.theme.name
+        );
+        let render_scale = app.render_scale();
+        let normal_space = crate::platform::text_atlas::advance_width(
+            " ",
+            label_size * render_scale,
+            label_weight,
+            label_family,
+            label_italic,
+        ) / render_scale;
+        // The normal word-space before the mention is the pen distance from the
+        // end of "See" to the start of the word that follows the space in the
+        // same prose run, measured at the scale the run is rasterized at.
+        let see_word_end = see_origin.x
+            + crate::platform::text_atlas::advance_width(
+                "See",
+                prose_size * render_scale,
+                prose_weight,
+                prose_family,
+                prose_italic,
+            ) / render_scale;
+        let normal_prefix_end = see_origin.x
+            + crate::platform::text_atlas::advance_width(
+                "See ",
+                prose_size * render_scale,
+                prose_weight,
+                prose_family,
+                prose_italic,
+            ) / render_scale;
+        let normal_gap_before = normal_prefix_end - see_word_end;
+        let gap_before = icon_rect.min_x() - see_word_end;
+        let label_end = label_origin.x
+            + crate::platform::text_atlas::advance_width(
+                "lib.rs",
+                label_size * render_scale,
+                label_weight,
+                label_family,
+                label_italic,
+            ) / render_scale;
+        let gap_after = after_origin.x + normal_space - label_end;
+        assert!(
+            (gap_before - normal_gap_before).abs() < 0.05
+                && (gap_after - normal_space).abs() < 0.05,
+            "{}: mention keeps the normal word spaces before/after ({gap_before}/{normal_gap_before} before, {gap_after}/{normal_space} after)",
+            app.theme.name
+        );
+        assert!(
+            (after_origin.x - label_end).abs() < 0.05,
+            "{}: following prose starts at the basename's glyph end, no outer padding",
+            app.theme.name
+        );
+
         // Hovering paints the compact chip inside the exact same layout box.
         let icon_center = icon_rect.center();
         let cursor = vec2f(icon_center.x, icon_center.y);
@@ -205,18 +301,25 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
             "{}: hover does not change the layout",
             app.theme.name
         );
-        assert!(
-            hovered.iter().any(|command| matches!(
-                command,
+        let chip = hovered
+            .iter()
+            .find_map(|command| match command {
                 RenderCommand::FillRect {
                     rect,
                     color,
                     corner_radius,
                 } if *color == app.theme.color(ColorToken::Hover)
                     && (*corner_radius - FILE_ATTACHMENT_TAG_RADIUS).abs() < 0.01
-                    && rect.contains(icon_center)
-            )),
-            "{}: hover paints the rounded chip fill",
+                    && rect.contains(icon_center) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{}: hover paints the rounded chip fill", app.theme.name));
+        assert!(
+            chip.height() < label_size * label_lh,
+            "{}: the chip hugs icon+name rather than the whole line box: {chip:?}",
             app.theme.name
         );
         assert!(
@@ -244,6 +347,24 @@ fn a_file_mention_renders_as_icon_basename_tag_and_opens_file_at_line() {
         let rest_label = run_origin(&rest, "lib.rs");
         let hover_label = run_origin(&hovered, "lib.rs");
         assert_eq!(rest_label, hover_label, "{}: label does not move", app.theme.name);
+        let hover_label_end = hover_label.x
+            + crate::platform::text_atlas::advance_width(
+                "lib.rs",
+                label_size * render_scale,
+                label_weight,
+                label_family,
+                label_italic,
+            ) / render_scale;
+        assert!(
+            ((hover_icon.min_x() - chip.min_x()) - (chip.max_x() - hover_label_end)).abs() < 0.05,
+            "{}: hover chip keeps a symmetric inset around icon+name: {chip:?}",
+            app.theme.name
+        );
+        assert!(
+            (chip.center().y - hover_icon.center().y).abs() < 0.01,
+            "{}: hover chip is vertically centred on the icon+name",
+            app.theme.name
+        );
 
         // The full path is in the hover tooltip, never in the prose.
         let layer_texts: Vec<&str> = layer

@@ -155,6 +155,7 @@ jobs:
             label: macOS aarch64
             platform: macos
             arch: arm64
+            cua_arch: arm64
           # macos-26-intel is the native Intel image, so the x86_64 release
           # target builds on its own architecture.
           - os: macos-26-intel
@@ -162,6 +163,7 @@ jobs:
             label: macOS x86_64
             platform: macos
             arch: x64
+            cua_arch: x86_64
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             label: Linux x86_64
@@ -240,8 +242,10 @@ jobs:
       - name: Build app and control binaries
         # The whole shipping set goes together: the app, the attachable PTY
         # daemon on Unix (the binary target owned by the goble-pty package),
-        # the control CLI, and the MCP server. Windows runs ConPTY terminals
-        # in-process, so it omits the Unix-socket daemon.
+        # the control CLI, the MCP server, and the computer-use helper.
+        # Windows runs ConPTY terminals in-process, so it omits the Unix-socket
+        # daemon; `-p goble-cua` produces the Rust `goble-cua-helper` wrapper
+        # shipped beside the app on every platform.
         # Baked in with `option_env!`: the channel decides whether the build
         # reports crashes and accepts updates, and the version is what a crash
         # report and an update check compare against.
@@ -263,10 +267,10 @@ jobs:
           # goble-pty library as a dependency.
           if [ "${{ matrix.platform }}" = "windows" ]; then
             cargo build --release --target ${{ matrix.target }} \
-              -p goble-cli -p goble-mcp
+              -p goble-cli -p goble-mcp -p goble-cua
           else
             cargo build --release --target ${{ matrix.target }} \
-              -p goble-pty -p goble-cli -p goble-mcp
+              -p goble-pty -p goble-cli -p goble-mcp -p goble-cua
           fi
 
       # --- macOS --------------------------------------------------------------
@@ -304,11 +308,32 @@ jobs:
           GOBLE_REQUIRE_SIGNING: ${{ !inputs.allow_unsigned && '1' || '0' }}
         run: |
           TARGET_DIR="target/${{ matrix.target }}/release"
+          # Build the nested Swift CUA helper app with the matching arch and
+          # signing identity. It owns the Accessibility + Screen Recording TCC
+          # identity; make-bundle copies it to Goble.app/Contents/Helpers and
+          # signs it before sealing the outer bundle.
+          CUA_HELPER_OUT="$RUNNER_TEMP/cua-helper-${{ matrix.arch }}"
+          scripts/build-macos-cua-helper.sh \
+            --variant release --arch ${{ matrix.cua_arch }} \
+            --identity "${APPLE_SIGNING_IDENTITY:--}" \
+            --output-directory "$CUA_HELPER_OUT"
+          CUA_HELPER_APP="$(/usr/bin/xcrun python3 - "$CUA_HELPER_OUT" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          bundle = json.loads((root / "current.json").read_text())["bundle"]
+          app = root / bundle / "goble-cua-helper.app"
+          if not (app / "Contents/MacOS/goble-cua-native").is_file():
+              raise SystemExit(f"missing built CUA helper app: {app}")
+          print(app)
+          PY
+          )"
           packaging/macos/make-bundle.sh \
             --binary "$TARGET_DIR/goble-app" \
             --pty-daemon-binary "$TARGET_DIR/goble-pty-daemon" \
             --cli-binary "$TARGET_DIR/goble-cli" \
             --mcp-binary "$TARGET_DIR/goble-mcp" \
+            --cua-helper-binary "$TARGET_DIR/goble-cua-helper" \
+            --cua-helper-app "$CUA_HELPER_APP" \
             --outdir dist --version "$GOBLE_VERSION" --arch ${{ matrix.arch }}
           packaging/macos/make-dmg.sh \
             --app "dist/Goble.app" --outdir dist \
@@ -329,6 +354,7 @@ jobs:
             --pty-daemon-binary "$TARGET_DIR/goble-pty-daemon" \
             --cli-binary "$TARGET_DIR/goble-cli" \
             --mcp-binary "$TARGET_DIR/goble-mcp" \
+            --cua-helper-binary "$TARGET_DIR/goble-cua-helper" \
             --outdir dist --version "$GOBLE_VERSION" --arch x86_64
 
       - name: Build .deb and .tar.gz
@@ -340,12 +366,14 @@ jobs:
             --pty-daemon-binary "$TARGET_DIR/goble-pty-daemon" \
             --cli-binary "$TARGET_DIR/goble-cli" \
             --mcp-binary "$TARGET_DIR/goble-mcp" \
+            --cua-helper-binary "$TARGET_DIR/goble-cua-helper" \
             --outdir dist --version "$GOBLE_VERSION" --arch amd64
           packaging/linux/make-tarball.sh \
             --binary "$TARGET_DIR/goble-app" \
             --pty-daemon-binary "$TARGET_DIR/goble-pty-daemon" \
             --cli-binary "$TARGET_DIR/goble-cli" \
             --mcp-binary "$TARGET_DIR/goble-mcp" \
+            --cua-helper-binary "$TARGET_DIR/goble-cua-helper" \
             --outdir dist --version "$GOBLE_VERSION" --arch x86_64
 
       # --- Windows ------------------------------------------------------------
@@ -359,6 +387,24 @@ jobs:
           if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
             choco install innosetup -y --no-progress
           }
+
+      - name: Install .NET 10 SDK
+        if: matrix.platform == 'windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Windows CUA helper
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        # Publishes the self-contained .NET/UIA helper (exe + runtime files)
+        # into a dedicated directory so the installer can copy the whole set
+        # into {app} beside goble-cua-helper.exe. -SkipRust reuses the cargo
+        # build above so the Rust wrapper is built once for the target triple.
+        run: |
+          $targetDir = "target/${{ matrix.target }}/release"
+          ./scripts/cua-windows-build.ps1 -TargetRelease -Arch x64 -SkipRust `
+            -SkipFixture -OutputDirectory "$targetDir/cua-windows"
 
       - name: Build installer
         if: matrix.platform == 'windows'
@@ -378,6 +424,9 @@ jobs:
             -SourceBinary "$targetDir/goble-app.exe" `
             -CliBinary "$targetDir/goble-cli.exe" `
             -McpBinary "$targetDir/goble-mcp.exe" `
+            -CuaHelperBinary "$targetDir/goble-cua-helper.exe" `
+            -CuaWindowsHelperBinary "$targetDir/cua-windows/goble-cua-windows.exe" `
+            -CuaWindowsHelperDir "$targetDir/cua-windows" `
             -OutDir dist -Arch x64
 
       # --- checksums + upload -------------------------------------------------

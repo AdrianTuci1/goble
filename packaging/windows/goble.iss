@@ -79,6 +79,14 @@
   #define McpBinary "..\..\target\release\goble-mcp.exe"
 #endif
 
+#ifndef CuaHelperBinary
+  #define CuaHelperBinary "..\..\target\release\goble-cua-helper.exe"
+#endif
+
+#ifndef CuaWindowsHelperBinary
+  #define CuaWindowsHelperBinary "..\..\target\release\cua-windows\goble-cua-windows.exe"
+#endif
+
 #ifndef AppIconPath
   #define AppIconPath "..\..\crates\goble-desktop-native\resources\icons\icon.ico"
 #endif
@@ -189,6 +197,15 @@ Source: "{#SourceBinary}"; DestDir: "{app}"; DestName: "{#MyExeName}"; Flags: ig
 ; in-process, so no PTY daemon binary is packaged on Windows.
 Source: "{#CliBinary}"; DestDir: "{app}"; DestName: "goble-cli.exe"; Flags: ignoreversion
 Source: "{#McpBinary}"; DestDir: "{app}"; DestName: "goble-mcp.exe"; Flags: ignoreversion
+; Computer Use: the Rust helper resolves the .NET/UIA engine beside itself.
+Source: "{#CuaHelperBinary}"; DestDir: "{app}"; DestName: "goble-cua-helper.exe"; Flags: ignoreversion
+#ifdef CuaWindowsHelperDir
+; The self-contained .NET/UIA helper needs its full publish output (runtime
+; DLLs, deps/runtimeconfig) beside the exe in {app}.
+Source: "{#CuaWindowsHelperDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
+Source: "{#CuaWindowsHelperBinary}"; DestDir: "{app}"; DestName: "goble-cua-windows.exe"; Flags: ignoreversion
+#endif
 Source: "{#AppIconPath}"; DestDir: "{app}"; DestName: "goble.ico"; Flags: ignoreversion
 Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoLicense}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion

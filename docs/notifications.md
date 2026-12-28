@@ -83,11 +83,12 @@ Sound (first available player wins, tried in order):
 | `ffplay` | `-volume <n>` | 0–100 |
 | `aplay` | *(none)* | graceful fallback: plays at system volume and logs a warning |
 
-The sound file is the freedesktop sound theme
+The sound file prefers the freedesktop sound theme
 `/usr/share/sounds/freedesktop/stereo/complete.oga` (then `message.oga`,
 `info.oga`, `bell.oga`) when present, otherwise a bundled chime WAV written to
 `$TMPDIR/goble/agent-notification.wav`. `GOBLE_AGENT_SOUND_FILE=<path>`
-overrides the file for tests/packagers. With no player on `PATH` the result is
+overrides the file for tests/packagers; a missing override is an error rather
+than a silent fallback. With no player on `PATH` the result is
 `Unsupported`; a player that fails is `Failed` (the backend tries the next
 candidate before giving up).
 
@@ -106,6 +107,41 @@ candidate before giving up).
 - Sound: `afplay -v <0.00–1.00> <file>` (`-v` is logarithmic, as Apple defines
   it), preferring `/System/Library/Sounds/Glass.aiff`, `Ping.aiff`,
   `Tink.aiff`, otherwise the bundled WAV. Missing `afplay` is `Unsupported`.
+  The notification payload (title/subtitle/body/thread identifier/conversation
+  id/request identifier) and the `afplay` argument vector are built by the
+  cross-platform `mac_scripts` helpers so they have unit tests on Linux; the
+  actual `UNUserNotificationCenter` calls run only on macOS.
+
+### Runtime requirements and fallbacks (all platforms)
+
+- `sound_file()` first honours `GOBLE_AGENT_SOUND_FILE`, then the platform
+  sound-theme candidates (macOS `Glass/Ping/Tink.aiff`, Linux freedesktop
+  `.oga`; Windows has no theme candidate), and finally writes/plays the bundled
+  PCM WAV (`notification_wav_bytes`) to the OS temp directory. The bundled WAV
+  fallback is cross-platform and unit-tested; temp-file creation is atomic and
+  tolerates a concurrent process winning the write race on Windows.
+- Volume `0` is delivered as silence without spawning a player on every
+  platform; volumes clamp to `100`.
+- Windows requires PowerShell (`powershell` or `pwsh`). Toast creation needs
+  an interactive desktop session and a Start-menu/AppUserModelID identity for
+  `Goble`; the Inno installer creates the Start-menu shortcut, and the legacy
+  `goble://conversation/<id>` launch URI is carried in the toast XML (the
+  Windows click path activates the app; conversation-specific click routing is
+  not wired, as noted above). The sound script uses WPF `MediaPlayer` and falls
+  back to `System.Media.SoundPlayer` when PresentationCore/media is
+  unavailable (the fallback has no per-play volume control).
+- macOS notification delivery must run on the main thread and needs the user to
+  allow notifications for the bundled app identity (`Goble`). `afplay` is
+  present on macOS; missing `afplay` reports `Unsupported`.
+- Linux requires a session D-Bus/notification daemon for banners and one of the
+  sound players listed above for audio; missing tools/daemons report
+  `Unsupported`/`Failed` with the real reason.
+- Opening the OS notification settings launches `open
+  x-apple.systempreferences:...` (macOS), `gnome-control-center notifications`
+  / `systemsettings5 kcm_notifications` / `systemsettings kcm_notifications`
+  (Linux, first available) or `explorer ms-settings:notifications` (Windows)
+  directly, never through a shell; command construction is unit-tested for all
+  three platforms on Linux.
 
 ### Windows (WinRT toast + WPF sound)
 
@@ -135,11 +171,17 @@ fake "sent" state is produced.
 
 There is no desktop session needed: tests inject either `RecordingBackend` or
 the real `CommandBackend` pointed at a temporary `PATH` containing fake
-`notify-send` and `paplay` scripts.
+`notify-send` and `paplay` scripts. Cross-platform command-construction tests
+run on Linux for the macOS payload/afplay and Windows PowerShell toast/sound
+scripts, escaping, grouping, volume, fallback and OS-settings launchers.
 
 ```
-# Unit tests: decision/gating/throttle/persistence + fake command backend
+# Unit tests: decision/gating/throttle/persistence, Linux fake backend,
+# bundled WAV fallback, macOS payload/afplay args, Windows toast/sound scripts
 cargo test -p goble-app --lib notifications::tests
+
+# macOS/Linux/Windows notification-settings command construction
+cargo test -p goble-app --lib notification_settings_tests
 
 # Integration test: real CommandBackend + fake notify-send/paplay sink
 cargo test -p goble-app --test notifications_flow

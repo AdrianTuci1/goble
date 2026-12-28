@@ -135,6 +135,21 @@ offering it again.
 
 ## Install and local rollback
 
+`plan_install` maps the verified artifact to one of four plans:
+
+| Platform / artifact | Plan | What happens |
+| --- | --- | --- |
+| macOS `.dmg` inside a `Goble.app` bundle | `ReplaceAppBundle` | A detached `/bin/sh` script waits for the app to exit, mounts the DMG with `hdiutil`, optionally checks the Developer ID team id (`GOBLE_APPLE_TEAM_ID`), swaps the bundle with `ditto`, and reopens it. A bundle path outside any `.app` falls back to `Manual` (`open <dmg>`). |
+| Linux AppImage (`$APPIMAGE` set) | `ReplaceAppImage` | Copies the current AppImage to `updates/previous/`, writes `updates/pending`, then replaces the AppImage in place (same-filesystem rename or copy+chmod+rename); the new build asks to restart. |
+| Windows `.exe` / `.msi` | `RunInstaller` | Spawns the staged Inno Setup installer with `/SILENT /NORESTART /NOCLOSEAPPLICATIONS /update=1` and `/DIR=<current install dir>` (the directory of `current_exe`, not the download staging directory), then asks the app to restart. Inno Setup performs the file swap and keeps its own uninstall/upgrade state. |
+| Linux `.deb` / `.rpm` / `.tar.gz` or a non-AppImage run | `Manual` | Returns the exact command and hint to the settings page; no files are touched. |
+
+The Windows `/DIR` value is constructed by `windows_installer_args` and
+unit-tested (`crates/goble-update/src/install.rs`), including a fake-installer
+test on Unix that captures the spawned flags. The manifest → decision → plan →
+apply Linux AppImage flow is tested end-to-end in the same module (including
+`updates/previous/`, `updates/pending` and the healthy confirmation).
+
 `InstallPlan::apply` copies before it replaces:
 
 1. Copy the current bundle or AppImage into `updates/previous/`.
@@ -156,8 +171,39 @@ build it relaunches that build and exits, because a broken binary cannot
 usefully continue. This is the path that keeps a bad upgrade from trapping a
 user in a window that never appears.
 
-A `.deb`, `.rpm` or package-manager install is left alone: the updater reports
-the command to run and moves no files.
+A `.deb`, `.rpm`, `.tar.gz` or package-manager install is left alone: the
+updater reports the command to run and moves no files. The Linux manifest
+prefers the AppImage when both an AppImage and a `.deb`/tarball exist for the
+same `(linux, arch)` pair, which is why the AppImage is the self-updating
+download; see the manual-update commands below for the other formats.
+
+### Manual update paths
+
+The settings page shows the plan's command and hint and never runs these for
+the user:
+
+```sh
+# .deb (package manager owns the installation; also upgrades helpers in /usr/bin)
+sudo apt install '/path/to/goble_<version>_amd64.deb'
+
+# .tar.gz fallback: extract and replace the binaries in the install dir
+tar -xzf '/path/to/goble-<version>-linux-x86_64.tar.gz'
+# copy goble-app, goble-pty-daemon, goble-cli, goble-mcp and goble-cua-helper
+# over the directory you installed them in, then restart Goble
+```
+
+`.rpm` is reported as `sudo dnf install '<path>'` if an RPM ever appears in a
+manifest. Windows `.exe` updates run the installer plan above (or the user can
+run the setup `.exe` directly); macOS DMGs outside an app bundle are opened for
+a manual drag-to-Applications install. `.deb`/`.tar.gz` are manual only; they
+are still listed in `channel_versions.json` as fallback artifacts, so a build
+without an AppImage can still offer a version and show the right command.
+
+Linux packaging scripts include the computer-use helper in the AppImage,
+`.deb` and `.tar.gz`, so a self-update replaces the runtime and helper
+together; Windows Inno installers install the Rust helper and `.NET`/UIA engine
+alongside the app, so an Inno update replaces all six files. Packaging contract
+tests check those inclusions (`crates/goble-cua/tests/packaging_contract.rs`).
 
 ## Signature and digest
 

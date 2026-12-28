@@ -9,15 +9,20 @@
 #   Goble.app/Contents/MacOS/goble-pty-daemon   the attachable PTY daemon
 #   Goble.app/Contents/MacOS/goble-cli          the control CLI
 #   Goble.app/Contents/MacOS/goble-mcp          the MCP stdio server
+#   Goble.app/Contents/MacOS/goble-cua-helper   the Rust computer-use helper
+#   Goble.app/Contents/Helpers/goble-cua-helper.app
+#                                              the signed Swift computer-use app
+#                                              (when --cua-helper-app is supplied)
 #   Goble.app/Contents/Resources/AppIcon.icns
 #   Goble.app/Contents/PkgInfo
 #
 # The daemon and control clients share Contents/MacOS with the app because that
 # is the sibling path `goble_pty::Client` looks in before falling back to PATH.
 #
-# The script never builds Rust. It expects
-# `cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp`
-# to have run already (or --binary/--*-binary to point at equivalent artifacts).
+# The script never builds Rust or Swift. It expects
+# `cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp -p goble-cua`
+# and `scripts/build-macos-cua-helper.sh --variant release` to have run already
+# (or --binary/--*-binary/--cua-helper-app to point at equivalent artifacts).
 #
 # Signing: when APPLE_SIGNING_IDENTITY is set the bundle is hardened-runtime
 # signed with a secure timestamp. Without it the bundle is produced unsigned
@@ -40,6 +45,8 @@ BIN_NAME="${BIN_NAME:-goble-app}"
 PTY_DAEMON_NAME="${PTY_DAEMON_NAME:-goble-pty-daemon}"
 CLI_NAME="${CLI_NAME:-goble-cli}"
 MCP_NAME="${MCP_NAME:-goble-mcp}"
+CUA_HELPER_NAME="${CUA_HELPER_NAME:-goble-cua-helper}"
+CUA_HELPER_APP_NAME="goble-cua-helper.app"
 BUNDLE_ID="${BUNDLE_ID:-com.goble.app}"
 VERSION="${VERSION:-0.0.0}"
 
@@ -59,6 +66,10 @@ Options:
   --pty-daemon-binary PATH  PTY daemon (default: target/release/${PTY_DAEMON_NAME})
   --cli-binary PATH         Control CLI (default: target/release/${CLI_NAME})
   --mcp-binary PATH         MCP server (default: target/release/${MCP_NAME})
+  --cua-helper-binary PATH  Rust computer-use helper (default: target/release/${CUA_HELPER_NAME})
+  --cua-helper-app PATH     Signed Swift CUA helper app bundle, or a
+                            build directory containing current.json
+                            (release: scripts/build-macos-cua-helper.sh --variant release)
   --outdir DIR           Output directory for the bundle (default: <repo>/dist)
   --version VERSION      Version in Info.plist (default: ${VERSION})
   --arch ARCH            Label only; one of aarch64, x86_64 (informational)
@@ -98,6 +109,8 @@ BINARY=""
 PTY_DAEMON_BINARY=""
 CLI_BINARY=""
 MCP_BINARY=""
+CUA_HELPER_BINARY=""
+CUA_HELPER_APP=""
 OUTDIR="$ROOT_DIR/dist"
 DISPLAY_VERSION="$VERSION"
 ARCH_LABEL=""
@@ -110,6 +123,8 @@ CLI_X86_BINARY=""
 CLI_ARM_BINARY=""
 MCP_X86_BINARY=""
 MCP_ARM_BINARY=""
+CUA_HELPER_X86_BINARY=""
+CUA_HELPER_ARM_BINARY=""
 ICON_SRC="${APP_ICON:-$DEFAULT_ICON}"
 SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
 ENTITLEMENTS="$SCRIPT_DIR/entitlements.plist"
@@ -121,6 +136,8 @@ while [[ $# -gt 0 ]]; do
         --pty-daemon-binary) PTY_DAEMON_BINARY="${2:?--pty-daemon-binary needs a path}"; shift 2 ;;
         --cli-binary)      CLI_BINARY="${2:?--cli-binary needs a path}"; shift 2 ;;
         --mcp-binary)      MCP_BINARY="${2:?--mcp-binary needs a path}"; shift 2 ;;
+        --cua-helper-binary) CUA_HELPER_BINARY="${2:?--cua-helper-binary needs a path}"; shift 2 ;;
+        --cua-helper-app)  CUA_HELPER_APP="${2:?--cua-helper-app needs a path}"; shift 2 ;;
         --outdir)          OUTDIR="${2:?--outdir needs a path}"; shift 2 ;;
         --version)         DISPLAY_VERSION="${2:?--version needs a value}"; shift 2 ;;
         --arch)            ARCH_LABEL="${2:?--arch needs a value}"; shift 2 ;;
@@ -133,6 +150,8 @@ while [[ $# -gt 0 ]]; do
         --cli-aarch64-binary)        CLI_ARM_BINARY="${2:?--cli-aarch64-binary needs a path}"; shift 2 ;;
         --mcp-x86_64-binary)         MCP_X86_BINARY="${2:?--mcp-x86_64-binary needs a path}"; shift 2 ;;
         --mcp-aarch64-binary)        MCP_ARM_BINARY="${2:?--mcp-aarch64-binary needs a path}"; shift 2 ;;
+        --cua-helper-x86_64-binary)  CUA_HELPER_X86_BINARY="${2:?--cua-helper-x86_64-binary needs a path}"; shift 2 ;;
+        --cua-helper-aarch64-binary) CUA_HELPER_ARM_BINARY="${2:?--cua-helper-aarch64-binary needs a path}"; shift 2 ;;
         --icon)            ICON_SRC="${2:?--icon needs a path}"; shift 2 ;;
         --sign-identity)   SIGN_IDENTITY="${2:?--sign-identity needs a value}"; shift 2 ;;
         --entitlements)    ENTITLEMENTS="${2:?--entitlements needs a path}"; shift 2 ;;
@@ -193,10 +212,10 @@ chmod +x "$STAGED_BINARY"
 # The daemon and the two control clients are plain executables, not nested
 # bundles, so they sit directly in Contents/MacOS. Each is fattened separately
 # for a universal build, exactly like the app binary.
-COMPANION_NAMES=("$PTY_DAEMON_NAME" "$CLI_NAME" "$MCP_NAME")
-COMPANION_SINGLE=("$PTY_DAEMON_BINARY" "$CLI_BINARY" "$MCP_BINARY")
-COMPANION_X86=("$PTY_DAEMON_X86_BINARY" "$CLI_X86_BINARY" "$MCP_X86_BINARY")
-COMPANION_ARM=("$PTY_DAEMON_ARM_BINARY" "$CLI_ARM_BINARY" "$MCP_ARM_BINARY")
+COMPANION_NAMES=("$PTY_DAEMON_NAME" "$CLI_NAME" "$MCP_NAME" "$CUA_HELPER_NAME")
+COMPANION_SINGLE=("$PTY_DAEMON_BINARY" "$CLI_BINARY" "$MCP_BINARY" "$CUA_HELPER_BINARY")
+COMPANION_X86=("$PTY_DAEMON_X86_BINARY" "$CLI_X86_BINARY" "$MCP_X86_BINARY" "$CUA_HELPER_X86_BINARY")
+COMPANION_ARM=("$PTY_DAEMON_ARM_BINARY" "$CLI_ARM_BINARY" "$MCP_ARM_BINARY" "$CUA_HELPER_ARM_BINARY")
 
 stage_companion() {
     local name="$1" single="$2" x86="$3" arm="$4"
@@ -223,6 +242,55 @@ for i in "${!COMPANION_NAMES[@]}"; do
     stage_companion "${COMPANION_NAMES[$i]}" "${COMPANION_SINGLE[$i]}" \
         "${COMPANION_X86[$i]}" "${COMPANION_ARM[$i]}"
 done
+
+# --- computer-use Swift helper app ----------------------------------------
+# The Swift helper is a nested .app because macOS attributes Accessibility and
+# Screen Recording TCC grants to its bundle identity, not to the host app. It
+# is staged under Contents/Helpers, one of the locations the Rust provider's
+# resolve_helper_path() searches beside Contents/MacOS.
+STAGED_CUA_HELPER_APP=""
+CUA_HELPER_APP_BASE=""
+stage_cua_helper_app() {
+    local provided="$CUA_HELPER_APP"
+    if [[ -z "$provided" && -n "${GOBLE_CUA_MACOS_HELPER_APP:-}" ]]; then
+        provided="$GOBLE_CUA_MACOS_HELPER_APP"
+    fi
+    if [[ -z "$provided" ]]; then
+        warn "no --cua-helper-app supplied: computer use will be unavailable in this bundle."
+        warn "build it with scripts/build-macos-cua-helper.sh --variant release and pass the .app or output directory."
+        return 0
+    fi
+    [[ -e "$provided" ]] || die "CUA helper app not found: $provided"
+    local app_path="$provided"
+    if [[ -d "$provided" && -f "$provided/current.json" ]]; then
+        local bundle
+        bundle="$(sed -n 's/.*"bundle"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$provided/current.json" | head -n1)"
+        [[ -n "$bundle" ]] || die "could not read the bundle hash from $provided/current.json"
+        if [[ -d "$provided/$bundle/$CUA_HELPER_APP_NAME" ]]; then
+            app_path="$provided/$bundle/$CUA_HELPER_APP_NAME"
+        elif [[ -d "$provided/$bundle/goble-cua-helper-dev.app" ]]; then
+            app_path="$provided/$bundle/goble-cua-helper-dev.app"
+        else
+            die "no helper .app in $provided/$bundle (expected $CUA_HELPER_APP_NAME)"
+        fi
+    fi
+    [[ -d "$app_path" ]] || die "CUA helper app is not a directory: $app_path"
+    [[ -x "$app_path/Contents/MacOS/goble-cua-native" ]] || die \
+        "CUA helper app is missing Contents/MacOS/goble-cua-native: $app_path"
+    CUA_HELPER_APP_BASE="$(basename "$app_path")"
+    case "$CUA_HELPER_APP_BASE" in
+        goble-cua-helper.app) ;;
+        goble-cua-helper-dev.app)
+            warn "bundling the development CUA helper app ($CUA_HELPER_APP_BASE); release builds should use --variant release"
+            ;;
+        *) die "CUA helper app must be named $CUA_HELPER_APP_NAME (or dev variant), got $CUA_HELPER_APP_BASE" ;;
+    esac
+    mkdir -p "$TMP_DIR/cua-helper"
+    cp -R "$app_path" "$TMP_DIR/cua-helper/$CUA_HELPER_APP_BASE"
+    STAGED_CUA_HELPER_APP="$TMP_DIR/cua-helper/$CUA_HELPER_APP_BASE"
+    log "Staged CUA helper app: $CUA_HELPER_APP_BASE"
+}
+stage_cua_helper_app
 
 # --- icon ------------------------------------------------------------------
 build_icns() {
@@ -273,6 +341,11 @@ for name in "${COMPANION_NAMES[@]}"; do
     chmod +x "$BUNDLE/Contents/MacOS/$name"
 done
 
+if [[ -n "$STAGED_CUA_HELPER_APP" ]]; then
+    mkdir -p "$BUNDLE/Contents/Helpers"
+    cp -R "$STAGED_CUA_HELPER_APP" "$BUNDLE/Contents/Helpers/$CUA_HELPER_APP_BASE"
+fi
+
 BUILD_NUMBER="${BUILD_NUMBER:-$DISPLAY_VERSION}"
 YEAR="$(date -u +%Y)"
 {
@@ -307,6 +380,13 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
         codesign --force --options runtime --timestamp \
             --sign "$SIGN_IDENTITY" "$BUNDLE/Contents/MacOS/$name"
     done
+    if [[ -n "$STAGED_CUA_HELPER_APP" ]]; then
+        codesign --force --options runtime --timestamp \
+            --sign "$SIGN_IDENTITY" \
+            "$BUNDLE/Contents/Helpers/$CUA_HELPER_APP_BASE"
+        codesign --verify --strict --verbose=2 \
+            "$BUNDLE/Contents/Helpers/$CUA_HELPER_APP_BASE"
+    fi
     codesign --force --options runtime --timestamp \
         --entitlements "$ENTITLEMENTS" \
         --sign "$SIGN_IDENTITY" "$BUNDLE"

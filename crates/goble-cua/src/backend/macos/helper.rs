@@ -321,3 +321,38 @@ fn resolve_app_bundle(app: &Path) -> Option<PathBuf> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_helper_app(root: &Path, app_name: &str) -> PathBuf {
+        let executable = root
+            .join(app_name)
+            .join("Contents")
+            .join("MacOS")
+            .join(NATIVE_EXECUTABLE);
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"helper").unwrap();
+        executable
+    }
+
+    #[test]
+    fn a_packaged_helper_app_bundle_resolves_to_its_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = fake_helper_app(&dir.path().join("Helpers"), "goble-cua-helper.app");
+        let app = dir.path().join("Helpers").join("goble-cua-helper.app");
+        let resolved = resolve_candidate(&app).expect("helper app resolves");
+        assert_eq!(resolved, fs::canonicalize(&executable).unwrap());
+    }
+
+    #[test]
+    fn a_content_addressed_receipt_directory_resolves_the_release_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let generation = dir.path().join("abc123");
+        let executable = fake_helper_app(&generation, "goble-cua-helper.app");
+        std::fs::write(dir.path().join("current.json"), r#"{"bundle":"abc123"}"#).unwrap();
+        let resolved = resolve_candidate(dir.path()).expect("receipt directory resolves");
+        assert_eq!(resolved, fs::canonicalize(&executable).unwrap());
+    }
+}

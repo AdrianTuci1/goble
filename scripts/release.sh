@@ -10,10 +10,11 @@
 #   outputs:             dist/<installers>, dist/SHA256SUMS, and optionally
 #                        dist/channel_versions.json for the updater
 #
-# The shipping set is the app, the control CLI and the MCP server, plus the
-# attachable PTY daemon on Unix. Windows runs ConPTY terminals in-process, so
-# it does not build or package goble-pty-daemon; the other platforms install
-# the set together in one directory.
+# The shipping set is the app, the control CLI, the MCP server, the
+# computer-use helper (plus the .NET/UIA engine on Windows), and on Unix the
+# attachable PTY daemon. Windows runs ConPTY terminals in-process, so it does
+# not build or package goble-pty-daemon; every packaging path installs the set
+# in one directory.
 #
 # This script never touches Tauri, npm or the legacy crates/goble-desktop tree:
 # the product shell is `apps/desktop/` (package goble-app, binary goble-app).
@@ -33,6 +34,8 @@ BIN_NAME="${BIN_NAME:-goble-app}"
 PTY_DAEMON_NAME="${PTY_DAEMON_NAME:-goble-pty-daemon}"
 CLI_NAME="${CLI_NAME:-goble-cli}"
 MCP_NAME="${MCP_NAME:-goble-mcp}"
+CUA_HELPER_NAME="${CUA_HELPER_NAME:-goble-cua-helper}"
+CUA_WINDOWS_HELPER_NAME="${CUA_WINDOWS_HELPER_NAME:-goble-cua-windows}"
 FALLBACK_VERSION="${VERSION:-0.0.0}"
 
 usage() {
@@ -234,6 +237,9 @@ HOST_BINARY="$(binary_path "$BIN_NAME" "$TARGET_DIR/release")"
 HOST_PTY_DAEMON_BINARY="$(binary_path "$PTY_DAEMON_NAME" "$TARGET_DIR/release")"
 HOST_CLI_BINARY="$(binary_path "$CLI_NAME" "$TARGET_DIR/release")"
 HOST_MCP_BINARY="$(binary_path "$MCP_NAME" "$TARGET_DIR/release")"
+HOST_CUA_HELPER_BINARY="$(binary_path "$CUA_HELPER_NAME" "$TARGET_DIR/release")"
+HOST_CUA_WINDOWS_HELPER_BINARY="$(binary_path "$CUA_WINDOWS_HELPER_NAME" "$TARGET_DIR/release")"
+HOST_CUA_WINDOWS_HELPER_DIR="${CUA_WINDOWS_HELPER_DIR:-$TARGET_DIR/release/cua-windows}"
 
 # --- signing policy ---------------------------------------------------------
 # A release is signed, or it is not a release: Gatekeeper refuses an unsigned
@@ -369,9 +375,9 @@ run_cargo_build() {
 build_release_set() {
     run_cargo_build "$1" -p "$PKG_NAME" --features webview
     if [[ "$PLATFORM" == "windows" ]]; then
-        run_cargo_build "$1" -p "$CLI_NAME" -p "$MCP_NAME"
+        run_cargo_build "$1" -p "$CLI_NAME" -p "$MCP_NAME" -p goble-cua
     else
-        run_cargo_build "$1" -p goble-pty -p "$CLI_NAME" -p "$MCP_NAME"
+        run_cargo_build "$1" -p goble-pty -p "$CLI_NAME" -p "$MCP_NAME" -p goble-cua
     fi
 }
 
@@ -379,31 +385,61 @@ build_binary() {
     if [[ "$SKIP_BUILD" -eq 1 ]]; then
         log "Skipping cargo build (--skip-build)"
         local binary
-        local expected=("$HOST_BINARY" "$HOST_CLI_BINARY" "$HOST_MCP_BINARY")
+        local expected=("$HOST_BINARY" "$HOST_CLI_BINARY" "$HOST_MCP_BINARY" "$HOST_CUA_HELPER_BINARY")
         if [[ "$PLATFORM" != "windows" ]]; then
             expected+=("$HOST_PTY_DAEMON_BINARY")
         fi
         for binary in "${expected[@]}"; do
             [[ -f "$binary" ]] || warn "expected binary not found: $binary"
         done
+        if [[ "$PLATFORM" == "windows" ]]; then
+            if [[ ! -d "$HOST_CUA_WINDOWS_HELPER_DIR" ]]; then
+                warn "expected Windows CUA publish directory not found: $HOST_CUA_WINDOWS_HELPER_DIR"
+                warn "run: scripts/cua-windows-build.ps1 -TargetRelease -SkipRust -SkipFixture -OutputDirectory target/release/cua-windows"
+            fi
+        fi
         return 0
     fi
     need cargo
     if [[ "$PLATFORM" == "windows" ]]; then
-        log "Building $PKG_NAME (webview feature), $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
+        log "Building $PKG_NAME (webview feature), $CLI_NAME, $MCP_NAME and $CUA_HELPER_NAME (release, channel: $CHANNEL, version: $VERSION)"
     else
-        log "Building $PKG_NAME (webview feature), $PTY_DAEMON_NAME, $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
+        log "Building $PKG_NAME (webview feature), $PTY_DAEMON_NAME, $CLI_NAME, $MCP_NAME and $CUA_HELPER_NAME (release, channel: $CHANNEL, version: $VERSION)"
     fi
     build_release_set ""
 }
 
 # --- packaging -------------------------------------------------------------
 package_macos() {
+    local cua_helper_app="${GOBLE_CUA_MACOS_HELPER_APP:-}"
+    if [[ -z "$cua_helper_app" && "$DRY_RUN" -eq 0 ]]; then
+        local helper_arch="arm64"
+        [[ "$(uname -m)" == "x86_64" ]] && helper_arch="x86_64"
+        local helper_out="$TARGET_DIR/cua-macos-helper-$helper_arch"
+        local helper_args=(--variant release --arch "$helper_arch" --output-directory "$helper_out")
+        if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            helper_args+=(--identity "$APPLE_SIGNING_IDENTITY")
+        fi
+        log "Building macOS CUA helper app ($helper_arch)"
+        run "$ROOT_DIR/scripts/build-macos-cua-helper.sh" "${helper_args[@]}"
+        cua_helper_app="$helper_out"
+    elif [[ -z "$cua_helper_app" ]]; then
+        cua_helper_app="$TARGET_DIR/cua-macos-helper"
+    fi
+    if [[ "$UNIVERSAL" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+        if [[ -n "${GOBLE_CUA_MACOS_HELPER_APP:-}" ]]; then
+            warn "GOBLE_CUA_MACOS_HELPER_APP is packaged as supplied; a universal build needs a universal helper app for both slices"
+        else
+            warn "the macOS CUA helper app was built for the host arch only; a universal .app needs a universal helper app (use per-arch release builds or set GOBLE_CUA_MACOS_HELPER_APP)"
+        fi
+    fi
     local bundle_args=(
         --binary "$HOST_BINARY"
         --pty-daemon-binary "$HOST_PTY_DAEMON_BINARY"
         --cli-binary "$HOST_CLI_BINARY"
         --mcp-binary "$HOST_MCP_BINARY"
+        --cua-helper-binary "$HOST_CUA_HELPER_BINARY"
+        --cua-helper-app "$cua_helper_app"
         --outdir "$OUTDIR" --version "$VERSION"
     )
     if [[ "$UNIVERSAL" -eq 1 ]]; then
@@ -422,6 +458,8 @@ package_macos() {
             --cli-aarch64-binary "$arm_dir/$CLI_NAME"
             --mcp-x86_64-binary "$intel_dir/$MCP_NAME"
             --mcp-aarch64-binary "$arm_dir/$MCP_NAME"
+            --cua-helper-x86_64-binary "$intel_dir/$CUA_HELPER_NAME"
+            --cua-helper-aarch64-binary "$arm_dir/$CUA_HELPER_NAME"
         )
     fi
     run "$PKG_DIR/macos/make-bundle.sh" "${bundle_args[@]}"
@@ -438,18 +476,21 @@ package_linux() {
                           --pty-daemon-binary "$HOST_PTY_DAEMON_BINARY" \
                           --cli-binary "$HOST_CLI_BINARY" \
                           --mcp-binary "$HOST_MCP_BINARY" \
+                          --cua-helper-binary "$HOST_CUA_HELPER_BINARY" \
                           --outdir "$OUTDIR" --version "$VERSION" ;;
             deb)      run "$PKG_DIR/linux/make-deb.sh" \
                           --binary "$HOST_BINARY" \
                           --pty-daemon-binary "$HOST_PTY_DAEMON_BINARY" \
                           --cli-binary "$HOST_CLI_BINARY" \
                           --mcp-binary "$HOST_MCP_BINARY" \
+                          --cua-helper-binary "$HOST_CUA_HELPER_BINARY" \
                           --outdir "$OUTDIR" --version "$VERSION" ;;
             tarball)  run "$PKG_DIR/linux/make-tarball.sh" \
                           --binary "$HOST_BINARY" \
                           --pty-daemon-binary "$HOST_PTY_DAEMON_BINARY" \
                           --cli-binary "$HOST_CLI_BINARY" \
                           --mcp-binary "$HOST_MCP_BINARY" \
+                          --cua-helper-binary "$HOST_CUA_HELPER_BINARY" \
                           --outdir "$OUTDIR" --version "$VERSION" ;;
         esac
     done
@@ -462,7 +503,10 @@ package_windows() {
     run "$ps" -NoProfile -ExecutionPolicy Bypass -File "$PKG_DIR/windows/build-installer.ps1" \
         -Version "$VERSION" -SourceBinary "$HOST_BINARY" -OutDir "$OUTDIR" \
         -CliBinary "$HOST_CLI_BINARY" \
-        -McpBinary "$HOST_MCP_BINARY"
+        -McpBinary "$HOST_MCP_BINARY" \
+        -CuaHelperBinary "$HOST_CUA_HELPER_BINARY" \
+        -CuaWindowsHelperBinary "$HOST_CUA_WINDOWS_HELPER_BINARY" \
+        -CuaWindowsHelperDir "$HOST_CUA_WINDOWS_HELPER_DIR"
 }
 
 build_binary

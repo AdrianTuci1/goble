@@ -89,6 +89,64 @@ pub(crate) fn platform_open_external(url: &str) -> Result<(), String> {
     Err(format!("no external opener on this platform: {url}"))
 }
 
+/// One program + fixed arguments used to open the OS notification preference
+/// page. Kept separate from spawning so every platform's command construction
+/// is unit-testable on the Linux host too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingsLauncher {
+    pub program: &'static str,
+    pub args: Vec<String>,
+}
+
+/// macOS notification preference pane (System Settings extension).
+#[allow(dead_code)]
+pub(crate) fn macos_notification_settings_command() -> SettingsLauncher {
+    SettingsLauncher {
+        program: "open",
+        args: vec![
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension".to_string(),
+        ],
+    }
+}
+
+/// Linux notification settings candidates, first available wins: GNOME, then
+/// KDE Plasma 5 and KDE Plasma 6.
+#[allow(dead_code)]
+pub(crate) fn linux_notification_settings_commands() -> Vec<SettingsLauncher> {
+    vec![
+        SettingsLauncher {
+            program: "gnome-control-center",
+            args: vec!["notifications".to_string()],
+        },
+        SettingsLauncher {
+            program: "systemsettings5",
+            args: vec!["kcm_notifications".to_string()],
+        },
+        SettingsLauncher {
+            program: "systemsettings",
+            args: vec!["kcm_notifications".to_string()],
+        },
+    ]
+}
+
+/// Windows Settings deep link for notification preferences.
+#[allow(dead_code)]
+pub(crate) fn windows_notification_settings_command() -> SettingsLauncher {
+    SettingsLauncher {
+        program: "explorer",
+        args: vec!["ms-settings:notifications".to_string()],
+    }
+}
+
+fn spawn_settings_command(command: &SettingsLauncher) -> Result<(), String> {
+    let child = std::process::Command::new(command.program)
+        .args(&command.args)
+        .spawn()
+        .map_err(|e| format!("could not launch `{}`: {e}", command.program))?;
+    goble_ui::platform::reap_child(child);
+    Ok(())
+}
+
 /// Open the operating system's notification preferences page from Settings →
 /// Application. Each platform is launched directly with fixed arguments, never
 /// through a shell.
@@ -98,24 +156,13 @@ pub(crate) fn open_system_notification_settings() -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn platform_open_notification_settings() -> Result<(), String> {
-    let child = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
-        .spawn()
-        .map_err(|e| format!("could not launch `open`: {e}"))?;
-    goble_ui::platform::reap_child(child);
-    Ok(())
+    spawn_settings_command(&macos_notification_settings_command())
 }
 
 #[cfg(target_os = "linux")]
 fn platform_open_notification_settings() -> Result<(), String> {
-    let attempts: [(&str, &[&str]); 3] = [
-        ("gnome-control-center", &["notifications"]),
-        ("systemsettings5", &["kcm_notifications"]),
-        ("systemsettings", &["kcm_notifications"]),
-    ];
-    for (program, args) in attempts {
-        if let Ok(child) = std::process::Command::new(program).args(args).spawn() {
-            goble_ui::platform::reap_child(child);
+    for command in linux_notification_settings_commands() {
+        if spawn_settings_command(&command).is_ok() {
             return Ok(());
         }
     }
@@ -124,15 +171,75 @@ fn platform_open_notification_settings() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn platform_open_notification_settings() -> Result<(), String> {
-    let child = std::process::Command::new("explorer")
-        .arg("ms-settings:notifications")
-        .spawn()
-        .map_err(|e| format!("could not launch `explorer`: {e}"))?;
-    goble_ui::platform::reap_child(child);
-    Ok(())
+    spawn_settings_command(&windows_notification_settings_command())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn platform_open_notification_settings() -> Result<(), String> {
     Err("no system notification settings page on this platform".to_string())
+}
+
+#[cfg(test)]
+mod notification_settings_tests {
+    use super::*;
+
+    #[test]
+    fn macos_notification_settings_uses_the_notifications_extension_url() {
+        let command = macos_notification_settings_command();
+        assert_eq!(command.program, "open");
+        assert_eq!(
+            command.args,
+            vec!["x-apple.systempreferences:com.apple.Notifications-Settings.extension"]
+        );
+    }
+
+    #[test]
+    fn linux_notification_settings_tries_gnome_then_kde5_then_kde6() {
+        let commands = linux_notification_settings_commands();
+        assert_eq!(commands.len(), 3);
+        assert_eq!(commands[0].program, "gnome-control-center");
+        assert_eq!(commands[0].args, vec!["notifications"]);
+        assert_eq!(commands[1].program, "systemsettings5");
+        assert_eq!(commands[1].args, vec!["kcm_notifications"]);
+        assert_eq!(commands[2].program, "systemsettings");
+        assert_eq!(commands[2].args, vec!["kcm_notifications"]);
+    }
+
+    #[test]
+    fn windows_notification_settings_opens_the_notifications_deep_link() {
+        let command = windows_notification_settings_command();
+        assert_eq!(command.program, "explorer");
+        assert_eq!(command.args, vec!["ms-settings:notifications"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_notification_settings_command_is_spawned_directly_with_fixed_arguments() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let log = dir.path().join("settings-args.log");
+        let program = dir.path().join("fake-settings");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+        )
+        .expect("write fake settings program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake settings program");
+        let program: &'static str =
+            Box::leak(program.to_string_lossy().into_owned().into_boxed_str());
+        let command = SettingsLauncher {
+            program,
+            args: vec!["notifications".to_string()],
+        };
+        spawn_settings_command(&command).expect("spawn fake settings program");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !log.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let written = std::fs::read_to_string(&log).expect("settings args log");
+        assert_eq!(written.trim(), "notifications");
+    }
 }

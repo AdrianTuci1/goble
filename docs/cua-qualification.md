@@ -107,10 +107,10 @@ Status on this Linux host: **BLOCKED — not executed** (no Windows/UIA desktop,
 no .NET 10 SDK, no interactive Windows VM/CI dispatch in this session).
 What exists and is checked on Linux: Rust contract/wire-shape tests, C# helper
 source and WinForms desktop fixture, Windows CI workflow
-(`.github/workflows/cua-windows.yml`) running portable protocol tests,
-publishing `goble-cua-windows.exe`/`goble-cua-desktop-fixture.exe` beside
-`goble-cua-helper.exe` and running `cargo test -p goble-cua` on
-`windows-latest`.
+(active `desktop-platform-unit-windows` job in `.github/workflows/ci.yml`
+running portable protocol tests and Rust CUA/updater contract tests on
+`windows-latest`; `docs/cua-windows-ci.yml` also carries the publish/fixture
+qualification workflow template).
 
 Completed deliverables ready for a Windows host/CI:
 
@@ -122,7 +122,10 @@ Completed deliverables ready for a Windows host/CI:
   AUMID/exe identity, window/HWND, UIA tree/snapshot/actions, WGC screenshot,
   background window-message input without cursor movement, held-input release,
   and the explicit SendInput system-input gate.
-- `.github/workflows/cua-windows.yml` supports manual dispatch input
+- The qualification workflow template `docs/cua-windows-ci.yml` (not active as
+  `.github/workflows/cua-windows.yml` in this branch; the portable protocol
+  tests and Rust CUA contract tests run in the active
+  `desktop-platform-unit-windows` CI job) supports manual dispatch input
   `qualify_desktop` for the live fixture step (non-blocking if a runner has no
   interactive desktop); no pass is claimed until logs/evidence exist.
 
@@ -131,6 +134,22 @@ Expected run on an unlocked Windows 10 19041+/11 desktop/VM:
 ```powershell
 ./scripts/verify-windows-cua.ps1 -TargetRelease -RunDesktopFixture
 ```
+
+## 3.5 Release packaging of the CUA helpers (TODO 2570)
+
+The release packaging scripts now ship the helper set: Linux AppImage/.deb/
+tar include `goble-cua-helper`; the Windows Inno installer includes
+`goble-cua-helper.exe` + `goble-cua-windows.exe`; the macOS bundle includes
+`Contents/MacOS/goble-cua-helper` + `Contents/Helpers/goble-cua-helper.app`
+(built/signed by `scripts/build-macos-cua-helper.sh --variant release` in the
+release workflow). `crates/goble-cua/tests/packaging_contract.rs` runs the
+Linux packaging scripts against fake binaries and inspects the artifacts, and
+statically checks the Windows/macOS scripts and release workflow. This does
+not change the runtime qualification status above: macOS/Windows desktop and
+live Wayland portal qualification remain target-OS manual work, and the
+shipped Linux helper is built without `wayland-pipewire` so PipeWire capture
+returns `PIPEWIRE_UNAVAILABLE` until rebuilt with that feature. See
+`docs/platform-support.md` for the feature matrix.
 
 ## 4. Four-level / consent / background-first semantics
 

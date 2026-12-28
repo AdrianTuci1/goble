@@ -42,6 +42,7 @@ ship as `.dmg`, `.deb`, `.tar.gz` and `Goble-<version>-win-x64-setup.exe` on
 
 Configuration, remote access and the phone client are documented in `~/.goble/docs/user-guide` and
 in [`docs/`](docs): [architecture](docs/ARCHITECTURE.md),
+[platform support](docs/platform-support.md),
 [substrate](docs/substrate-architecture.md), [remote sandboxes](docs/remote-sandboxes.md),
 [mobile client](docs/mobile-remote.md).
 

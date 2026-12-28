@@ -18,11 +18,17 @@ packaging/
   windows/             goble.iss, build-installer.ps1
 ```
 
+Every installer also ships the computer-use helper set: `goble-cua-helper` on
+all three platforms, plus `goble-cua-windows.exe` (the .NET/UIA engine spawned
+by the Rust helper) on Windows and the signed `goble-cua-helper.app` Swift
+helper app inside `Goble.app/Contents/Helpers/` on macOS. See
+[Computer-use helper packaging](#computer-use-helper-packaging) below.
+
 ## Quick start
 
 ```bash
 # Build once, then package for this host (unsigned unless secrets are set)
-cargo build --release -p goble-app
+cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp -p goble-cua
 scripts/release.sh                      # installers + dist/SHA256SUMS
 scripts/release.sh --manifest           # ... plus dist/channel_versions.json
 scripts/release.sh --dry-run            # print the plan, build nothing
@@ -40,10 +46,23 @@ packaging/linux/make-appimage.sh --binary target/release/goble-app --outdir dist
 packaging/linux/make-deb.sh      --binary target/release/goble-app --outdir dist
 packaging/linux/make-tarball.sh  --binary target/release/goble-app --outdir dist
 
-# Windows, from PowerShell
+# Windows, from PowerShell (build the .NET helper publish directory first)
+./scripts/cua-windows-build.ps1 -TargetRelease -SkipRust -SkipFixture `
+    -OutputDirectory target/release/cua-windows
 ./packaging/windows/build-installer.ps1 -Version 0.1.0 `
-    -SourceBinary target/release/goble-app.exe -OutDir dist
+    -SourceBinary target/release/goble-app.exe `
+    -CuaWindowsHelperDir target/release/cua-windows -OutDir dist
 ```
+
+Each packaging script takes `--cua-helper-binary` (default
+`target/release/goble-cua-helper`, `.exe` on Windows); the Windows installer
+script additionally takes `-CuaWindowsHelperDir` (the whole .NET publish
+directory, default `target/release/cua-windows` when present, otherwise a
+single `-CuaWindowsHelperBinary` fallback) so the helper's managed/native
+runtime files are installed beside `goble-cua-windows.exe` in `{app}`.
+`scripts/release.sh` passes all of them automatically. The macOS bundle script takes `--cua-helper-app` pointing
+at the `goble-cua-helper.app` (or its `current.json` build directory) produced
+by `scripts/build-macos-cua-helper.sh --variant release`.
 
 Every script takes `--help`.
 
@@ -56,7 +75,8 @@ Every script takes `--help`.
 | Linux (`.deb`) | `dpkg-deb` (`dpkg-dev`) | |
 | Linux (RPM) | `rpmbuild` (`rpm`) | prerequisite for the roadmap only — no `.spec` exists yet, see *Not covered yet* |
 | Linux (built from source) | `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libxcb1-dev`, `libvulkan-dev`, `libgl1-mesa-dev`, `libfontconfig1-dev`, `libfreetype-dev`; for release/`--features webview`: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` | compile-time only; default/test builds stay GTK-free |
-| Windows | Inno Setup 6 (`ISCC.exe`) | `choco install innosetup --version=6.3.3`, or set `INNO_SETUP_ISCC` |
+| Windows | Inno Setup 6 (`ISCC.exe`) and .NET 10 SDK (for `goble-cua-windows.exe`) | `choco install innosetup --version=6.3.3`, or set `INNO_SETUP_ISCC`; `dotnet` 10.x must be on `PATH` |
+| macOS (CUA helper app) | Xcode CLT / Swift 6 (`xcrun swift`, `codesign`) and `python3` | `scripts/build-macos-cua-helper.sh --variant release` builds/signs the nested `.app` |
 | All | Rust ≥ 1.86, `python3` (only for `sign-manifest.sh`) | |
 
 `appimagetool` is not in most distro repos; download the AppImage, `chmod +x`
@@ -306,6 +326,42 @@ Ed25519 is implemented inline in `sign-manifest.sh` using only `hashlib`, so no
 third-party Python package is needed. The implementation is checked against the
 RFC 8032 test vectors.
 
+## Computer-use helper packaging
+
+The release workflow builds `goble-cua` into `goble-cua-helper` on every
+platform and packages the helper set next to the app so installed builds have
+Computer Use available instead of a missing-helper error:
+
+- **Linux** — `make-appimage.sh`, `make-deb.sh` and `make-tarball.sh` require
+  and install `goble-cua-helper` beside `goble-app` (`usr/bin/` in the
+  AppImage and `.deb`, archive root in the tarball). The `.deb` declares
+  `Recommends: libnotify-bin, xdg-desktop-portal`; computer-use runtime
+  requirements and Wayland/PipeWire limits are in
+  [docs/computer-use.md](../docs/computer-use.md) and
+  [docs/platform-support.md](../docs/platform-support.md). The shipped helper
+  is built without the optional `wayland-pipewire` feature.
+- **Windows** — `build-installer.ps1` requires `goble-cua-helper.exe` (Rust
+  wrapper) and the `.NET`/UIA publish output (`goble-cua-windows.exe` plus its
+  self-contained runtime DLLs/config), signs the executables when signing is
+  configured, and `goble.iss` installs both into `{app}` beside
+  `goble-app.exe`. `scripts/cua-windows-build.ps1` publishes the .NET helper;
+  the release workflow passes `-SkipFixture -OutputDirectory
+  <targetDir>/cua-windows` and then `-CuaWindowsHelperDir` to the installer, so
+  the whole publish directory is staged and copied rather than a lone exe.
+- **macOS** — `make-bundle.sh` puts the Rust wrapper in `Contents/MacOS/` and
+  copies + signs the Swift helper app into `Contents/Helpers/goble-cua-helper.app`
+  before sealing `Goble.app`. `make-dmg.sh` then signs/notarizes the outer
+  bundle and image. The Rust provider's lookup order (`GOBLE_CUA_MACOS_HELPER`,
+  beside the current executable, `Contents/{Helpers,Resources}`, dev checkout)
+  is implemented in `crates/goble-cua/src/backend/macos/helper.rs`.
+
+Contract tests on Linux (`cargo test -p goble-cua --test packaging_contract`)
+run the Linux packaging scripts against fake shipping binaries and inspect the
+`.deb`/tarball/AppDir contents, and statically check the Windows/macOS scripts
+and `.github/workflows/release.yml` carry the helpers. Live macOS/Windows
+desktop qualification remains target-OS manual work; see
+[docs/cua-qualification.md](../docs/cua-qualification.md).
+
 ## Windows installer notes
 
 * Per-user install (`PrivilegesRequired=lowest`); `{autopf}` resolves to
@@ -348,6 +404,13 @@ RFC 8032 test vectors.
 * **macOS PKG installer.** Only the DMG drag-to-Applications flow.
 * **ARM64 Linux and Windows CI builds.** The scripts accept `--arch` for both,
   but the workflow matrix builds Linux x86_64 and Windows x64 only.
+* **Browser/WebView release packaging.** The release build does not enable the
+  optional `webview` feature and installers do not bundle or declare
+  WebKitGTK/WebView2/GTK runtime pieces; see `docs/platform-support.md`.
+* **Live CUA helper qualification** on macOS/Windows and live Wayland
+  portal/PipeWire capture are not run by the Linux packaging tests; the helper
+  files are packaged and the portable tests run, but desktop qualification is
+  manual/target-OS (see `docs/cua-qualification.md`).
 * **Code signing in the release workflow** is wired to repository secrets
   (`APPLE_*`, `WINDOWS_SIGN_*`) and now fails the build when they are absent,
   rather than publishing an unsigned artifact; it is not exercised until those

@@ -143,6 +143,8 @@ fn haystacks(hint: &ShortcutHint) -> Vec<String> {
         }
     }
     stacks.push(hint.keys().join("").to_lowercase());
+    stacks.push(hint.keys().join("+").to_lowercase());
+    stacks.push(hint.keys().join(" ").to_lowercase());
     stacks.push(
         hint.keys()
             .iter()

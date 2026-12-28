@@ -27,3 +27,11 @@ git apply docs/workflow-patches/release.yml.patch
 or paste the changed files through the GitHub web editor with a
 workflow-capable account. The rest of the change (scripts, packaging, source,
 tests, docs) does not touch `.github/workflows/` and applies independently.
+
+The packaging contract test (`crates/goble-cua/tests/packaging_contract.rs`)
+accepts either the applied workflow or this exact patch and verifies with
+`git apply --check` that the patch still applies cleanly to the current
+workflow. Until the patches are applied, GitHub-triggered release builds keep
+the old build set (no webview feature, no CUA helpers, old Windows packaging)
+and the new Linux/Windows desktop CI jobs do not run; `scripts/release.sh` and
+the packaging scripts already implement the new set locally.

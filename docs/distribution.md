@@ -36,7 +36,10 @@ updater installs what the manifest names, which is why the AppImage is
 preferred over the archive: it is the one file a running app can replace.
 
 The release binary is built with the `webview` feature so the Browser tab uses
-the platform-native engine (WKWebView / WebView2 / WebKitGTK). Runtime
+the platform-native engine (WKWebView / WebView2 / WebKitGTK). `scripts/release.sh`
+already does this; the matching `.github/workflows/release.yml` change is
+carried in [`docs/workflow-patches/release.yml.patch`](workflow-patches/release.yml.patch)
+until the owner applies it (this branch's OAuth token lacks `workflow` scope). Runtime
 requirements — WebView2 Evergreen Runtime on Windows, GTK 3 + WebKitGTK 4.1 on
 Linux (declared by the `.deb`, documented for the AppImage/tarball), none extra
 on macOS — are listed in [browser-webview.md](browser-webview.md) and

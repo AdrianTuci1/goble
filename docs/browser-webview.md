@@ -14,9 +14,13 @@ window loop, not an offscreen screenshot loop and not Electron:
 The native Browser is behind the optional `webview` feature
 (`apps/desktop` → `goble-ui` → `wry` + `gtk` on Linux):
 
-- **Release builds**: `.github/workflows/release.yml` builds `goble-app` with
-  `--features webview`, and `scripts/release.sh` does the same for local
-  release builds and universal macOS slices.
+- **Release builds**: `scripts/release.sh` builds `goble-app` with
+  `--features webview` for local release builds and universal macOS slices.
+  The `.github/workflows/release.yml` equivalent is carried in
+  [`docs/workflow-patches/release.yml.patch`](workflow-patches/release.yml.patch)
+  because this branch's OAuth token lacks the `workflow` scope; until the
+  owner applies that patch, GitHub-triggered release builds still use the old
+  webview-free build command.
 - **Linux release prerequisites**: `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`
   (installed in the release workflow's Linux job).
 - **Default and test builds stay GTK-free**: `cargo check --workspace

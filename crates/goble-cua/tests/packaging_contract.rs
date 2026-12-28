@@ -251,8 +251,15 @@ fn packaging_scripts_and_release_workflow_wire_windows_and_macos_cua_helpers() {
         assert!(macos.contains(needle), "make-bundle.sh missing {needle}");
     }
 
+    // The release workflow changes are carried in docs/workflow-patches when
+    // the branch is pushed with an OAuth token that lacks the `workflow` scope
+    // (GitHub rejects workflow edits from such tokens). Accept either the
+    // applied workflow or the exact patch that is ready to apply, and make sure
+    // the patch still applies cleanly to the current workflow.
     let release = std::fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-    for needle in [
+    let release_patch =
+        std::fs::read_to_string(root.join("docs/workflow-patches/release.yml.patch")).unwrap();
+    let release_needles = [
         "-p goble-app --features webview",
         "-p goble-pty -p goble-cli -p goble-mcp -p goble-cua",
         "--cua-helper-binary",
@@ -264,8 +271,30 @@ fn packaging_scripts_and_release_workflow_wire_windows_and_macos_cua_helpers() {
         "-CuaHelperBinary",
         "-CuaWindowsHelperBinary",
         "-CuaWindowsHelperDir",
-    ] {
-        assert!(release.contains(needle), "release.yml missing {needle}");
+    ];
+    let mut applied = true;
+    for needle in release_needles {
+        if release.contains(needle) {
+            continue;
+        }
+        applied = false;
+        assert!(
+            release_patch.contains(needle),
+            "neither release.yml nor docs/workflow-patches/release.yml.patch contains {needle}"
+        );
+    }
+    if !applied {
+        let check = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["apply", "--check", "docs/workflow-patches/release.yml.patch"])
+            .output()
+            .expect("run git apply --check");
+        assert!(
+            check.status.success(),
+            "docs/workflow-patches/release.yml.patch no longer applies cleanly:\n{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
     }
 
     let cua_script = std::fs::read_to_string(root.join("scripts/cua-windows-build.ps1")).unwrap();

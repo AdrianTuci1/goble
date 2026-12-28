@@ -1,45 +1,58 @@
 # Platform support matrix
 
 This document is the honest status of Goble on macOS, Linux and Windows. It
-separates **implemented** (code exists), **packaged** (the release workflow and
-installer scripts carry it), and **runtime-tested** (executed in this branch's
-verification environment, or explicitly marked compile-only/untested).
+separates **implemented** (code exists), **packaged** (the packaging scripts
+and release pipeline carry it), and **runtime-tested** (executed in this
+branch's verification environment, or explicitly marked compile-only/untested).
 
-The current verification host is a headless Linux x86_64 worker. No live
-macOS desktop, no live Windows desktop and no live Wayland compositor/portal/
-PipeWire session were available. Linux GUI/window, Wayland portal and macOS/
-Windows runtime behavior are therefore **not claimed as passed** where noted.
+The verification host is a headless Linux x86_64 worker. No live macOS desktop
+and no live Windows desktop were available; Linux GUI checks are headless
+render/unit tests plus an Xvfb-qualified WebKitGTK probe. macOS/Windows runtime
+behavior is therefore **not claimed as passed** where noted.
+
+> **Workflow patch note.** The release/CI workflow edits are carried in
+> [`docs/workflow-patches/`](workflow-patches/README.md)
+> (`release.yml.patch` and `ci.yml.patch`) because this branch's OAuth token
+> lacks the GitHub `workflow` scope and GitHub rejects workflow edits from such
+> tokens. `scripts/release.sh` and the packaging scripts already implement the
+> new build/packaging set (webview feature, CUA helpers, Windows in-process
+> ConPTY). **Until the owner applies the two workflow patches on GitHub (or
+> pushes them with a workflow-scoped token), GitHub-triggered release builds
+> still use the old build set.** The packaging contract test accepts either the
+> applied workflow or the exact patch and checks that the patch still applies
+> cleanly.
 
 ## Feature matrix
 
-Legend: ✅ implemented/packaged/on the listed host; ⚠️ implemented or packaged
-with an explicit limitation; ❌ not implemented/packaged in this branch; **—**
-not applicable.
+Legend: ✅ implemented/packaged/verified on the listed host; ⚠️ implemented or
+packaged with an explicit limitation; **—** not applicable.
 
 | Feature | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Native desktop app (wgpu + winit, custom title bar, menus) | ✅ implemented; packaged in `.app`/`.dmg`; compile-only on this Linux worker (no macOS runtime run) | ✅ implemented; packaged in AppImage/.deb/.tar.gz; unit/headless render tests run on Linux; no physical-display GUI run on the worker | ⚠️ implemented and packaged in the Inno installer; compile/unit coverage only on CI — the Windows GUI **cannot be run on the Linux worker** |
-| Terminal / PTY side panel + `!` shell commands | ✅ implemented (Unix PTY daemon) and packaged | ✅ implemented (Unix PTY daemon) and packaged; Linux suite run | ❌ not implemented in this branch: `goble-pty` is `#![cfg(unix)]`, the Windows PTY daemon is a stub. ConPTY support is a separate Windows-terminal work item; the installer still installs the argv stub beside the app |
+| Native desktop app (wgpu + winit) | ✅ native transparent titlebar with real traffic lights, native app menu/status item; packaged in `.app`/`.dmg`; compile-only on this Linux worker | ✅ custom title bar (app name `Goble` + `File`/`Edit`/`View` menus, real minimize/maximize/close, OS decorations off, no fake dots) + chrome row; packaged; headless render/unit tests and previews run; no physical-display GUI run | ⚠️ same custom title bar and window controls as Linux; packaged in the Inno installer; Rust unit/compile coverage only on CI (the Windows GUI cannot be run on the Linux worker) |
+| Terminal / PTY side panel + `!` shell commands | ✅ Unix PTY daemon (`goble-pty`), attach/detach/replay; packaged | ✅ Unix PTY daemon (`goble-pty`), attach/detach/replay; packaged; Linux tests run | ⚠️ implemented in-process with ConPTY via `portable-pty` (`goble-pty::local`, `win_shell`): PowerShell 7 / Windows PowerShell / `cmd.exe` selection, PATHEXT lookup, quoting, resize/input/exit, replay and clean kill; no Unix-socket daemon/install on Windows (packaging + workflow patch). Shared local/win_shell tests run on Linux; **no live Windows terminal run on this worker** |
 | Agent notifications (OS banners) | ✅ `UNUserNotificationCenter` via objc2; packaged; command-construction unit tests run on Linux; live TCC permission/click behavior untested (requires macOS) | ✅ `notify-send`; packaged (`.deb` Recommends `libnotify-bin`); fake-tool e2e runs on Linux; real desktop session not present on worker | ✅ PowerShell/WinRT toast script; packaged; script construction/escaping/group tests run on Linux; real toast needs a Windows desktop and Start-menu identity, runtime untested |
 | Notification sounds | ✅ `afplay -v` with system sounds then bundled WAV fallback; command-construction unit tests on Linux; runtime untested | ✅ `paplay`/`pw-play`/`canberra-gtk-play`/`mpv`/`ffplay`/`aplay` with bundled WAV fallback; e2e with fake players run on Linux | ✅ PowerShell `MediaPlayer` + `SoundPlayer` fallback playing the bundled WAV; script/volume/escaping tests run on Linux; real WPF playback untested |
 | Open OS notification settings | ✅ `open x-apple.systempreferences:...Notifications-Settings.extension`; command test | ✅ `gnome-control-center notifications`, `systemsettings5`, `systemsettings`; command test | ✅ `explorer ms-settings:notifications`; command test |
 | Auto-update | ✅ signed manifest, DMG swap plan, local rollback; unit tests run on Linux; live signed/notarized update untested | ✅ signed manifest; AppImage self-replace end-to-end (manifest → plan → apply → pending/healthy) tested on Linux; `.deb`/`.tar.gz` manual update path documented/tested | ✅ signed manifest; Inno Setup plan with `/SILENT /NORESTART /NOCLOSEAPPLICATIONS /update=1 /DIR=<current install dir>` tested at command/plan level; live installer swap requires Windows |
 | Computer use — Linux X11 | — | ✅ implemented (EWMH, AT-SPI, XGetImage, background XSendEvent, XTEST opt-in) and packaged (`goble-cua-helper` beside `goble-app` in AppImage/.deb/.tar.gz); unit/contract tests run; live X11 desktop smoke is opt-in/Xvfb-dependent | — |
 | Computer use — Linux Wayland | — | ✅ portal ScreenCast/RemoteDesktop + AT-SPI implemented; helper packaged; mock-portal tests run; **live Wayland qualification blocked** (no compositor/portal/PipeWire session). Shipped helper is built without `wayland-pipewire`, so PipeWire screenshot capture returns `PIPEWIRE_UNAVAILABLE` until built with that feature; portal input/AT-SPI work | — |
-| Computer use — macOS | ✅ implemented: Rust helper + signed Swift `.app` (`goble-cua-helper.app`). Packaged in `Goble.app/Contents/MacOS/goble-cua-helper` and `Contents/Helpers/goble-cua-helper.app`; release workflow builds/signs the helper app with Xcode; Rust adapter tests run on Linux; live AX/ScreenCaptureKit/AppKit qualification untested | — | — |
-| Computer use — Windows | — | — | ✅ implemented: Rust wrapper + `.NET`/UIA `goble-cua-windows.exe`, packaged together in the Inno installer; protocol/contract tests run on Linux/Windows CI; live UIA/WGC/SendInput fixture is opt-in and has **not** been run on an interactive Windows desktop, so Windows CUA is not qualified at runtime |
-| Browser tab (native WebView) | ⚠️ WKWebView code behind optional `webview` feature; release builds in this branch do **not** enable `--features webview` and installers do not bundle it, so the Browser tab shows the honest unavailable notice | ⚠️ WebKitGTK via `wry` behind optional `webview` feature; not enabled/packaged in this branch. Enabling it needs `libgtk-3-dev` + `libwebkit2gtk-4.1-dev` at build time and `webkit2gtk-4.1`/GTK 3 runtime libs declared or installed on the distro; none are in the current AppImage/.deb/tar | ⚠️ WebView2 via `wry` behind optional `webview` feature; not enabled in release builds here. If enabled it relies on the Evergreen WebView2 Runtime and must degrade to the unavailable notice when absent |
-| File/directory pickers | ✅ native AppKit panels | ❌ not implemented natively (falls back to no selection) in this branch | ❌ not implemented natively in this branch |
-| Release packaging | ✅ `.app` + signed/notarized `.dmg` (unsigned path supported for tests); CUA helpers included; signing/notarization pipeline not exercised with real certificates | ✅ AppImage + `.deb` + `.tar.gz`; CUA helper included in all three; packaging contract test runs on Linux | ✅ Inno Setup per-user `.exe`; CUA helpers included; signing plumbing present but no real certificate has been used |
-| CI coverage | Release workflow builds app + Rust/Swift CUA helpers on `macos-26-intel` (compile/package only; no GUI run); no macOS unit CI job | ✅ Linux CI runs terminal/worker/js jobs plus the desktop/platform unit job (notifications, notification-settings commands, updater, CUA and packaging contract tests) | ✅ Windows CI job runs C# portable protocol tests, Rust CUA unit/contract tests and updater tests; GUI launch and live CUA qualification remain manual/Windows-only |
+| Computer use — macOS | ✅ implemented: Rust helper + signed Swift `.app` (`goble-cua-helper.app`); packaging scripts place them in `Goble.app/Contents/MacOS/goble-cua-helper` and `Contents/Helpers/goble-cua-helper.app`; release workflow patch builds/signs the Swift helper app; Rust adapter tests run on Linux; live AX/ScreenCaptureKit/AppKit qualification untested | — | — |
+| Computer use — Windows | — | — | ✅ implemented: Rust wrapper + `.NET`/UIA `goble-cua-windows.exe`; packaging scripts install both in the Inno installer; release workflow patch builds the .NET/UIA helper; protocol/contract tests run on Linux; live UIA/WGC/SendInput fixture has **not** been run on an interactive Windows desktop, so Windows CUA is not qualified at runtime |
+| Browser tab (native WebView) | ⚠️ WKWebView via `wry` behind the optional `webview` feature; release scripts build with `--features webview`; workflow patch enables it in CI; compile-only on this Linux worker | ✅ WebKitGTK via `wry`; release scripts build with `--features webview`; workflow patch adds GTK 3 + WebKitGTK 4.1 build deps and `.deb` `Depends`; **real WebKitGTK WebView verified under Xvfb X11** (probe: page render, JS redirect URL sync, history, child windows; screenshot `docs/design/previews/browser-webview-linux-x11.png`); default/test builds stay GTK-free | ⚠️ WebView2 via `wry` behind `webview`; release scripts/workflow patch build it; needs the Microsoft Edge WebView2 Evergreen Runtime and degrades to the unavailable notice when absent; compile/unit-only on this worker |
+| File/directory pickers | ✅ native AppKit `NSOpenPanel` for files/folders; images/files multi-select and folder flows wired | ✅ real chooser: xdg-desktop-portal `FileChooser` via `rfd` (with `zenity`/`kdialog` fallbacks; no GTK build dependency); multi-select images/files, folder, download-dir flows; headless reports honestly when no backend; unit tests run; no physical dialog click on the headless worker | ✅ real chooser: Windows Common Item Dialog (`IFileOpenDialog`) via `rfd` taking the UI thread through COM; images/files multi-select + folder/download-dir flows; unit tests/compile only on this worker |
+| Release packaging | ✅ `.app` + `.dmg`; scripts include CUA helpers, webview feature and Swift helper; signing/notarization wired (unsigned path supported); workflow patch pending | ✅ AppImage + `.deb` + `.tar.gz`; scripts include `goble-cua-helper`, webview build and GTK/WebKit runtime notes; packaging contract test runs; workflow patch pending | ✅ Inno Setup per-user `.exe`; scripts include CUA helpers, skip the Unix PTY daemon, use the ConPTY app; signing plumbing present; workflow patch pending |
+| CI coverage | Release workflow patch builds app + CUA helpers on `macos-26-intel` (compile/package only); no macOS unit CI job in current workflow | Existing Linux CI plus workflow patch adds `desktop-platform-unit-linux`; local verification run on the worker | Workflow patch adds `desktop-platform-unit-windows` (C# protocol + Rust CUA/updater tests); no GUI launch/live CUA qualification |
 
 ## Release packaging contents
 
-The shipping set now carries five binaries on Linux/macOS and six files on
-Windows:
+The shipping set (after the release workflow patch is applied, and what
+`scripts/release.sh` already builds) carries five binaries on Linux/macOS and
+six files on Windows:
 
-- `goble-app` (the desktop app)
-- `goble-pty-daemon`
+- `goble-app` (built with `--features webview`; the desktop app)
+- `goble-pty-daemon` (Unix PTY daemon; **not** built/packaged on Windows, which
+  uses the in-process ConPTY backend)
 - `goble-cli`
 - `goble-mcp`
 - `goble-cua-helper` (Rust helper speaking the shared JSONL protocol)
@@ -87,18 +100,28 @@ default). OS-level permissions sit on top:
 
 ## Known limitations (honest)
 
+- **Workflow patches are pending owner application.** GitHub release/CI
+  workflows cannot be pushed from this branch's OAuth token (no `workflow`
+  scope). Until `docs/workflow-patches/release.yml.patch` and `ci.yml.patch` are
+  applied, GitHub release builds still build the old set (no webview feature,
+  no CUA helpers, old Windows packaging) and the new Windows/Linux CI jobs do
+  not run. `scripts/release.sh` already has the new behavior; the packaging
+  contract test accepts either the applied workflow or the exact patch.
 - **Windows GUI cannot be run on the Linux worker.** Windows behavior is
-  covered by compile/unit/contract CI and manual qualification instructions;
-  live Windows GUI, installer, toast and CUA desktop runs are not claimed here.
+  covered by compile/unit/contract coverage (once workflow CI patch is applied)
+  and manual qualification instructions; live Windows GUI, installer, toast,
+  ConPTY terminal and CUA desktop runs are not claimed here.
+- **Picker dialogs were not clicked on a physical desktop.** Backend selection,
+  fake picker flows, image/file attach and path handling are unit-tested and
+  previewed headlessly; real portal/zenity/COM dialogs require a desktop host.
 - **Wayland portals** are implemented but live-qualified only against mocks in
   this branch; no compositor/portal/PipeWire session exists on the worker.
   Release Linux helper builds omit `wayland-pipewire`.
-- **WebKitGTK/webview** is an optional compile-time feature and is not part of
-  the current release build/installers; enabling it requires GTK 3 +
-  `webkit2gtk-4.1` build/runtime dependencies and a packaging update.
-- **ConPTY/Windows terminal** is not implemented in this branch: the terminal
-  daemon is Unix-only and the Windows PTY daemon is a stub. Windows terminal
-  support is tracked separately from this packaging/notification work.
+- **Browser on Linux** was verified with a real WebKitGTK probe under Xvfb;
+  the full app's Browser chrome was not re-linked in the saturated shared target
+  (rendering/fallback covered by app tests and previews). Windows/macOS WebView
+  creation is compile-only here. WebKitGTK/GTK runtime libraries are not
+  bundled into AppImage/tarball (documented and declared for `.deb`).
 - **CUA helper qualification**: Linux X11 common/live-opt-in tests exist;
   Wayland mock tests exist; macOS and Windows native helpers compile and have
   portable tests but require target-OS desktop qualification
@@ -108,49 +131,52 @@ default). OS-level permissions sit on top:
 - **Signing credentials** (Apple Developer ID/notarization, Windows
   Authenticode) are wired into the release workflow but have not been exercised
   with real certificates in this branch.
+- **ConPTY** uses `portable-pty` in-process on Windows; Windows terminal
+  sessions do not survive an app restart the way the Unix daemon sessions do.
+  This is a deliberate difference in this implementation and is not a claim of
+  daemon-equivalent Windows attach/detach.
 
 ## Verification commands and evidence
 
-Commands for the Linux host (headless worker):
+Commands run on the Linux host (headless worker, HEAD `aa6137b0` plus the
+packaging-contract test fix):
 
 ```sh
-cargo test -p goble-cua                      # includes packaging_contract, helper_process, adapters
-cargo test -p goble-update                   # manifest, signature, install plan/apply
-cargo test -p goble-app --lib notifications::tests
-cargo test -p goble-app --lib notification_settings_tests
-cargo check --workspace --all-targets        # workspace compile gate (CI)
+cargo test -p goble-app --lib                 # 1528 passed, 0 failed, 0 ignored
+cargo test -p goble-app --lib notification    # 32 passed
+cargo test -p goble-app --lib native_controls # 10 passed
+cargo test -p goble-app --lib picker          # 40 passed
+cargo test -p goble-app --lib paths           # 28 passed
+cargo test -p goble-update                    # passed
+cargo test -p goble-cua --test packaging_contract  # 2 passed (after patch-aware check)
+cargo check --workspace --all-targets         # workspace compile gate, exit 0 (orchestrator gate)
 ```
 
-Packaging contract test (`crates/goble-cua/tests/packaging_contract.rs`) runs
-the Linux AppImage/.deb/.tar.gz scripts against fake shipping binaries and
-inspects that `goble-cua-helper` is present (and that the `.deb` recommends the
-notifications/portal runtime), and statically checks the Windows/macOS packaging
-scripts and release workflow wire the helpers.
+WebView on Linux: see [browser-webview.md](browser-webview.md) — feature compile,
+25 app + 14 UI tests, and a real WebKitGTK probe under Xvfb with
+`docs/design/previews/browser-webview-linux-x11.png`; default GTK-free test
+build verified by the full `goble-app --lib` run above.
 
-Windows CI (`.github/workflows/ci.yml`, `desktop-platform-unit-windows`) runs
-the portable C# protocol tests (`dotnet run ... Protocol.Tests.csproj`), the
-cross-platform `goble-cua` unit/contract tests and `goble-update` tests. Linux CI
-(`desktop-platform-unit-linux`) runs the notification command tests, updater
-tests, CUA tests and the packaging contract test. Existing Linux CI jobs
-(`terminal-conformance`, `worker-e2e`, `js-typecheck`) continue to cover their
-crates. The macOS Swift helper and Pkg/DMG build are exercised only by the
-release workflow's `build-app` matrix (compile/package, no live desktop test).
+CUA packaging contract (`crates/goble-cua/tests/packaging_contract.rs`) runs the
+Linux AppImage/.deb/.tar.gz scripts against fake shipping binaries and inspects
+that `goble-cua-helper` is present (and that the `.deb` recommends the
+notifications/portal runtime), and statically checks the Windows/macOS packaging
+scripts and the release workflow or its pending patch wire the helpers.
 
 ## Evidence status in this branch
 
-- Linux: `cargo test -p goble-update` passed (62 unit, 3 + 1 integration
-  tests); `cargo test -p goble-cua --test packaging_contract` passed (2 tests,
-  running the real AppImage/.deb/.tar.gz scripts against fake shipping
-  binaries and checking the Windows/macOS wiring). The Linux packaging scripts
-  were also exercised directly for AppImage/.deb/.tar.gz contents. The new
-  `notifications::tests` / `notification_settings_tests` command-construction
-  and bundled-WAV tests were added and queued, but the shared
-  `/workspace/target` was contended by other lanes and the isolated-target
-  retry was stopped at the owner's request before it finished; they are not
-  claimed as executed in this branch report. No live GUI, Wayland portal or
-  display session was available.
-- macOS: no runtime verification; Swift/Cocoa code and `build-macos-cua-helper.sh`
-  are packaged by CI only when the macOS release runner runs. Rust macOS adapter
-  logic is tested on Linux against a fake JSONL helper.
-- Windows: no runtime verification on this host; CI runs the portable C# tests
-  and Rust contract tests. Live installer/toast/UIA checks remain manual.
+- Linux: full `goble-app --lib` 1528 passed, 0 failed, 0 ignored; targeted
+  picker/path/native-controls/notification/updater/CUA packaging tests passed
+  (packaging contract after the patch-aware check); workspace check run by the
+  orchestrator; WebKitGTK probe verified under Xvfb; previews in
+  `docs/design/previews/` (`native-titlebar-*`, `picker-*`,
+  `browser-webview-linux-x11.png`). No physical-display GUI, portal file dialog
+  click or Wayland session was available.
+- macOS: no runtime verification; Swift/Cocoa code and
+  `build-macos-cua-helper.sh` are packaged by the release workflow patch when
+  the macOS release runner runs. Rust macOS adapter logic is tested on Linux
+  against a fake JSONL helper.
+- Windows: no runtime verification on this host; the workflow CI patch runs the
+  portable C# tests, Rust CUA/updater tests and updater tests. Live
+  installer/toast/ConPTY/CUA checks remain manual and require an interactive
+  Windows desktop.

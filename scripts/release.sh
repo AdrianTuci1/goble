@@ -10,10 +10,10 @@
 #   outputs:             dist/<installers>, dist/SHA256SUMS, and optionally
 #                        dist/channel_versions.json for the updater
 #
-# All four release binaries ship together: the app, the attachable PTY daemon,
-# the control CLI, and the MCP server. Every packaging path installs the set in
-# one directory; the daemon and control clients are Unix-only at runtime, but
-# Windows still carries their binaries next to the app.
+# The shipping set is the app, the control CLI and the MCP server, plus the
+# attachable PTY daemon on Unix. Windows runs ConPTY terminals in-process, so
+# it does not build or package goble-pty-daemon; the other platforms install
+# the set together in one directory.
 #
 # This script never touches Tauri, npm or the legacy crates/goble-desktop tree:
 # the product shell is `apps/desktop/` (package goble-app, binary goble-app).
@@ -348,7 +348,8 @@ run() {
 # One build of the whole shipping set. The app enables `--features webview`
 # (WKWebView / WebView2 / WebKitGTK) so the Browser tab works in release
 # builds; companion packages stay webview-free. `goble-pty` is the package
-# that owns the `goble-pty-daemon` binary, so selecting it produces the daemon.
+# that owns the `goble-pty-daemon` binary on Unix; Windows runs its ConPTY
+# backend inside goble-app instead.
 run_cargo_build() {
     local target="$1"
     shift
@@ -366,20 +367,32 @@ run_cargo_build() {
 
 build_release_set() {
     run_cargo_build "$1" -p "$PKG_NAME" --features webview
-    run_cargo_build "$1" -p goble-pty -p "$CLI_NAME" -p "$MCP_NAME"
+    if [[ "$PLATFORM" == "windows" ]]; then
+        run_cargo_build "$1" -p "$CLI_NAME" -p "$MCP_NAME"
+    else
+        run_cargo_build "$1" -p goble-pty -p "$CLI_NAME" -p "$MCP_NAME"
+    fi
 }
 
 build_binary() {
     if [[ "$SKIP_BUILD" -eq 1 ]]; then
         log "Skipping cargo build (--skip-build)"
         local binary
-        for binary in "$HOST_BINARY" "$HOST_PTY_DAEMON_BINARY" "$HOST_CLI_BINARY" "$HOST_MCP_BINARY"; do
+        local expected=("$HOST_BINARY" "$HOST_CLI_BINARY" "$HOST_MCP_BINARY")
+        if [[ "$PLATFORM" != "windows" ]]; then
+            expected+=("$HOST_PTY_DAEMON_BINARY")
+        fi
+        for binary in "${expected[@]}"; do
             [[ -f "$binary" ]] || warn "expected binary not found: $binary"
         done
         return 0
     fi
     need cargo
-    log "Building $PKG_NAME (webview feature), $PTY_DAEMON_NAME, $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
+    if [[ "$PLATFORM" == "windows" ]]; then
+        log "Building $PKG_NAME (webview feature), $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
+    else
+        log "Building $PKG_NAME (webview feature), $PTY_DAEMON_NAME, $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
+    fi
     build_release_set ""
 }
 
@@ -447,7 +460,6 @@ package_windows() {
     [[ -n "$ps" ]] || die "PowerShell (pwsh or powershell) not found; run packaging/windows/build-installer.ps1 directly"
     run "$ps" -NoProfile -ExecutionPolicy Bypass -File "$PKG_DIR/windows/build-installer.ps1" \
         -Version "$VERSION" -SourceBinary "$HOST_BINARY" -OutDir "$OUTDIR" \
-        -PtyDaemonBinary "$HOST_PTY_DAEMON_BINARY" \
         -CliBinary "$HOST_CLI_BINARY" \
         -McpBinary "$HOST_MCP_BINARY"
 }

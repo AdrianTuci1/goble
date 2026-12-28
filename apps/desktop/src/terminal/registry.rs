@@ -17,6 +17,7 @@ use crate::emulator::VisibleBlock;
 use super::agents::{self, TerminalMode, TuiAgent};
 use super::claim::PaneCommandRunner;
 use super::session::{CachedBlockSection, TerminalSectionCacheStats, TerminalSession};
+use super::shell::command_line_bytes;
 
 /// How a prompt and the Enter after it reach a CLI agent's stdin. The split
 /// mirrors warp-new's rich input: agents whose paste-burst heuristics swallow a
@@ -98,6 +99,11 @@ pub struct TerminalRegistry {
     /// owns the default socket; a test points at a daemon it runs itself, so it
     /// must never spawn one beside the user's.
     pub start_daemon: bool,
+    /// Windows has no socket daemon: the app's registry runs ConPTY sessions
+    /// in-process. A test's default registry keeps this false so no shell is
+    /// started by a UI test.
+    #[cfg(not(unix))]
+    pub local_pty: bool,
     /// Panes whose last launch failed. Their screen holds the error and no
     /// shell, so the next ensure gets a fresh try. A screen with no shell that
     /// the registry did not fail (a test's own) is left alone.
@@ -133,12 +139,14 @@ impl TerminalRegistry {
         if cfg!(test) || std::env::var_os("GOBLE_TESTING").is_some() {
             return registry;
         }
-        // The PTY daemon is Unix-only; on Windows the registry keeps no socket
-        // and every session path reports the daemon as unavailable.
         #[cfg(unix)]
         {
             registry.socket = Some(goble_pty::resolve_socket_path());
             registry.start_daemon = true;
+        }
+        #[cfg(not(unix))]
+        {
+            registry.local_pty = true;
         }
         registry
     }
@@ -205,12 +213,16 @@ impl TerminalRegistry {
         self.failed.remove(&pane_id);
         self.ensure_daemon();
         let persisted = self.session_ids.get(&pane_id).map(String::as_str);
+        #[cfg(unix)]
         let spawned = match &self.socket {
-            #[cfg(unix)]
             Some(socket) => TerminalSession::spawn_at(socket, pane_id, cwd, persisted),
-            #[cfg(not(unix))]
-            Some(_) => TerminalSession::spawn_for(pane_id, cwd, persisted),
             None => Err("this registry has no PTY daemon socket".to_string()),
+        };
+        #[cfg(not(unix))]
+        let spawned = if self.local_pty {
+            TerminalSession::spawn_for(pane_id, cwd, persisted)
+        } else {
+            Err("this registry has no terminal backend".to_string())
         };
         match spawned {
             Ok(session) => {
@@ -240,12 +252,16 @@ impl TerminalRegistry {
         self.agent_sessions.remove(&pane_id);
         self.failed_agents.remove(&pane_id);
         self.ensure_daemon();
+        #[cfg(unix)]
         let spawned = match &self.socket {
-            #[cfg(unix)]
             Some(socket) => TerminalSession::spawn_at(socket, pane_id, cwd, None),
-            #[cfg(not(unix))]
-            Some(_) => TerminalSession::spawn_for(pane_id, cwd, None),
             None => Err("this registry has no PTY daemon socket".to_string()),
+        };
+        #[cfg(not(unix))]
+        let spawned = if self.local_pty {
+            TerminalSession::spawn_for(pane_id, cwd, None)
+        } else {
+            Err("this registry has no terminal backend".to_string())
         };
         match spawned {
             Ok(session) => {
@@ -304,9 +320,7 @@ impl TerminalRegistry {
     fn write_agent_command(&mut self, pane_id: u64, conversation_id: &str, text: &str) {
         if let Some(session) = self.agent_sessions.get_mut(&pane_id) {
             session.run_block_for_conversation(conversation_id);
-            let mut line = text.trim_end().to_string();
-            line.push('\n');
-            session.write(line.as_bytes());
+            session.write(&command_line_bytes(text));
         }
     }
 
@@ -420,16 +434,9 @@ impl TerminalRegistry {
         pane_ids.extend(self.modes.keys().copied());
         pane_ids.extend(self.ssh_sessions.keys().copied());
         pane_ids.extend(self.ui.keys().copied());
-        let mut sessions: Vec<TerminalSession> = self
-            .sessions
-            .drain()
-            .map(|(_, session)| session)
-            .collect();
-        sessions.extend(
-            self.agent_sessions
-                .drain()
-                .map(|(_, session)| session),
-        );
+        let mut sessions: Vec<TerminalSession> =
+            self.sessions.drain().map(|(_, session)| session).collect();
+        sessions.extend(self.agent_sessions.drain().map(|(_, session)| session));
         for pane_id in pane_ids {
             self.clear_pane_state(pane_id);
         }
@@ -439,6 +446,11 @@ impl TerminalRegistry {
                 scope.spawn(move || session.kill_with_timeout(timeout));
             }
         });
+        // On Windows the in-process table also holds any session a pane
+        // detached earlier; quit owns all of them, not only the ones still in
+        // the registry maps.
+        #[cfg(not(unix))]
+        goble_pty::local::kill_all_sessions();
     }
 
     /// Close detached daemon sessions the layout does not name.

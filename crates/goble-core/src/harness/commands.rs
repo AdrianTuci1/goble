@@ -74,7 +74,13 @@ fn command_args(arguments: &serde_json::Value) -> Vec<String> {
 
 /// The working directory a tool call names, when it overrides the pane's own.
 pub fn command_workdir(arguments: &serde_json::Value) -> Option<String> {
-    for key in ["workdir", "cwd", "working_dir", "workingDirectory", "directory"] {
+    for key in [
+        "workdir",
+        "cwd",
+        "working_dir",
+        "workingDirectory",
+        "directory",
+    ] {
         if let Some(dir) = arguments
             .get(key)
             .and_then(serde_json::Value::as_str)
@@ -102,8 +108,9 @@ fn is_shell_program(program: &str) -> bool {
     )
 }
 
-/// The script a shell wrapper (`sh -c '…'`, `bash -lc "…"`, `/bin/sh -c …`)
-/// runs, or `None` when the command is not a shell wrapper.
+/// The script a shell wrapper (`sh -c '…'`, `bash -lc "…"`, `cmd /C …`,
+/// `powershell -Command …`) runs, or `None` when the command is not a shell
+/// wrapper.
 fn unwrap_shell_words(words: &[String]) -> Option<String> {
     let mut index = 0usize;
     // Skip environment prefixes (`env FOO=bar sh -c …`).
@@ -123,7 +130,74 @@ fn unwrap_shell_words(words: &[String]) -> Option<String> {
     if !is_shell_program(program) {
         return None;
     }
+    let base = program_basename(program);
     let args = &words[index + 1..];
+
+    if base == "cmd" {
+        // `cmd [/flags] /C|/K <command line>`. The rest of the words belong to
+        // the command the prompt runs, so join them back with spaces.
+        let mut position = 0usize;
+        while position < args.len() {
+            let arg = &args[position];
+            if arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k") {
+                let script = args[position + 1..].join(" ");
+                if !script.trim().is_empty() {
+                    return Some(script.trim().to_string());
+                }
+                return None;
+            }
+            if arg.starts_with('/') || arg.starts_with('-') {
+                position += 1;
+                continue;
+            }
+            return None;
+        }
+        return None;
+    }
+
+    if base == "powershell" || base == "pwsh" {
+        // PowerShell takes its script after `-Command`/`-c`; other flags may
+        // have values (`-ExecutionPolicy Bypass`) that must not be mistaken
+        // for the script.
+        let mut position = 0usize;
+        while position < args.len() {
+            let arg = &args[position];
+            let lower = arg.to_ascii_lowercase();
+            if lower == "-command" || lower == "-c" {
+                let script = args[position + 1..].join(" ");
+                if !script.trim().is_empty() {
+                    return Some(script.trim().to_string());
+                }
+                return None;
+            }
+            if lower == "-encodedcommand" || lower == "-e" || lower == "-ec" {
+                return None;
+            }
+            if matches!(
+                lower.as_str(),
+                "-executionpolicy"
+                    | "-windowstyle"
+                    | "-workingdirectory"
+                    | "-outputformat"
+                    | "-inputformat"
+                    | "-version"
+                    | "-settingsfile"
+                    | "-configurationname"
+                    | "-commandwithargs"
+            ) {
+                position += 2;
+                continue;
+            }
+            if arg.starts_with('-') || arg.starts_with('/') {
+                position += 1;
+                continue;
+            }
+            return None;
+        }
+        return None;
+    }
+
+    // POSIX shells: flags may be bundled (`-lc`), and `-c` takes the script.
     let mut position = 0usize;
     while position < args.len() {
         let arg = &args[position];
@@ -134,10 +208,7 @@ fn unwrap_shell_words(words: &[String]) -> Option<String> {
             position += 1;
             continue;
         }
-        let takes_script = arg
-            .chars()
-            .skip(1)
-            .any(|flag| flag == 'c' || flag == 'C');
+        let takes_script = arg.chars().skip(1).any(|flag| flag == 'c' || flag == 'C');
         if takes_script {
             let script = args.get(position + 1)?;
             if !script.trim().is_empty() {
@@ -232,7 +303,10 @@ fn words_are_read_only(words: &[String]) -> bool {
             let mut position = 0usize;
             while position < args.len() && args[position].starts_with('-') {
                 // `-C <path>` and `-c <key=value>` take a value.
-                if matches!(args[position].as_str(), "-C" | "-c" | "--git-dir" | "--work-tree") {
+                if matches!(
+                    args[position].as_str(),
+                    "-C" | "-c" | "--git-dir" | "--work-tree"
+                ) {
                     position += 2;
                 } else {
                     position += 1;
@@ -243,42 +317,58 @@ fn words_are_read_only(words: &[String]) -> bool {
             };
             match subcommand.as_str() {
                 "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "ls-tree"
-                | "describe" | "blame" | "shortlog" | "show-ref" | "for-each-ref"
-                | "cat-file" | "grep" | "diff-tree" | "diff-files" | "diff-index"
-                | "merge-base" | "name-rev" | "rev-list" | "count-objects"
-                | "check-ignore" => true,
+                | "describe" | "blame" | "shortlog" | "show-ref" | "for-each-ref" | "cat-file"
+                | "grep" | "diff-tree" | "diff-files" | "diff-index" | "merge-base"
+                | "name-rev" | "rev-list" | "count-objects" | "check-ignore" => true,
                 "stash" => args
                     .get(position + 1)
                     .is_some_and(|arg| matches!(arg.as_str(), "list" | "show")),
                 "branch" => args[position + 1..].iter().all(|arg| {
                     !matches!(
                         arg.as_str(),
-                        "-d" | "-D" | "-m" | "-M" | "-c" | "-C" | "--delete" | "--move"
-                            | "--copy" | "--edit-description" | "--set-upstream-to"
-                            | "--unset-upstream" | "-f" | "--force"
+                        "-d" | "-D"
+                            | "-m"
+                            | "-M"
+                            | "-c"
+                            | "-C"
+                            | "--delete"
+                            | "--move"
+                            | "--copy"
+                            | "--edit-description"
+                            | "--set-upstream-to"
+                            | "--unset-upstream"
+                            | "-f"
+                            | "--force"
                     ) && !arg.starts_with("--set-upstream")
                 }),
-                "remote" => args[position + 1..].is_empty()
-                    || args[position + 1..]
-                        .iter()
-                        .all(|arg| matches!(arg.as_str(), "-v" | "--verbose")),
+                "remote" => {
+                    args[position + 1..].is_empty()
+                        || args[position + 1..]
+                            .iter()
+                            .all(|arg| matches!(arg.as_str(), "-v" | "--verbose"))
+                }
                 _ => false,
             }
         }
         "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "fd" | "locate" => true,
         "cat" | "head" | "tail" | "less" | "more" | "wc" | "stat" | "file" | "ls" | "dir"
-        | "tree" | "pwd" | "which" | "whereis" | "type" | "readlink" | "realpath"
-        | "basename" | "dirname" | "cut" | "sort" | "uniq" | "tr" | "nl" | "od"
-        | "hexdump" | "xxd" | "du" | "df" | "md5sum" | "shasum" | "sha256sum" | "diff"
-        | "cmp" | "comm" | "join" | "paste" | "fold" | "column" | "jq" | "echo" | "printf"
-        | "test" | "true" => true,
+        | "tree" | "pwd" | "which" | "whereis" | "type" | "readlink" | "realpath" | "basename"
+        | "dirname" | "cut" | "sort" | "uniq" | "tr" | "nl" | "od" | "hexdump" | "xxd" | "du"
+        | "df" | "md5sum" | "shasum" | "sha256sum" | "diff" | "cmp" | "comm" | "join" | "paste"
+        | "fold" | "column" | "jq" | "echo" | "printf" | "test" | "true" => true,
         "sed" => !args
             .iter()
             .any(|arg| arg.starts_with("-i") || arg == "--in-place"),
         "find" => args.iter().all(|arg| {
             !matches!(
                 arg.as_str(),
-                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf"
+                "-delete"
+                    | "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-fprint"
+                    | "-fprintf"
                     | "-fls"
             )
         }),

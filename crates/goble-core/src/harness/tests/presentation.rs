@@ -51,7 +51,6 @@ fn the_parse_answers_for_every_defined_tool() {
     }
 }
 
-
 /// Command rows name the real command and every argument it carries, unwrap
 /// shell placeholders, accept the tool spellings other harnesses use, and name
 /// the working directory when the call supplies one.
@@ -85,8 +84,16 @@ fn command_rows_keep_args_target_and_workdir_and_unwrap_shells() {
         None,
     );
     assert_eq!(bash.kind, ToolKind::Execute);
-    assert!(bash.subject.contains("cargo test -p goble-ui"), "{}", bash.subject);
-    assert!(bash.subject.contains("/repo/crates/goble-ui"), "{}", bash.subject);
+    assert!(
+        bash.subject.contains("cargo test -p goble-ui"),
+        "{}",
+        bash.subject
+    );
+    assert!(
+        bash.subject.contains("/repo/crates/goble-ui"),
+        "{}",
+        bash.subject
+    );
 
     let sh = tool_row(
         "sh",
@@ -102,4 +109,27 @@ fn command_rows_keep_args_target_and_workdir_and_unwrap_shells() {
         None,
     );
     assert_eq!(cmd.subject, "echo one two");
+
+    let cmd_wrapper = tool_row(
+        "run_command",
+        &serde_json::json!({ "command": "cmd", "args": ["/C", "dir /b"] }),
+        None,
+    );
+    assert_eq!(
+        cmd_wrapper.subject, "dir /b",
+        "a cmd /C wrapper is unwrapped to the command it runs"
+    );
+
+    let powershell_wrapper = tool_row(
+        "run_command",
+        &serde_json::json!({
+            "command": "powershell",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Get-ChildItem -Name"]
+        }),
+        None,
+    );
+    assert_eq!(
+        powershell_wrapper.subject, "Get-ChildItem -Name",
+        "PowerShell flags taking values are skipped when finding -Command"
+    );
 }

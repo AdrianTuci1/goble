@@ -157,6 +157,17 @@ impl SandboxProfile {
     }
 }
 
+/// The `taskkill` arguments that terminate a Windows process tree. Kept
+/// platform-neutral so the cleanup contract is testable on Linux too.
+pub(crate) fn windows_taskkill_args(pid: u32) -> [String; 4] {
+    [
+        "/PID".to_string(),
+        pid.to_string(),
+        "/T".to_string(),
+        "/F".to_string(),
+    ]
+}
+
 /// A command readied to run inside a sandbox. Builder-style; mirrors the small
 /// subset of [`std::process::Command`] a confined runner needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,10 +468,7 @@ impl Drop for SandboxGuard<'_> {
 
 /// Convenience wrapper: prepare `sandbox` for `command`, run it, and tear the
 /// sandbox down when the guard drops. Returns the command's [`Output`].
-pub fn run_in_sandbox(
-    sandbox: &dyn Sandbox,
-    command: PreparedCommand,
-) -> anyhow::Result<Output> {
+pub fn run_in_sandbox(sandbox: &dyn Sandbox, command: PreparedCommand) -> anyhow::Result<Output> {
     let mut guard = SandboxGuard::new(sandbox, command)?;
     guard.run()
 }
@@ -511,7 +519,10 @@ mod tests {
 
     #[test]
     fn level_serializes_snake_case() {
-        assert_eq!(serde_json::to_string(&SandboxLevel::None).unwrap(), "\"none\"");
+        assert_eq!(
+            serde_json::to_string(&SandboxLevel::None).unwrap(),
+            "\"none\""
+        );
         assert_eq!(
             serde_json::to_string(&SandboxLevel::AllowList).unwrap(),
             "\"allow_list\""
@@ -619,11 +630,11 @@ mod tests {
         }
         fn prepare(&self, command: &PreparedCommand) -> Result<(), SandboxError> {
             self.prepared.store(true, Ordering::SeqCst);
-            allowed(&self.profile, command).then_some(()).ok_or_else(|| {
-                SandboxError::NotInAllowList {
+            allowed(&self.profile, command)
+                .then_some(())
+                .ok_or_else(|| SandboxError::NotInAllowList {
                     command: command.basename().to_string(),
-                }
-            })
+                })
         }
         fn teardown(&self) -> Result<(), SandboxError> {
             self.torn.store(true, Ordering::SeqCst);
@@ -659,6 +670,19 @@ mod tests {
         let sb = NoopSandbox::new(SandboxProfile::none("free"));
         let out = run_in_sandbox(&sb, PreparedCommand::new("echo").arg("hi")).unwrap();
         assert!(out.status.success());
+    }
+
+    #[test]
+    fn windows_taskkill_targets_the_whole_process_tree() {
+        assert_eq!(
+            windows_taskkill_args(9001),
+            [
+                "/PID".to_string(),
+                "9001".to_string(),
+                "/T".to_string(),
+                "/F".to_string()
+            ]
+        );
     }
 
     #[test]

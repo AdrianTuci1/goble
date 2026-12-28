@@ -13,8 +13,12 @@ fn main() {
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("goble-pty-daemon: Unix domain sockets and ptys are required");
-    std::process::exit(1);
+    // Windows runs ConPTY terminals in-process (`goble_pty::local`), so there
+    // is no daemon to run or package there. Keep the binary from being a
+    // failing stub if an old launcher still invokes it.
+    println!(
+        "goble-pty-daemon is not used on Windows: goble-app runs ConPTY terminals in-process."
+    );
 }
 
 #[cfg(unix)]
@@ -33,9 +37,9 @@ fn run() -> anyhow::Result<()> {
             Some("--foreground") => daemon = false,
             Some("--new-session") => new_session = true,
             Some("--socket") => {
-                let path = args.next().ok_or_else(|| {
-                    anyhow::anyhow!("--socket needs a path")
-                })?;
+                let path = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--socket needs a path"))?;
                 socket = Some(PathBuf::from(path));
             }
             Some("--help" | "-h") => {

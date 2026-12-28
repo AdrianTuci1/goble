@@ -401,9 +401,7 @@ pub(crate) fn run_terminal_command(
                 reg.note_command(pane_id, text);
                 reg.ensure_session(pane_id, &cwd);
                 if let Some(session) = reg.sessions.get_mut(&pane_id) {
-                    let mut line = text.trim_end().to_string();
-                    line.push('\n');
-                    session.write(line.as_bytes());
+                    session.write(&crate::terminal::command_line_bytes(text));
                 }
             }
         }

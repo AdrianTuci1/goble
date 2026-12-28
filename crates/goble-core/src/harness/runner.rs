@@ -438,13 +438,37 @@ fn cap_stream(bytes: &[u8], cap: usize) -> String {
     format!("{}\n… {cut} bytes cut …\n", &text[..boundary])
 }
 
+/// How a shell line quotes its arguments. Windows panes run PowerShell, whose
+/// single-quoted strings escape an apostrophe by doubling it; Unix shells use
+/// the POSIX `'\''` escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuoteStyle {
+    Posix,
+    Windows,
+}
+
+fn platform_quote_style() -> QuoteStyle {
+    if cfg!(windows) {
+        QuoteStyle::Windows
+    } else {
+        QuoteStyle::Posix
+    }
+}
+
 /// Compose the command line the pane's shell will run, or `None` for an empty
 /// command.
 ///
 /// The sandbox takes an argv; a shell takes one line. An argument containing a
 /// character the shell would interpret is single-quoted, so it reaches the
-/// command as the one word the model asked for.
+/// command as the one word the model asked for. The platform chooses the
+/// quoting: PowerShell on Windows, POSIX shells elsewhere.
 pub(super) fn shell_line(command: &str, args: &[String]) -> Option<String> {
+    shell_line_with(command, args, platform_quote_style())
+}
+
+/// As [`shell_line`], with the quoting style explicit so both rules can be
+/// tested on one host.
+pub(super) fn shell_line_with(command: &str, args: &[String], style: QuoteStyle) -> Option<String> {
     let command = command.trim();
     if command.is_empty() {
         return None;
@@ -452,19 +476,41 @@ pub(super) fn shell_line(command: &str, args: &[String]) -> Option<String> {
     let mut line = command.to_string();
     for arg in args {
         line.push(' ');
-        line.push_str(&quote_arg(arg));
+        line.push_str(&quote_arg_with(arg, style));
     }
     Some(line)
 }
 
 /// Split a command line back into its executable and arguments.
 ///
-/// Undoes the quoting [`shell_line`] applies (single quotes, the `'\''` escape
-/// for an embedded quote, and backslash escapes) so the sandbox runner can
-/// enforce its allow-list on the executable while passing each argument as one
-/// word. Shell operators stay literal words: this runner executes an argv, not
-/// a shell. `None` for an empty line.
+/// Undoes the quoting [`shell_line`] applies and accepts the quoting a user or
+/// shell writes: POSIX shell quoting on Unix, PowerShell single quotes and
+/// Windows double-quoted paths (backslashes preserved) on Windows. Shell
+/// operators stay literal words: this runner executes an argv, not a shell.
+/// `None` for an empty line.
 pub(super) fn split_command_line(line: &str) -> Option<(String, Vec<String>)> {
+    split_command_line_with(line, platform_quote_style())
+}
+
+/// As [`split_command_line`], with the quoting style explicit so both rules
+/// can be tested on one host.
+pub(super) fn split_command_line_with(
+    line: &str,
+    style: QuoteStyle,
+) -> Option<(String, Vec<String>)> {
+    let words = match style {
+        QuoteStyle::Posix => split_posix_words(line),
+        QuoteStyle::Windows => split_windows_words(line),
+    };
+    let mut words = words.into_iter();
+    let command = words.next()?;
+    if command.is_empty() {
+        return None;
+    }
+    Some((command, words.collect()))
+}
+
+fn split_posix_words(line: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut in_word = false;
@@ -518,17 +564,91 @@ pub(super) fn split_command_line(line: &str) -> Option<(String, Vec<String>)> {
     if in_word {
         words.push(current);
     }
+    words
+}
 
-    let mut words = words.into_iter();
-    let command = words.next()?;
-    if command.is_empty() {
-        return None;
+fn split_windows_words(line: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                // PowerShell single-quoted string: an apostrophe is doubled.
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                        current.push('\'');
+                    } else {
+                        quote = None;
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                } else if c == '\\' {
+                    // Windows double-quoted argument: backslashes are literal
+                    // unless they immediately precede a quote.
+                    let mut slashes = 1usize;
+                    while chars.peek() == Some(&'\\') {
+                        chars.next();
+                        slashes += 1;
+                    }
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        for _ in 0..slashes / 2 {
+                            current.push('\\');
+                        }
+                        if slashes % 2 == 1 {
+                            current.push('"');
+                        } else {
+                            quote = None;
+                        }
+                    } else {
+                        for _ in 0..slashes {
+                            current.push('\\');
+                        }
+                        if let Some(next) = chars.next() {
+                            current.push(next);
+                        }
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            _ => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_word = true;
+                }
+                c if c.is_whitespace() => {
+                    if in_word {
+                        words.push(std::mem::take(&mut current));
+                        in_word = false;
+                    }
+                }
+                _ => {
+                    // Backslash is an ordinary path separator outside quotes.
+                    current.push(c);
+                    in_word = true;
+                }
+            },
+        }
     }
-    Some((command, words.collect()))
+    if in_word {
+        words.push(current);
+    }
+    words
 }
 
 /// Single-quote `arg` when the shell would otherwise change it.
-fn quote_arg(arg: &str) -> String {
+fn quote_arg_with(arg: &str, style: QuoteStyle) -> String {
     let needs_quoting = arg.is_empty()
         || arg
             .chars()
@@ -536,7 +656,10 @@ fn quote_arg(arg: &str) -> String {
     if !needs_quoting {
         return arg.to_string();
     }
-    format!("'{}'", arg.replace('\'', "'\\''"))
+    match style {
+        QuoteStyle::Posix => format!("'{}'", arg.replace('\'', "'\\''")),
+        QuoteStyle::Windows => format!("'{}'", arg.replace('\'', "''")),
+    }
 }
 
 #[cfg(test)]

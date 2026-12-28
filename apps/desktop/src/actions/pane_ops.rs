@@ -80,9 +80,7 @@ fn run_saved_host_line(state: &mut UiState, pane_id: u64, cwd: &str, host: &Host
     let mut terminal = state.terminal.borrow_mut();
     terminal.ensure_session(pane_id, cwd);
     if let Some(session) = terminal.sessions.get_mut(&pane_id) {
-        let mut line = host.command_line();
-        line.push('\n');
-        session.write(line.as_bytes());
+        session.write(&crate::terminal::command_line_bytes(&host.command_line()));
     }
 }
 

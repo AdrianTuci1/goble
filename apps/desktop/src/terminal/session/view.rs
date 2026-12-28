@@ -53,7 +53,6 @@ impl TerminalSession {
         if let Ok(mut state) = self.state.lock() {
             state.resize(cols as usize, rows as usize);
         }
-        #[cfg(unix)]
         self.resize_daemon(rows, cols, cell_width, cell_height);
     }
 

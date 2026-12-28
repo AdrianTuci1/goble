@@ -14,14 +14,14 @@
 #   WINDOWS_SIGN_TIMESTAMP_URL     RFC 3161 timestamp URL (default DigiCert)
 #
 # This script never builds Rust. Run
-# `cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp`
-# first, or point the binary parameters at existing executables.
+# `cargo build --release -p goble-app -p goble-cli -p goble-mcp`
+# first, or point the binary parameters at existing executables. Windows runs
+# ConPTY terminals in-process, so there is no goble-pty-daemon binary to stage.
 
 [CmdletBinding()]
 param(
     [string]$Version,
     [string]$SourceBinary,
-    [string]$PtyDaemonBinary,
     [string]$CliBinary,
     [string]$McpBinary,
     [string]$OutDir,
@@ -78,21 +78,19 @@ if (-not (Test-Path $SourceBinary)) {
 }
 $SourceBinary = (Resolve-Path $SourceBinary).Path
 
-# The daemon and the control clients ship in the same {app} directory as the
-# app, which is the sibling path the PTY client looks in. They are separate
-# executables, so the installer must carry all of them; a partial package
-# would install an app whose terminal panes cannot start a session.
+# The control clients ship in the same {app} directory as the app. They are
+# separate executables, so the installer must carry all of them; Windows
+# terminals run ConPTY in-process and need no daemon binary beside the app.
 function Resolve-CompanionBinary {
     param([string]$Explicit, [string]$Name)
     if (-not $Explicit) {
         $Explicit = Join-Path (Split-Path -Parent $SourceBinary) ($Name + '.exe')
     }
     if (-not (Test-Path $Explicit)) {
-        throw "companion binary not found: $Explicit`nbuild all four first: cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp"
+        throw "companion binary not found: $Explicit`nbuild all three first: cargo build --release -p goble-app -p goble-cli -p goble-mcp"
     }
     return (Resolve-Path $Explicit).Path
 }
-$PtyDaemonBinary = Resolve-CompanionBinary -Explicit $PtyDaemonBinary -Name 'goble-pty-daemon'
 $CliBinary = Resolve-CompanionBinary -Explicit $CliBinary -Name 'goble-cli'
 $McpBinary = Resolve-CompanionBinary -Explicit $McpBinary -Name 'goble-mcp'
 
@@ -258,10 +256,9 @@ try {
     # copies are signed rather than target/release's files, so build output is
     # never modified in place.
     $BinariesToPackage = [ordered]@{
-        'goble-app'        = $SourceBinary
-        'goble-pty-daemon' = $PtyDaemonBinary
-        'goble-cli'        = $CliBinary
-        'goble-mcp'        = $McpBinary
+        'goble-app' = $SourceBinary
+        'goble-cli' = $CliBinary
+        'goble-mcp' = $McpBinary
     }
     $StagedBinaries = @{}
     foreach ($name in $BinariesToPackage.Keys) {
@@ -280,7 +277,6 @@ try {
         $StagedBinaries[$name] = $dest
     }
     $SourceToPackage = $StagedBinaries['goble-app']
-    $PtyDaemonToPackage = $StagedBinaries['goble-pty-daemon']
     $CliToPackage = $StagedBinaries['goble-cli']
     $McpToPackage = $StagedBinaries['goble-mcp']
 
@@ -289,7 +285,6 @@ try {
         "/DMyAppVersion=$Version"
         "/DMyAppName=$AppName"
         "/DSourceBinary=$SourceToPackage"
-        "/DPtyDaemonBinary=$PtyDaemonToPackage"
         "/DCliBinary=$CliToPackage"
         "/DMcpBinary=$McpToPackage"
         "/DOutDir=$OutDir"

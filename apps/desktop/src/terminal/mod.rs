@@ -39,6 +39,7 @@ pub(crate) use session::section_status;
 pub use session::{
     CachedBlockSection, TerminalSectionCacheStats, TerminalSession, TerminalViewState,
 };
+pub(crate) use shell::command_line_bytes;
 pub use shell::{default_shell, resolve_cwd};
 
 #[cfg(test)]

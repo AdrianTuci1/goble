@@ -258,8 +258,16 @@ jobs:
           # (Linux). The default/test build stays GTK-free and webview-free.
           cargo build --release --target ${{ matrix.target }} \
             -p goble-app --features webview
-          cargo build --release --target ${{ matrix.target }} \
-            -p goble-pty -p goble-cli -p goble-mcp
+          # Windows runs ConPTY terminals in-process, so it neither builds nor
+          # packages the Unix-socket goble-pty-daemon; the app still builds the
+          # goble-pty library as a dependency.
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            cargo build --release --target ${{ matrix.target }} \
+              -p goble-cli -p goble-mcp
+          else
+            cargo build --release --target ${{ matrix.target }} \
+              -p goble-pty -p goble-cli -p goble-mcp
+          fi
 
       # --- macOS --------------------------------------------------------------
       - name: Import Apple signing certificate
@@ -368,7 +376,6 @@ jobs:
           ./packaging/windows/build-installer.ps1 `
             -Version "$env:GOBLE_VERSION" `
             -SourceBinary "$targetDir/goble-app.exe" `
-            -PtyDaemonBinary "$targetDir/goble-pty-daemon.exe" `
             -CliBinary "$targetDir/goble-cli.exe" `
             -McpBinary "$targetDir/goble-mcp.exe" `
             -OutDir dist -Arch x64

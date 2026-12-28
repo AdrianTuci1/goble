@@ -304,6 +304,8 @@ pub fn join(base: &str, child: &str) -> String {
     let base_norm = normalize(base);
     if base_norm.ends_with(is_separator) {
         format!("{base_norm}{child}")
+    } else if base_norm.len() == 2 && has_drive_prefix(&base_norm) {
+        format!("{base_norm}{child}")
     } else {
         format!("{base_norm}{sep}{child}")
     }
@@ -523,6 +525,7 @@ mod tests {
         assert_eq!(normalize(r"C:\Users\me\proj"), r"C:\Users\me\proj");
         assert_eq!(normalize("C:/Users\\me//proj/"), r"C:\Users\me\proj");
         assert_eq!(normalize("C:/"), r"C:\");
+        assert_eq!(normalize("C:relative"), "C:relative");
         assert_eq!(normalize(r"\\server\share\dir/"), r"\\server\share\dir");
         assert_eq!(normalize("//server/share//dir\\sub"), r"\\server\share\dir\sub");
         assert_eq!(normalize("/tmp//proj/./src/../lib.rs"), "/tmp/proj/lib.rs");
@@ -542,6 +545,7 @@ mod tests {
         assert_eq!(join("/tmp/proj", r"src\main.rs"), "/tmp/proj/src/main.rs");
         assert_eq!(join(r"C:\Users\me", "proj/src"), r"C:\Users\me\proj\src");
         assert_eq!(join(r"C:\", "Users"), r"C:\Users");
+        assert_eq!(join("C:", "relative"), "C:relative");
         assert_eq!(join(r"\\server\share", "dir/file.txt"), r"\\server\share\dir\file.txt");
         assert_eq!(join("~", ".ssh/config"), "~/.ssh/config");
         assert_eq!(join(r"C:\Users\me", r".ssh\config"), r"C:\Users\me\.ssh\config");

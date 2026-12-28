@@ -3186,17 +3186,15 @@ mod tests {
         );
 
         let home = crate::state::home_directory().expect("a home directory");
+        let title_path = goble_ui::path_util::join(&crate::state::display_path(&home), "Projects/goble");
         let legacy = goble_desktop_service::Chat {
             id: "legacy".to_string(),
-            title: format!(
-                "Grok · {}/Projects/goble",
-                crate::state::display_path(&home)
-            ),
+            title: format!("Grok · {title_path}"),
             ..chat.clone()
         };
         assert_eq!(
             state.harness_directory(&legacy, harness, &[]),
-            format!("{}/Projects/goble", home.trim_end_matches('/')),
+            goble_ui::path_util::join(&home, "Projects/goble"),
             "the old title still names the directory its session store is read with"
         );
     }
@@ -3256,9 +3254,13 @@ mod conversation_group_tests {
         assert_eq!(conversation_group(Some("   ")), "Conversations");
         assert_eq!(conversation_group(Some(&home)), "Conversations");
         assert_eq!(
-            conversation_group(Some(&format!("{}/", home.trim_end_matches('/')))),
+            conversation_group(Some(&format!(
+                "{}{}",
+                goble_ui::path_util::trim_trailing_separators(&home),
+                goble_ui::path_util::preferred_separator(&home)
+            ))),
             "Conversations",
-            "a trailing slash is the same home workspace"
+            "a trailing separator is the same home workspace"
         );
         assert_ne!(
             conversation_group(Some(&home)),

@@ -190,7 +190,8 @@ mod relay_tests {
         );
         assert_eq!(
             resolve_chat_file_target(r"C:\work\project", r"D:/other/lib.rs:2"),
-            r"D:\other\lib.rs:2"
+            "D:/other/lib.rs:2",
+            "an already-absolute drive path keeps its spelling"
         );
     }
 

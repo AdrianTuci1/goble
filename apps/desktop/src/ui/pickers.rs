@@ -79,7 +79,7 @@ pub fn directory_rows(cwd: &str) -> Vec<DirectoryRow> {
             let path = entry.path();
             rows.push(DirectoryRow {
                 label: name,
-                path: path.to_string_lossy().to_string(),
+                path: goble_ui::path_util::normalize(&path.to_string_lossy()),
             });
         }
     }
@@ -89,10 +89,10 @@ pub fn directory_rows(cwd: &str) -> Vec<DirectoryRow> {
             .cmp(&b.label.to_lowercase())
             .then_with(|| a.label.cmp(&b.label))
     });
-    if let Some(parent) = dir.parent() {
+    if let Some(parent) = goble_ui::path_util::parent(cwd) {
         rows.push(DirectoryRow {
             label: PARENT_LABEL.to_string(),
-            path: parent.to_string_lossy().to_string(),
+            path: parent,
         });
     }
     rows
@@ -1414,6 +1414,17 @@ mod tests {
             resolve("/Users/example/project", &parent.path),
             "/Users/example"
         );
+    }
+
+    #[test]
+    fn a_missing_windows_directory_still_offers_its_parent_row() {
+        let rows = directory_rows(r"C:\definitely\not\a\real\directory");
+        assert_eq!(rows.len(), 1, "one parent row: {rows:?}");
+        assert_eq!(rows[0].label, PARENT_LABEL);
+        assert_eq!(rows[0].path, r"C:\definitely\not\a\real");
+
+        let rows = directory_rows(r"\\server\share\team\missing");
+        assert_eq!(rows.last().expect("parent row").path, r"\\server\share\team");
     }
 
     #[test]

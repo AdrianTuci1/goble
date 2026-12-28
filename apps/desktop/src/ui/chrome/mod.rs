@@ -66,9 +66,34 @@ pub(crate) use helpers::overview_card_row;
 pub(crate) use pills::side_tab_topbar_frame;
 pub use pills::{TAB_STRIP_FADE_WIDTH, TAB_STRIP_GAP, TAB_STRIP_TRAILING_GAP};
 pub use topbar::build_chrome_row;
+#[cfg(not(target_os = "macos"))]
+mod titlebar;
+#[cfg(not(target_os = "macos"))]
+pub use titlebar::build_title_bar;
+#[cfg(not(target_os = "macos"))]
+#[doc(hidden)]
+pub use titlebar::preview_reset_window_control_focus;
+#[cfg(not(target_os = "macos"))]
+#[doc(hidden)]
+pub use titlebar::{
+    WINDOW_CONTROL_BUTTON_HEIGHT, WINDOW_CONTROL_BUTTON_WIDTH, WINDOW_CONTROL_COUNT,
+};
 
-/// The strip's height: the one row the window's chrome occupies.
+/// The height of the custom Linux/Windows title-bar row above the general
+/// chrome row. macOS keeps its transparent native titlebar and draws no extra
+/// row, so the offset is zero there.
+#[cfg(target_os = "macos")]
+pub const TITLE_BAR_HEIGHT: f32 = 0.0;
+#[cfg(not(target_os = "macos"))]
+pub const TITLE_BAR_HEIGHT: f32 = 32.0;
+
+/// The strip's height: the one row the window's general chrome occupies.
 pub const CHROME_HEIGHT: f32 = 44.0;
+
+/// The total height of the app-owned top chrome block: the custom title-bar
+/// row (Linux/Windows only, zero on macOS) plus the general chrome row below
+/// it. Body surfaces, top insets and popover fallbacks start below this.
+pub const TOP_CHROME_HEIGHT: f32 = TITLE_BAR_HEIGHT + CHROME_HEIGHT;
 /// The height every side-panel tab's content topbar keeps under the general
 /// chrome row: Side Question, Terminal and Files draw it through
 /// [`side_tab_topbar`], and Review draws its richer row at the same height.
@@ -112,7 +137,7 @@ pub const SEPARATOR_WIDTH: f32 = 1.0;
 /// own left edge does, not at the rule.
 const MAIN_SECTION_LEFT_PADDING: f32 = CONTROL_SPACING;
 /// The main section's trailing padding, before the More control.
-const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
+pub const MAIN_SECTION_RIGHT_PADDING: f32 = 12.0;
 /// The lateral inset shared by the general side-panel tab topbar and every
 /// tab's own content topbar. The owner's latest correction: the general bar
 /// came in from 12 pt and the content rows came out from their old 8/0 pt, so
@@ -252,22 +277,15 @@ fn side_panel_menu_open() -> Rc<RefCell<bool>> {
     SIDE_PANEL_MENU_OPEN.with(Rc::clone)
 }
 
-/// The room the window controls take at the strip's leading edge. On macOS the
-/// OS draws the real traffic lights over this strip, so the whole band stays
-/// clear of the sidebar toggle and navigation. Elsewhere the strip is compact
-/// and the preview dots follow this edge inset; the dots' own width is part of
-/// the reserved region either way, so the toggle always starts after it.
+/// The room the real macOS traffic lights take at the strip's leading edge.
+/// The OS draws them over this strip, so the whole band stays clear of the
+/// sidebar toggle and navigation. On Linux/Windows there are no OS traffic
+/// lights and no decorative stand-ins: the general chrome row starts with the
+/// sidebar toggle after only a small leading inset.
 #[cfg(target_os = "macos")]
 const TRAFFIC_INSET: f32 = 78.0;
-#[cfg(not(target_os = "macos"))]
-const TRAFFIC_INSET: f32 = 20.0;
-
-/// The preview traffic lights: three 12 pt dots with 8 pt gaps (52 pt total).
-/// macOS keeps the same clear spacing inside [`TRAFFIC_INSET`] for the
-/// OS-drawn lights.
+#[cfg(target_os = "macos")]
 const TRAFFIC_LIGHT_SIZE: f32 = 12.0;
-const TRAFFIC_LIGHT_GAP: f32 = 8.0;
-const TRAFFIC_LIGHTS_WIDTH: f32 = TRAFFIC_LIGHT_SIZE * 3.0 + TRAFFIC_LIGHT_GAP * 2.0;
 
 /// The right Overview panel: real Review/Files/Terminal actions, the live
 /// sub-agent and background-task lists, maximize and collapse controls.
@@ -1366,4 +1384,6 @@ pub(crate) fn reset_menu_session_state() {
     *side_panel_menu_open().borrow_mut() = false;
     helpers::reset_menu_session_state();
     controls::reset_menu_session_state();
+    #[cfg(not(target_os = "macos"))]
+    titlebar::reset_menu_session_state();
 }

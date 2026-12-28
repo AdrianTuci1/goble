@@ -554,7 +554,7 @@ pub fn build_agent_chat(
             pane_content_height(
                 &space.root,
                 pane_id,
-                (state.window_size.y - crate::ui::chrome::CHROME_HEIGHT).max(0.0),
+                (state.window_size.y - crate::ui::chrome::TOP_CHROME_HEIGHT).max(0.0),
             )
         })
         .unwrap_or(state.window_size.y);

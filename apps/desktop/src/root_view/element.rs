@@ -656,9 +656,27 @@ impl Element for RootView {
                     (actions.on_toggle_shortcuts_help.borrow_mut())();
                     return true;
                 }
-                if modifiers.command && modifiers.shift && key.eq_ignore_ascii_case("d") {
+                if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("d") {
                     (actions.on_split_down.borrow_mut())();
                     return true;
+                }
+                // Linux/Windows title-bar menu shortcuts: F11 toggles
+                // fullscreen and Ctrl+Shift+B toggles the right sidebar, the
+                // same commands the native macOS menu binds to its own chords.
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if key == "F11" && !has_ctrl_cmd && !modifiers.alt && !modifiers.shift {
+                        (actions.on_toggle_fullscreen.borrow_mut())();
+                        return true;
+                    }
+                    if has_ctrl_cmd
+                        && modifiers.shift
+                        && !modifiers.alt
+                        && key.eq_ignore_ascii_case("b")
+                    {
+                        (actions.on_toggle_right_sidebar.borrow_mut())();
+                        return true;
+                    }
                 }
                 // Cmd/Ctrl+Shift+E folds or unfolds the whole Files tree: every
                 // open folder closes, or every folder under the root opens.

@@ -22,6 +22,14 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("close", "close.svg"),
     icon_bytes!("minimize-01", "minimize-01.svg"),
     icon_bytes!("maximize-01", "maximize-01.svg"),
+    // The custom Linux/Windows title bar's caption glyphs: a horizontal
+    // minimize line, a single maximized square, a two-square restore mark and
+    // the plain caption X. Standard window-frame geometry distinct from the
+    // diagonal-arrow pane/expand glyphs above.
+    icon_bytes!("window-minimize", "window-minimize.svg"),
+    icon_bytes!("window-maximize", "window-maximize.svg"),
+    icon_bytes!("window-restore", "window-restore.svg"),
+    icon_bytes!("window-close", "window-close.svg"),
     // The pane's fullscreen control (DeepSeek Harness' panel chrome): four
     // filled corners to expand the pane over the space, two inward arrows to
     // restore it. They are separate glyphs from `maximize-01`/`minimize-01`,

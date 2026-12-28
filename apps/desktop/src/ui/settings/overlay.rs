@@ -76,7 +76,7 @@ pub fn build_environment_dialog(
         .with_width(pages::overlay_kit::modal_width(window_width))
         .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
         .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
-        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_top_inset(crate::ui::chrome::TOP_CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::EnvCloseModal))
         .finish()
@@ -129,7 +129,7 @@ pub fn build_host_dialog(
         .with_width(pages::overlay_kit::modal_width(window_width))
         .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
         .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
-        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_top_inset(crate::ui::chrome::TOP_CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseHost))
         .finish()
@@ -182,7 +182,7 @@ pub fn build_harness_dialog(
         .with_width(pages::overlay_kit::modal_width(window_width))
         .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
         .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
-        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_top_inset(crate::ui::chrome::TOP_CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseHarness))
         .finish()
@@ -243,7 +243,7 @@ pub fn build_model_dialog(
         .with_width(pages::overlay_kit::modal_width(window_width))
         .with_height_fraction(pages::overlay_kit::MODAL_HEIGHT_FRACTION)
         .with_max_height(pages::overlay_kit::MODAL_MAX_HEIGHT)
-        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_top_inset(crate::ui::chrome::TOP_CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (dispatch.borrow_mut())(SettingsAction::RequestCloseModel))
         .finish()
@@ -277,7 +277,7 @@ pub fn build_settings_overlay(
         (width - OVERLAY_MARGIN).min(OVERLAY_MAX_WIDTH)
     });
     // Keep the general topbar visible and interactive above the sheet.
-    let dialog = dialog.with_top_inset(crate::ui::chrome::CHROME_HEIGHT);
+    let dialog = dialog.with_top_inset(crate::ui::chrome::TOP_CHROME_HEIGHT);
     if narrow {
         dialog.with_inset(8.0).finish()
     } else {

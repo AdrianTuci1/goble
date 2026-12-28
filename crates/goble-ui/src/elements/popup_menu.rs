@@ -2949,6 +2949,10 @@ impl Element for PopupMenu {
         self.origin
     }
 
+    fn accessibility_label(&self) -> Option<&str> {
+        self.trigger.accessibility_label()
+    }
+
     fn dispatch_event(
         &mut self,
         event: &DispatchedEvent,
@@ -3021,6 +3025,12 @@ impl Element for PopupMenu {
                     return handle_mouse_event(&mut self.state, event, bounds, ctx, &mut toggle);
                 }
             }
+            if matches!(
+                event,
+                DispatchedEvent::MouseDoubleClick { position, .. } if contains(bounds, *position)
+            ) {
+                return true;
+            }
             // Clicking outside the panel (but somewhere in the window) closes
             // it. Only the primary button dismisses a menu: a right press is a
             // gesture of its own — it is what opens a tab's menu, and on the tab
@@ -3044,7 +3054,18 @@ impl Element for PopupMenu {
 
         let cb = self.trigger_toggle(app);
         let mut toggle = move || (cb.borrow_mut())();
-        handle_mouse_event(&mut self.state, event, bounds, ctx, &mut toggle)
+        let handled = handle_mouse_event(&mut self.state, event, bounds, ctx, &mut toggle);
+        if handled {
+            return true;
+        }
+        // A double-click's second release is reported after the ordinary
+        // click already ran: keep it on the trigger so an ancestor drag
+        // surface (the custom title bar) cannot read it as a title-bar
+        // double-click and maximize the window from a menu button.
+        matches!(
+            event,
+            DispatchedEvent::MouseDoubleClick { position, .. } if contains(bounds, *position)
+        )
     }
 }
 

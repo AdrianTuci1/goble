@@ -124,7 +124,9 @@ pub fn build_sidebar(
     Container::new(column.finish())
         // The sidebar is flush to the sheet on its trailing edge: square
         // corners there, never a radius that would bite into the panes.
-        .with_background(Fill::Solid(crate::ui::remote_tint::chrome_surface(app, state)))
+        .with_background(Fill::Solid(crate::ui::remote_tint::chrome_surface(
+            app, state,
+        )))
         .with_padding(EdgeInsets::new(sm, xs, sm, xs))
         .finish()
 }
@@ -294,8 +296,11 @@ fn agents_view(
         // the floating panel.
         if !*state.ssh_selector_menu_open.borrow() {
             column = column.with_child(
-                Padding::new(ssh_status_row(app, ssh), EdgeInsets::new(0.0, 0.0, 0.0, 2.0))
-                    .finish(),
+                Padding::new(
+                    ssh_status_row(app, ssh),
+                    EdgeInsets::new(0.0, 0.0, 0.0, 2.0),
+                )
+                .finish(),
             );
         }
         column = column.with_child(ssh_workspace_selector(app, state, actions, ssh));
@@ -1507,9 +1512,8 @@ fn workspaces_list(
         ArchivedFilter::Show => true,
         ArchivedFilter::Only => entry.archived,
     };
-    let is_starred = |entry: &ConversationEntry| {
-        !entry.archived && state.starred.contains(entry.id.as_str())
-    };
+    let is_starred =
+        |entry: &ConversationEntry| !entry.archived && state.starred.contains(entry.id.as_str());
     let starred: Vec<&ConversationEntry> = state
         .conversations
         .iter()
@@ -3684,10 +3688,7 @@ mod workspace_row_tests {
 
     /// Seed `count` answered loose conversations with distinct timestamps so
     /// their top-to-bottom order is `Conversation 1` .. `Conversation N`.
-    fn seed_loose_conversations(
-        state: &Rc<RefCell<crate::state::UiState>>,
-        count: usize,
-    ) {
+    fn seed_loose_conversations(state: &Rc<RefCell<crate::state::UiState>>, count: usize) {
         let mut s = state.borrow_mut();
         s.sidebar_workspaces.clear();
         s.starred_conversations.clear();
@@ -3710,11 +3711,29 @@ mod workspace_row_tests {
             .collect();
     }
 
-    /// The Command modifier descriptor for a held/released transition.
+    /// The platform's chord-modifier descriptor for a held/released transition.
     fn command_modifier(held: bool) -> goble_ui::event::ModifiersState {
         let mut modifiers = goble_ui::event::ModifiersState::default();
-        modifiers.command = held;
+        if cfg!(target_os = "macos") {
+            modifiers.command = held;
+        } else {
+            modifiers.ctrl = held;
+        }
         modifiers
+    }
+
+    /// The modifier cell of every shortcut chip in the sidebar column: the
+    /// `key-command` icon on macOS, `Ctrl+` text on Linux/Windows.
+    fn shortcut_modifier_runs(commands: &[RenderCommand]) -> Vec<Vector2F> {
+        let platform = goble_ui::shortcut_platform::ShortcutPlatform::CURRENT;
+        if platform.is_mac() {
+            sidebar_icons(commands, "key-command")
+                .into_iter()
+                .map(|(origin, _)| origin)
+                .collect()
+        } else {
+            sidebar_text_runs(commands, platform.command_prefix())
+        }
     }
 
     /// Every drawn icon named `name` in the sidebar's own column, as
@@ -3759,15 +3778,17 @@ mod workspace_row_tests {
             .collect()
     }
 
-    /// LW (TODOs 2354-2355): holding Command turns the sidebar into a shortcut
-    /// map: the New conversation row carries `⌘N`, conversation cards replace
-    /// their time with `⌘1`..`⌘9` in visible order (fewer than nine cards draw
-    /// only their own digits), and a hovered card hides its Archive/ellipsis
-    /// actions instead of overlapping the chip. Releasing Command restores the
-    /// time and the regular action strip.
+    /// LW (TODOs 2354-2355): holding the chord modifier turns the sidebar into
+    /// a shortcut map: the New conversation row carries its modifier+N chip,
+    /// conversation cards replace their time with modifier+1..9 in visible
+    /// order (fewer than nine cards draw only their own digits), and a hovered
+    /// card hides its Archive/ellipsis actions instead of overlapping the chip.
+    /// Releasing the modifier restores the time and the regular action strip.
+    /// macOS keeps the Command glyph; Linux/Windows show `Ctrl`.
     #[test]
     fn command_held_shows_sidebar_shortcut_chips_and_hides_card_actions() {
         let app = AppContext::default();
+        let platform = goble_ui::shortcut_platform::ShortcutPlatform::CURRENT;
         let (mut root, state, _desktop, _dir) = seeded();
         seed_loose_conversations(&state, 3);
 
@@ -3780,7 +3801,7 @@ mod workspace_row_tests {
         );
         let commands = render(&mut root, &app);
 
-        // New conversation: ⌘N chip at the trailing end, no plus sign.
+        // New conversation: modifier+N chip at the trailing end.
         let new_label = sidebar_text(&commands, "New conversation");
         let n_runs = sidebar_text_runs(&commands, "N");
         assert_eq!(n_runs.len(), 1, "the New conversation row draws one N chip");
@@ -3789,22 +3810,25 @@ mod workspace_row_tests {
             "the N chip sits trailing its label: label {new_label:?}, N {:?}",
             n_runs[0]
         );
-        let command_icons = sidebar_icons(&commands, "key-command");
+        let modifier_runs = shortcut_modifier_runs(&commands);
         assert_eq!(
-            command_icons.len(),
+            modifier_runs.len(),
             4,
-            "one Command glyph on New conversation plus one per card: {command_icons:?}"
+            "one modifier cell on New conversation plus one per card: {modifier_runs:?}"
         );
 
-        // Every chip pairs the Command glyph with its key with no gap and no
-        // plus sign.
+        // Every chip pairs the platform modifier with its key on the same line.
         let chip_keys = ["N", "1", "2", "3"];
-        for (icon, size) in &command_icons {
+        for modifier in &modifier_runs {
             let mut matched = false;
             for key in chip_keys {
                 for at in sidebar_text_runs(&commands, key) {
-                    if (at.x - (icon.x + size)).abs() < 0.02
-                        && (at.y - icon.y).abs() < 6.0
+                    if (at.y - modifier.y).abs() < 6.0
+                        && (if platform.is_mac() {
+                            (at.x - (modifier.x + goble_ui::elements::conversation_list_item::SIDEBAR_SHORTCUT_ICON)).abs() < 0.02
+                        } else {
+                            at.x > modifier.x
+                        })
                     {
                         matched = true;
                     }
@@ -3812,20 +3836,32 @@ mod workspace_row_tests {
             }
             assert!(
                 matched,
-                "the Command icon at {icon:?} touches its key glyph with no gap"
+                "the platform modifier at {modifier:?} pairs with its key glyph"
             );
         }
-        let plus_texts: Vec<&RenderCommand> = commands
-            .iter()
-            .filter(|command| matches!(
-                command,
-                RenderCommand::DrawText { text, origin, .. }
-                    if text.contains('+')
-                        && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
-            ))
-            .collect();
-        assert!(plus_texts.is_empty(), "no plus sign in the sidebar chips: {plus_texts:?}");
+        if platform.is_mac() {
+            let plus_texts: Vec<&RenderCommand> = commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::DrawText { text, origin, .. }
+                            if text.contains('+')
+                                && origin.x < crate::ui::SIDEBAR_WIDTH
+                                && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                    )
+                })
+                .collect();
+            assert!(
+                plus_texts.is_empty(),
+                "no plus sign in macOS sidebar chips: {plus_texts:?}"
+            );
+        } else {
+            assert!(
+                sidebar_icons(&commands, "key-command").is_empty(),
+                "non-macOS sidebar chips never draw the Command icon"
+            );
+        }
 
         // Cards top-to-bottom advertise 1, 2, 3 and replace their time labels.
         let mut titles: Vec<(f32, &str)> = ["Conversation 1", "Conversation 2", "Conversation 3"]
@@ -3839,7 +3875,10 @@ mod workspace_row_tests {
                 .into_iter()
                 .find(|at| (at.y - title_y).abs() < 6.0)
                 .unwrap_or_else(|| {
-                    panic!("{title:?} draws its Command+{expected} chip: {:?}", commands)
+                    panic!(
+                        "{title:?} draws its modifier+{expected} chip: {:?}",
+                        commands
+                    )
                 });
             assert!(digit_at.x < crate::ui::SIDEBAR_WIDTH);
         }
@@ -3856,18 +3895,17 @@ mod workspace_row_tests {
             );
         }
 
-        // Hovering the first card while Command is held keeps its chip and
+        // Hovering the first card while the modifier is held keeps its chip and
         // hides both the Archive and ellipsis controls (no hover swap).
-        *state.borrow().sidebar_hover_row.borrow_mut() =
-            Some("session:conv-0".to_string());
+        *state.borrow().sidebar_hover_row.borrow_mut() = Some("session:conv-0".to_string());
         let hovered = render(&mut root, &app);
         assert!(
             sidebar_icons(&hovered, "archive").is_empty()
                 && sidebar_icons(&hovered, "ellipsis-vertical").is_empty(),
-            "Archive and ellipsis are not rendered while Command is held over a card"
+            "Archive and ellipsis are not rendered while the chord modifier is held over a card"
         );
         assert_eq!(
-            sidebar_icons(&hovered, "key-command").len(),
+            shortcut_modifier_runs(&hovered).len(),
             4,
             "the shortcut chips remain on every card and the New conversation row"
         );
@@ -3876,7 +3914,7 @@ mod workspace_row_tests {
             "the hovered card still shows its digit chip"
         );
 
-        // Release Command with the pointer still on the card: the regular
+        // Release the modifier with the pointer still on the card: the regular
         // actions come back and the shortcut chip disappears.
         dispatch(
             &mut root,
@@ -3885,20 +3923,19 @@ mod workspace_row_tests {
                 modifiers: command_modifier(false),
             },
         );
-        *state.borrow().sidebar_hover_row.borrow_mut() =
-            Some("session:conv-0".to_string());
+        *state.borrow().sidebar_hover_row.borrow_mut() = Some("session:conv-0".to_string());
         let released_hover = render(&mut root, &app);
         assert!(
             !sidebar_icons(&released_hover, "archive").is_empty(),
-            "releasing Command restores the Archive action"
+            "releasing the modifier restores the Archive action"
         );
         assert!(
             !sidebar_icons(&released_hover, "ellipsis-vertical").is_empty(),
-            "releasing Command restores the ellipsis action"
+            "releasing the modifier restores the ellipsis action"
         );
         assert!(
-            sidebar_icons(&released_hover, "key-command").is_empty(),
-            "releasing Command removes every shortcut chip"
+            shortcut_modifier_runs(&released_hover).is_empty(),
+            "releasing the modifier removes every shortcut chip"
         );
         assert!(
             sidebar_text_runs(&released_hover, "N").is_empty(),
@@ -3917,6 +3954,7 @@ mod workspace_row_tests {
     /// sidebar draws no chips. Dark and light keep the chip alignment.
     #[test]
     fn command_digits_follow_visible_list_order_in_narrow_and_collapsed_states() {
+        let platform = goble_ui::shortcut_platform::ShortcutPlatform::CURRENT;
         let (mut root, state, _desktop, _dir) = seeded();
         // The seeded conversations live in the alpha/beta folders. Collapse
         // alpha: only beta's card is visible and must read as `1`.
@@ -3942,9 +3980,7 @@ mod workspace_row_tests {
         let beta = sidebar_text(&commands, "Beta work");
         let digit_one = sidebar_text_runs(&commands, "1");
         assert!(
-            digit_one
-                .iter()
-                .any(|at| (at.y - beta.y).abs() < 6.0),
+            digit_one.iter().any(|at| (at.y - beta.y).abs() < 6.0),
             "the only visible card (Beta work) advertises 1: digit {digit_one:?}, title {beta:?}"
         );
         assert!(
@@ -3952,10 +3988,16 @@ mod workspace_row_tests {
             "the collapsed card takes no number and leaves no gap"
         );
         // The chip stays inside the narrow 220pt sidebar.
-        for (icon, size) in sidebar_icons(&commands, "key-command") {
+        for modifier in shortcut_modifier_runs(&commands) {
             assert!(
-                icon.x >= 0.0 && icon.x + size <= 220.0,
-                "the Command chip stays inside the narrow sidebar: {icon:?} + {size}"
+                modifier.x >= 0.0 && modifier.x < 220.0,
+                "the shortcut chip stays inside the narrow sidebar: {modifier:?}"
+            );
+        }
+        if !platform.is_mac() {
+            assert!(
+                sidebar_icons(&commands, "key-command").is_empty(),
+                "non-macOS chips draw no Command icon"
             );
         }
 
@@ -3963,11 +4005,11 @@ mod workspace_row_tests {
         state.borrow_mut().sidebar_visible = false;
         let hidden = render(&mut root, &app);
         assert!(
-            sidebar_icons(&hidden, "key-command").is_empty(),
+            shortcut_modifier_runs(&hidden).is_empty(),
             "a collapsed sidebar draws no shortcut chips"
         );
 
-        // Expanded again with Command released: the regular sidebar returns.
+        // Expanded again with the modifier released: the regular sidebar returns.
         {
             let mut s = state.borrow_mut();
             s.sidebar_visible = true;
@@ -3982,8 +4024,8 @@ mod workspace_row_tests {
         );
         let normal = render(&mut root, &app);
         assert!(
-            sidebar_icons(&normal, "key-command").is_empty(),
-            "no chips once Command is released"
+            shortcut_modifier_runs(&normal).is_empty(),
+            "no chips once the chord modifier is released"
         );
         sidebar_text(&normal, "Alpha work");
         sidebar_text(&normal, "Beta work");

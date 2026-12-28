@@ -58,6 +58,7 @@ mod models;
 mod nested_child;
 mod notifications;
 mod shimmer;
+mod shortcut_parity;
 mod sub_agent_events;
 mod topbar;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

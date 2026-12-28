@@ -41,10 +41,12 @@ fn the_general_topbar_is_gone_and_the_panel_owns_the_top_edge() {
             && title.y < crate::ui::chrome::TOP_CHROME_HEIGHT,
         "the panel header sits in the general chrome row under the title bar, got {title:?}"
     );
-    let has_app_name = commands.iter().any(|command| matches!(
-        command,
-        RenderCommand::DrawText { text, .. } if text == "Goble"
-    ));
+    let has_app_name = commands.iter().any(|command| {
+        matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Goble"
+        )
+    });
     assert_eq!(
         has_app_name,
         cfg!(not(target_os = "macos")),
@@ -259,8 +261,20 @@ fn the_panel_more_menu_offers_split_replace_and_their_shortcuts() {
             })
             .collect()
     };
+    let platform = goble_ui::shortcut_platform::ShortcutPlatform::CURRENT;
+    let rename_hint = platform.chord(&["⌘", "R"]);
+    let archive_hint = platform.chord(&["⌘", "⇧", "A"]);
     let top = texts(&commands);
-    for expected in ["Rename", "Pin", "Archive", "Split", "Copy", "Close pane"] {
+    for expected in [
+        "Rename",
+        "Pin",
+        "Archive",
+        "Split",
+        "Copy",
+        "Close pane",
+        rename_hint.as_str(),
+        archive_hint.as_str(),
+    ] {
         assert!(
             top.iter().any(|text| text == expected),
             "the More menu draws {expected:?}: {top:?}"
@@ -270,6 +284,12 @@ fn the_panel_more_menu_offers_split_replace_and_their_shortcuts() {
         !top.iter().any(|text| text == "Split right"),
         "the inline split rows are gone: {top:?}"
     );
+    if !platform.is_mac() {
+        assert!(
+            !top.iter().any(|text| text.contains('⌘')),
+            "non-macOS More menu hints never print Command glyphs: {top:?}"
+        );
+    }
 
     // Highlight Split (0 Rename, 1 Pin, 2 Archive, 3 Split) and open it.
     for _ in 0..4 {
@@ -278,16 +298,24 @@ fn the_panel_more_menu_offers_split_replace_and_their_shortcuts() {
     key(&mut root, &mut ctx, "ArrowRight");
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let flyout = texts(&commands);
+    let split_right_hint = platform.chord(&["⌘", "Space"]);
+    let split_down_hint = platform.chord(&["⌘", "⇧", "D"]);
     for expected in [
         "Split right",
         "Split down",
         "Replace with new",
-        "⌘ Space",
-        "⌘ ⇧ D",
+        split_right_hint.as_str(),
+        split_down_hint.as_str(),
     ] {
         assert!(
             flyout.iter().any(|text| text == expected),
             "the Split flyout draws {expected:?}: {flyout:?}"
+        );
+    }
+    if !platform.is_mac() {
+        assert!(
+            !flyout.iter().any(|text| text.contains('⌘')),
+            "non-macOS split hints never print Command glyphs: {flyout:?}"
         );
     }
 
@@ -1010,7 +1038,8 @@ fn side_panel_topbars_share_one_symmetric_lateral_inset() {
             .expect("the side panel's shared boundary hairline");
         let panel_right = size.x - crate::ui::shell::WORKSPACE_MARGIN;
         let content_band = |y: f32| {
-            y > chrome::TOP_CHROME_HEIGHT && y < chrome::TOP_CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+            y > chrome::TOP_CHROME_HEIGHT
+                && y < chrome::TOP_CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
         };
         let zsh = commands
             .iter()
@@ -1128,7 +1157,8 @@ fn the_review_and_file_topbars_use_the_list_toggle_only() {
     let app = AppContext::default();
     let window_size = vec2f(1200.0, 900.0);
     let content_band = |y: f32| {
-        y > chrome::TOP_CHROME_HEIGHT && y < chrome::TOP_CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+        y > chrome::TOP_CHROME_HEIGHT
+            && y < chrome::TOP_CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
     };
     let icon = |commands: &[RenderCommand], name: &str, content: bool| {
         commands.iter().find_map(|command| match command {
@@ -1750,7 +1780,9 @@ fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shel
         topbar_texts(&commands)
     );
     assert!(
-        topbar_texts(&commands).iter().any(|text| text == "Task output"),
+        topbar_texts(&commands)
+            .iter()
+            .any(|text| text == "Task output"),
         "the side-panel strip keeps the Task output tab: {:?}",
         topbar_texts(&commands)
     );

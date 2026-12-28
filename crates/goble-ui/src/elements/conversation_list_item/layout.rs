@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::shortcut_platform::ShortcutPlatform;
+
 impl ConversationListItem {
     pub fn new(
         id: impl Into<String>,
@@ -660,21 +662,31 @@ impl SidebarGroupRow {
     }
 }
 
-/// The Command shortcut chip a sidebar row draws while Command is held: a
-/// compact keycap holding the Command glyph and the key (`N` or `1`..`9`) with
-/// no gap between them and no `+` sign. Muted ink keeps it a quiet hint beside
-/// the row's label; the hairline casing keeps it readable on the sidebar's
-/// Surface and on its hover/selected bands in both themes.
+/// The chord-modifier shortcut chip a sidebar row draws while the modifier is
+/// held: a compact keycap holding the platform's modifier and the key (`N` or
+/// `1`..`9`) with no gap between them. On macOS the modifier is the Command
+/// glyph (no `+` sign); on Linux/Windows it is `Ctrl+` text. Muted ink keeps it
+/// a quiet hint beside the row's label; the hairline casing keeps it readable
+/// on the sidebar's Surface and on its hover/selected bands in both themes.
 pub(super) fn sidebar_shortcut_chip(key: &str, app: &AppContext) -> Box<dyn Element> {
+    let platform = ShortcutPlatform::CURRENT;
+    let modifier: Box<dyn Element> = if platform.is_mac() {
+        Icon::new("key-command")
+            .with_size(SIDEBAR_SHORTCUT_ICON)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish()
+    } else {
+        Text::new(platform.command_prefix().to_string())
+            .with_font_size(SIDEBAR_SHORTCUT_KEY_SIZE)
+            .with_line_height(SIDEBAR_SHORTCUT_KEY_LINE / SIDEBAR_SHORTCUT_KEY_SIZE)
+            .with_max_lines(1)
+            .with_theme_color(ColorToken::Muted, app)
+            .finish()
+    };
     let content = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(0.0)
-        .with_child(
-            Icon::new("key-command")
-                .with_size(SIDEBAR_SHORTCUT_ICON)
-                .with_theme_color(ColorToken::Muted, app)
-                .finish(),
-        )
+        .with_child(modifier)
         .with_child(
             Text::new(key.to_string())
                 .with_font_size(SIDEBAR_SHORTCUT_KEY_SIZE)

@@ -1,5 +1,7 @@
 use super::controls::{build_overview_popover_content, OverviewPopover, TopLayer};
 use super::pills::{truncate_label, AnchorProbe, TabStripScroller};
+use goble_ui::shortcut_platform::ShortcutPlatform;
+
 use super::*;
 use crate::ui::{AppTab, Pane, SplitDir};
 
@@ -596,12 +598,13 @@ pub fn build_chrome_row(
     let name_for_copy = conversation_name.clone();
     let id_for_copy = selected.clone();
     let project_for_copy = project_name.clone();
+    let platform = ShortcutPlatform::CURRENT;
     let split_children = vec![
         PopupMenuItem::new("Split right")
-            .with_shortcut("⌘ Space")
+            .with_shortcut(platform.chord(&["⌘", "Space"]))
             .with_on_select(move || (copy_split_right.borrow_mut())()),
         PopupMenuItem::new("Split down")
-            .with_shortcut("⌘ ⇧ D")
+            .with_shortcut(platform.chord(&["⌘", "⇧", "D"]))
             .with_on_select(move || (copy_split_down.borrow_mut())()),
         PopupMenuItem::new("Replace with new").with_on_select(move || (copy_create.borrow_mut())()),
     ];
@@ -628,11 +631,11 @@ pub fn build_chrome_row(
     let more_items = vec![
         PopupMenuItem::new("Rename")
             .with_icon("pencil")
-            .with_shortcut("⌘ R"),
+            .with_shortcut(platform.chord(&["⌘", "R"])),
         PopupMenuItem::new(pin_label).with_icon("pin"),
         PopupMenuItem::new("Archive")
             .with_icon("archive-arrow-down")
-            .with_shortcut("⌘ ⇧ A"),
+            .with_shortcut(platform.chord(&["⌘", "⇧", "A"])),
         PopupMenuItem::new("Split")
             .with_icon("square-split-horizontal")
             .with_children(split_children)

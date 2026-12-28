@@ -60,6 +60,7 @@ use goble_ui::elements::{
 };
 use goble_ui::event::ModifiersState;
 use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::ColorToken;
 
 use crate::ui::color_picker::ColorTarget;
@@ -244,7 +245,10 @@ pub fn settings_key_with_close(
     }
     // The Add host overlay is a centred modal: Escape discards it, Enter saves,
     // and Tab cycles its fields instead of leaving for the page behind it.
-    if matches!(state.form, Some(crate::ui::settings::state::SettingsForm::Host(_))) {
+    if matches!(
+        state.form,
+        Some(crate::ui::settings::state::SettingsForm::Host(_))
+    ) {
         match key {
             "Escape" => {
                 dispatch_action(dispatch, SettingsAction::RequestCloseHost);
@@ -321,19 +325,7 @@ pub fn settings_key_with_close(
             dispatch_action(dispatch, SettingsAction::ShortcutCancel);
             return true;
         }
-        let mut chord_modifiers = Vec::new();
-        if modifiers.command {
-            chord_modifiers.push("⌘".to_string());
-        }
-        if modifiers.ctrl {
-            chord_modifiers.push("⌃".to_string());
-        }
-        if modifiers.alt {
-            chord_modifiers.push("⌥".to_string());
-        }
-        if modifiers.shift {
-            chord_modifiers.push("⇧".to_string());
-        }
+        let chord_modifiers = ShortcutPlatform::CURRENT.modifier_keys(&modifiers);
         dispatch_action(
             dispatch,
             SettingsAction::ShortcutCapture {
@@ -563,10 +555,7 @@ pub fn rail_groups() -> Vec<(String, Vec<SettingsCategory>)> {
     use SettingsCategory as C;
     vec![
         (String::new(), vec![C::General, C::Appearance, C::Secrets]),
-        (
-            "Models".to_string(),
-            vec![C::Providers, C::Connectors],
-        ),
+        ("Models".to_string(), vec![C::Providers, C::Connectors]),
         (
             "Agent".to_string(),
             vec![C::Agent, C::Environments, C::Shortcuts],

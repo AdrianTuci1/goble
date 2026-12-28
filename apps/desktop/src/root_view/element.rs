@@ -187,9 +187,7 @@ impl Element for RootView {
         }
         // A file save is running on its worker; keep the clock live so its
         // result (and the pane's saved marker) lands as soon as it finishes.
-        if self.file_cache.borrow().saves_pending()
-            || self.diff_files.borrow().saves_pending()
-        {
+        if self.file_cache.borrow().saves_pending() || self.diff_files.borrow().saves_pending() {
             return true;
         }
         // The side panel's opening/closing transition is a short width
@@ -637,6 +635,13 @@ impl Element for RootView {
                 // lists the chords. Ctrl+. is the same panel's own chord.
                 if has_ctrl_cmd && !modifiers.shift && key.eq_ignore_ascii_case("k") {
                     (actions.on_toggle_shortcuts_help.borrow_mut())();
+                    return true;
+                }
+                // Cmd/Ctrl+, opens Settings, the same command the macOS native
+                // app menu binds. Handling it before the tree gives Windows and
+                // Linux the advertised chord as well.
+                if has_ctrl_cmd && !modifiers.shift && !modifiers.alt && key == "," {
+                    (actions.on_settings.borrow_mut())();
                     return true;
                 }
                 // Cmd/Ctrl+Shift+I toggles the global inbox: approvals,

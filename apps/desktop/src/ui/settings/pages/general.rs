@@ -7,6 +7,7 @@ use super::super::fields;
 use super::super::model::{ActionModel, PageModel, RowModel, SectionModel};
 use super::super::state::{SettingsAction, SettingsUiState};
 use super::{problem_section, text_row, toggle_row};
+use goble_ui::shortcut_platform::ShortcutPlatform;
 
 pub fn page(state: &SettingsUiState) -> PageModel {
     let mut sections = Vec::new();
@@ -88,7 +89,10 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 )
                 .segmented(
                     "app.send_message_shortcut",
-                    vec!["Enter".to_string(), "Cmd+Enter".to_string()],
+                    vec![
+                        "Enter".to_string(),
+                        format!("{}+Enter", ShortcutPlatform::CURRENT.command_word()),
+                    ],
                     usize::from(state.send_with_cmd_enter),
                 ),
             ),
@@ -254,7 +258,13 @@ mod tests {
                 ..
             } => {
                 assert_eq!(path, "app.send_message_shortcut");
-                assert_eq!(options, vec!["Enter", "Cmd+Enter"]);
+                assert_eq!(
+                    options,
+                    vec![
+                        "Enter".to_string(),
+                        format!("{}+Enter", ShortcutPlatform::CURRENT.command_word()),
+                    ]
+                );
                 assert_eq!(selected, 0);
             }
             other => panic!("Enter/Cmd+Enter is a Segmented, got {other:?}"),

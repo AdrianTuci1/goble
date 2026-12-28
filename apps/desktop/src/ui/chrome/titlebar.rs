@@ -22,6 +22,7 @@ use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::{advance_width, FontWeight};
 use goble_ui::platform::window::{clamp_zoom, WindowControl, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use super::*;
@@ -508,7 +509,7 @@ fn run_title_menu_command(
     }
 }
 
-fn menu_item(label: &str, shortcut: Option<&str>, disabled: bool) -> PopupMenuItem {
+fn menu_item(label: &str, shortcut: Option<String>, disabled: bool) -> PopupMenuItem {
     let item = PopupMenuItem::new(label);
     let item = if let Some(shortcut) = shortcut {
         item.with_shortcut(shortcut)
@@ -574,10 +575,11 @@ fn active_pane_exists(state: &UiSnapshot) -> bool {
 
 fn file_menu(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
     let has_pane = active_pane_exists(state);
+    let platform = ShortcutPlatform::CURRENT;
     let items = vec![
-        menu_item("New Conversation", Some("Ctrl+N"), false),
+        menu_item("New Conversation", Some(platform.chord(&["⌘", "N"])), false),
         menu_item("New Space", None, false),
-        menu_item("Close Pane", Some("Ctrl+W"), !has_pane),
+        menu_item("Close Pane", Some(platform.chord(&["⌘", "W"])), !has_pane),
     ];
     let commands = vec![
         Some(TitleMenuCommand::App("new_conversation")),
@@ -590,11 +592,20 @@ fn file_menu(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
 fn edit_menu(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
     let has_pane = active_pane_exists(state);
     let has_content = !state.active_conversation_empty;
+    let platform = ShortcutPlatform::CURRENT;
     let items = vec![
-        menu_item("Copy", Some("Ctrl+C"), !has_content),
+        menu_item("Copy", Some(platform.chord(&["⌘", "C"])), !has_content),
         menu_item("Clear Transcript", None, !has_content),
-        menu_item("Split Right", Some("Ctrl+Space"), !has_pane),
-        menu_item("Split Down", Some("Ctrl+Shift+D"), !has_pane),
+        menu_item(
+            "Split Right",
+            Some(platform.chord(&["⌘", "Space"])),
+            !has_pane,
+        ),
+        menu_item(
+            "Split Down",
+            Some(platform.chord(&["⌘", "⇧", "D"])),
+            !has_pane,
+        ),
     ];
     let commands = vec![
         has_content.then_some(TitleMenuCommand::App("copy")),
@@ -610,12 +621,21 @@ fn view_menu(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
     let can_zoom_in = zoom < ZOOM_MAX - 0.001;
     let can_zoom_out = zoom > ZOOM_MIN + 0.001;
     let can_reset_zoom = (zoom - 1.0).abs() > 0.001;
+    let platform = ShortcutPlatform::CURRENT;
     let items = vec![
-        menu_item("Toggle Fullscreen", Some("F11"), false),
-        menu_item("Toggle Right Sidebar", Some("Ctrl+Shift+B"), false),
-        menu_item("Zoom In", Some("Ctrl++"), !can_zoom_in),
-        menu_item("Zoom Out", Some("Ctrl+-"), !can_zoom_out),
-        menu_item("Reset Zoom", Some("Ctrl+0"), !can_reset_zoom),
+        menu_item("Toggle Fullscreen", Some("F11".to_string()), false),
+        menu_item(
+            "Toggle Right Sidebar",
+            Some(platform.chord(&["⌘", "⇧", "B"])),
+            false,
+        ),
+        menu_item("Zoom In", Some(platform.chord(&["⌘", "+"])), !can_zoom_in),
+        menu_item("Zoom Out", Some(platform.chord(&["⌘", "-"])), !can_zoom_out),
+        menu_item(
+            "Reset Zoom",
+            Some(platform.chord(&["⌘", "0"])),
+            !can_reset_zoom,
+        ),
     ];
     let commands = vec![
         Some(TitleMenuCommand::App("toggle_fullscreen")),

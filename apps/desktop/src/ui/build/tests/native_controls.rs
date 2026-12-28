@@ -1105,6 +1105,111 @@ fn title_bar_menu_shortcuts_toggle_fullscreen_sidebar_and_split_down() {
     );
 }
 
+/// Shortcut/menu parity: the NV title bar's File/Edit/View menus expose the
+/// same app commands as the macOS native menubar (File/Edit/View + its App and
+/// Window command registry) and, off macOS, spell every hint with Ctrl rather
+/// than a Command glyph. The macOS app menu's Settings command is reachable
+/// through the root chord as well, so no command is macOS-menu-only.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn title_bar_menus_match_native_menu_commands_and_non_mac_labels() {
+    let app = AppContext::default();
+    let (mut root, state, _dir) = app_root_for(&app);
+    seed_native_scene(&state, true);
+    let size = vec2f(1200.0, 800.0);
+    let _ = render_element(&mut root, size, &app);
+
+    // Every command the macOS native menu routes through WindowControl is
+    // registered by the root for the title bar menus to dispatch into too.
+    let registry = app.window_control.commands.borrow();
+    for command in [
+        "new_conversation",
+        "new_space",
+        "close_pane",
+        "copy",
+        "clear_transcript",
+        "split_right",
+        "split_down",
+        "toggle_fullscreen",
+        "toggle_right_sidebar",
+        "open_settings",
+        "next_space",
+        "previous_space",
+    ] {
+        assert!(
+            registry.contains_key(command),
+            "native/menu command {command:?} is registered"
+        );
+    }
+    drop(registry);
+
+    let expected: Vec<(&str, Vec<(&str, Option<&str>)>)> = vec![
+        (
+            "File",
+            vec![
+                ("New Conversation", Some("Ctrl+N")),
+                ("New Space", None),
+                ("Close Pane", Some("Ctrl+W")),
+            ],
+        ),
+        (
+            "Edit",
+            vec![
+                ("Copy", Some("Ctrl+C")),
+                ("Clear Transcript", None),
+                ("Split Right", Some("Ctrl+Space")),
+                ("Split Down", Some("Ctrl+Shift+D")),
+            ],
+        ),
+        (
+            "View",
+            vec![
+                ("Toggle Fullscreen", Some("F11")),
+                ("Toggle Right Sidebar", Some("Ctrl+Shift+B")),
+                ("Zoom In", Some("Ctrl++")),
+                ("Zoom Out", Some("Ctrl+-")),
+                ("Reset Zoom", Some("Ctrl+0")),
+            ],
+        ),
+    ];
+    for (menu, rows) in expected {
+        let commands = open_menu(&mut root, &app, size, menu);
+        for (label, hint) in rows {
+            assert!(
+                find_menu_item_origin(&commands, label).is_some(),
+                "{menu} menu exposes {label:?}"
+            );
+            if let Some(hint) = hint {
+                assert!(
+                    find_menu_item_origin(&commands, hint).is_some(),
+                    "{menu} menu lists the platform hint {hint:?} for {label:?}"
+                );
+            }
+        }
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts.iter().any(|text| text.contains('⌘')),
+            "{menu} menu never prints the macOS Command glyph off macOS: {texts:?}"
+        );
+        let mut ctx = EventContext::default();
+        let _ = root.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: "Escape".to_string(),
+                modifiers: ModifiersState::default(),
+            },
+            &mut ctx,
+            &app,
+        );
+        let _ = render_element(&mut root, size, &app);
+    }
+}
+
 /// macOS keeps its native transparent titlebar: no extra custom title-bar row,
 /// no app name / File Edit View row above the general chrome, and no trailing
 /// window-control icons.

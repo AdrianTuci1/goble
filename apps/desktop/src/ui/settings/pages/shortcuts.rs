@@ -15,6 +15,7 @@ use super::super::model::{
 };
 use super::super::state::{SettingsAction, SettingsUiState, StatusKind};
 use super::unavailable_row;
+use goble_ui::shortcut_platform::ShortcutPlatform;
 
 /// The sentence the trash affordance reports. It is one constant so the page,
 /// the dispatch and the tests say exactly the same thing.
@@ -98,13 +99,22 @@ const BINDINGS: &[Binding] = &[
     },
 ];
 
+impl Binding {
+    /// The chord caps this platform draws: `⌘ K` / `⌘ ⇧ D` on macOS,
+    /// `Ctrl K` / `Ctrl Shift D` on Linux and Windows.
+    fn display_keys(&self, platform: ShortcutPlatform) -> Vec<String> {
+        platform.keys(self.keys)
+    }
+}
+
 /// The names a user is likely to type for a key, after the glyph itself
-/// (`cmd`, `shift`, `enter`).
+/// (`cmd`, `shift`, `enter`). Both platforms' words map to the same aliases so
+/// a search works whichever spelling the user knows.
 fn key_names(key: &str) -> &'static [&'static str] {
     match key {
-        "⌘" => &["cmd", "command"],
-        "⇧" => &["shift"],
-        "⌥" => &["option", "alt"],
+        "⌘" | "Ctrl" => &["cmd", "command", "ctrl", "control"],
+        "⇧" | "Shift" => &["shift"],
+        "⌥" | "Alt" => &["option", "alt"],
         "⌃" => &["control", "ctrl"],
         "Enter" | "↵" => &["enter", "return"],
         "Esc" => &["escape"],
@@ -133,22 +143,30 @@ fn chord_spellings(keys: &[&str]) -> Vec<String> {
 }
 
 /// Whether a binding matches the page's query. The query is checked against the
-/// label, the hint and every spelling of the chord, case-insensitively; an
-/// empty query matches every binding.
-fn binding_matches(query: &str, binding: &Binding) -> bool {
+/// label, the hint and every spelling of the chord — canonical glyphs and the
+/// platform's own wording — case-insensitively; an empty query matches every
+/// binding.
+fn binding_matches(query: &str, binding: &Binding, platform: ShortcutPlatform) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
     }
+    let display = binding.display_keys(platform);
+    let display_refs: Vec<&str> = display.iter().map(String::as_str).collect();
     let mut haystacks = vec![
         binding.label.to_lowercase(),
         binding.hint.to_lowercase(),
         binding.keys.join(" ").to_lowercase(),
         binding.keys.join("+").to_lowercase(),
+        binding.keys.join("").to_lowercase(),
+        display.join(" ").to_lowercase(),
+        display.join("+").to_lowercase(),
+        display.join("").to_lowercase(),
     ];
     haystacks.extend(
         chord_spellings(binding.keys)
             .into_iter()
+            .chain(chord_spellings(&display_refs))
             .map(|spelling| spelling.to_lowercase()),
     );
     haystacks.iter().any(|haystack| haystack.contains(&query))
@@ -166,11 +184,17 @@ fn empty_row(query: &str) -> RowModel {
 }
 
 pub fn page(state: &SettingsUiState) -> PageModel {
+    page_for(state, ShortcutPlatform::CURRENT)
+}
+
+/// The page rendered with an explicit shortcut platform, so tests can prove
+/// both the macOS and the non-macOS labels on any build host.
+pub(crate) fn page_for(state: &SettingsUiState, platform: ShortcutPlatform) -> PageModel {
     let query = state.shortcuts_search.trim().to_string();
     let mut section = SectionModel::new("bindings", "Keyboard");
     let mut matched = 0usize;
     for binding in BINDINGS {
-        if !binding_matches(&query, binding) {
+        if !binding_matches(&query, binding, platform) {
             continue;
         }
         matched += 1;
@@ -178,7 +202,7 @@ pub fn page(state: &SettingsUiState) -> PageModel {
             .shortcuts
             .get(binding.label)
             .cloned()
-            .unwrap_or_else(|| binding.keys.iter().map(|key| (*key).to_string()).collect());
+            .unwrap_or_else(|| binding.display_keys(platform));
         let remap = ActionModel::new(
             "Remove this custom chord.",
             SettingsAction::ShortcutRemap(format!("shortcut.{}", binding.label)),
@@ -203,21 +227,13 @@ pub fn page(state: &SettingsUiState) -> PageModel {
                 state.shortcuts_recorded.clone()
             };
             section = section.with_row(
-                RowModel::new(
-                    format!("shortcut.{}", binding.label),
-                    binding.label,
-                    "",
-                )
-                .key_chips(recorded, Some(cancel)),
+                RowModel::new(format!("shortcut.{}", binding.label), binding.label, "")
+                    .key_chips(recorded, Some(cancel)),
             );
         } else {
             section = section.with_row(
-                RowModel::new(
-                    format!("shortcut.{}", binding.label),
-                    binding.label,
-                    "",
-                )
-                .key_chips_with_add(keys, Some(remap), Some(add)),
+                RowModel::new(format!("shortcut.{}", binding.label), binding.label, "")
+                    .key_chips_with_add(keys, Some(remap), Some(add)),
             );
         }
     }
@@ -340,6 +356,84 @@ mod tests {
     }
 
     #[test]
+    fn platform_labels_map_command_to_ctrl_off_macos_and_keep_glyphs_on_macos() {
+        let state = SettingsUiState::default();
+        let keys_of = |platform: ShortcutPlatform, id: &str| -> Vec<String> {
+            let model = page_for(&state, platform);
+            let row = binding_rows(&model)
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("{id:?} row"));
+            match &row.control {
+                ControlModel::KeyChips { keys, .. } => keys.clone(),
+                other => panic!("{id:?} is key chips, got {other:?}"),
+            }
+        };
+
+        for (id, mac, other) in [
+            (
+                "shortcut.Keyboard shortcuts",
+                vec!["⌘", "K"],
+                vec!["Ctrl", "K"],
+            ),
+            (
+                "shortcut.Split down",
+                vec!["⌘", "⇧", "D"],
+                vec!["Ctrl", "Shift", "D"],
+            ),
+            (
+                "shortcut.Split right",
+                vec!["⌘", "Space"],
+                vec!["Ctrl", "Space"],
+            ),
+            (
+                "shortcut.New conversation",
+                vec!["⌘", "N"],
+                vec!["Ctrl", "N"],
+            ),
+            ("shortcut.Settings", vec!["⌘", ","], vec!["Ctrl", ","]),
+            (
+                "shortcut.Agent view",
+                vec!["⌘", "Enter"],
+                vec!["Ctrl", "Enter"],
+            ),
+        ] {
+            assert_eq!(
+                keys_of(ShortcutPlatform::MacOs, id),
+                mac.into_iter().map(str::to_string).collect::<Vec<_>>(),
+                "macOS keeps the Command glyph for {id:?}"
+            );
+            assert_eq!(
+                keys_of(ShortcutPlatform::Other, id),
+                other.into_iter().map(str::to_string).collect::<Vec<_>>(),
+                "non-macOS spells the modifier Ctrl for {id:?}"
+            );
+        }
+
+        // Search understands both the glyph spelling and the non-mac wording on
+        // either platform.
+        for (platform, query) in [
+            (ShortcutPlatform::MacOs, "⌘ ⇧ W"),
+            (ShortcutPlatform::MacOs, "ctrl shift w"),
+            (ShortcutPlatform::Other, "⌘ ⇧ W"),
+            (ShortcutPlatform::Other, "ctrl shift w"),
+        ] {
+            let mut state = SettingsUiState::default();
+            state.shortcuts_search = query.to_string();
+            let model = page_for(&state, platform);
+            let labels: Vec<&str> = binding_rows(&model)
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect();
+            assert_eq!(
+                labels,
+                vec!["Workflow runs"],
+                "{platform:?} search {query:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_binding_row_groups_its_keys_and_carries_the_honest_trash_action() {
         let state = SettingsUiState::default();
         let model = page(&state);
@@ -349,7 +443,11 @@ mod tests {
             .expect("the keyboard-shortcuts row");
         match &row.control {
             ControlModel::KeyChips { keys, action, .. } => {
-                assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
+                assert_eq!(
+                    keys,
+                    &ShortcutPlatform::CURRENT.keys(&["⌘", "K"]),
+                    "the row draws this platform's chord"
+                );
                 let action = action.as_ref().expect("the trailing trash action");
                 assert_eq!(action.icon, Some("trash"));
                 assert_eq!(action.style, ActionStyle::Ghost);
@@ -368,9 +466,10 @@ mod tests {
             let mut page: Box<dyn Element> = render::render_page(&app, &model, &state, &actions);
             render_element(&mut page, vec2f(900.0, 2400.0), &app)
         };
+        let expected_chips = ShortcutPlatform::CURRENT.chips(&["⌘", "K"]);
         assert!(commands.iter().any(|command| matches!(
             command,
-            goble_ui::render::RenderCommand::DrawText { text, .. } if text == "⌘ + K"
+            goble_ui::render::RenderCommand::DrawText { text, .. } if *text == expected_chips
         )));
         assert!(commands.iter().any(|command| matches!(
             command,
@@ -383,7 +482,9 @@ mod tests {
     fn the_shortcut_recorder_is_inline_with_its_binding() {
         let mut state = SettingsUiState::default();
         state.shortcuts_recording = Some("Keyboard shortcuts".to_string());
-        state.shortcuts_recorded = vec!["⌘".to_string(), "K".to_string()];
+        let mut recorded = ShortcutPlatform::CURRENT.keys(&["⌘"]);
+        recorded.push("K".to_string());
+        state.shortcuts_recorded = recorded;
         let model = page(&state);
         let rows = binding_rows(&model);
         let first = rows.first().expect("a binding row");
@@ -394,7 +495,7 @@ mod tests {
                 action,
                 add_action,
             } => {
-                assert_eq!(keys, &vec!["⌘".to_string(), "K".to_string()]);
+                assert_eq!(keys, &ShortcutPlatform::CURRENT.keys(&["⌘", "K"]));
                 assert!(action.is_some(), "the cancel x is in the same segment");
                 assert!(add_action.is_none(), "no add action while recording");
             }

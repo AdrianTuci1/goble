@@ -28,6 +28,7 @@ use goble_ui::elements::{
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{vec2f, Vector2F};
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, SpacingToken};
 
 use super::snapshot::UiSnapshot;
@@ -41,6 +42,14 @@ pub const SHORTCUTS_PANEL_WIDTH: f32 = 560.0;
 /// start at the same x on every row. The widest chord here is three caps.
 const KEY_COLUMN_WIDTH: f32 = 108.0;
 
+/// One row of the panel: the canonical macOS-vocabulary keys mapped through
+/// `platform` so every platform draws its own chord caps.
+fn hint(platform: ShortcutPlatform, keys: &[&str], label: &str) -> ShortcutHint {
+    let mapped = platform.keys(keys);
+    let refs: Vec<&str> = mapped.iter().map(String::as_str).collect();
+    ShortcutHint::new(&refs, label)
+}
+
 /// The panel's content: a section name and its rows, in the order they are
 /// drawn. Every row is a chord the app answers:
 ///
@@ -48,21 +57,31 @@ const KEY_COLUMN_WIDTH: f32 = 108.0;
 ///   handled before the tree so a focused composer cannot swallow them.
 /// - **Input** — the composer's own gestures, the set the instruction strip
 ///   above the editor carries.
+///
+/// The rows are written in the canonical `⌘` vocabulary and rendered through
+/// [`ShortcutPlatform`], so macOS keeps its glyphs while Linux/Windows draw
+/// `Ctrl`/`Shift`/`Enter` caps. [`sections_for`] takes the platform explicitly
+/// so tests can prove both paths on any build host.
 pub(crate) fn sections() -> Vec<(&'static str, Vec<ShortcutHint>)> {
+    sections_for(ShortcutPlatform::CURRENT)
+}
+
+pub(crate) fn sections_for(platform: ShortcutPlatform) -> Vec<(&'static str, Vec<ShortcutHint>)> {
     vec![
         (
             "Workspace",
             vec![
-                ShortcutHint::new(&["⌘", "K"], "keyboard shortcuts"),
-                ShortcutHint::new(&["⌘", "⇧", "E"], "expand / collapse file tree"),
-                ShortcutHint::new(&["⌘", "Space"], "split right"),
-                ShortcutHint::new(&["⌘", "⇧", "D"], "split down"),
-                ShortcutHint::new(&["⌘", "W"], "close pane"),
-                ShortcutHint::new(&["⌘", "⇧", "W"], "workflow runs"),
-                ShortcutHint::new(&["⌘", "←", "→"], "previous / next pane"),
-                ShortcutHint::new(&["⌘", "↑", "↓"], "pane above / below"),
-                ShortcutHint::new(&["⌃", "⇥"], "next / previous space"),
-                ShortcutHint::new(
+                hint(platform, &["⌘", "K"], "keyboard shortcuts"),
+                hint(platform, &["⌘", "⇧", "E"], "expand / collapse file tree"),
+                hint(platform, &["⌘", "Space"], "split right"),
+                hint(platform, &["⌘", "⇧", "D"], "split down"),
+                hint(platform, &["⌘", "W"], "close pane"),
+                hint(platform, &["⌘", "⇧", "W"], "workflow runs"),
+                hint(platform, &["⌘", "←", "→"], "previous / next pane"),
+                hint(platform, &["⌘", "↑", "↓"], "pane above / below"),
+                hint(platform, &["⌃", "⇥"], "next / previous space"),
+                hint(
+                    platform,
                     &["⌘", "⇧", "L"],
                     "window layout: BSP / stack / floating / carousel",
                 ),
@@ -71,9 +90,9 @@ pub(crate) fn sections() -> Vec<(&'static str, Vec<ShortcutHint>)> {
         (
             "Input",
             vec![
-                ShortcutHint::new(&["↵"], "send (queues while a turn runs)"),
-                ShortcutHint::new(&["⌘", "↵"], "new conversation"),
-                ShortcutHint::new(&["!"], "shell command"),
+                hint(platform, &["↵"], "send (queues while a turn runs)"),
+                hint(platform, &["⌘", "↵"], "new conversation"),
+                hint(platform, &["!"], "shell command"),
             ],
         ),
     ]
@@ -93,17 +112,19 @@ const LIST_MAX_HEIGHT: f32 = 360.0;
 /// to find `⌘ K`. A cap the font carries — `K`, `Esc`, `!` — needs no words.
 fn cap_words(key: &str) -> &'static str {
     match key {
-        "⌘" => "cmd command",
-        "⇧" => "shift",
-        "⌥" => "option alt",
-        "⌃" => "ctrl control",
-        "↵" | "⏎" => "return enter",
-        "⌫" => "backspace delete",
-        "⇥" => "tab",
-        "↑" => "up",
-        "↓" => "down",
-        "←" => "left",
-        "→" => "right",
+        // The chord modifier is `ctrl` on Linux/Windows and `cmd` on macOS;
+        // accept either word in the filter on both platforms.
+        "⌘" | "Ctrl" => "cmd command ctrl control",
+        "⇧" | "Shift" => "shift",
+        "⌥" | "Alt" => "option alt",
+        "⌃" => "control ctrl",
+        "↵" | "⏎" | "Enter" => "return enter",
+        "⌫" | "Backspace" => "backspace delete",
+        "⇥" | "Tab" => "tab",
+        "↑" | "Up" => "up",
+        "↓" | "Down" => "down",
+        "←" | "Left" => "left",
+        "→" | "Right" => "right",
         _ => "",
     }
 }
@@ -153,8 +174,15 @@ fn matches(hint: &ShortcutHint, terms: &[String]) -> bool {
 /// The sections with only the rows `filter` keeps, in draw order. A section
 /// whose rows all filter out is dropped, so no heading outlives its rows.
 pub(crate) fn filtered_sections(filter: &str) -> Vec<(&'static str, Vec<ShortcutHint>)> {
+    filtered_sections_for(filter, ShortcutPlatform::CURRENT)
+}
+
+pub(crate) fn filtered_sections_for(
+    filter: &str,
+    platform: ShortcutPlatform,
+) -> Vec<(&'static str, Vec<ShortcutHint>)> {
     let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    sections()
+    sections_for(platform)
         .into_iter()
         .filter_map(|(title, hints)| {
             let rows: Vec<ShortcutHint> = hints
@@ -331,8 +359,10 @@ pub fn build_shortcuts_help(
     };
 
     // The panel's own keys, in the caps the rows draw: what answers right now.
+    let platform = ShortcutPlatform::CURRENT;
+    let clear_filter_hint = hint(platform, &["⌘", "/"], "clear the filter");
     let footer = ShortcutHints::new(vec![
-        ShortcutHint::new(&["⌘", "/"], "clear the filter"),
+        clear_filter_hint,
         ShortcutHint::new(&["↑", "↓"], "move the highlight"),
         ShortcutHint::new(&["Esc"], "clear / close"),
     ])
@@ -662,8 +692,8 @@ mod tests {
     }
 
     /// The chord a row names, in the vocabulary the handlers receive. The caps
-    /// are display labels — `⌘`, `←`, `Space`, `Esc` — while the window hands a
-    /// handler `"ArrowLeft"`, `" "` and `"Escape"`
+    /// are display labels — `⌘`/`Ctrl`, `←`, `Space`, `Esc` — while the window
+    /// hands a handler `"ArrowLeft"`, `" "` and `"Escape"`
     /// (`platform/window.rs::logical_key_string`), so the two are mapped here.
     /// A row may name two keys (`⌘ ← →`), and both answer the gesture.
     fn chord_of(hint: &ShortcutHint) -> (ModifiersState, Vec<String>) {
@@ -672,9 +702,13 @@ mod tests {
         for key in hint.keys() {
             match key.as_str() {
                 "⌘" => modifiers.command = true,
-                "⇧" => modifiers.shift = true,
+                // The non-mac chord modifier is Ctrl; accept either modifier in
+                // the test so both platforms' caps resolve to the same gesture.
+                "Ctrl" => modifiers.ctrl = true,
+                "⇧" | "Shift" => modifiers.shift = true,
+                "⌥" | "Alt" => modifiers.alt = true,
                 "⌃" => modifiers.ctrl = true,
-                "⇥" => keys.push("Tab".to_string()),
+                "⇥" | "Tab" => keys.push("Tab".to_string()),
                 "←" => keys.push("ArrowLeft".to_string()),
                 "→" => keys.push("ArrowRight".to_string()),
                 "↑" => keys.push("ArrowUp".to_string()),
@@ -685,6 +719,20 @@ mod tests {
             }
         }
         (modifiers, keys)
+    }
+
+    /// The platform's chord modifier as a key event reports it.
+    fn chord_modifiers() -> ModifiersState {
+        match ShortcutPlatform::CURRENT {
+            ShortcutPlatform::MacOs => ModifiersState {
+                command: true,
+                ..Default::default()
+            },
+            ShortcutPlatform::Other => ModifiersState {
+                ctrl: true,
+                ..Default::default()
+            },
+        }
     }
 
     /// Every row the panel draws under **Workspace** is a chord the app answers:
@@ -727,15 +775,7 @@ mod tests {
                 }
                 "close pane" => {
                     // Two panes, so closing one leaves a workspace behind.
-                    chord(
-                        &mut root,
-                        &app,
-                        " ",
-                        ModifiersState {
-                            command: true,
-                            ..Default::default()
-                        },
-                    );
+                    chord(&mut root, &app, " ", chord_modifiers());
                     assert_eq!(pane_count(&state), 2, "the split landed");
                     assert!(chord(&mut root, &app, &keys[0], modifiers), "⌘W answers");
                     assert_eq!(pane_count(&state), 1, "⌘W closes a pane");
@@ -753,22 +793,11 @@ mod tests {
                     // lays the two panes side by side, "split down" stacks them,
                     // so each row's arrows have somewhere to go.
                     let split = if label == "previous / next pane" {
-                        (
-                            " ",
-                            ModifiersState {
-                                command: true,
-                                ..Default::default()
-                            },
-                        )
+                        (" ", chord_modifiers())
                     } else {
-                        (
-                            "d",
-                            ModifiersState {
-                                command: true,
-                                shift: true,
-                                ..Default::default()
-                            },
-                        )
+                        let mut down = chord_modifiers();
+                        down.shift = true;
+                        ("d", down)
                     };
                     chord(&mut root, &app, split.0, split.1);
                     assert_eq!(pane_count(&state), 2, "the split landed");
@@ -843,21 +872,24 @@ mod tests {
     /// The panel's own table: every row, in the order it is drawn. The input and
     /// palette rows name keys their own surfaces answer (the composer and the
     /// palette), so they are pinned here by the table itself — a row added,
-    /// removed or reworded has to be deliberate.
+    /// removed or reworded has to be deliberate. Both platform vocabularies are
+    /// checked on every build host: macOS keeps the Command glyphs, Linux and
+    /// Windows spell the modifier as Ctrl/Shift/Tab/Enter.
     #[test]
     fn the_panel_s_rows_are_the_chords_it_draws() {
-        let titles: Vec<&str> = sections().into_iter().map(|(title, _)| title).collect();
-        assert_eq!(titles, vec!["Workspace", "Input"]);
-        let rows: Vec<(String, String)> = sections()
-            .into_iter()
-            .flat_map(|(_, hints)| {
-                hints
-                    .into_iter()
-                    .map(|hint| (hint.keys().join(" "), hint.label().to_string()))
-            })
-            .collect();
+        let rows = |platform: ShortcutPlatform| -> Vec<(String, String)> {
+            sections_for(platform)
+                .into_iter()
+                .flat_map(|(_, hints)| {
+                    hints
+                        .into_iter()
+                        .map(|hint| (hint.keys().join(" "), hint.label().to_string()))
+                })
+                .collect()
+        };
+
         assert_eq!(
-            rows,
+            rows(ShortcutPlatform::MacOs),
             vec![
                 ("⌘ K".to_string(), "keyboard shortcuts".to_string()),
                 (
@@ -883,6 +915,37 @@ mod tests {
                 ("!".to_string(), "shell command".to_string()),
             ]
         );
+
+        assert_eq!(
+            rows(ShortcutPlatform::Other),
+            vec![
+                ("Ctrl K".to_string(), "keyboard shortcuts".to_string()),
+                (
+                    "Ctrl Shift E".to_string(),
+                    "expand / collapse file tree".to_string()
+                ),
+                ("Ctrl Space".to_string(), "split right".to_string()),
+                ("Ctrl Shift D".to_string(), "split down".to_string()),
+                ("Ctrl W".to_string(), "close pane".to_string()),
+                ("Ctrl Shift W".to_string(), "workflow runs".to_string()),
+                ("Ctrl ← →".to_string(), "previous / next pane".to_string()),
+                ("Ctrl ↑ ↓".to_string(), "pane above / below".to_string()),
+                ("Ctrl Tab".to_string(), "next / previous space".to_string()),
+                (
+                    "Ctrl Shift L".to_string(),
+                    "window layout: BSP / stack / floating / carousel".to_string()
+                ),
+                (
+                    "Enter".to_string(),
+                    "send (queues while a turn runs)".to_string()
+                ),
+                ("Ctrl Enter".to_string(), "new conversation".to_string()),
+                ("!".to_string(), "shell command".to_string()),
+            ]
+        );
+
+        let titles: Vec<&str> = sections().into_iter().map(|(title, _)| title).collect();
+        assert_eq!(titles, vec!["Workspace", "Input"]);
     }
 
     /// Open the panel on a fresh workspace, the way `Ctrl+.` does.
@@ -914,16 +977,8 @@ mod tests {
     /// Empty the panel's filter with its own chord.
     fn clear_filter(root: &mut Box<dyn Element>, app: &AppContext) {
         assert!(
-            chord(
-                root,
-                app,
-                "/",
-                ModifiersState {
-                    ctrl: true,
-                    ..Default::default()
-                }
-            ),
-            "Ctrl+/ is the filter's own chord"
+            chord(root, app, "/", chord_modifiers()),
+            "the chord modifier + / is the filter's own chord"
         );
         frame(root, app);
     }
@@ -1007,13 +1062,32 @@ mod tests {
         assert!(drawn(&commands, "workflow runs"));
         assert!(!drawn(&commands, "split right"), "⌘Space is not a W row");
 
-        // The chord joined, the way the row writes it.
+        // The chord joined, the way the row writes it on this platform.
         clear_filter(&mut root, &app);
-        type_text(&mut root, &app, "⌘⇧w");
+        let joined = ShortcutPlatform::CURRENT
+            .compact_chord(&["⌘", "⇧", "W"])
+            .to_lowercase();
+        type_text(&mut root, &app, &joined);
         let commands = frame(&mut root, &app);
-        assert!(drawn(&commands, "workflow runs"));
+        assert!(
+            drawn(&commands, "workflow runs"),
+            "joined filter {joined:?}"
+        );
         assert!(!drawn(&commands, "close pane"));
         assert!(!drawn(&commands, "split right"));
+
+        // The filter accepts either modifier's words on both platforms: typing
+        // `cmd w` or `ctrl w` finds the workflow-runs row everywhere.
+        for query in ["cmd w", "ctrl w"] {
+            clear_filter(&mut root, &app);
+            type_text(&mut root, &app, query);
+            let commands = frame(&mut root, &app);
+            assert!(
+                drawn(&commands, "workflow runs"),
+                "{query:?} finds the modifier+W row"
+            );
+            assert!(!drawn(&commands, "split right"));
+        }
 
         // And the name, whatever its case.
         clear_filter(&mut root, &app);

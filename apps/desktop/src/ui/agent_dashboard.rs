@@ -1326,6 +1326,7 @@ mod ui_tests {
     use goble_ui::event::{DispatchedEvent, ModifiersState};
     use goble_ui::geometry::{vec2f, RectF, Vector2F};
     use goble_ui::render::RenderCommand;
+    use goble_ui::shortcut_platform::ShortcutPlatform;
     use goble_ui::test_util::render_element;
     use goble_ui::theme::ColorToken;
 

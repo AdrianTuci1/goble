@@ -3,9 +3,12 @@
 The packaging/notification/platform-support change edits two GitHub Actions
 workflows:
 
-- `.github/workflows/release.yml` — builds `goble-cua-helper` on every desktop
-  target, builds the Windows `.NET`/UIA helper with .NET 10, builds and signs
-  the macOS Swift helper app, and passes all helpers to the packaging scripts.
+- `.github/workflows/release.yml` — builds `goble-app` with the `webview`
+  feature and the Linux GTK/WebKitGTK build deps, excludes the Unix PTY daemon
+  on Windows (in-process ConPTY there), builds `goble-cua-helper` on every
+  desktop target, builds the Windows `.NET`/UIA helper with .NET 10, builds
+  and signs the macOS Swift helper app, and passes all helpers to the packaging
+  scripts.
 - `.github/workflows/ci.yml` — adds the Linux/Windows desktop-platform unit
   jobs and path triggers for notifications, updater, CUA and packaging tests.
 

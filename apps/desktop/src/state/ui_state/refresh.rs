@@ -170,6 +170,10 @@ impl UiState {
     /// workspace tree beside it. A file opened from inside the hover file tab
     /// stays in that tab instead of adding a second Files tab.
     pub fn open_file_side(&mut self, path: String) {
+        // Opening a file is side-panel navigation, never the full-window
+        // transcript photo overlay: close a lingering transcript lightbox so
+        // it cannot keep controlling the frame.
+        self.close_transcript_photo_preview();
         // A photo or video is its own native preview tab, not a text read. The
         // Files tree and every file row route through here, so this one check
         // covers them all.
@@ -253,6 +257,10 @@ impl UiState {
         let (file_path, position) =
             goble_ui::elements::chat_content::split_file_position(&path);
         let file_path = file_path.to_string();
+        // Every chat mention/markdown image/tool row route is a side-panel
+        // open. Clear any open user-photo lightbox first so a mention opened
+        // through a non-click route never leaves the overlay on top.
+        self.close_transcript_photo_preview();
         if let Some(index) = self
             .side_tabs
             .iter()
@@ -260,17 +268,36 @@ impl UiState {
         {
             self.close_side_tab(index);
         }
+        let is_media = super::PreviewKind::from_path(&file_path).is_some();
         self.open_file_tab(file_path);
         if let Some(position) = position {
             // A mention's `:line` opens the file scrolled to that line. The
             // scroll state stores the target until the file body is measured,
-            // then clamps it to the real scroll range.
-            self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
-            if let Some(scroll) = self.file_scroll.get(&super::SIDE_FILE_PANE_ID) {
-                let line = position.line.max(1) as f32;
-                scroll
-                    .borrow_mut()
-                    .scroll_to((line - 1.0) * crate::ui::file_view::LINE_BOX);
+            // then clamps it to the real scroll range. Media opens its native
+            // preview tab, where a text line position is irrelevant.
+            if !is_media {
+                self.reset_file_scroll(super::SIDE_FILE_PANE_ID);
+                if let Some(scroll) = self.file_scroll.get(&super::SIDE_FILE_PANE_ID) {
+                    let line = position.line.max(1) as f32;
+                    scroll
+                        .borrow_mut()
+                        .scroll_to((line - 1.0) * crate::ui::file_view::LINE_BOX);
+                }
+            }
+        }
+    }
+
+    /// Dismiss every pane's full-window transcript photo preview, if any.
+    ///
+    /// The enlarged lightbox belongs only to a clicked user-attached photo
+    /// tile. Any file mention, markdown image, file row or tree navigation
+    /// opens in the side panel and must not leave the overlay controlling the
+    /// window.
+    pub fn close_transcript_photo_preview(&mut self) {
+        for controls in self.pane_controls.values() {
+            let mut preview = controls.photo_preview.borrow_mut();
+            if preview.is_some() {
+                *preview = None;
             }
         }
     }

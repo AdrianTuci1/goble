@@ -79,6 +79,8 @@ enum Scene {
     UserFileTagHover,
     AssistantMentionsMultiple,
     AssistantMentionsSidePanel,
+    AgentPhotoMentionSidePanel,
+    UserPhotoAttachmentOverlay,
 }
 
 impl Scene {
@@ -109,6 +111,8 @@ impl Scene {
             Self::UserFileTagHover => "user-file-tag-hover",
             Self::AssistantMentionsMultiple => "assistant-file-mentions-multiple",
             Self::AssistantMentionsSidePanel => "assistant-file-mentions-side-panel",
+            Self::AgentPhotoMentionSidePanel => "agent-photo-mention-sidepanel",
+            Self::UserPhotoAttachmentOverlay => "user-photo-attachment-overlay",
         }
     }
 
@@ -132,7 +136,9 @@ impl Scene {
             | Self::UserFileTagRest
             | Self::UserFileTagHover
             | Self::AssistantMentionsMultiple
-            | Self::AssistantMentionsSidePanel => vec2f(1280.0, 860.0),
+            | Self::AssistantMentionsSidePanel
+            | Self::AgentPhotoMentionSidePanel
+            | Self::UserPhotoAttachmentOverlay => vec2f(1280.0, 860.0),
             _ => vec2f(1440.0, 900.0),
         }
     }
@@ -473,7 +479,9 @@ fn render_scene(
             | Scene::UserFileTagRest
             | Scene::UserFileTagHover
             | Scene::AssistantMentionsMultiple
-            | Scene::AssistantMentionsSidePanel => {
+            | Scene::AssistantMentionsSidePanel
+            | Scene::AgentPhotoMentionSidePanel
+            | Scene::UserPhotoAttachmentOverlay => {
                 s.composer_focused = false;
                 let chat = desktop.create_chat("Photo attachments", None, None)?;
                 let now = chrono::Utc::now().to_rfc3339();
@@ -658,6 +666,35 @@ fn render_scene(
                             s.composer_focused = false;
                         }
                     }
+                    Scene::AgentPhotoMentionSidePanel => {
+                        insert_user(
+                            "user-agent-photo",
+                            "Show me the screenshot the agent mentioned.",
+                        )?;
+                        store.insert_chat_message(
+                            "assistant-agent-photo",
+                            &chat,
+                            "assistant",
+                            "Here is the screenshot: `flower.png:12`. It opens in the side panel's ImagePreview tab.",
+                            None,
+                            &now,
+                        )?;
+                    }
+                    Scene::UserPhotoAttachmentOverlay => {
+                        let mut content =
+                            String::from("Open the attached photo to preview it larger.");
+                        content.push_str("\n\n");
+                        content.push_str(&attachment_block(&[Path::new(&flower)]));
+                        insert_user("user-photo-overlay", &content)?;
+                        store.insert_chat_message(
+                            "assistant-photo-overlay",
+                            &chat,
+                            "assistant",
+                            "Only the user-attached photo tile opens the full-window borderless overlay; agent mentions stay in the side panel.",
+                            None,
+                            &now,
+                        )?;
+                    }
                     Scene::TranscriptFirstGapText
                     | Scene::TranscriptFirstGapPhoto
                     | Scene::TranscriptFirstGapSidePanel => {
@@ -811,11 +848,17 @@ fn render_scene(
                     s.selected_id = Some(chat.clone());
                 }
                 s.refresh_messages(&desktop);
+                if scene == Scene::AgentPhotoMentionSidePanel {
+                    s.side_tabs.clear();
+                    s.active_side_tab = 0;
+                    s.open_file_from_chat(format!("{flower}:12"));
+                }
                 if matches!(
                     scene,
                     Scene::TranscriptPreview
                         | Scene::TranscriptPreviewNarrow
                         | Scene::TranscriptPreviewSidePanel
+                        | Scene::UserPhotoAttachmentOverlay
                 ) {
                     let preview_pane = if scene == Scene::TranscriptPreviewSidePanel {
                         goble_app::state::SIDE_AGENT_PANE_ID
@@ -826,6 +869,23 @@ fn render_scene(
                     *controls.photo_preview.borrow_mut() = Some(flower.clone());
                 }
             }
+        }
+    }
+
+    if scene == Scene::AgentPhotoMentionSidePanel {
+        for _ in 0..300 {
+            let ready = {
+                let mut s = state.borrow_mut();
+                s.poll_previews();
+                s.preview_tabs.iter().all(|tab| {
+                    let data = tab.data.borrow();
+                    data.image.is_some() || data.image_error.is_some()
+                })
+            };
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -1005,6 +1065,8 @@ fn main() -> anyhow::Result<()> {
         Scene::UserFileTagHover,
         Scene::AssistantMentionsMultiple,
         Scene::AssistantMentionsSidePanel,
+        Scene::AgentPhotoMentionSidePanel,
+        Scene::UserPhotoAttachmentOverlay,
     ];
     let only: Vec<String> = std::env::args().skip(1).collect();
     for dark in [true, false] {

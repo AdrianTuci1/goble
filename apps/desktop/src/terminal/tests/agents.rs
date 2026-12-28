@@ -183,7 +183,13 @@ fn windows_command_lookup_tries_pathext_extensions() {
     let dirs = vec![tools.clone(), empty];
     let claude = tools.join("claude.cmd");
     let codex = tools.join("codex.exe");
-    let exists = |path: &Path| path == claude || path == codex;
+    let exists = |path: &Path| {
+        // Windows path lookups are case-insensitive; simulate that here so the
+        // PATHEXT candidates match the lowercase fixture files on Unix hosts.
+        let shown = path.to_string_lossy().to_ascii_lowercase();
+        shown == claude.to_string_lossy().to_ascii_lowercase()
+            || shown == codex.to_string_lossy().to_ascii_lowercase()
+    };
     let pathext = Some(".COM;.EXE;.BAT;.CMD");
 
     assert!(on_path_with(dirs.clone(), "claude", pathext, &exists));

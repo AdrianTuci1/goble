@@ -22,8 +22,11 @@ fn windows_shell_selection_prefers_pwsh_then_powershell_then_cmd() {
         PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0"),
     ];
     let has = |files: &[&str]| {
-        let files: HashSet<String> = files.iter().map(|f| f.to_string()).collect();
-        move |path: &Path| files.contains(&path.to_string_lossy().to_string())
+        // `Path::join` uses the host separator; normalise Windows-style seeds
+        // and host-joined candidates so the lookup logic is exercised on Unix.
+        let normalize = |text: &str| text.replace('\\', "/");
+        let files: HashSet<String> = files.iter().map(|f| normalize(f)).collect();
+        move |path: &Path| files.contains(&normalize(&path.to_string_lossy()))
     };
 
     let pwsh = choose_windows_shell(
@@ -35,7 +38,10 @@ fn windows_shell_selection_prefers_pwsh_then_powershell_then_cmd() {
         ]),
     );
     assert_eq!(pwsh.kind, WindowsShellKind::Pwsh);
-    assert_eq!(pwsh.program, r"C:\Program Files\PowerShell\7\pwsh.exe");
+    assert_eq!(
+        pwsh.program.replace('/', "\\"),
+        r"C:\Program Files\PowerShell\7\pwsh.exe"
+    );
 
     let powershell = choose_windows_shell(
         &dirs,

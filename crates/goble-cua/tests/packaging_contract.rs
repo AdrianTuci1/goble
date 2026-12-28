@@ -253,7 +253,8 @@ fn packaging_scripts_and_release_workflow_wire_windows_and_macos_cua_helpers() {
 
     let release = std::fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
     for needle in [
-        "-p goble-app -p goble-pty -p goble-cli -p goble-mcp -p goble-cua",
+        "-p goble-app --features webview",
+        "-p goble-pty -p goble-cli -p goble-mcp -p goble-cua",
         "--cua-helper-binary",
         "--cua-helper-app",
         "build-macos-cua-helper.sh",

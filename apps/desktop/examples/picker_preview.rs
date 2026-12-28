@@ -25,7 +25,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goble_app::actions::{make_actions, settings_actions::make_settings_actions};
-use goble_app::media::MediaState;
 use goble_app::root_view::RootView;
 use goble_app::state::{SideTabKind, UiState, SIDE_AGENT_PANE_ID};
 use goble_app::ui::settings::state::SettingsAction;
@@ -133,7 +132,9 @@ fn write_fixture() -> anyhow::Result<(tempfile::TempDir, Fixture)> {
             255,
         ]);
     }
-    second.save(&second_image)?;
+    ::image::DynamicImage::ImageRgba8(second)
+        .to_rgb8()
+        .save(&second_image)?;
 
     Ok((
         dir,
@@ -260,7 +261,7 @@ fn render_scene(
                 s.composer_draft =
                     "Match the layout and colours of these picked photos.".to_string();
             }
-            let _guard = set_test_picker(|request| match request {
+            let _guard = set_test_picker(move |request| match request {
                 PickRequest::Images { multiple: true } => PickOutcome::Picked(vec![image.clone()]),
                 other => panic!("unexpected picker request in composer preview: {other:?}"),
             });
@@ -306,7 +307,7 @@ fn render_scene(
                 s.side_composer_focused = true;
                 s.composer_focused = false;
             }
-            let _guard = set_test_picker(|request| match request {
+            let _guard = set_test_picker(move |request| match request {
                 PickRequest::Images { multiple: true } => {
                     PickOutcome::Picked(vec![second_image.clone()])
                 }
@@ -322,7 +323,7 @@ fn render_scene(
             (actions.on_side_chat.borrow_mut())(goble_app::ui::SideChatAction::Image);
         }
         Scene::FolderWorkspace => {
-            let _guard = set_test_picker(|request| match request {
+            let _guard = set_test_picker(move |request| match request {
                 PickRequest::Directory => PickOutcome::Picked(vec![project.clone()]),
                 other => panic!("unexpected picker request in folder preview: {other:?}"),
             });
@@ -340,7 +341,7 @@ fn render_scene(
             s.right_sidebar_open = false;
         }
         Scene::BrowserDir => {
-            let _guard = set_test_picker(|request| match request {
+            let _guard = set_test_picker(move |request| match request {
                 PickRequest::Directory => {
                     PickOutcome::Picked(vec!["/home/ada/Downloads/goble-picked".to_string()])
                 }

@@ -200,6 +200,28 @@ fn commit_browser_url(
     *focused.borrow_mut() = false;
 }
 
+/// The honest copy behind the Browser's chrome when no native page covers it.
+///
+/// `compiled` says whether this binary included the optional `webview`
+/// feature; `reason` is the platform loop's runtime failure (missing WebView2
+/// Runtime, no X11 display, ...). These are different failures and the user
+/// must be able to tell them apart.
+pub(crate) fn browser_fallback_copy(compiled: bool, reason: Option<&str>) -> (String, String) {
+    if !compiled {
+        (
+            "Native web view unavailable in this build".to_string(),
+            "The URL and browser state are preserved per conversation.".to_string(),
+        )
+    } else if let Some(reason) = reason {
+        ("Native web view unavailable".to_string(), reason.to_string())
+    } else {
+        (
+            "Native web view loading…".to_string(),
+            "The URL and browser state are preserved per conversation.".to_string(),
+        )
+    }
+}
+
 pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn Element> {
     let current_url = state.browser_url.borrow().clone();
     let shown_url = if current_url.trim().is_empty() {
@@ -361,6 +383,19 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
     let bar = goble_ui::elements::ConstrainedBox::new(bar)
         .with_height(BROWSER_BAR_HEIGHT)
         .finish();
+    let (native_available, unavailable_reason) = {
+        let meta = app.window_control.browser_meta_handle();
+        let meta = meta.borrow();
+        (meta.native_available, meta.unavailable_reason.clone())
+    };
+    let (fallback_headline, fallback_detail) = browser_fallback_copy(
+        goble_ui::platform::native_webview_compiled(),
+        if native_available {
+            None
+        } else {
+            unavailable_reason.as_deref()
+        },
+    );
     let placeholder = Container::new(
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
@@ -373,12 +408,12 @@ pub(crate) fn build_browser_tab(app: &AppContext, state: &UiSnapshot) -> Box<dyn
                     .finish(),
             )
             .with_child(
-                Text::new("Native web view unavailable in this build")
+                Text::new(fallback_headline)
                     .with_theme_color(ColorToken::Text, app)
                     .finish(),
             )
             .with_child(
-                Text::new("The URL and browser state are preserved per conversation.")
+                Text::new(fallback_detail)
                     .with_theme_color(ColorToken::Muted, app)
                     .with_font_size(11.0)
                     .finish(),
@@ -914,5 +949,152 @@ mod tests {
             "http://localhost:3000"
         );
         assert!(!*state.borrow().browser_url_focused.borrow());
+    }
+
+    #[test]
+    fn fallback_copy_separates_build_gate_from_missing_runtime() {
+        assert_eq!(
+            goble_ui::platform::native_webview_compiled(),
+            cfg!(feature = "webview")
+        );
+        let (headline, detail) = browser_fallback_copy(false, None);
+        assert_eq!(headline, "Native web view unavailable in this build");
+        assert_eq!(
+            detail,
+            "The URL and browser state are preserved per conversation."
+        );
+
+        let (headline, detail) =
+            browser_fallback_copy(true, Some("WebView2 Runtime is not installed"));
+        assert_eq!(headline, "Native web view unavailable");
+        assert_eq!(detail, "WebView2 Runtime is not installed");
+
+        let (headline, _) = browser_fallback_copy(true, None);
+        assert!(headline.contains("loading"));
+    }
+
+    #[test]
+    fn a_missing_runtime_reason_is_drawn_in_the_browser_surface() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        app.window_control
+            .note_browser_unavailable("WebView2 Runtime is not installed");
+        let view = RootView::new(&app, &desktop, None);
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_split_ratio = 0.5;
+            s.side_tabs = vec![SideTabKind::Browser];
+            s.active_side_tab = 0;
+            *s.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"Native web view unavailable"),
+            "the runtime-failure headline is drawn: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("WebView2 Runtime is not installed")),
+            "the concrete runtime reason is drawn: {texts:?}"
+        );
+        // RootView installs the app's guarded external opener for page popups.
+        assert!(app.window_control.open_external("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn the_configured_download_folder_reaches_the_window_control() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let downloads = tempfile::tempdir().expect("temp downloads dir");
+        let configured = downloads.path().join("browser-downloads");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Browser];
+            s.active_side_tab = 0;
+            s.settings
+                .set_browser_download_dir(configured.to_string_lossy().to_string());
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let _ = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        assert_eq!(
+            app.window_control.browser_download_dir(),
+            configured.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn a_committed_page_url_updates_the_live_url_and_address_bar() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        let state = view.state_rc();
+        {
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Browser];
+            s.active_side_tab = 0;
+            *s.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+            *s.browser_url_draft.borrow_mut() = "https://www.google.com/".to_string();
+            *s.browser_url_focused.borrow_mut() = false;
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let _ = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        // Simulate the native WebView committing a redirect/link click.
+        app.window_control
+            .note_browser_committed("https://example.com/landing");
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        assert_eq!(
+            state.borrow().browser_url.borrow().as_str(),
+            "https://example.com/landing"
+        );
+        assert_eq!(
+            state.borrow().browser_url_draft.borrow().as_str(),
+            "https://example.com/landing"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == "https://example.com/landing"
+            )),
+            "the address bar paints the committed URL"
+        );
     }
 }

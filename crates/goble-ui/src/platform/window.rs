@@ -114,6 +114,20 @@ pub struct WindowControl {
     /// WebView on the next sync so its renderer/network processes don't live
     /// for the rest of the app's lifetime.
     browser_close_requested: Rc<Cell<bool>>,
+    /// Settings → Browser's download folder, kept in one shared cell so a
+    /// Wry download handler created earlier sees later setting changes. Empty
+    /// keeps Wry's own Downloads folder.
+    browser_download_dir: Rc<RefCell<String>>,
+    /// The active conversation's live Browser URL cell, installed by the root
+    /// view. When the WebView commits an in-page navigation (link click,
+    /// redirect, back/forward), the platform loop writes the committed URL
+    /// here so the address bar and saved conversation state follow the page.
+    browser_url: Rc<RefCell<Option<Rc<RefCell<String>>>>>,
+    /// The app's guarded external opener (the same one the Browser topbar's
+    /// Open external control uses), installed by the root view so a page's
+    /// `target=_blank`/`window.open` opens in the system browser instead of a
+    /// second unmanaged WebView.
+    external_open_handler: Rc<RefCell<Option<Box<dyn FnMut(&str)>>>>,
     /// A close requested by the tree itself (for example a remote SSH window
     /// whose Stop SSH Server action finished stopping the remote process). The
     /// platform event loop exits on the next frame/event tick.
@@ -146,6 +160,9 @@ impl Default for WindowControl {
             browser_frame: Rc::default(),
             browser_meta: Rc::default(),
             browser_close_requested: Rc::default(),
+            browser_download_dir: Rc::default(),
+            browser_url: Rc::default(),
+            external_open_handler: Rc::default(),
             close_requested: Rc::default(),
             focused: Rc::new(Cell::new(true)),
             activate_requested: Rc::new(Cell::new(false)),
@@ -322,14 +339,96 @@ impl WindowControl {
         self.browser_close_requested.replace(false)
     }
 
+    /// Set the folder built-in Browser downloads save to. An empty value
+    /// leaves Wry's own Downloads folder in place.
+    pub fn set_browser_download_dir(&self, dir: &str) {
+        let mut current = self.browser_download_dir.borrow_mut();
+        if current.as_str() != dir {
+            *current = dir.to_string();
+        }
+    }
+
+    /// The configured Browser download folder. Empty means the WebView
+    /// default.
+    pub fn browser_download_dir(&self) -> String {
+        self.browser_download_dir.borrow().clone()
+    }
+
+    /// Shared handle the Wry download-start handler reads on each download.
+    pub fn browser_download_dir_handle(&self) -> Rc<RefCell<String>> {
+        self.browser_download_dir.clone()
+    }
+
+    /// Register the per-conversation live Browser URL cell so a WebView
+    /// commit can update it without rebuilding the tree around an old URL.
+    pub fn install_browser_url(&self, url: Rc<RefCell<String>>) {
+        *self.browser_url.borrow_mut() = Some(url);
+    }
+
+    /// Install the app's guarded external-URL opener for page popups/new
+    /// windows (`target=_blank`, `window.open`).
+    pub fn install_external_open<F: FnMut(&str) + 'static>(&self, handler: F) {
+        *self.external_open_handler.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Hand a page-requested URL to the app's external opener. Answers `false`
+    /// when no opener was installed (a headless tree or preview).
+    pub fn open_external(&self, url: &str) -> bool {
+        if let Some(handler) = self.external_open_handler.borrow_mut().as_mut() {
+            handler(url);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The platform WebView was created successfully.
+    pub fn note_browser_available(&self) {
+        self.browser_meta.borrow_mut().mark_native_available();
+    }
+
+    /// The platform WebView could not be created; `reason` is the honest
+    /// runtime explanation the Browser tab shows instead of the page.
+    pub fn note_browser_unavailable(&self, reason: impl Into<String>) {
+        self.browser_meta
+            .borrow_mut()
+            .mark_native_unavailable(reason);
+    }
+
+    /// Reset the runtime status when the Browser tab closes and destroys its
+    /// WebView, so reopening tries a fresh creation.
+    pub fn clear_browser_status(&self) {
+        self.browser_meta.borrow_mut().clear_native_status();
+    }
+
     /// 1015: the page reported a new document title.
     pub fn note_browser_title(&self, title: &str) {
         self.browser_meta.borrow_mut().set_title(title);
     }
 
-    /// 1015: the frame committed a URL (navigation, redirect or SPA route).
+    /// 1015: the page reported a committed URL (navigation/redirect/SPA
+    /// route) for the shared page metadata record.
     pub fn note_browser_page(&self, url: &str) {
         self.browser_meta.borrow_mut().note_page_url(url);
+    }
+
+    /// The WebView's committed URL changed during use (link click, redirect,
+    /// history move, SPA route). Update both the shared page record and the
+    /// installed live URL cell so the address bar follows the page without
+    /// looking like a fresh typed navigation.
+    pub fn note_browser_committed(&self, url: &str) {
+        let url = url.trim();
+        if url.is_empty() {
+            return;
+        }
+        self.browser_meta.borrow_mut().note_page_url(url);
+        let handle = self.browser_url.borrow().clone();
+        if let Some(handle) = handle {
+            let changed = handle.borrow().as_str() != url;
+            if changed {
+                *handle.borrow_mut() = url.to_string();
+            }
+        }
     }
 
     /// 1017: the page's favicon script posted its icon over IPC.
@@ -535,6 +634,22 @@ pub fn run_with_root(
     #[cfg(target_os = "macos")]
     crate::platform::mac::menus::prepare_app_name();
 
+    // Wry's Linux child WebView is X11-only (Wayland gets
+    // `UnsupportedWindowHandle`). When the webview feature is compiled in and
+    // an X display exists (a native X11 session or a Wayland desktop with
+    // XWayland), force winit onto X11 so the WebView can attach. A pure
+    // Wayland session with no DISPLAY keeps the native backend and the Browser
+    // tab reports the honest unavailable state.
+    #[cfg(all(target_os = "linux", feature = "webview"))]
+    let event_loop = {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        let mut builder = EventLoop::builder();
+        if std::env::var_os("DISPLAY").is_some() {
+            builder.with_x11();
+        }
+        builder.build()?
+    };
+    #[cfg(not(all(target_os = "linux", feature = "webview")))]
     let event_loop = EventLoop::new()?;
     let mut app = App {
         window: None,
@@ -620,6 +735,14 @@ fn end_press(
 struct NativeBrowser {
     webview: Option<wry::WebView>,
     url: String,
+    /// Whether a page load is in flight (`Started` until `Finished`). URL
+    /// polling waits for the load to settle so a stale URL cannot look like a
+    /// new navigation and restore the previous page.
+    loading: Rc<Cell<bool>>,
+    /// The URL whose WebView creation already failed. Avoids retrying (and
+    /// re-logging) every frame while the tab is visible; a new URL or a tab
+    /// reopen clears it and tries again.
+    failed_url: Option<String>,
 }
 
 /// Without the native webview feature the Browser tab keeps its honest
@@ -632,7 +755,13 @@ struct NativeBrowser {
 
 #[cfg(not(feature = "webview"))]
 impl NativeBrowser {
-    fn sync(&mut self, _window: &Window, _request: &BrowserRequest, control: &WindowControl) {
+    fn sync(
+        &mut self,
+        _window: &Window,
+        _request: &BrowserRequest,
+        control: &WindowControl,
+        _render_scale: f64,
+    ) {
         // There is no child WebView in this build; consume the close signal so
         // it cannot outlive the tab that requested it.
         let _ = control.take_browser_close();
@@ -722,6 +851,57 @@ const FAVICON_SCRIPT: &str = r#"
 })();
 "#;
 
+/// Convert the Browser tab's logical layout rect into Wry's coordinate space.
+///
+/// Layout works in app-logical points (already divided by the display scale
+/// and the whole-app zoom), while Wry places the child view in physical
+/// pixels and divides by the display scale itself. Passing the physical rect
+/// computed from `render_scale = display_scale * zoom` keeps the composited
+/// page edge-to-edge with the painted tab at every zoom and HiDPI scale.
+#[cfg(feature = "webview")]
+fn wry_bounds(rect: RectF, render_scale: f64) -> wry::Rect {
+    let position = winit::dpi::PhysicalPosition::new(
+        rect.min_x() as f64 * render_scale,
+        rect.min_y() as f64 * render_scale,
+    );
+    let size = winit::dpi::PhysicalSize::new(
+        (rect.width() as f64 * render_scale).max(1.0),
+        (rect.height() as f64 * render_scale).max(1.0),
+    );
+    wry::Rect {
+        position: position.into(),
+        size: size.into(),
+    }
+}
+
+/// Turn a Wry creation error into the honest Browser-tab explanation. The
+/// common runtime absence on Windows is the WebView2 Evergreen Runtime; on
+/// Linux Wry's child view is X11-only (XWayland counts) and needs GTK 3 +
+/// WebKitGTK 4.1.
+#[cfg(feature = "webview")]
+fn browser_unavailable_reason(error: &wry::Error) -> String {
+    let raw = error.to_string();
+    let lower = raw.to_ascii_lowercase();
+    if cfg!(target_os = "windows") && lower.contains("webview2") {
+        return "WebView2 Runtime is not installed or failed to start. Install the Microsoft Edge WebView2 Evergreen Runtime and reopen the Browser tab.".to_string();
+    }
+    if cfg!(target_os = "linux") {
+        if matches!(error, wry::Error::UnsupportedWindowHandle) {
+            return "The native web view needs an X11 window; this session has no X11/XWayland display available. Start Goble with DISPLAY pointing at X11 or XWayland.".to_string();
+        }
+        if lower.contains("x11 display") {
+            return "The native web view could not connect to an X11 display. Check DISPLAY and that GTK 3 + WebKitGTK 4.1 are installed.".to_string();
+        }
+        return format!(
+            "The Linux web view could not be created: {raw}. GTK 3 and WebKitGTK 4.1 (libgtk-3-0, libwebkit2gtk-4.1-0) must be installed, and the window must use X11/XWayland."
+        );
+    }
+    if cfg!(target_os = "macos") {
+        return format!("The WKWebView could not be created: {raw}");
+    }
+    format!("The platform web view could not be created: {raw}")
+}
+
 #[cfg(feature = "webview")]
 impl NativeBrowser {
     /// Destroy the child WebView and its renderer/network processes. The next
@@ -732,11 +912,20 @@ impl NativeBrowser {
             drop(webview);
         }
         self.url.clear();
+        self.loading.set(false);
+        self.failed_url = None;
     }
 
-    fn sync(&mut self, window: &Window, request: &BrowserRequest, control: &WindowControl) {
+    fn sync(
+        &mut self,
+        window: &Window,
+        request: &BrowserRequest,
+        control: &WindowControl,
+        render_scale: f64,
+    ) {
         if control.take_browser_close() {
             self.destroy();
+            control.clear_browser_status();
         }
         let Some(rect) = request.rect.filter(|_| request.visible) else {
             if let Some(webview) = self.webview.as_ref() {
@@ -744,7 +933,15 @@ impl NativeBrowser {
             }
             return;
         };
-        let mut loading = false;
+        // A failed creation is remembered for that URL only: navigating to a
+        // new URL (or reopening the tab) tries again, while repainting the
+        // same page does not hammer the missing runtime every frame.
+        if self.failed_url.as_deref() != Some(request.url.as_str()) {
+            self.failed_url = None;
+        }
+        if self.webview.is_none() && self.failed_url.is_some() {
+            return;
+        }
         if self.webview.is_none() {
             // 1015/1017: the page's own events feed the shared record. The
             // title handler is the platform's document-title notification, so
@@ -754,14 +951,22 @@ impl NativeBrowser {
             let title_control = control.clone();
             let load_control = control.clone();
             let ipc_control = control.clone();
-            match wry::WebViewBuilder::new()
+            let external_control = control.clone();
+            let loading_flag = self.loading.clone();
+            let download_dir = control.browser_download_dir_handle();
+            let builder = wry::WebViewBuilder::new()
                 .with_url(&request.url)
+                .with_bounds(wry_bounds(rect, render_scale))
                 .with_document_title_changed_handler(move |title| {
                     title_control.note_browser_title(&title);
                 })
-                .with_on_page_load_handler(move |event, url| {
-                    if matches!(event, wry::PageLoadEvent::Started) {
+                .with_on_page_load_handler(move |event, url| match event {
+                    wry::PageLoadEvent::Started => {
+                        loading_flag.set(true);
                         load_control.note_browser_page(&url);
+                    }
+                    wry::PageLoadEvent::Finished => {
+                        loading_flag.set(false);
                     }
                 })
                 .with_ipc_handler(move |ipc_request: wry::http::Request<String>| {
@@ -769,16 +974,57 @@ impl NativeBrowser {
                     ipc_control.note_browser_ipc(ipc_request.body(), &frame_url);
                 })
                 .with_initialization_script(FAVICON_SCRIPT)
-                .build_as_child(window)
-            {
+                .with_download_started_handler(move |url, path| {
+                    let configured = download_dir.borrow().clone();
+                    match crate::platform::browser_download::resolve_download_destination(
+                        &configured,
+                        path,
+                        &url,
+                    ) {
+                        Some(destination) => {
+                            *path = destination;
+                            true
+                        }
+                        None => {
+                            log::warn!("browser download refused for {url}: no file name");
+                            false
+                        }
+                    }
+                })
+                .with_download_completed_handler(move |url, path, success| {
+                    if success {
+                        log::info!("browser download finished: {url} -> {path:?}");
+                    } else {
+                        log::warn!("browser download failed: {url}");
+                    }
+                })
+                .with_new_window_req_handler(move |url, _features| {
+                    // A side-panel browser has no tabbed child windows: a
+                    // target=_blank/window.open link goes to the system
+                    // browser through the app's guarded opener instead of a
+                    // second unmanaged WebView.
+                    if !external_control.open_external(&url) {
+                        log::warn!("browser new-window URL has no external opener: {url}");
+                    }
+                    wry::NewWindowResponse::Deny
+                });
+            // Mark the first load in flight before Wry starts it, so a fast
+            // `Finished` event can never be overwritten by a later `true`.
+            self.loading.set(true);
+            match builder.build_as_child(window) {
                 Ok(webview) => {
                     self.url = request.url.clone();
-                    control.note_browser_page(&request.url);
+                    self.failed_url = None;
+                    control.note_browser_committed(&request.url);
+                    control.note_browser_available();
                     self.webview = Some(webview);
-                    loading = true;
                 }
                 Err(error) => {
+                    let reason = browser_unavailable_reason(&error);
                     log::warn!("native Browser unavailable: {error}");
+                    self.loading.set(false);
+                    self.failed_url = Some(request.url.clone());
+                    control.note_browser_unavailable(reason);
                     return;
                 }
             }
@@ -786,22 +1032,23 @@ impl NativeBrowser {
         let Some(webview) = self.webview.as_ref() else {
             return;
         };
-        if request.url != self.url {
-            self.url = request.url.clone();
-            control.note_browser_page(&request.url);
-            let _ = webview.load_url(&request.url);
-            loading = true;
-        }
         // 1015: a link click, redirect or SPA route can move the committed URL
-        // without the address bar changing. Poll it here (once a frame, a
-        // string compare) so the page record, and the hostname fallback in the
-        // chip, follow the page.
-        if !loading {
+        // without the address bar changing. Poll it only once the load has
+        // settled, so a stale pre-navigation URL cannot masquerade as a new
+        // page and undo a typed navigation.
+        if !self.loading.get() {
             if let Ok(url) = webview.url() {
-                if !url.is_empty() {
-                    control.note_browser_page(&url);
+                if !url.is_empty() && url != self.url {
+                    self.url = url.clone();
+                    control.note_browser_committed(&url);
                 }
             }
+        }
+        if request.url != self.url {
+            self.url = request.url.clone();
+            self.loading.set(true);
+            control.note_browser_committed(&request.url);
+            let _ = webview.load_url(&request.url);
         }
         if request.back {
             let _ = webview.go_back();
@@ -819,11 +1066,8 @@ impl NativeBrowser {
                 control.note_browser_history(can_go_back, can_go_forward);
             }
         }
+        let _ = webview.set_bounds(wry_bounds(rect, render_scale));
         let _ = webview.set_visible(true);
-        let _ = webview.set_bounds(wry::Rect {
-            position: winit::dpi::LogicalPosition::new(rect.min_x(), rect.min_y()).into(),
-            size: winit::dpi::LogicalSize::new(rect.width(), rect.height()).into(),
-        });
     }
 }
 
@@ -1186,7 +1430,7 @@ impl ApplicationHandler for App {
                 {
                     let control = self.app_context.borrow().window_control.clone();
                     let request = control.take_browser_request();
-                    self.browser.sync(window, &request, &control);
+                    self.browser.sync(window, &request, &control, render_scale);
                 }
                 if let Some(surface_state) = self.surface_state.as_mut() {
                     if let Err(e) = surface_state.render(&renderer, render_scale) {
@@ -1704,6 +1948,83 @@ mod tests {
         let zoomed = logical_dim(1280, 2.0, 2.0);
         assert!(zoomed < base);
         assert!((zoomed - base / 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn browser_requests_are_frame_scoped_and_navigation_is_one_shot() {
+        let wc = WindowControl::default();
+        wc.begin_browser_frame();
+        wc.show_browser("https://example.com/", rectf(10.0, 46.0, 600.0, 400.0));
+        wc.browser_back();
+        wc.browser_forward();
+        wc.browser_reload();
+        let request = wc.take_browser_request();
+        assert!(request.visible);
+        assert_eq!(request.url, "https://example.com/");
+        assert_eq!(request.rect, Some(rectf(10.0, 46.0, 600.0, 400.0)));
+        assert!(request.back && request.forward && request.reload);
+        // One-shot flags clear after the frame that consumed them.
+        let again = wc.take_browser_request();
+        assert!(!again.back && !again.forward && !again.reload);
+        // A frame in which the Browser tab did not paint hides the native
+        // view instead of leaving it floating over another tab.
+        wc.begin_browser_frame();
+        let stale = wc.take_browser_request();
+        assert!(!stale.visible);
+        assert!(stale.rect.is_none());
+    }
+
+    #[test]
+    fn browser_close_is_shared_and_consumed_once() {
+        let wc = WindowControl::default();
+        let close = wc.browser_close_handle();
+        assert!(!wc.take_browser_close());
+        close.set(true);
+        assert!(wc.take_browser_close());
+        assert!(!wc.take_browser_close());
+        wc.request_browser_close();
+        assert!(wc.take_browser_close());
+    }
+
+    #[test]
+    fn browser_download_dir_roundtrips_through_the_shared_handle() {
+        let wc = WindowControl::default();
+        assert_eq!(wc.browser_download_dir(), "");
+        let handle = wc.browser_download_dir_handle();
+        wc.set_browser_download_dir("/tmp/goble-downloads");
+        assert_eq!(wc.browser_download_dir(), "/tmp/goble-downloads");
+        assert_eq!(*handle.borrow(), "/tmp/goble-downloads");
+        *handle.borrow_mut() = "/tmp/other".to_string();
+        assert_eq!(wc.browser_download_dir(), "/tmp/other");
+    }
+
+    #[test]
+    fn external_open_uses_the_installed_handler_and_reports_when_absent() {
+        let wc = WindowControl::default();
+        assert!(!wc.open_external("https://example.com/"));
+        let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen2 = Rc::clone(&seen);
+        wc.install_external_open(move |url| seen2.borrow_mut().push(url.to_string()));
+        assert!(wc.open_external("https://example.com/a"));
+        assert_eq!(*seen.borrow(), vec!["https://example.com/a".to_string()]);
+    }
+
+    #[test]
+    fn browser_runtime_status_is_shared_with_the_ui_meta() {
+        let wc = WindowControl::default();
+        let meta = wc.browser_meta_handle();
+        wc.note_browser_unavailable("WebView2 Runtime is not installed");
+        assert!(!meta.borrow().native_available);
+        assert_eq!(
+            meta.borrow().unavailable_reason.as_deref(),
+            Some("WebView2 Runtime is not installed")
+        );
+        wc.note_browser_available();
+        assert!(meta.borrow().native_available);
+        assert!(meta.borrow().unavailable_reason.is_none());
+        wc.clear_browser_status();
+        assert!(!meta.borrow().native_available);
+        assert!(meta.borrow().unavailable_reason.is_none());
     }
 
     #[test]

@@ -9,6 +9,12 @@
 ;            /DOutputDir=C:\path\to\dist ^
 ;            goble.iss
 ;
+; NOTE: The built-in Browser uses the WebView2 Evergreen Runtime (shipped by
+; Windows 11 and current Windows 10). The installer does not bundle a fixed
+; WebView2 runtime; if it is missing the app still starts and the Browser tab
+; shows an honest unavailable message with the runtime requirement. See
+; packaging/README.md and docs/browser-webview.md.
+;
 ; NOTE: LicenseFile is resolved relative to this script, so this file must be
 ; compiled from a directory that also contains EULA.txt. build-installer.ps1
 ; stages a copy of both in a temp directory with @VERSION@/@DATE@ substituted

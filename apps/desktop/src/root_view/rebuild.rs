@@ -339,6 +339,22 @@ impl RootView {
         if !file_refreshes.is_empty() {
             self.file_cache.borrow_mut().invalidate(&file_refreshes);
         }
+        // The Wry download handler reads this shared cell, so a Change in
+        // Settings → Browser takes effect for the very next download.
+        let browser_download_dir = {
+            let state = self.state.borrow();
+            let configured = state.settings.browser_download_dir.trim();
+            let dir = if configured.is_empty() {
+                crate::state::home_directory()
+                    .map(|home| format!("{}/Downloads", home.trim_end_matches('/')))
+                    .unwrap_or_else(|| "~/Downloads".to_string())
+            } else {
+                configured.to_string()
+            };
+            crate::state::expand_path(&dir)
+        };
+        self.window_control
+            .set_browser_download_dir(&browser_download_dir);
         let snapshot = {
             let s = self.state.borrow();
             let pane_chat = s.pane_chat_snapshot();

@@ -148,8 +148,12 @@ Install per-user (no root):
     install -Dm644 $APP_SLUG.png       ~/.local/share/icons/hicolor/256x256/apps/$APP_SLUG.png
 
 Runtime requirements: a Vulkan or GL driver, plus the X11/Wayland client
-libraries and fontconfig (see the .deb Depends list for the exact package
-names on Debian/Ubuntu).
+libraries and fontconfig. The built-in Browser needs GTK 3 and WebKitGTK 4.1
+(on Debian/Ubuntu: libgtk-3-0 or libgtk-3-0t64 plus libwebkit2gtk-4.1-0; on
+Fedora: gtk3 and webkit2gtk4.1). Its native child view uses X11/XWayland; on a
+pure Wayland session without XWayland the Browser shows an unavailable message
+instead of the page. See the .deb Depends list and packaging/README.md for the
+full distro requirements.
 
 Source and releases: $HOMEPAGE
 README

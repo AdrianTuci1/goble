@@ -4,8 +4,8 @@
 #
 #   version resolution:  --version > $GOBLE_VERSION > `git describe --tags`
 #                        > packaging/version.env VERSION
-#   build:               cargo build --release -p goble-app -p goble-pty
-#                        -p goble-cli -p goble-mcp
+#   build:               cargo build --release -p goble-app --features webview
+#                        and the companions goble-pty/gooble-cli/goble-mcp
 #   package:             the packaging script for the host OS
 #   outputs:             dist/<installers>, dist/SHA256SUMS, and optionally
 #                        dist/channel_versions.json for the updater
@@ -345,9 +345,29 @@ run() {
 }
 
 # --- build -----------------------------------------------------------------
-# One build of the whole shipping set. `goble-pty` is the package that owns the
-# `goble-pty-daemon` binary, so selecting it is what produces the daemon.
-BUILD_PACKAGES=(-p "$PKG_NAME" -p goble-pty -p "$CLI_NAME" -p "$MCP_NAME")
+# One build of the whole shipping set. The app enables `--features webview`
+# (WKWebView / WebView2 / WebKitGTK) so the Browser tab works in release
+# builds; companion packages stay webview-free. `goble-pty` is the package
+# that owns the `goble-pty-daemon` binary, so selecting it produces the daemon.
+run_cargo_build() {
+    local target="$1"
+    shift
+    # GOBLE_CHANNEL and GOBLE_RELEASE_VERSION are baked in with `option_env!`: a
+    # released build reports crashes, accepts updates, and knows its own version;
+    # a developer's build does none of that and claims no version it is not.
+    if [[ -n "$target" ]]; then
+        run env GOBLE_CHANNEL="$CHANNEL" GOBLE_RELEASE_VERSION="$VERSION" \
+            cargo build --release --target "$target" "$@"
+    else
+        run env GOBLE_CHANNEL="$CHANNEL" GOBLE_RELEASE_VERSION="$VERSION" \
+            cargo build --release "$@"
+    fi
+}
+
+build_release_set() {
+    run_cargo_build "$1" -p "$PKG_NAME" --features webview
+    run_cargo_build "$1" -p goble-pty -p "$CLI_NAME" -p "$MCP_NAME"
+}
 
 build_binary() {
     if [[ "$SKIP_BUILD" -eq 1 ]]; then
@@ -359,12 +379,8 @@ build_binary() {
         return 0
     fi
     need cargo
-    log "Building $PKG_NAME, $PTY_DAEMON_NAME, $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
-    # GOBLE_CHANNEL and GOBLE_RELEASE_VERSION are baked in with `option_env!`: a
-    # released build reports crashes, accepts updates, and knows its own version;
-    # a developer's build does none of that and claims no version it is not.
-    run env GOBLE_CHANNEL="$CHANNEL" GOBLE_RELEASE_VERSION="$VERSION" \
-        cargo build --release "${BUILD_PACKAGES[@]}"
+    log "Building $PKG_NAME (webview feature), $PTY_DAEMON_NAME, $CLI_NAME and $MCP_NAME (release, channel: $CHANNEL, version: $VERSION)"
+    build_release_set ""
 }
 
 # --- packaging -------------------------------------------------------------
@@ -378,8 +394,8 @@ package_macos() {
     )
     if [[ "$UNIVERSAL" -eq 1 ]]; then
         log "Universal build requested: compiling both macOS slices"
-        run cargo build --release "${BUILD_PACKAGES[@]}" --target aarch64-apple-darwin
-        run cargo build --release "${BUILD_PACKAGES[@]}" --target x86_64-apple-darwin
+        build_release_set aarch64-apple-darwin
+        build_release_set x86_64-apple-darwin
         local arm_dir="$TARGET_DIR/aarch64-apple-darwin/release"
         local intel_dir="$TARGET_DIR/x86_64-apple-darwin/release"
         bundle_args+=(

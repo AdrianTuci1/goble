@@ -165,8 +165,10 @@ fi
 chmod 0644 "$STAGE/usr/share/doc/$APP_SLUG/copyright"
 
 # Runtime dependencies. wgpu resolves Vulkan or GL at runtime and winit needs
-# the X11/Wayland client libraries; the set below is the minimum that makes the
-# AppImage-less install work on Debian/Ubuntu. See packaging/README.md.
+# the X11/Wayland client libraries; the built-in Browser links GTK 3 and
+# WebKitGTK 4.1. The set below is the minimum that makes the .deb install work
+# on Debian/Ubuntu (Ubuntu 24.04 renamed gtk3 to libgtk-3-0t64, so accept the
+# alternative name). See packaging/README.md.
 INSTALLED_KB="$(du -sk "$STAGE" | awk '{print $1}')"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: $APP_SLUG
@@ -176,7 +178,7 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: $MAINTAINER
 Installed-Size: $INSTALLED_KB
-Depends: libc6 (>= 2.34), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libvulkan1, libegl1, libgl1, libfontconfig1, libfreetype6
+Depends: libc6 (>= 2.34), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libvulkan1, libegl1, libgl1, libfontconfig1, libfreetype6, libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0
 Homepage: $HOMEPAGE
 Description: Reversible execution substrate for agentic work
  $APP_NAME is a native desktop application (wgpu + winit) that turns an agent's

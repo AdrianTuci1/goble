@@ -8,8 +8,12 @@
 #   3. otherwise a clear error explaining how to obtain either tool.
 #
 # Both tools are expected to bundle the shared-library dependencies that are
-# already resolvable; this script does not vendor GTK/Qt stacks because Goble
-# only needs the system Vulkan/GL loader and the usual X11/Wayland client libs.
+# already resolvable; this script does not vendor GTK/WebKit stacks because
+# their runtime/plugin layout is distro-coupled. The built-in Browser therefore
+# requires the host's GTK 3 and WebKitGTK 4.1 packages (on Debian/Ubuntu:
+# libgtk-3-0 or libgtk-3-0t64 and libwebkit2gtk-4.1-0; Fedora: gtk3 and
+# webkit2gtk4.1) plus the usual Vulkan/GL loader and X11/Wayland client libs.
+# A runtime note ships inside the AppDir under usr/share/doc/$APP_SLUG/.
 
 set -euo pipefail
 
@@ -164,6 +168,22 @@ install -m 0644 "$ICON_SRC" "$APPDIR/$APP_SLUG.png"
     "$APPDIR/usr/share/doc/$APP_SLUG/LICENSE"
 [[ -f "$ROOT_DIR/THIRD-PARTY-NOTICES.md" ]] && install -m 0644 \
     "$ROOT_DIR/THIRD-PARTY-NOTICES.md" "$APPDIR/usr/share/doc/$APP_SLUG/"
+cat > "$APPDIR/usr/share/doc/$APP_SLUG/BROWSER-RUNTIME.txt" <<'RUNTIME'
+Built-in Browser (native WebView) runtime requirements
+=======================================================
+The app links GTK 3 and WebKitGTK 4.1 for its built-in Browser tab. AppImage
+does not bundle these distro-coupled stacks; install the host packages:
+
+  Debian / Ubuntu:  libgtk-3-0 (or libgtk-3-0t64 on 24.04+) and
+                    libwebkit2gtk-4.1-0
+  Fedora:           gtk3 and webkit2gtk4.1
+  Arch:             gtk3 and webkit2gtk-4.1
+
+Wry's Linux child view attaches to an X11 window, so use an X11 session or a
+Wayland desktop with XWayland (DISPLAY set). Without the runtime or an X11
+display the app still starts and the Browser tab shows an honest unavailable
+message. See packaging/README.md and docs/browser-webview.md in the source tree.
+RUNTIME
 
 # AppRun: the AppImage entry point. exec keeps signalling correct (no wrapper
 # process lingering between the launcher and the app).

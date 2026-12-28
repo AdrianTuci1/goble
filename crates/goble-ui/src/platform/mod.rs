@@ -1,4 +1,5 @@
 pub mod app;
+pub mod browser_download;
 pub mod browser_meta;
 pub mod icon_atlas;
 pub mod scroll_momentum;
@@ -15,6 +16,13 @@ pub mod windows;
 
 pub use browser_meta::{BrowserFavicon, BrowserMeta};
 pub use window::{run_with_root, CursorKind, WindowControl};
+
+/// Whether this binary was compiled with the optional `webview` feature. The
+/// Browser tab uses it to distinguish "this build has no native view" from a
+/// runtime failure (missing WebView2 Runtime, no X11 display).
+pub fn native_webview_compiled() -> bool {
+    cfg!(feature = "webview")
+}
 
 /// Reap a fire-and-forget child process (an OS opener, settings pane or login
 /// helper) in a detached thread. The UI never blocks on these commands, and

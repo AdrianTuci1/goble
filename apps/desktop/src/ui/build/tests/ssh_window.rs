@@ -626,6 +626,19 @@ fn the_remote_tint_is_chrome_only_and_readable_dark_and_light() {
                 _ => false,
             })
         };
+        #[cfg(not(target_os = "macos"))]
+        let titlebar_fill = |commands: &[RenderCommand], color: goble_ui::ColorU| {
+            commands.iter().any(|command| match command {
+                RenderCommand::FillRect { rect, color: c, .. } => {
+                    *c == color
+                        && rect.min_x() <= 0.01
+                        && rect.width() >= window().x - 1.0
+                        && rect.min_y() <= 0.01
+                        && (rect.height() - crate::ui::chrome::TITLE_BAR_HEIGHT).abs() < 0.51
+                }
+                _ => false,
+            })
+        };
         assert!(
             sidebar_fill(&local_commands, local_surface),
             "local sidebar uses the plain Surface token in {}",
@@ -651,6 +664,24 @@ fn the_remote_tint_is_chrome_only_and_readable_dark_and_light() {
             "remote topbar uses the remote chrome tint in {}",
             theme.name
         );
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(
+                titlebar_fill(&local_commands, local_surface),
+                "local title bar uses the plain Surface token in {}",
+                theme.name
+            );
+            assert!(
+                !titlebar_fill(&remote_commands, local_surface),
+                "remote title bar is tinted in {}",
+                theme.name
+            );
+            assert!(
+                titlebar_fill(&remote_commands, remote_surface),
+                "remote title bar uses the remote chrome tint in {}",
+                theme.name
+            );
+        }
 
         // The content sheet (theme.secondary) paints the same colour in both.
         let sheet_fill = |commands: &[RenderCommand]| {

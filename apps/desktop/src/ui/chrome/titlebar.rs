@@ -655,7 +655,10 @@ pub fn build_title_bar(
     state: &UiSnapshot,
     _actions: &UiActions,
 ) -> Box<dyn Element> {
-    let chrome_bg = crate::ui::remote_tint::chrome_bg(app, state);
+    // The title bar is the top row of the same chrome material as the
+    // general chrome row and sidebar beneath it (`Surface`, tinted in SSH
+    // windows), so the two top bars read as one continuous surface.
+    let chrome_surface = crate::ui::remote_tint::chrome_surface(app, state);
     let app_name = Text::new("Goble")
         .with_font_size(TITLE_BAR_APP_TEXT_SIZE)
         .with_weight(FontWeight::SemiBold)
@@ -688,7 +691,7 @@ pub fn build_title_bar(
         .with_height(TITLE_BAR_HEIGHT)
         .finish();
     let row = Container::new(row)
-        .with_background(Fill::Solid(chrome_bg))
+        .with_background(Fill::Solid(chrome_surface))
         .finish();
     // The empty title-bar surface drags the borderless window; buttons, menus
     // and labels get the event first and consume it, so only the empty area

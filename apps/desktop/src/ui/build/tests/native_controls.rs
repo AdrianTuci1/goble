@@ -139,20 +139,74 @@ fn assert_title_bar_controls_at_trailing_edge(commands: &[RenderCommand], width:
 #[cfg(not(target_os = "macos"))]
 fn assert_title_bar_row(commands: &[RenderCommand], width: f32, app: &AppContext, label: &str) {
     let title_bar_height = crate::ui::chrome::TITLE_BAR_HEIGHT;
-    // Full-width title-bar surface at the very top.
-    let bg = app.theme.color(ColorToken::Bg);
+    // Full-width title-bar surface at the very top, on the same chrome grey as
+    // the general chrome row and sidebar beneath it.
+    let chrome_surface = app.theme.color(ColorToken::Surface);
     assert!(
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { rect, color, .. }
-                if *color == bg
+                if *color == chrome_surface
                     && rect.min_x() <= 0.01
                     && (rect.width() - width).abs() < 0.51
                     && rect.min_y() <= 0.01
                     && (rect.height() - title_bar_height).abs() < 0.51
         )),
-        "{label}: the title bar paints a full-width {title_bar_height} pt surface at y=0"
+        "{label}: the title bar paints a full-width {title_bar_height} pt chrome-surface row at y=0"
     );
+    // The general chrome row starts immediately below on that same grey, so
+    // the two top bars read as one continuous chrome surface.
+    let chrome_height = crate::ui::chrome::CHROME_HEIGHT;
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::FillRect { rect, color, .. }
+                if *color == chrome_surface
+                    && rect.min_x() <= 0.01
+                    && (rect.width() - width).abs() < 0.51
+                    && (rect.min_y() - title_bar_height).abs() < 0.51
+                    && (rect.height() - chrome_height).abs() < 0.51
+        )),
+        "{label}: the general chrome row below uses the same chrome-surface grey"
+    );
+    // Goble, the three menu labels and the caption icons keep AA contrast on
+    // the grey chrome surface.
+    for text_label in ["Goble", "File", "Edit", "View"] {
+        let color = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText { text, origin, color, .. }
+                    if text == text_label && origin.y < title_bar_height =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label}: {text_label:?} is drawn in the title bar"));
+        assert!(
+            color.contrast_ratio(&chrome_surface) >= 4.5,
+            "{label}: {text_label:?} contrast on the chrome grey: {color:?} on {chrome_surface:?} = {:.2}",
+            color.contrast_ratio(&chrome_surface)
+        );
+    }
+    for icon_name in ["window-minimize", "window-maximize", "window-close"] {
+        let color = commands
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawIcon { name, origin, color, .. }
+                    if name == icon_name && origin.y < title_bar_height =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label}: {icon_name:?} is drawn in the title bar"));
+        assert!(
+            color.contrast_ratio(&chrome_surface) >= 4.5,
+            "{label}: {icon_name:?} icon contrast on the chrome grey: {color:?} on {chrome_surface:?} = {:.2}",
+            color.contrast_ratio(&chrome_surface)
+        );
+    }
     // Left: Goble + File, Edit, View from left to right inside the title bar.
     let app_name = title_text_origins(commands, "Goble");
     assert_eq!(
@@ -183,7 +237,6 @@ fn assert_title_bar_row(commands: &[RenderCommand], width: f32, app: &AppContext
     // Right: the three real window controls.
     assert_title_bar_controls_at_trailing_edge(commands, width, label);
     // The existing general chrome row sits underneath, same title as before.
-    let chrome_height = crate::ui::chrome::CHROME_HEIGHT;
     let top_chrome = crate::ui::chrome::TOP_CHROME_HEIGHT;
     assert_eq!(
         top_chrome,

@@ -219,7 +219,8 @@ fi
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 
 # Cargo writes `.exe` suffixes on Windows; every path below goes through this
-# so the same script names all four binaries on every host.
+# so the same script names the shipping binaries on every host (Windows omits
+# the Unix-socket PTY daemon).
 binary_path() {
     local name="$1" dir="$2"
     if [[ "$PLATFORM" == "windows" ]]; then

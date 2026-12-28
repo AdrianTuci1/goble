@@ -179,12 +179,12 @@ fn windows_command_lines_split_powershell_quotes_and_backslash_paths() {
     );
     assert_eq!(
         split_command_line_with(
-            r#""C:\Program Files\Goble\goble.exe" --flag "D:\a dir\""#,
+            "\"C:\\Program Files\\Goble\\goble.exe\" --flag \"D:\\a dir\\\\\"",
             QuoteStyle::Windows
         ),
         Some((
-            r"C:\Program Files\Goble\goble.exe".to_string(),
-            vec!["--flag".to_string(), r"D:\a dir\".to_string()]
+            "C:\\Program Files\\Goble\\goble.exe".to_string(),
+            vec!["--flag".to_string(), "D:\\a dir\\".to_string()]
         ))
     );
     assert_eq!(split_command_line_with("   ", QuoteStyle::Windows), None);

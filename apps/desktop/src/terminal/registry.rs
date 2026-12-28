@@ -54,8 +54,16 @@ fn bracketed_paste(text: &[u8]) -> Vec<u8> {
 
 /// How long an agent command waits for its fresh shell to bootstrap before it
 /// runs anyway. The block association is lost on a shell that never sends the
-/// handshake, and the command still has to run.
-const AGENT_COMMAND_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// handshake, and the command still has to run. Windows starts PowerShell
+/// through ConPTY and loads the user's profile first, which is slower than an
+/// interactive shell on Unix, so it gets a longer grace before degrading.
+fn agent_command_grace() -> std::time::Duration {
+    if cfg!(windows) {
+        std::time::Duration::from_secs(5)
+    } else {
+        std::time::Duration::from_millis(1500)
+    }
+}
 
 /// A `!` line waiting for its agent shell to be ready, with the conversation
 /// that owns it.
@@ -338,7 +346,7 @@ impl TerminalRegistry {
                 .get(&pane_id)
                 .and_then(|commands| commands.first())
                 .is_some_and(|command| {
-                    now.duration_since(command.queued_at) >= AGENT_COMMAND_GRACE
+                    now.duration_since(command.queued_at) >= agent_command_grace()
                 });
             if !ready && !overdue {
                 continue;

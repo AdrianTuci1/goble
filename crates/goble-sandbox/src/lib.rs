@@ -159,6 +159,7 @@ impl SandboxProfile {
 
 /// The `taskkill` arguments that terminate a Windows process tree. Kept
 /// platform-neutral so the cleanup contract is testable on Linux too.
+#[cfg(any(windows, test))]
 pub(crate) fn windows_taskkill_args(pid: u32) -> [String; 4] {
     [
         "/PID".to_string(),

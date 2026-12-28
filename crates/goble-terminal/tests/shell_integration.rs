@@ -39,7 +39,11 @@ fn is_executable(path: &Path) -> bool {
 fn find_shell(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
-        .map(|dir| dir.join(name))
+        .flat_map(|dir| {
+            let bare = dir.join(name);
+            let with_exe = dir.join(format!("{name}.exe"));
+            [bare, with_exe]
+        })
         .find(|candidate| is_executable(candidate))
 }
 

@@ -239,9 +239,9 @@ jobs:
 
       - name: Build app and control binaries
         # The whole shipping set goes together: the app, the attachable PTY
-        # daemon (the binary target owned by the goble-pty package), the
-        # control CLI, and the MCP server. `-p goble-pty` selects the package
-        # that produces goble-pty-daemon.
+        # daemon on Unix (the binary target owned by the goble-pty package),
+        # the control CLI, and the MCP server. Windows runs ConPTY terminals
+        # in-process, so it omits the Unix-socket daemon.
         # Baked in with `option_env!`: the channel decides whether the build
         # reports crashes and accepts updates, and the version is what a crash
         # report and an update check compare against.

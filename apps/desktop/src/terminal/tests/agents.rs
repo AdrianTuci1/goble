@@ -178,14 +178,17 @@ fn windows_command_lookup_tries_pathext_extensions() {
     use crate::terminal::agents::on_path_with;
     use std::path::{Path, PathBuf};
 
-    let files = [r"C:\tools\claude.cmd", r"C:\tools\codex.exe"];
-    let exists = |path: &Path| files.contains(&path.to_string_lossy().as_ref());
-    let dirs = vec![PathBuf::from(r"C:\tools"), PathBuf::from(r"C:\empty")];
+    let tools = PathBuf::from("tools");
+    let empty = PathBuf::from("empty");
+    let dirs = vec![tools.clone(), empty];
+    let claude = tools.join("claude.cmd");
+    let codex = tools.join("codex.exe");
+    let exists = |path: &Path| path == claude || path == codex;
     let pathext = Some(".COM;.EXE;.BAT;.CMD");
 
-    assert!(on_path_with(dirs.clone(), "claude", pathext, exists));
-    assert!(on_path_with(dirs.clone(), "codex", pathext, exists));
-    assert!(!on_path_with(dirs, "missing", pathext, exists));
+    assert!(on_path_with(dirs.clone(), "claude", pathext, &exists));
+    assert!(on_path_with(dirs.clone(), "codex", pathext, &exists));
+    assert!(!on_path_with(dirs, "missing", pathext, &exists));
 
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("agent.cmd"), "@echo off\r\n").expect("write cmd shim");

@@ -368,6 +368,7 @@ pub fn build_agent_chat(
     let on_diff_panel = actions.on_diff_panel.clone();
     let on_send_message = actions.on_send_message.clone();
     let on_attach = actions.on_attach.clone();
+    let on_image = actions.on_image.clone();
     let on_remove_composer_attachment = actions.on_remove_composer_attachment.clone();
     let on_voice = actions.on_voice.clone();
     let on_select_model = actions.on_select_model.clone();
@@ -782,6 +783,9 @@ pub fn build_agent_chat(
         })
         .with_composer_on_attach(in_pane(&on_pane_activate, pane_id, move || {
             (on_attach.borrow_mut())()
+        }))
+        .with_composer_on_image(in_pane(&on_pane_activate, pane_id, move || {
+            (on_image.borrow_mut())()
         }))
         .with_composer_on_remove_attachment(in_pane_with(
             &on_pane_activate,

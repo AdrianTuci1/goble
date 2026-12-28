@@ -201,8 +201,10 @@ pub enum SideChatAction {
     /// Submit the side draft: bind a new conversation on the first send, then
     /// run the turn on the side pane's own conversation.
     Send(String),
-    /// The side composer's attach control.
+    /// The side composer's attach control (Add files: multi-select file picker).
     Attach,
+    /// The side composer's Add image control (image-filtered multi-select picker).
+    Image,
     /// Remove the side composer attachment at this index (a photo frame's X).
     RemoveAttachment(usize),
 }
@@ -256,7 +258,11 @@ pub struct UiActions {
     /// block header's `@` control does. The fence is appended at the end of the
     /// draft, so an in-progress prompt is kept.
     pub on_composer_insert_block: Rc<RefCell<dyn FnMut(Option<String>, String)>>,
+    /// Add files to the active pane's composer (multi-select file picker).
     pub on_attach: Rc<RefCell<dyn FnMut()>>,
+    /// Add image(s) to the active pane's composer (image-filtered picker; they
+    /// attach as composer photos).
+    pub on_image: Rc<RefCell<dyn FnMut()>>,
     /// Remove one composer attachment of the active pane by index (the photo
     /// frame's X close control). Only that attachment is dropped.
     pub on_remove_composer_attachment: Rc<RefCell<dyn FnMut(usize)>>,

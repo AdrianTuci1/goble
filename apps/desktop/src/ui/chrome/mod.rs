@@ -393,6 +393,10 @@ pub fn build_side_panel(
                 side_actions.on_attach = Rc::new(RefCell::new(move || {
                     (on_side_attach.borrow_mut())(SideChatAction::Attach)
                 }));
+                let on_side_image = on_side.clone();
+                side_actions.on_image = Rc::new(RefCell::new(move || {
+                    (on_side_image.borrow_mut())(SideChatAction::Image)
+                }));
                 let on_side_remove = on_side.clone();
                 side_actions.on_remove_composer_attachment =
                     Rc::new(RefCell::new(move |index: usize| {

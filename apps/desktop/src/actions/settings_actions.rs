@@ -115,11 +115,19 @@ fn handle(
                 .set_status(StatusKind::Success, format!("Links open in {label}."));
         }
         SettingsAction::BrowserChangeDownloadDir => {
-            // The picker is modal and answers before the next frame. A build
-            // with no native chooser says so instead of inventing a path.
-            match goble_ui::platform::current::pick_directory() {
-                Some(path) => state.settings.set_browser_download_dir(path),
-                None => {
+            // The picker is modal and answers before the next frame. A cancel
+            // leaves the configured folder alone; a machine with no chooser
+            // says so instead of inventing a path.
+            match goble_ui::platform::current::pick(
+                goble_ui::platform::current::PickRequest::Directory,
+            ) {
+                goble_ui::platform::current::PickOutcome::Picked(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        state.settings.set_browser_download_dir(path);
+                    }
+                }
+                goble_ui::platform::current::PickOutcome::Cancelled => {}
+                goble_ui::platform::current::PickOutcome::Unavailable => {
                     state.settings.browser_download_status = Some((
                         StatusKind::Warning,
                         "No directory picker is available in this build.".to_string(),
@@ -1345,15 +1353,24 @@ fn handle(
             state.settings.project_name_focused = false;
             state.settings.project_name_draft.clear();
         }
-        SettingsAction::ProjectAddFolder => match goble_ui::platform::current::pick_directory() {
-            Some(path) => add_folder_to_open_project(state, desktop, &path),
-            None => {
-                state.settings.set_status(
-                    StatusKind::Warning,
-                    "No folder picker is available in this build.",
-                );
+        SettingsAction::ProjectAddFolder => {
+            match goble_ui::platform::current::pick(
+                goble_ui::platform::current::PickRequest::Directory,
+            ) {
+                goble_ui::platform::current::PickOutcome::Picked(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        add_folder_to_open_project(state, desktop, &path);
+                    }
+                }
+                goble_ui::platform::current::PickOutcome::Cancelled => {}
+                goble_ui::platform::current::PickOutcome::Unavailable => {
+                    state.settings.set_status(
+                        StatusKind::Warning,
+                        "No folder picker is available in this build.",
+                    );
+                }
             }
-        },
+        }
         SettingsAction::ProjectAddFolderPath(path) => {
             add_folder_to_open_project(state, desktop, &path);
         }

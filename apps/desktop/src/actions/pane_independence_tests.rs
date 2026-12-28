@@ -1296,7 +1296,14 @@ fn the_attach_control_opens_the_file_picker_and_writes_no_message() {
         .borrow_mut()
         .bind_active_pane_conversation(chat_id.clone(), Some(&desktop));
 
+    // Inject a picker that answers "no backend" so the test never spawns a
+    // real desktop dialog. The click still attaches nothing.
+    let _picker = goble_ui::platform::current::set_test_picker_with_availability(
+        false,
+        |_| panic!("unavailable picker must not run"),
+    );
     (actions.on_attach.borrow_mut())();
+    drop(_picker);
 
     assert!(
         state.borrow().chat_messages.is_empty(),

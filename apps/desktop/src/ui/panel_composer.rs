@@ -131,6 +131,7 @@ pub(crate) fn build_fullscreen_panel_composer(
     let on_side_change = on_side.clone();
     let on_side_focus = on_side.clone();
     let on_side_attach = on_side.clone();
+    let on_side_image = on_side.clone();
     let on_side_remove = on_side.clone();
     let on_side_send = on_side.clone();
     let on_side_cmd_enter = on_side;
@@ -170,6 +171,9 @@ pub(crate) fn build_fullscreen_panel_composer(
         })
         .with_on_attach(move || {
             (on_side_attach.borrow_mut())(SideChatAction::Attach);
+        })
+        .with_on_image(move || {
+            (on_side_image.borrow_mut())(SideChatAction::Image);
         })
         .with_on_remove_attachment(move |index| {
             (on_side_remove.borrow_mut())(SideChatAction::RemoveAttachment(index));

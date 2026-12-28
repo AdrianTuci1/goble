@@ -27,6 +27,7 @@ pub(super) struct ChatBindings {
     pub on_composer_insert: Rc<RefCell<dyn FnMut(String)>>,
     pub on_composer_insert_block: Rc<RefCell<dyn FnMut(Option<String>, String)>>,
     pub on_attach: Rc<RefCell<dyn FnMut()>>,
+    pub on_image: Rc<RefCell<dyn FnMut()>>,
     pub on_remove_composer_attachment: Rc<RefCell<dyn FnMut(usize)>>,
     pub on_voice: Rc<RefCell<dyn FnMut()>>,
     pub on_select_model: Rc<RefCell<dyn FnMut()>>,
@@ -102,6 +103,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
     let on_cmd_enter = Rc::clone(&state);
     let on_send_to_cloud = Rc::clone(&state);
     let on_attach = Rc::clone(&state);
+    let on_image = Rc::clone(&state);
     let on_remove_composer_attachment = Rc::clone(&state);
     let on_voice = Rc::clone(&state);
     let on_model_select = Rc::clone(&state);
@@ -585,6 +587,37 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
         // conversation (named like any other from the prompt), so the side tab
         // starts empty instead of showing the main pane's chat.
         on_side_chat: Rc::new(RefCell::new(move |action: SideChatAction| {
+            // The chooser is modal and may run a nested platform event loop on
+            // macOS, so never hold the state borrow while it is open.
+            let action = match action {
+                SideChatAction::Attach => {
+                    let outcome = goble_ui::platform::current::pick(
+                        goble_ui::platform::current::PickRequest::Files { multiple: true },
+                    );
+                    let mut state = on_side_chat.borrow_mut();
+                    crate::actions::picker::attach_picked(
+                        &mut state,
+                        crate::state::SIDE_AGENT_PANE_ID,
+                        outcome,
+                        false,
+                    );
+                    return;
+                }
+                SideChatAction::Image => {
+                    let outcome = goble_ui::platform::current::pick(
+                        goble_ui::platform::current::PickRequest::Images { multiple: true },
+                    );
+                    let mut state = on_side_chat.borrow_mut();
+                    crate::actions::picker::attach_picked(
+                        &mut state,
+                        crate::state::SIDE_AGENT_PANE_ID,
+                        outcome,
+                        true,
+                    );
+                    return;
+                }
+                other => other,
+            };
             let mut state = on_side_chat.borrow_mut();
             let pane_id = crate::state::SIDE_AGENT_PANE_ID;
             match action {
@@ -607,11 +640,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                         state.composer_focused = false;
                     }
                 }
-                SideChatAction::Attach => {
-                    if let Some(path) = goble_ui::platform::current::pick_file() {
-                        state.attach_pane_file(pane_id, path);
-                    }
-                }
+                // Handled before the state borrow above (the modal picker runs
+                // off the lock); unreachable here, kept for exhaustiveness.
+                SideChatAction::Attach | SideChatAction::Image => unreachable!(),
                 SideChatAction::RemoveAttachment(index) => {
                     state.remove_pane_attachment(pane_id, index);
                 }
@@ -977,11 +1008,23 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             },
         )),
         on_attach: Rc::new(RefCell::new(move || {
+            let pane_id = on_attach.borrow().active_pane_id;
+            let outcome = goble_ui::platform::current::pick(
+                goble_ui::platform::current::PickRequest::Files { multiple: true },
+            );
             let mut state = on_attach.borrow_mut();
-            let pane_id = state.active_pane_id;
-            if let Some(path) = goble_ui::platform::current::pick_file() {
-                state.attach_pane_file(pane_id, path);
-            }
+            crate::actions::picker::attach_picked(&mut state, pane_id, outcome, false);
+        })),
+        // Add image: the image-filtered, multi-select chooser. Only photo
+        // attachments reach the composer (as thumbnails), repeated picks of the
+        // same path collapse in `attach_pane_file`.
+        on_image: Rc::new(RefCell::new(move || {
+            let pane_id = on_image.borrow().active_pane_id;
+            let outcome = goble_ui::platform::current::pick(
+                goble_ui::platform::current::PickRequest::Images { multiple: true },
+            );
+            let mut state = on_image.borrow_mut();
+            crate::actions::picker::attach_picked(&mut state, pane_id, outcome, true);
         })),
         on_remove_composer_attachment: Rc::new(RefCell::new(move |index: usize| {
             let mut state = on_remove_composer_attachment.borrow_mut();

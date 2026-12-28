@@ -2087,6 +2087,42 @@ fn a_composer_menu_shares_the_apps_keyboard_highlight() {
     assert!(!*open.borrow(), "selecting the row closes the menu");
 }
 
+/// The default attach card lists Add files then Add image, and taking the
+/// Add image row fires the host's image chooser callback (not the file one).
+#[test]
+fn the_attach_menu_add_image_row_invokes_the_image_callback() {
+    let app = AppContext::default();
+    let open = Rc::new(RefCell::new(true));
+    let files = Rc::new(RefCell::new(0usize));
+    let images = Rc::new(RefCell::new(0usize));
+    let files_cb = Rc::clone(&files);
+    let images_cb = Rc::clone(&images);
+    let mut composer = ChatComposer::new()
+        .with_focused(true)
+        .with_attach_menu_open(Rc::clone(&open))
+        .with_on_attach(move || *files_cb.borrow_mut() += 1)
+        .with_on_image(move || *images_cb.borrow_mut() += 1);
+    let _ = paint_composer_in(&app, &mut composer, vec2f(600.0, 500.0));
+
+    let mut ctx = crate::elements::EventContext::default();
+    let mut key = |composer: &mut ChatComposer, key: &str| {
+        composer.dispatch_event(
+            &DispatchedEvent::KeyDown {
+                key: key.to_string(),
+                modifiers: ModifiersState::default(),
+            },
+            &mut ctx,
+            &app,
+        )
+    };
+    assert!(key(&mut composer, "ArrowDown"), "row 0: Add files");
+    assert!(key(&mut composer, "ArrowDown"), "row 1: Add image");
+    assert!(key(&mut composer, "Enter"));
+    assert_eq!(*images.borrow(), 1, "Add image fires the image callback");
+    assert_eq!(*files.borrow(), 0, "and never the file callback");
+    assert!(!*open.borrow(), "taking the row closes the menu");
+}
+
 #[test]
 fn a_press_anywhere_in_the_rich_input_focuses_the_editor() {
     let app = AppContext::default();

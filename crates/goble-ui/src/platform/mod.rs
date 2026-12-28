@@ -2,6 +2,7 @@ pub mod app;
 pub mod browser_download;
 pub mod browser_meta;
 pub mod icon_atlas;
+pub mod picker;
 pub mod scroll_momentum;
 pub mod text_atlas;
 pub mod wgpu_render_engine;
@@ -56,25 +57,15 @@ pub mod fallback {
 
     use crate::geometry::Vector2F;
 
-    /// Open the platform's file picker and return the path the user chose.
-    ///
-    /// A target with no native picker opens none, so the caller adds nothing:
-    /// this is the whole feature on macOS (see `mac::pick_file`), and an
-    /// explicit "no file chosen" everywhere else.
-    pub fn pick_file() -> Option<String> {
-        None
-    }
-
-    /// Open the platform's directory picker and return the folder the user
-    /// chose.
-    ///
-    /// The "add workspace" flow's one step that needs the OS: a Workspace in
-    /// the sidebar is a directory, and picking it is the native part (see
-    /// `mac::pick_directory`). A target with no native picker answers `None`,
-    /// so the flow adds nothing rather than inventing a path.
-    pub fn pick_directory() -> Option<String> {
-        None
-    }
+    // The picker facade lives in `platform::picker`; re-export it here so
+    // `platform::current::pick_file`/`pick_directory`/`pick`/`can_pick` resolve
+    // on every target. Real OS backends are supplied by `linux`, `windows` and
+    // `mac`; this fallback reports `Unavailable` honestly.
+    pub use super::picker::{
+        can_pick, has_test_picker, pick, pick_directory, pick_directory_outcome, pick_file,
+        pick_files, pick_images, picker_available, picker_backend, set_test_picker,
+        set_test_picker_with_availability, PickOutcome, PickRequest, PickerGuard, IMAGE_EXTENSIONS,
+    };
 
     /// Reveal `path` in the platform's file manager (DSH's "Show in Finder",
     /// the workspace row's second menu action). macOS implements it with
@@ -142,7 +133,6 @@ pub mod fallback {
         crate::geometry::vec2f(width, font_size * line_height * line_count as f32)
     }
 }
-
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

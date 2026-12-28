@@ -3834,8 +3834,14 @@ fn browser_download_location_updates_and_reports_a_missing_picker() {
         }));
     }
     // The real action asks the platform picker. A target with no chooser must
-    // not silently change the path.
+    // not silently change the path; inject that headless outcome explicitly so
+    // the test never opens a real dialog on a desktop machine.
+    let _picker = goble_ui::platform::current::set_test_picker_with_availability(
+        false,
+        |_| panic!("unavailable picker must not run"),
+    );
     fixture.dispatch(SettingsAction::BrowserChangeDownloadDir);
+    drop(_picker);
     {
         let state = fixture.state.borrow();
         assert_eq!(

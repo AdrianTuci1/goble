@@ -718,6 +718,14 @@ impl ChatView {
         self
     }
 
+    /// The composer's Add image gesture: an image-filtered file chooser whose
+    /// picked paths attach as photos. Hosts that do not wire it keep the
+    /// "Add files" row only.
+    pub fn with_composer_on_image<F: FnMut() + 'static>(mut self, callback: F) -> Self {
+        self.on_image = Some(Rc::new(RefCell::new(callback)));
+        self
+    }
+
     pub fn with_composer_on_voice<F: FnMut() + 'static>(mut self, callback: F) -> Self {
         self.on_voice = Some(Rc::new(RefCell::new(callback)));
         self

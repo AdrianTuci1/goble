@@ -213,7 +213,10 @@ pub(crate) fn browser_fallback_copy(compiled: bool, reason: Option<&str>) -> (St
             "The URL and browser state are preserved per conversation.".to_string(),
         )
     } else if let Some(reason) = reason {
-        ("Native web view unavailable".to_string(), reason.to_string())
+        (
+            "Native web view unavailable".to_string(),
+            reason.to_string(),
+        )
     } else {
         (
             "Native web view loading…".to_string(),
@@ -973,6 +976,7 @@ mod tests {
         assert!(headline.contains("loading"));
     }
 
+    #[cfg(feature = "webview")]
     #[test]
     fn a_missing_runtime_reason_is_drawn_in_the_browser_surface() {
         let dir = tempfile::tempdir().expect("temp thread-store dir");
@@ -1015,6 +1019,43 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("WebView2 Runtime is not installed")),
             "the concrete runtime reason is drawn: {texts:?}"
+        );
+    }
+
+    #[cfg(not(feature = "webview"))]
+    #[test]
+    fn a_default_build_draws_the_build_gated_unavailable_surface() {
+        let dir = tempfile::tempdir().expect("temp thread-store dir");
+        let desktop = Arc::new(DesktopState::new(
+            Store::open_in_memory().expect("in-memory store"),
+            ThreadStore::new(dir.path()).expect("thread store"),
+        ));
+        let app = AppContext::default();
+        let view = RootView::new(&app, &desktop, None);
+        {
+            let state = view.state_rc();
+            let mut s = state.borrow_mut();
+            s.show_workspace_choice = false;
+            s.show_llm_key_banner = false;
+            s.show_onboarding_tip = false;
+            s.crons_open = false;
+            s.right_sidebar_open = true;
+            s.side_tabs = vec![SideTabKind::Browser];
+            s.active_side_tab = 0;
+            *s.browser_url.borrow_mut() = "https://www.google.com/".to_string();
+        }
+        let mut root: Box<dyn Element> = Box::new(view);
+        let commands = render_element(&mut root, vec2f(1400.0, 900.0), &app);
+        let texts: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"Native web view unavailable in this build"),
+            "a build without the feature explains the build gate: {texts:?}"
         );
         // RootView installs the app's guarded external opener for page popups.
         assert!(app.window_control.open_external("javascript:alert(1)"));

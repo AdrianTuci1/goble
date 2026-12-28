@@ -29,8 +29,8 @@ packaged with an explicit limitation; **—** not applicable.
 
 | Feature | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Native desktop app (wgpu + winit) | ✅ native transparent titlebar with real traffic lights, native app menu/status item; packaged in `.app`/`.dmg`; compile-only on this Linux worker | ✅ custom title bar (app name `Goble` + `File`/`Edit`/`View` menus, real minimize/maximize/close, OS decorations off, no fake dots) + chrome row; packaged; headless render/unit tests and previews run; no physical-display GUI run | ⚠️ same custom title bar and window controls as Linux; packaged in the Inno installer; Rust unit/compile coverage only on CI (the Windows GUI cannot be run on the Linux worker) |
-| Terminal / PTY side panel + `!` shell commands | ✅ Unix PTY daemon (`goble-pty`), attach/detach/replay; packaged | ✅ Unix PTY daemon (`goble-pty`), attach/detach/replay; packaged; Linux tests run | ⚠️ implemented in-process with ConPTY via `portable-pty` (`goble-pty::local`, `win_shell`): PowerShell 7 / Windows PowerShell / `cmd.exe` selection, PATHEXT lookup, quoting, resize/input/exit, replay and clean kill; no Unix-socket daemon/install on Windows (packaging + workflow patch). Shared local/win_shell tests run on Linux; **no live Windows terminal run on this worker** |
+| Native desktop app (wgpu + winit) | ✅ native transparent titlebar with real traffic lights, native app menu/status item; packaged in `.app`/`.dmg`; compile-only on this Linux worker | ✅ custom title bar (app name `Goble` + `File`/`Edit`/`View` menus, real minimize/maximize/close, OS decorations off, no fake dots) + chrome row; packaged; headless render/unit tests and previews run; no physical-display GUI run | ⚠️ same custom title bar and window controls as Linux; installed by the Inno installer; **`cargo check -p goble-app --target x86_64-pc-windows-gnu` (default and `--features webview`) passed** on this worker; no live Windows GUI run |
+| Terminal / PTY side panel + `!` shell commands | ✅ Unix PTY daemon (`goble-pty`), attach/detach/replay; packaged | ✅ Unix PTY daemon (`goble-pty`), attach/detach/replay; packaged; Linux tests run | ⚠️ implemented in-process with ConPTY via `portable-pty` (`goble-pty::local`, `win_shell`): PowerShell 7 / Windows PowerShell / `cmd.exe` selection, PATHEXT lookup, quoting, resize/input/exit, replay and clean kill; no Unix-socket daemon/install on Windows (packaging + workflow patch). `cargo check -p goble-pty --target x86_64-pc-windows-gnu` passed; shared local/win_shell tests (30+11+3) run on Linux; **no live Windows terminal run on this worker** |
 | Agent notifications (OS banners) | ✅ `UNUserNotificationCenter` via objc2; packaged; command-construction unit tests run on Linux; live TCC permission/click behavior untested (requires macOS) | ✅ `notify-send`; packaged (`.deb` Recommends `libnotify-bin`); fake-tool e2e runs on Linux; real desktop session not present on worker | ✅ PowerShell/WinRT toast script; packaged; script construction/escaping/group tests run on Linux; real toast needs a Windows desktop and Start-menu identity, runtime untested |
 | Notification sounds | ✅ `afplay -v` with system sounds then bundled WAV fallback; command-construction unit tests on Linux; runtime untested | ✅ `paplay`/`pw-play`/`canberra-gtk-play`/`mpv`/`ffplay`/`aplay` with bundled WAV fallback; e2e with fake players run on Linux | ✅ PowerShell `MediaPlayer` + `SoundPlayer` fallback playing the bundled WAV; script/volume/escaping tests run on Linux; real WPF playback untested |
 | Open OS notification settings | ✅ `open x-apple.systempreferences:...Notifications-Settings.extension`; command test | ✅ `gnome-control-center notifications`, `systemsettings5`, `systemsettings`; command test | ✅ `explorer ms-settings:notifications`; command test |
@@ -108,8 +108,9 @@ default). OS-level permissions sit on top:
   not run. `scripts/release.sh` already has the new behavior; the packaging
   contract test accepts either the applied workflow or the exact patch.
 - **Windows GUI cannot be run on the Linux worker.** Windows behavior is
-  covered by compile/unit/contract coverage (once workflow CI patch is applied)
-  and manual qualification instructions; live Windows GUI, installer, toast,
+  covered by cross-compile checks (default and `--features webview` passed on
+  this worker), unit/contract coverage (once workflow CI patch is applied) and
+  manual qualification instructions; live Windows GUI, installer, toast,
   ConPTY terminal and CUA desktop runs are not claimed here.
 - **Picker dialogs were not clicked on a physical desktop.** Backend selection,
   fake picker flows, image/file attach and path handling are unit-tested and
@@ -150,6 +151,10 @@ cargo test -p goble-app --lib paths           # 28 passed
 cargo test -p goble-update                    # passed
 cargo test -p goble-cua --test packaging_contract  # 2 passed (after patch-aware check)
 cargo check --workspace --all-targets         # workspace compile gate, exit 0 (orchestrator gate)
+# Windows cross-compile checks (Linux host, mingw-w64 gcc installed):
+cargo check -p goble-pty --target x86_64-pc-windows-gnu       # exit 0
+cargo check -p goble-app --target x86_64-pc-windows-gnu       # exit 0
+cargo check -p goble-app --features webview --target x86_64-pc-windows-gnu  # exit 0
 ```
 
 WebView on Linux: see [browser-webview.md](browser-webview.md) — feature compile,
@@ -176,7 +181,8 @@ scripts and the release workflow or its pending patch wire the helpers.
   `build-macos-cua-helper.sh` are packaged by the release workflow patch when
   the macOS release runner runs. Rust macOS adapter logic is tested on Linux
   against a fake JSONL helper.
-- Windows: no runtime verification on this host; the workflow CI patch runs the
-  portable C# tests, Rust CUA/updater tests and updater tests. Live
-  installer/toast/ConPTY/CUA checks remain manual and require an interactive
-  Windows desktop.
+- Windows: no runtime verification on this host. Cross-compile checks for
+  `goble-pty`, `goble-app` and `goble-app --features webview` passed against
+  `x86_64-pc-windows-gnu`; the workflow CI patch runs the portable C# tests,
+  Rust CUA/updater tests and updater tests. Live installer/toast/ConPTY/CUA
+  checks remain manual and require an interactive Windows desktop.

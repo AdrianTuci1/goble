@@ -13,10 +13,10 @@ use std::rc::Rc;
 use goble_ui::color::ColorU;
 use goble_ui::elements::interactive::contains;
 use goble_ui::elements::{
-    popover, AppContext, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets,
-    Element, Empty, EventContext, Expanded, Fill, Flex, LayoutContext, MainAxisSize,
-    Padding, PaintContext, Point, PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle,
-    SizeConstraint, Text, Tooltip, TooltipPosition,
+    popover, AppContext, ConstrainedBox, Container, CrossAxisAlignment, EdgeInsets, Element, Empty,
+    EventContext, Expanded, Fill, Flex, LayoutContext, MainAxisSize, Padding, PaintContext, Point,
+    PopupMenu, PopupMenuItem, PopupMenuPosition, PopupMenuStyle, SizeConstraint, Text, Tooltip,
+    TooltipPosition,
 };
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY};
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
@@ -212,10 +212,7 @@ impl Element for WindowControlButton {
         _ctx: &mut LayoutContext,
         _app: &AppContext,
     ) -> Vector2F {
-        let size = vec2f(
-            WINDOW_CONTROL_BUTTON_WIDTH,
-            WINDOW_CONTROL_BUTTON_HEIGHT,
-        );
+        let size = vec2f(WINDOW_CONTROL_BUTTON_WIDTH, WINDOW_CONTROL_BUTTON_HEIGHT);
         self.size = Some(size);
         size
     }
@@ -280,9 +277,7 @@ impl Element for WindowControlButton {
         app: &AppContext,
     ) -> bool {
         match event {
-            DispatchedEvent::MouseDown { position, button }
-                if *button == BUTTON_PRIMARY =>
-            {
+            DispatchedEvent::MouseDown { position, button } if *button == BUTTON_PRIMARY => {
                 let Some(bounds) = self.bounds() else {
                     return false;
                 };
@@ -294,9 +289,7 @@ impl Element for WindowControlButton {
                     false
                 }
             }
-            DispatchedEvent::MouseUp { position, button }
-                if *button == BUTTON_PRIMARY =>
-            {
+            DispatchedEvent::MouseUp { position, button } if *button == BUTTON_PRIMARY => {
                 self.pressed = false;
                 let Some(bounds) = self.bounds() else {
                     return false;
@@ -373,12 +366,12 @@ fn window_controls_lane(app: &AppContext) -> Box<dyn Element> {
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(0.0)
         .with_children(vec![
+            window_control_button(WindowControlAction::Minimize, "window-minimize", "Minimize"),
             window_control_button(
-                WindowControlAction::Minimize,
-                "window-minimize",
-                "Minimize",
+                WindowControlAction::ToggleMaximize,
+                maximize_icon,
+                maximize_label,
             ),
-            window_control_button(WindowControlAction::ToggleMaximize, maximize_icon, maximize_label),
             window_control_button(WindowControlAction::Close, "window-close", "Close"),
         ])
         .finish()
@@ -434,9 +427,7 @@ impl Element for TitleMenuButton {
         app: &AppContext,
     ) -> Vector2F {
         let size = vec2f(self.width, TITLE_BAR_MENU_HEIGHT);
-        let _ = self
-            .text
-            .layout(SizeConstraint::loose(size), ctx, app);
+        let _ = self.text.layout(SizeConstraint::loose(size), ctx, app);
         self.size = Some(size);
         size
     }
@@ -496,7 +487,11 @@ enum TitleMenuCommand {
     ZoomReset,
 }
 
-fn run_title_menu_command(command: TitleMenuCommand, window_control: &WindowControl, ui_zoom: &Rc<RefCell<f32>>) {
+fn run_title_menu_command(
+    command: TitleMenuCommand,
+    window_control: &WindowControl,
+    ui_zoom: &Rc<RefCell<f32>>,
+) {
     match command {
         TitleMenuCommand::App(name) => window_control.run_command(name),
         TitleMenuCommand::ZoomIn => {
@@ -513,11 +508,7 @@ fn run_title_menu_command(command: TitleMenuCommand, window_control: &WindowCont
     }
 }
 
-fn menu_item(
-    label: &str,
-    shortcut: Option<&str>,
-    disabled: bool,
-) -> PopupMenuItem {
+fn menu_item(label: &str, shortcut: Option<&str>, disabled: bool) -> PopupMenuItem {
     let item = PopupMenuItem::new(label);
     let item = if let Some(shortcut) = shortcut {
         item.with_shortcut(shortcut)
@@ -651,11 +642,8 @@ pub fn build_title_bar(
         .with_theme_color(ColorToken::Text, app)
         .with_max_lines(1)
         .finish();
-    let app_name = Padding::new(
-        app_name,
-        EdgeInsets::new(0.0, 0.0, TITLE_BAR_APP_GAP, 0.0),
-    )
-    .finish();
+    let app_name =
+        Padding::new(app_name, EdgeInsets::new(0.0, 0.0, TITLE_BAR_APP_GAP, 0.0)).finish();
     let leading = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)

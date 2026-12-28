@@ -774,7 +774,12 @@ fn clicking_a_review_file_opens_the_side_files_tab() {
         .find_map(|command| match command {
             RenderCommand::DrawIcon {
                 name, origin, size, ..
-            } if name == "list" && origin.x > window().x / 2.0 && origin.y < 64.0 => {
+            } if name == "list"
+                && origin.x > window().x / 2.0
+                && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                && origin.y
+                    < crate::ui::chrome::TOP_CHROME_HEIGHT + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT =>
+            {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -916,14 +921,22 @@ fn a_large_file_starts_folded_and_its_header_opens_it() {
         "a long diff starts folded: {drawn:?}"
     );
 
-    click(&mut root, &app, vec2f(540.0, 135.0));
+    click(
+        &mut root,
+        &app,
+        vec2f(540.0, 135.0 + crate::ui::chrome::TITLE_BAR_HEIGHT),
+    );
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         drawn.iter().any(|text| text == "line-1"),
         "one click on the folded header opens the diff"
     );
 
-    click(&mut root, &app, vec2f(540.0, 135.0));
+    click(
+        &mut root,
+        &app,
+        vec2f(540.0, 135.0 + crate::ui::chrome::TITLE_BAR_HEIGHT),
+    );
     let drawn = texts(&frame(&mut root, &app));
     assert!(
         !drawn.iter().any(|text| text == "line-1"),
@@ -1008,7 +1021,11 @@ fn a_file_shows_its_diff_under_its_row() {
         "a unified diff leaves the untouched head of the file out: {diff:?}"
     );
     assert!(
-        !diff.iter().any(|text| text == "File"),
+        !commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, origin, .. }
+                if text == "File" && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+        )),
         "the row has no toolbar: {diff:?}"
     );
     assert!(
@@ -3515,13 +3532,13 @@ fn the_side_review_topbar_uses_the_minimal_icons_and_its_wrap_controls_the_diff(
         s.select_diff_file(7, None);
     }
     let commands = frame(&mut root, &app);
-    let topbar_bottom = crate::ui::chrome::CHROME_HEIGHT
+    let topbar_bottom = crate::ui::chrome::TOP_CHROME_HEIGHT
         + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
     let icons: Vec<(f32, String)> = commands
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if origin.y >= crate::ui::chrome::CHROME_HEIGHT
+                if origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
                     && origin.y < topbar_bottom
                     && matches!(
                         name.as_str(),

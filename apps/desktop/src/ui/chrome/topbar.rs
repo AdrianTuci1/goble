@@ -167,26 +167,11 @@ fn body_workspace_geometry(state: &UiSnapshot, window_width: f32) -> (f32, f32) 
     } else {
         0.0
     };
-    let left_inset =
-        crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
+    let left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
     let sheet_left = column_width + left_inset;
-    let sheet_width = (window_width
-        - column_width
-        - left_inset
-        - crate::ui::shell::WORKSPACE_MARGIN)
-        .max(0.0);
+    let sheet_width =
+        (window_width - column_width - left_inset - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
     (sheet_left, sheet_width)
-}
-
-/// The side panel body's leading boundary (where its 1 px hairline/split sits)
-/// for this frame's window width. Mirrors `SideSplitLayout` inside the body's
-/// workspace sheet.
-fn body_side_panel_boundary(state: &UiSnapshot, window_width: f32) -> f32 {
-    let (sheet_left, sheet_width) = body_workspace_geometry(state, window_width);
-    let side_width = sheet_width
-        * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, sheet_width)
-        * state.side_panel_fraction.clamp(0.0, 1.0);
-    sheet_left + sheet_width - side_width
 }
 
 /// The general chrome row, partitioned left to right: the sidebar section
@@ -959,8 +944,7 @@ pub fn build_chrome_row(
         // trailing window-controls lane WITHOUT moving the boundary: the side
         // section's width ends at the lane's leading edge.
         let window_width = state.window_size.x;
-        let (sheet_left, sheet_width) =
-            body_workspace_geometry(state, window_width);
+        let (sheet_left, sheet_width) = body_workspace_geometry(state, window_width);
         let side_width = if maximized {
             sheet_width
         } else {
@@ -1011,10 +995,8 @@ pub fn build_chrome_row(
             // the body's split seam and its only general-topbar control is its
             // own X — no maximize and no side-panel toggle.
             let window_width = state.window_size.x;
-            let (sheet_left, sheet_width) =
-                body_workspace_geometry(state, window_width);
-            let boundary_x =
-                sheet_left + sheet_width * split.ratio.clamp(0.0, 1.0);
+            let (sheet_left, sheet_width) = body_workspace_geometry(state, window_width);
+            let boundary_x = sheet_left + sheet_width * split.ratio.clamp(0.0, 1.0);
             let secondary_width = (window_width - boundary_x).max(0.0);
             let secondary = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)

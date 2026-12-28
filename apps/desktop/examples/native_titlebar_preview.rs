@@ -41,8 +41,7 @@ fn seed(state: &mut UiState, workspace: &Path, panel_open: bool) {
     state.sidebar_anim = None;
     state.side_split_ratio = 0.5;
     let pane = state.active_pane_id;
-    state.pane_sessions.entry(pane).or_default().path =
-        workspace.to_string_lossy().into_owned();
+    state.pane_sessions.entry(pane).or_default().path = workspace.to_string_lossy().into_owned();
     state.composer_path = workspace.to_string_lossy().into_owned();
     let messages = vec![
         ChatMessage::new(
@@ -83,11 +82,10 @@ fn seed(state: &mut UiState, workspace: &Path, panel_open: bool) {
     if panel_open {
         state.side_tabs = vec![SideTabKind::Terminal];
         state.active_side_tab = 0;
-        state
-            .terminal
-            .borrow_mut()
-            .sessions
-            .insert(pane, goble_app::terminal::TerminalSession::preview_screen("$ "));
+        state.terminal.borrow_mut().sessions.insert(
+            pane,
+            goble_app::terminal::TerminalSession::preview_screen("$ "),
+        );
     }
 }
 
@@ -126,16 +124,7 @@ fn main() -> anyhow::Result<()> {
                     "native-titlebar-{panel_slug}-{theme_name}-{size_slug}.png"
                 ));
                 raster::render_element_region_to_png(
-                    &assets,
-                    &app,
-                    &mut root,
-                    size.x,
-                    size.y,
-                    SCALE,
-                    None,
-                    crop,
-                    None,
-                    &out,
+                    &assets, &app, &mut root, size.x, size.y, SCALE, None, crop, None, &out,
                 )?;
                 let _: Vector2F = size;
             }

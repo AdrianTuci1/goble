@@ -199,30 +199,6 @@ fn view_toolbelt(app: &AppContext, state: &UiSnapshot, actions: &UiActions) -> B
     row.finish()
 }
 
-/// The three window controls at the sidebar's leading edge. On macOS the OS
-/// draws the real lights over this reserved row; elsewhere the same three dots
-/// are painted so the layout still reads as the reference.
-fn traffic_lights(app: &AppContext) -> Box<dyn Element> {
-    let mut row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.0)
-        .with_child(Empty::new().with_size(vec2f(8.0, 0.0)).finish());
-    if !cfg!(target_os = "macos") {
-        for color in ["#ff5f57", "#febc2e", "#28c840"] {
-            row = row.with_child(
-                Container::new(Empty::new().with_size(vec2f(10.0, 10.0)).finish())
-                    .with_background(Fill::Solid(ColorU::hex(
-                        u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0),
-                    )))
-                    .with_corner_radius(5.0)
-                    .finish(),
-            );
-        }
-    }
-    ConstrainedBox::new(row.finish()).with_height(24.0).finish()
-}
-
 /// The conversation view: search, the Workspaces header and its rows.
 fn agents_view(
     app: &AppContext,
@@ -1885,7 +1861,7 @@ mod sidebar_surface_tests {
             .filter_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. }
                     if origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(text.clone())
                 }
@@ -2713,7 +2689,7 @@ mod sidebar_surface_tests {
                         ..
                     } if text == "No conversations yet"
                         && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                     {
                         Some((*origin, *color))
                     }
@@ -2728,7 +2704,7 @@ mod sidebar_surface_tests {
                     RenderCommand::DrawText { text, origin, .. }
                         if text == title
                             && origin.x < crate::ui::SIDEBAR_WIDTH
-                            && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                            && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                     {
                         Some(*origin)
                     }
@@ -3207,7 +3183,7 @@ mod workspace_row_tests {
                     ..
                 } if drawn == name
                     && origin.x < crate::ui::SIDEBAR_WIDTH
-                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -3228,7 +3204,7 @@ mod workspace_row_tests {
                     ..
                 } if drawn == text
                     && origin.x < crate::ui::SIDEBAR_WIDTH
-                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -3631,7 +3607,7 @@ mod workspace_row_tests {
                 RenderCommand::DrawIcon { name, origin, .. }
                     if (name == "pin-outline" || name == "pin-fill")
                         && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
             )),
             "the hover strip no longer draws a pin quick control"
         );
@@ -3643,7 +3619,7 @@ mod workspace_row_tests {
                     if name == "dots-horizontal"
                         && origin.x < crate::ui::SIDEBAR_WIDTH
                         && origin.x > 100.0
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
             )),
             "the conversation card uses the vertical ellipsis"
         );
@@ -3691,7 +3667,7 @@ mod workspace_row_tests {
                 RenderCommand::DrawIcon { name, origin, .. }
                     if (name == "pin-outline" || name == "pin-fill")
                         && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
             )),
             "an archived row offers no pin quick control"
         );
@@ -3754,7 +3730,7 @@ mod workspace_row_tests {
                     ..
                 } if drawn == name
                     && origin.x < crate::ui::SIDEBAR_WIDTH
-                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some((*origin, *size))
                 }
@@ -3774,7 +3750,7 @@ mod workspace_row_tests {
                     ..
                 } if drawn == text
                     && origin.x < crate::ui::SIDEBAR_WIDTH
-                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -3846,7 +3822,7 @@ mod workspace_row_tests {
                 RenderCommand::DrawText { text, origin, .. }
                     if text.contains('+')
                         && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
             ))
             .collect();
         assert!(plus_texts.is_empty(), "no plus sign in the sidebar chips: {plus_texts:?}");
@@ -4079,7 +4055,7 @@ mod workspace_row_tests {
                 RenderCommand::DrawIcon { name, origin, .. }
                     if name == "cloud"
                         && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -4108,7 +4084,7 @@ mod workspace_row_tests {
                     ..
                 } if text == "goble"
                     && origin.x < crate::ui::SIDEBAR_WIDTH
-                    && origin.y > crate::ui::shell::TOPBAR_HEIGHT =>
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*color)
                 }
@@ -4145,7 +4121,7 @@ mod workspace_row_tests {
                 RenderCommand::DrawIcon { name, origin, .. }
                     if name == "cloud"
                         && origin.x < crate::ui::SIDEBAR_WIDTH
-                        && origin.y > crate::ui::shell::TOPBAR_HEIGHT
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
             )),
             "the local production row draws no cloud"
         );

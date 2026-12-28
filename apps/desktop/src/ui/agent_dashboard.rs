@@ -1579,7 +1579,13 @@ mod ui_tests {
             s.agent_dashboard.open = true;
             s.agent_dashboard.selected = Some("a".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        // Keep the card's available content height the same as before the
+        // Linux/Windows title-bar row was added above the chrome.
+        let scene = vec2f(
+            window().x,
+            window().y + crate::ui::chrome::TITLE_BAR_HEIGHT,
+        );
+        let commands = render_element(&mut root, scene, &app);
         let texts = drawn_texts(&commands);
 
         // Inside the panel, the roster's row is the only flattened preview.

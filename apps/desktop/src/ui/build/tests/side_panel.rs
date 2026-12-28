@@ -167,7 +167,7 @@ fn a_chip_close_click_closes_the_tab_without_selecting_it() {
         .find_map(|command| match command {
             RenderCommand::DrawIcon {
                 name, origin, size, ..
-            } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+            } if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -424,7 +424,7 @@ fn a_side_tab_chip_click_selects_that_tab() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Side Question" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Side Question" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(*origin + vec2f(2.0, 4.0))
             }
@@ -443,7 +443,7 @@ fn a_side_tab_chip_click_selects_that_tab() {
         !commands.iter().any(|command| matches!(
             command,
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Overview" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                if text == "Overview" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
         )),
         "no Overview chip in the strip"
     );
@@ -523,7 +523,7 @@ fn the_add_button_is_pinned_beside_the_scrolling_chips() {
                 name: drawn,
                 origin,
                 ..
-            } if *drawn == name && origin.y < crate::ui::chrome::CHROME_HEIGHT => Some(origin.x),
+            } if *drawn == name && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => Some(origin.x),
             _ => None,
         })
     };
@@ -531,7 +531,7 @@ fn the_add_button_is_pinned_beside_the_scrolling_chips() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Terminal" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Terminal" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(origin.x)
             }
@@ -542,7 +542,7 @@ fn the_add_button_is_pinned_beside_the_scrolling_chips() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Side Question" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Side Question" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(origin.x)
             }
@@ -607,7 +607,7 @@ fn the_add_button_stops_before_the_controls_when_the_strip_is_full() {
                 name: drawn,
                 origin,
                 ..
-            } if *drawn == name && origin.y < crate::ui::chrome::CHROME_HEIGHT => Some(origin.x),
+            } if *drawn == name && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => Some(origin.x),
             _ => None,
         })
     };
@@ -651,7 +651,7 @@ fn a_side_tab_click_with_jitter_still_switches() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Side Question" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Side Question" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(*origin)
             }
@@ -713,7 +713,7 @@ fn dragging_a_side_tab_chip_reorders_the_strip() {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. }
-                    if text == label && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    if text == label && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -790,7 +790,7 @@ fn side_tab_chips_switch_the_panel_with_real_clicks() {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. }
-                    if text == label && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    if text == label && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -833,7 +833,7 @@ fn plus_opens_the_in_panel_add_tab_surface() {
         .find_map(|command| match command {
             RenderCommand::DrawIcon {
                 name, origin, size, ..
-            } if name == "plus" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+            } if name == "plus" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -880,7 +880,7 @@ fn plus_opens_the_in_panel_add_tab_surface() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Terminal" && origin.y > crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Terminal" && origin.y > crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(*origin)
             }
@@ -992,7 +992,7 @@ fn every_side_tab_topbar_has_the_same_height() {
                         && rect.height() <= 1.5
                         && rect.width() > 200.0
                         && rect.min_x() > window().x * 0.5
-                        && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT =>
+                        && rect.min_y() > crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(rect.min_y())
                 }
@@ -1035,7 +1035,7 @@ fn the_side_tab_strip_clips_and_scrolls_horizontally() {
             .iter()
             .filter_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. }
-                    if text == "Side Question" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    if text == "Side Question" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(origin.x)
                 }
@@ -1048,7 +1048,10 @@ fn the_side_tab_strip_clips_and_scrolls_horizontally() {
     let mut ctx = EventContext;
     // The first chip's label is the measured strip's leading edge; aim at
     // the strip itself, not the main section to its left.
-    let over_strip = vec2f(before[0] + 4.0, 20.0);
+    let over_strip = vec2f(
+        before[0] + 4.0,
+        crate::ui::chrome::TITLE_BAR_HEIGHT + 22.0,
+    );
     let _ = root.dispatch_event(
         &DispatchedEvent::MouseMove {
             position: over_strip,
@@ -1160,7 +1163,7 @@ fn an_overflowing_tab_strip_fades_only_its_clipped_trailing_chip() {
                     name: drawn,
                     origin,
                     ..
-                } if *drawn == name && origin.y < chrome::CHROME_HEIGHT => Some(origin.x),
+                } if *drawn == name && origin.y < chrome::TOP_CHROME_HEIGHT => Some(origin.x),
                 _ => None,
             })
         };
@@ -1184,7 +1187,7 @@ fn an_overflowing_tab_strip_fades_only_its_clipped_trailing_chip() {
                 origin,
                 font_size,
                 ..
-            } if origin.y < chrome::CHROME_HEIGHT && *font_size == chrome::TAB_FONT_SIZE => {
+            } if origin.y < chrome::TOP_CHROME_HEIGHT && *font_size == chrome::TAB_FONT_SIZE => {
                 let label_width = goble_ui::platform::text_atlas::advance_width(
                     text,
                     chrome::TAB_FONT_SIZE,
@@ -1528,8 +1531,12 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text.ends_with(file_name) && (44.0..=82.0).contains(&origin.y) =>
-            {
+                if text.ends_with(file_name)
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                    && origin.y
+                        < crate::ui::chrome::TOP_CHROME_HEIGHT
+                            + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT =>
+                {
                 Some((text.clone(), *origin))
             }
             _ => None,
@@ -1566,8 +1573,10 @@ fn a_long_file_breadcrumb_clips_from_the_left_and_stops_before_the_controls() {
                 if matches!(
                     name.as_str(),
                     "dots-vertical" | "wrap-text" | "refresh" | "list"
-                ) && origin.y >= 44.0
-                    && origin.y <= 82.0
+                ) && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                    && origin.y
+                        <= crate::ui::chrome::TOP_CHROME_HEIGHT
+                            + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
                     && origin.x > 500.0 =>
             {
                 Some(origin.x)
@@ -1940,7 +1949,7 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         !commands.iter().any(|command| matches!(
             command,
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Terminals" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                if text == "Terminals" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
         )),
         "the Terminals heading stays below the general topbar: {texts:?}"
     );
@@ -1948,7 +1957,7 @@ fn opening_terminal_repeatedly_keeps_one_terminal_and_no_duplicate_tabs() {
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Terminal" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                if text == "Terminal" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
         )),
         "the live shell owns a Terminal chip in the side-panel topbar, not a \
          Terminals chip beside the main title: {texts:?}"
@@ -1993,7 +2002,7 @@ fn closing_the_terminal_tab_with_one_terminal_kills_it_and_selects_the_neighbour
             !commands.iter().any(|command| matches!(
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
-                    if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                    if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
             )),
             "{theme_name}: no close X is painted at rest"
         );
@@ -2005,7 +2014,7 @@ fn closing_the_terminal_tab_with_one_terminal_kills_it_and_selects_the_neighbour
             .find_map(|command| match command {
                 RenderCommand::DrawIcon {
                     name, origin, size, ..
-                } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                } if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                     Some(*origin + vec2f(*size / 2.0, *size / 2.0))
                 }
                 _ => None,
@@ -2949,7 +2958,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                     max_width,
                     font_size,
                     ..
-                } if origin.y < chrome::CHROME_HEIGHT
+                } if origin.y < chrome::TOP_CHROME_HEIGHT
                     && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01
                     && origin.x > panel_left - 1.0 =>
                 {
@@ -2996,7 +3005,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                 clip.min_x() >= origin.x - 0.01
                     && clip.max_x() <= size.x
                     && clip.min_y() >= 0.0
-                    && clip.max_y() <= chrome::CHROME_HEIGHT,
+                    && clip.max_y() <= chrome::TOP_CHROME_HEIGHT,
                 "{theme_name}/{text:?}: label clip stays inside the topbar chip: {clip:?}"
             );
             assert!(
@@ -3079,7 +3088,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                         color,
                         solid_radius,
                         ..
-                    } if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 => {
+                    } if rect.min_y() < chrome::TOP_CHROME_HEIGHT && rect.max_y() > 0.0 => {
                         Some((index, *rect, *color, *solid_radius))
                     }
                     _ => None,
@@ -3128,7 +3137,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                     } if (rect.width() - chrome::TAB_CLOSE_SIZE).abs() < 0.01
                         && (rect.height() - chrome::TAB_CLOSE_SIZE).abs() < 0.01
                         && (*corner_radius - chrome::TAB_CLOSE_SIZE / 2.0).abs() < 0.01
-                        && rect.min_y() < chrome::CHROME_HEIGHT =>
+                        && rect.min_y() < chrome::TOP_CHROME_HEIGHT =>
                     {
                         Some(*rect)
                     }
@@ -3154,7 +3163,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                 hovered.iter().any(|command| matches!(
                     command,
                     RenderCommand::DrawIcon { name, origin, .. }
-                        if name == "x-close" && origin.y < chrome::CHROME_HEIGHT
+                        if name == "x-close" && origin.y < chrome::TOP_CHROME_HEIGHT
                 )),
                 "{theme_name}/{chip_name}: the hovered chip draws its close X"
             );
@@ -3220,7 +3229,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                     max_width,
                     font_size,
                     ..
-                } if origin.y < chrome::CHROME_HEIGHT
+                } if origin.y < chrome::TOP_CHROME_HEIGHT
                     && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01
                     && origin.x > narrow_panel_left - 1.0 =>
                 {
@@ -3250,7 +3259,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                         clip.min_x() >= origin.x - 0.01
                             && clip.max_x() <= origin.x + max_label_width + 0.01
                             && clip.min_y() >= 0.0
-                            && clip.max_y() <= chrome::CHROME_HEIGHT
+                            && clip.max_y() <= chrome::TOP_CHROME_HEIGHT
                             && clip.width() > 0.0
                             && clip.width() <= max_label_width + 0.01,
                         "{theme_name}/narrow/{text:?}: inner clip stays inside chip/topbar: {clip:?}"
@@ -3290,7 +3299,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                 }
                 RenderCommand::DrawIcon { name, origin, .. }
                     if name == "plus"
-                        && origin.y < chrome::CHROME_HEIGHT
+                        && origin.y < chrome::TOP_CHROME_HEIGHT
                         && origin.x > narrow_panel_left - 1.0 =>
                 {
                     plus_x = Some(origin.x);
@@ -3324,7 +3333,7 @@ fn long_side_tab_titles_are_clipped_and_hover_paints_a_radial_close_patch() {
                 origin, font_size, ..
             } = command
             {
-                if origin.y < chrome::CHROME_HEIGHT
+                if origin.y < chrome::TOP_CHROME_HEIGHT
                     && (*font_size - chrome::TAB_FONT_SIZE).abs() < 0.01
                     && origin.x > narrow_panel_left - 1.0
                 {

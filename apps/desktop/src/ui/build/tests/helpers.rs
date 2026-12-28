@@ -840,7 +840,7 @@ pub(super) fn rect_centre(rect: RectF) -> Vector2F {
 pub(super) fn topbar_text_origin(commands: &[RenderCommand], label: &str) -> Option<Vector2F> {
     commands.iter().find_map(|command| match command {
         RenderCommand::DrawText { text, origin, .. }
-            if text == label && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+            if text == label && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
         {
             Some(*origin)
         }
@@ -1125,7 +1125,7 @@ pub(super) fn side_topbar_icon(commands: &[RenderCommand], name: &str) -> Option
             origin,
             size,
             ..
-        } if *drawn == name && origin.x > 500.0 && origin.y > crate::ui::chrome::CHROME_HEIGHT => {
+        } if *drawn == name && origin.x > 500.0 && origin.y > crate::ui::chrome::TOP_CHROME_HEIGHT => {
             Some(*origin + vec2f(*size / 2.0, *size / 2.0))
         }
         _ => None,
@@ -1219,7 +1219,7 @@ pub(super) fn topbar_fades(commands: &[RenderCommand]) -> Vec<RectF> {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::FillRectFadeLeft { rect, .. }
-                if rect.min_y() < chrome::CHROME_HEIGHT && rect.max_y() > 0.0 =>
+                if rect.min_y() < chrome::TOP_CHROME_HEIGHT && rect.max_y() > 0.0 =>
             {
                 Some(*rect)
             }

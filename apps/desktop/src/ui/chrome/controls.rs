@@ -233,14 +233,14 @@ impl OverviewPopover {
         let Some(window) = self.window else {
             return match anchor {
                 Some(anchor) => vec2f(anchor.max_x() - size.x, anchor.max_y() + popover::GAP),
-                None => vec2f(0.0, CHROME_HEIGHT + popover::GAP),
+                None => vec2f(0.0, TOP_CHROME_HEIGHT + popover::GAP),
             };
         };
         let (x, y) = match anchor {
             Some(anchor) => (anchor.max_x() - size.x, anchor.max_y() + popover::GAP),
             None => (
                 window.x - size.x - popover::EDGE_MARGIN,
-                CHROME_HEIGHT + popover::GAP,
+                TOP_CHROME_HEIGHT + popover::GAP,
             ),
         };
         vec2f(

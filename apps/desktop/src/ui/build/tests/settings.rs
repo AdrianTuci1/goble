@@ -232,7 +232,7 @@ fn the_settings_overlay_hides_the_general_topbar_and_restores_it_on_close() {
             matches!(
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
-                    if name == "panel-left-filled" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                    if name == "panel-left-filled" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
             )
         })
     };
@@ -1800,7 +1800,7 @@ fn settings_overlays_are_compact_and_scroll_in_normal_and_narrow_windows_dark_an
                 s.theme_preset =
                     Some(if dark { "goble-night" } else { "goble-day" }.to_string());
             }
-            let cap = ((size.y - crate::ui::chrome::CHROME_HEIGHT)
+            let cap = ((size.y - crate::ui::chrome::TOP_CHROME_HEIGHT)
                 * overlay_kit::MODAL_HEIGHT_FRACTION)
                 .min(overlay_kit::MODAL_MAX_HEIGHT);
             let assert_card = |card: RectF, name: &str| {

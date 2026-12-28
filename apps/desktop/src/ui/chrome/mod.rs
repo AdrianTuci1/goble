@@ -286,6 +286,8 @@ fn side_panel_menu_open() -> Rc<RefCell<bool>> {
 const TRAFFIC_INSET: f32 = 78.0;
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHT_SIZE: f32 = 12.0;
+#[cfg(target_os = "macos")]
+const TRAFFIC_LIGHT_GAP: f32 = 8.0;
 
 /// The right Overview panel: real Review/Files/Terminal actions, the live
 /// sub-agent and background-task lists, maximize and collapse controls.
@@ -1253,9 +1255,7 @@ fn build_overview_section_page(
                     label,
                     None,
                     false,
-                    move || {
-                        (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone()))
-                    },
+                    move || (on_side.borrow_mut())(SideTabAction::OpenTaskOutput(task_id.clone())),
                 ));
             }
             if rows.is_empty() {

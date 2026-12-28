@@ -322,7 +322,10 @@ fn a_file_opened_from_chat_draws_only_its_filename_chip() {
         commands
             .iter()
             .filter_map(|command| match command {
-                RenderCommand::DrawText { text, origin, .. } if origin.y < 44.0 => {
+                RenderCommand::DrawText { text, origin, .. }
+                    if origin.y >= crate::ui::chrome::TITLE_BAR_HEIGHT
+                        && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
+                {
                     Some(text.clone())
                 }
                 _ => None,
@@ -382,7 +385,7 @@ fn the_file_find_bar_opens_from_the_topbar_and_highlights_every_match() {
     let commands = render_element(&mut root, size, &app);
     // The side panel's file topbar ellipsis opens the actions menu; Find is a
     // menu row there now.
-    let topbar_top = crate::ui::chrome::CHROME_HEIGHT;
+    let topbar_top = crate::ui::chrome::TOP_CHROME_HEIGHT;
     let topbar_bottom = topbar_top + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
     let menu = commands
         .iter()
@@ -1262,7 +1265,13 @@ fn a_markdown_file_toggles_preview_and_remembers_the_mode() {
                 origin,
                 size,
                 ..
-            } if drawn == name && (44.0..=82.0).contains(&origin.y) && origin.x > 600.0 => {
+            } if drawn == name
+                && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                && origin.y
+                    < crate::ui::chrome::TOP_CHROME_HEIGHT
+                        + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
+                && origin.x > 600.0 =>
+            {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -1393,7 +1402,10 @@ fn a_non_markdown_file_has_no_preview_toggle() {
                 command,
                 RenderCommand::DrawIcon { name, origin, .. }
                     if name == absent
-                        && (44.0..=82.0).contains(&origin.y)
+                        && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                        && origin.y
+                            < crate::ui::chrome::TOP_CHROME_HEIGHT
+                                + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
                         && origin.x > 600.0
             )),
             "a Rust file has no {absent:?} Markdown toggle"
@@ -1518,7 +1530,7 @@ fn the_file_view_wraps_long_code_and_its_toggle_restores_sideways_scroll() {
     let size = vec2f(1200.0, 900.0);
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
-    let topbar_bottom = crate::ui::chrome::CHROME_HEIGHT
+    let topbar_bottom = crate::ui::chrome::TOP_CHROME_HEIGHT
         + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT;
 
     // Default wrapped: the long line is drawn across multiple visual rows;
@@ -1905,9 +1917,9 @@ fn the_file_topbar_fits_four_icons_at_narrow_width_and_marks_wrap_active() {
                 origin,
                 size: icon_size,
                 ..
-            } if origin.y >= crate::ui::chrome::CHROME_HEIGHT
+            } if origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
                 && origin.y
-                    < crate::ui::chrome::CHROME_HEIGHT + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
+                    < crate::ui::chrome::TOP_CHROME_HEIGHT + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
                 && origin.x > size.x * 0.5 =>
             {
                 Some((name.clone(), *origin, *icon_size, *icon_size))
@@ -1990,7 +2002,7 @@ fn the_read_only_file_body_wraps_with_find_open() {
     let size = vec2f(1200.0, 900.0);
     let _ = render_element(&mut root, size, &app);
     let commands = render_element(&mut root, size, &app);
-    let body_top = crate::ui::chrome::CHROME_HEIGHT
+    let body_top = crate::ui::chrome::TOP_CHROME_HEIGHT
         + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
         + crate::ui::file_find::FIND_BAR_HEIGHT;
     let alpha_y = commands
@@ -2117,9 +2129,9 @@ fn file_topbar_icon_origin(
     commands.iter().find_map(|command| match command {
         RenderCommand::DrawIcon { name: drawn, origin, .. }
             if drawn == name
-                && origin.y >= crate::ui::chrome::CHROME_HEIGHT
+                && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
                 && origin.y
-                    < crate::ui::chrome::CHROME_HEIGHT
+                    < crate::ui::chrome::TOP_CHROME_HEIGHT
                         + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
                 && origin.x > size.x * 0.5 =>
         {

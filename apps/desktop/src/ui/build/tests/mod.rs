@@ -35,6 +35,7 @@ mod files;
 mod frame;
 mod helpers;
 mod layout;
+mod native_controls;
 mod overview;
 mod photo_preview;
 mod settings;

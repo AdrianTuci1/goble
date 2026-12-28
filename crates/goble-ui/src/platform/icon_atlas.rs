@@ -1451,7 +1451,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is registered"));
             let svg = std::str::from_utf8(bytes).expect("theme icon is UTF-8");
             for needle in expected {
-                assert!(svg.contains(needle), "{name}.svg is missing {needle}: {svg}");
+                assert!(
+                    svg.contains(needle),
+                    "{name}.svg is missing {needle}: {svg}"
+                );
             }
             assert!(
                 !svg.contains(r#"stroke="white""#) && !svg.to_ascii_lowercase().contains("#ff0000"),
@@ -1459,7 +1462,11 @@ mod tests {
             );
             let (alpha, width, height) =
                 rasterize_icon(bytes).unwrap_or_else(|| panic!("{name}.svg should rasterize"));
-            assert_eq!((width, height), (CELL_SIZE, CELL_SIZE), "{name} fills the cell");
+            assert_eq!(
+                (width, height),
+                (CELL_SIZE, CELL_SIZE),
+                "{name} fills the cell"
+            );
             let inked = alpha.iter().filter(|&&a| a > 8).count();
             assert!(
                 inked > 100,

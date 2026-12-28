@@ -87,7 +87,7 @@ fn the_fullscreen_side_panel_floats_the_normal_composer_over_its_content() {
             "the composer floats over the side panel, not over the sidebar: {composer:?}"
         );
         assert!(
-            composer.min_y() > crate::ui::chrome::CHROME_HEIGHT,
+            composer.min_y() > crate::ui::chrome::TOP_CHROME_HEIGHT,
             "the composer is below the general topbar: {composer:?}"
         );
         assert!(

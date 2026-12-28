@@ -463,6 +463,9 @@ impl UiState {
         let Some(kind) = PreviewKind::from_path(&path) else {
             return false;
         };
+        // A native preview tab lives in the side panel; it never coexists
+        // with the full-window user-photo lightbox.
+        self.close_transcript_photo_preview();
         self.last_opened_file = Some(path.clone());
         self.file_spotlight_open = false;
         if let Some(entry) = self.preview_tabs.iter().find(|entry| entry.path == path) {

@@ -312,6 +312,9 @@ impl UiState {
     /// and the diff's hover already name, so the file opens there rather than
     /// adding a second Files tab beside it.
     pub fn open_file_tab(&mut self, path: String) {
+        // A side-panel file tab is never the full-window transcript photo
+        // overlay; close any open lightbox so it cannot keep the frame.
+        self.close_transcript_photo_preview();
         // A changed-file row for a photo/video opens the same native preview
         // tab the Files tree does, with the same one-tab-per-path rule.
         if self.open_media_preview(path.clone()) {

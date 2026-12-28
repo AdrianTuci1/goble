@@ -1,4 +1,9 @@
-# Workflow patches (workflow-scope fallback)
+# Workflow patches (history / fallback)
+
+> **Status:** these patches are already applied on this branch in commit
+> `f5b2cfcc` (`.github/workflows/ci.yml` and `.github/workflows/release.yml`).
+> They are kept as a reference and as a fallback for applying the same workflow
+> changes to a branch whose workflow files are still at the pre-parity base.
 
 The packaging/notification/platform-support change edits two GitHub Actions
 workflows:
@@ -24,14 +29,12 @@ git apply docs/workflow-patches/ci.yml.patch
 git apply docs/workflow-patches/release.yml.patch
 ```
 
-or paste the changed files through the GitHub web editor with a
-workflow-capable account. The rest of the change (scripts, packaging, source,
-tests, docs) does not touch `.github/workflows/` and applies independently.
+or paste the changed files through the GitHub web editor. The rest of the
+change (scripts, packaging, source, tests, docs) does not touch
+`.github/workflows/` and applies independently. The patches apply only to the
+pre-parity workflow files; on this branch they are already applied.
 
 The packaging contract test (`crates/goble-cua/tests/packaging_contract.rs`)
-accepts either the applied workflow or this exact patch and verifies with
-`git apply --check` that the patch still applies cleanly to the current
-workflow. Until the patches are applied, GitHub-triggered release builds keep
-the old build set (no webview feature, no CUA helpers, old Windows packaging)
-and the new Linux/Windows desktop CI jobs do not run; `scripts/release.sh` and
-the packaging scripts already implement the new set locally.
+accepts either the applied workflow or the exact patch when the workflow is at
+the base revision, and verifies with `git apply --check` that the fallback
+patch still applies in the latter case.

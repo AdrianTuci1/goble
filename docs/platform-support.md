@@ -10,17 +10,15 @@ and no live Windows desktop were available; Linux GUI checks are headless
 render/unit tests plus an Xvfb-qualified WebKitGTK probe. macOS/Windows runtime
 behavior is therefore **not claimed as passed** where noted.
 
-> **Workflow patch note.** The release/CI workflow edits are carried in
-> [`docs/workflow-patches/`](workflow-patches/README.md)
-> (`release.yml.patch` and `ci.yml.patch`) because this branch's OAuth token
-> lacks the GitHub `workflow` scope and GitHub rejects workflow edits from such
-> tokens. `scripts/release.sh` and the packaging scripts already implement the
-> new build/packaging set (webview feature, CUA helpers, Windows in-process
-> ConPTY). **Until the owner applies the two workflow patches on GitHub (or
-> pushes them with a workflow-scoped token), GitHub-triggered release builds
-> still use the old build set.** The packaging contract test accepts either the
-> applied workflow or the exact patch and checks that the patch still applies
-> cleanly.
+> **Workflow note.** The release/CI workflow edits are applied in this branch
+> (commit `f5b2cfcc`): `.github/workflows/release.yml` builds `goble-app` with
+> `--features webview`, builds/packages the CUA helpers (Rust, macOS Swift app,
+> Windows .NET/UIA), installs the Linux GTK/WebKitGTK build dependencies and
+> omits the Unix PTY daemon on Windows; `.github/workflows/ci.yml` adds the
+> Linux/Windows desktop-platform unit jobs. The diffs are also kept under
+> [`docs/workflow-patches/`](workflow-patches/README.md) as a reference /
+> fallback for older branch bases. The packaging contract test accepts the
+> applied workflow or the exact patch (whichever is present).
 
 ## Feature matrix
 
@@ -41,8 +39,8 @@ packaged with an explicit limitation; **—** not applicable.
 | Computer use — Windows | — | — | ✅ implemented: Rust wrapper + `.NET`/UIA `goble-cua-windows.exe`; packaging scripts install both in the Inno installer; release workflow patch builds the .NET/UIA helper; protocol/contract tests run on Linux; live UIA/WGC/SendInput fixture has **not** been run on an interactive Windows desktop, so Windows CUA is not qualified at runtime |
 | Browser tab (native WebView) | ⚠️ WKWebView via `wry` behind the optional `webview` feature; release scripts build with `--features webview`; workflow patch enables it in CI; compile-only on this Linux worker | ✅ WebKitGTK via `wry`; release scripts build with `--features webview`; workflow patch adds GTK 3 + WebKitGTK 4.1 build deps and `.deb` `Depends`; **real WebKitGTK WebView verified under Xvfb X11** (probe: page render, JS redirect URL sync, history, child windows; screenshot `docs/design/previews/browser-webview-linux-x11.png`); default/test builds stay GTK-free | ⚠️ WebView2 via `wry` behind `webview`; release scripts/workflow patch build it; needs the Microsoft Edge WebView2 Evergreen Runtime and degrades to the unavailable notice when absent; compile/unit-only on this worker |
 | File/directory pickers | ✅ native AppKit `NSOpenPanel` for files/folders; images/files multi-select and folder flows wired | ✅ real chooser: xdg-desktop-portal `FileChooser` via `rfd` (with `zenity`/`kdialog` fallbacks; no GTK build dependency); multi-select images/files, folder, download-dir flows; headless reports honestly when no backend; unit tests run; no physical dialog click on the headless worker | ✅ real chooser: Windows Common Item Dialog (`IFileOpenDialog`) via `rfd` taking the UI thread through COM; images/files multi-select + folder/download-dir flows; unit tests/compile only on this worker |
-| Release packaging | ✅ `.app` + `.dmg`; scripts include CUA helpers, webview feature and Swift helper; signing/notarization wired (unsigned path supported); workflow patch pending | ✅ AppImage + `.deb` + `.tar.gz`; scripts include `goble-cua-helper`, webview build and GTK/WebKit runtime notes; packaging contract test runs; workflow patch pending | ✅ Inno Setup per-user `.exe`; scripts include CUA helpers, skip the Unix PTY daemon, use the ConPTY app; signing plumbing present; workflow patch pending |
-| CI coverage | Release workflow patch builds app + CUA helpers on `macos-26-intel` (compile/package only); no macOS unit CI job in current workflow | Existing Linux CI plus workflow patch adds `desktop-platform-unit-linux`; local verification run on the worker | Workflow patch adds `desktop-platform-unit-windows` (C# protocol + Rust CUA/updater tests); no GUI launch/live CUA qualification |
+| Release packaging | ✅ `.app` + `.dmg`; workflow + scripts include CUA helpers, webview feature and Swift helper; signing/notarization wired (unsigned path supported) | ✅ AppImage + `.deb` + `.tar.gz`; workflow + scripts include `goble-cua-helper`, webview build and GTK/WebKit runtime notes; packaging contract test runs | ✅ Inno Setup per-user `.exe`; workflow + scripts include CUA helpers, skip the Unix PTY daemon, use the ConPTY app; signing plumbing present |
+| CI coverage | Release workflow builds app + CUA helpers on `macos-26-intel` (compile/package only); no macOS unit CI job | Existing Linux CI plus `desktop-platform-unit-linux` (notifications, updater, CUA, packaging contract); local verification run on the worker too | `desktop-platform-unit-windows` (C# protocol + Rust CUA/updater tests); no GUI launch/live CUA qualification |
 
 ## Release packaging contents
 
@@ -100,18 +98,11 @@ default). OS-level permissions sit on top:
 
 ## Known limitations (honest)
 
-- **Workflow patches are pending owner application.** GitHub release/CI
-  workflows cannot be pushed from this branch's OAuth token (no `workflow`
-  scope). Until `docs/workflow-patches/release.yml.patch` and `ci.yml.patch` are
-  applied, GitHub release builds still build the old set (no webview feature,
-  no CUA helpers, old Windows packaging) and the new Windows/Linux CI jobs do
-  not run. `scripts/release.sh` already has the new behavior; the packaging
-  contract test accepts either the applied workflow or the exact patch.
 - **Windows GUI cannot be run on the Linux worker.** Windows behavior is
   covered by cross-compile checks (default and `--features webview` passed on
-  this worker), unit/contract coverage (once workflow CI patch is applied) and
-  manual qualification instructions; live Windows GUI, installer, toast,
-  ConPTY terminal and CUA desktop runs are not claimed here.
+  this worker), the Windows CI job in `.github/workflows/ci.yml`, and manual
+  qualification instructions; live Windows GUI, installer, toast, ConPTY
+  terminal and CUA desktop runs are not claimed here.
 - **Picker dialogs were not clicked on a physical desktop.** Backend selection,
   fake picker flows, image/file attach and path handling are unit-tested and
   previewed headlessly; real portal/zenity/COM dialogs require a desktop host.

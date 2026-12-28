@@ -9,6 +9,7 @@ use goble_ui::elements::{
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, SpacingToken};
 use goble_ui::ColorU;
 
@@ -398,9 +399,10 @@ pub(crate) fn build_agent_header_with(
     let on_split_right = actions.on_split_right.clone();
     let on_split_down = actions.on_split_down.clone();
     let on_replace = actions.on_create_submit.clone();
+    let platform = ShortcutPlatform::CURRENT;
     let menu_items = vec![
-        PopupMenuItem::new("Split right").with_shortcut("⌘ Space"),
-        PopupMenuItem::new("Split down").with_shortcut("⌘ ⇧ D"),
+        PopupMenuItem::new("Split right").with_shortcut(platform.chord(&["⌘", "Space"])),
+        PopupMenuItem::new("Split down").with_shortcut(platform.chord(&["⌘", "⇧", "D"])),
         PopupMenuItem::new("Replace with new").with_separator_before(),
         max_item,
         PopupMenuItem::new("Close pane").with_icon("x"),

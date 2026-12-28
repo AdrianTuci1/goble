@@ -693,7 +693,7 @@ fn the_workspace_surface_is_flush_and_both_panels_share_its_material() {
         "the sheet is flush to the sidebar: {sheet:?}"
     );
     assert!(
-        (sheet.min_y() - crate::ui::chrome::CHROME_HEIGHT).abs() < 1.0,
+        (sheet.min_y() - crate::ui::chrome::TOP_CHROME_HEIGHT).abs() < 1.0,
         "the sheet is flush under the topbar: {sheet:?}"
     );
     let right = size.x - sheet.max_x();
@@ -856,7 +856,7 @@ fn the_sheet_metrics_hold_in_both_themes() {
             app.theme.name
         );
         assert!(
-            (sheet.min_y() - crate::ui::chrome::CHROME_HEIGHT).abs() < 1.0,
+            (sheet.min_y() - crate::ui::chrome::TOP_CHROME_HEIGHT).abs() < 1.0,
             "{}: flush under the topbar: {sheet:?}",
             app.theme.name
         );

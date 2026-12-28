@@ -22,6 +22,14 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     icon_bytes!("close", "close.svg"),
     icon_bytes!("minimize-01", "minimize-01.svg"),
     icon_bytes!("maximize-01", "maximize-01.svg"),
+    // The custom Linux/Windows title bar's caption glyphs: a horizontal
+    // minimize line, a single maximized square, a two-square restore mark and
+    // the plain caption X. Standard window-frame geometry distinct from the
+    // diagonal-arrow pane/expand glyphs above.
+    icon_bytes!("window-minimize", "window-minimize.svg"),
+    icon_bytes!("window-maximize", "window-maximize.svg"),
+    icon_bytes!("window-restore", "window-restore.svg"),
+    icon_bytes!("window-close", "window-close.svg"),
     // The pane's fullscreen control (DeepSeek Harness' panel chrome): four
     // filled corners to expand the pane over the space, two inward arrows to
     // restore it. They are separate glyphs from `maximize-01`/`minimize-01`,
@@ -1443,7 +1451,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is registered"));
             let svg = std::str::from_utf8(bytes).expect("theme icon is UTF-8");
             for needle in expected {
-                assert!(svg.contains(needle), "{name}.svg is missing {needle}: {svg}");
+                assert!(
+                    svg.contains(needle),
+                    "{name}.svg is missing {needle}: {svg}"
+                );
             }
             assert!(
                 !svg.contains(r#"stroke="white""#) && !svg.to_ascii_lowercase().contains("#ff0000"),
@@ -1451,7 +1462,11 @@ mod tests {
             );
             let (alpha, width, height) =
                 rasterize_icon(bytes).unwrap_or_else(|| panic!("{name}.svg should rasterize"));
-            assert_eq!((width, height), (CELL_SIZE, CELL_SIZE), "{name} fills the cell");
+            assert_eq!(
+                (width, height),
+                (CELL_SIZE, CELL_SIZE),
+                "{name} fills the cell"
+            );
             let inked = alpha.iter().filter(|&&a| a > 8).count();
             assert!(
                 inked > 100,

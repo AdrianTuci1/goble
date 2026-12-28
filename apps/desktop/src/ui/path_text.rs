@@ -135,7 +135,7 @@ impl PathText {
         }
         // Prefer a component boundary, so the remaining run reads as a path
         // (`…/src/main.rs`) rather than a word cut in the middle.
-        if let Some(offset) = tail.find('/') {
+        if let Some(offset) = tail.find(goble_ui::path_util::is_separator) {
             if offset + 1 < tail.chars().count() {
                 tail = tail[offset..].to_string();
             }
@@ -353,5 +353,20 @@ mod tests {
             400.0,
         );
         assert_eq!(drawn_text(&commands), path);
+    }
+
+    #[test]
+    fn a_long_windows_path_clips_on_a_backslash_boundary() {
+        let app = AppContext::default();
+        let path = r"C:\Users\adrian\Projects\goble\apps\desktop\src\ui\file_breadcrumbs.rs";
+        let (_, commands) = draw(
+            left_clipped(path, 12.5, 1.2, ColorToken::Text, &app),
+            &app,
+            190.0,
+        );
+        let label = drawn_text(&commands);
+        assert!(label.starts_with('…'), "{label:?}");
+        assert!(label.ends_with("file_breadcrumbs.rs"), "{label:?}");
+        assert!(label.contains('\\'), "keeps the Windows boundary: {label:?}");
     }
 }

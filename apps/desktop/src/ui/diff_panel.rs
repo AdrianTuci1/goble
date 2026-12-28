@@ -1076,10 +1076,9 @@ fn review_tab_header(
 /// A file path relative to the workspace root, for the Review list.
 fn relative_to_root(root: &str, path: &str) -> String {
     let root = crate::state::display_path(root);
-    std::path::Path::new(path)
-        .strip_prefix(std::path::Path::new(&root))
-        .map(|relative| relative.to_string_lossy().to_string())
-        .unwrap_or_else(|_| path.to_string())
+    goble_ui::path_util::strip_prefix(path, &root)
+        .filter(|relative| !relative.is_empty())
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// A label cut to at most `max` characters, ending in an ellipsis when it was
@@ -2102,10 +2101,8 @@ fn file_header(
     let on_diff = actions.on_diff_panel.clone();
     let path = file.path.clone();
     let select_path = path.clone();
-    let (dir, name) = match file.path.rsplit_once('/') {
-        Some((dir, name)) => (dir.to_string(), name.to_string()),
-        None => (String::new(), file.path.clone()),
-    };
+    let name = goble_ui::path_util::basename(&file.path).to_string();
+    let dir = goble_ui::path_util::parent(&file.path).unwrap_or_default();
     let dir = truncate_left(&dir, 26);
     let _ = (editing, editor, confirming_revert);
 

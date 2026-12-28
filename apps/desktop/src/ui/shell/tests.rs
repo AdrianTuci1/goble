@@ -2171,7 +2171,7 @@ fn ctrl_tab_does_not_move_a_one_tab_workspace() {
 /// title-only (no folder crumb before the name).
 #[test]
 fn the_chrome_keeps_a_four_point_top_band_and_a_title_only_main_section() {
-    use crate::ui::chrome::CHROME_HEIGHT;
+    use crate::ui::chrome::{CHROME_HEIGHT, TOP_CHROME_HEIGHT};
 
     let app = AppContext::default();
     let (mut root, _state, _desktop, _dir) = app_root();
@@ -2183,7 +2183,7 @@ fn the_chrome_keeps_a_four_point_top_band_and_a_title_only_main_section() {
     let controls: Vec<f32> = commands
         .iter()
         .filter_map(|command| match command {
-            RenderCommand::DrawIcon { origin, .. } if origin.y < CHROME_HEIGHT => Some(origin.y),
+            RenderCommand::DrawIcon { origin, .. } if origin.y < TOP_CHROME_HEIGHT => Some(origin.y),
             _ => None,
         })
         .collect();

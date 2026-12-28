@@ -120,19 +120,20 @@ impl UiState {
     /// revealed in the tab's own tree (its ancestors and itself expanded) so
     /// the selection lands on a visible row, and the tab keeps its file.
     pub fn reveal_side_folder(&mut self, path: String) {
+        use goble_ui::path_util;
         self.side_file_tree_open = true;
         self.right_sidebar_open = true;
-        let root = self.active_working_directory();
-        let root = root.trim_end_matches('/');
-        if root.is_empty() || path != root && !path.starts_with(&format!("{root}/")) {
+        let root = path_util::normalize(&self.active_working_directory());
+        let target = path_util::normalize(&path);
+        if root.is_empty() || !path_util::is_within(&root, &target) {
             return;
         }
-        self.explorer_expanded.insert(root.to_string());
-        let mut current = path.trim_end_matches('/').to_string();
+        self.explorer_expanded.insert(root.clone());
+        let mut current = target;
         while current.len() > root.len() {
             self.explorer_expanded.insert(current.clone());
-            match current.rsplit_once('/') {
-                Some((parent, _)) => current = parent.to_string(),
+            match path_util::parent(&current) {
+                Some(parent) => current = parent,
                 None => break,
             }
         }
@@ -171,5 +172,42 @@ impl UiState {
             .get(path)
             .copied()
             .unwrap_or_else(|| is_skill_document(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_side_folder_expands_windows_drive_and_unc_ancestors() {
+        let mut state = UiState::mock();
+        state.set_active_pane_path(r"C:\Users\me\project".to_string());
+        state.reveal_side_folder(r"C:\Users\me\project\src\ui".to_string());
+        assert!(state.side_file_tree_open && state.right_sidebar_open);
+        for expanded in [
+            r"C:\Users\me\project",
+            r"C:\Users\me\project\src",
+            r"C:\Users\me\project\src\ui",
+        ] {
+            assert!(
+                state.explorer_expanded.contains(expanded),
+                "missing {expanded}: {:?}",
+                state.explorer_expanded
+            );
+        }
+
+        let mut state = UiState::mock();
+        state.set_active_pane_path(r"\\server\share\proj".to_string());
+        state.reveal_side_folder(r"\\server\share\proj\src".to_string());
+        assert!(state
+            .explorer_expanded
+            .contains(r"\\server\share\proj\src"));
+
+        // A sibling directory outside the workspace is not revealed.
+        let mut state = UiState::mock();
+        state.set_active_pane_path(r"C:\Users\me\project".to_string());
+        state.reveal_side_folder(r"C:\Users\me\project-two\src".to_string());
+        assert!(state.explorer_expanded.is_empty());
     }
 }

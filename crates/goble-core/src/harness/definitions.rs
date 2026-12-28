@@ -55,7 +55,7 @@ fn shell_guidance() -> &'static str {
     if cfg!(target_os = "macos") {
         "run_command runs one executable with its arguments; a pipeline, a redirect or a glob reaches a shell only when the pane's own shell runs the line. This host is macOS, so the userland is BSD: find has no -maxdepth (use -type d -name '…', mdfind, or rg --files), and ls, sed and stat take BSD flags. grep and rg exit 1 when nothing matched — that is an answer, not a failure to retry with a different dialect."
     } else if cfg!(target_os = "windows") {
-        "run_command runs one executable with its arguments; a pipeline, a redirect or a glob reaches a shell only when the pane's own shell runs the line. This host is Windows, so the shell tools are the ones an installed Git Bash or WSL provides. grep and rg exit 1 when nothing matched — that is an answer, not a failure."
+        "run_command runs one executable with its arguments (or a shell wrapper such as `cmd /C ...` or `powershell -Command ...`); a pipeline, a redirect or a glob reaches a shell only when the pane's own PowerShell runs the line. This host is Windows: the pane shell is PowerShell (`pwsh` when installed, else `powershell.exe`), so use PowerShell syntax in it and Windows-path quoting for its arguments. grep and rg exit 1 when nothing matched — that is an answer, not a failure."
     } else {
         "run_command runs one executable with its arguments; a pipeline, a redirect or a glob reaches a shell only when the pane's own shell runs the line. This host is Linux, so the userland is GNU. grep and rg exit 1 when nothing matched — that is an answer, not a failure to retry with a different dialect."
     }

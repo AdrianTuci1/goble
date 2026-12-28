@@ -28,6 +28,7 @@ use goble_telemetry::{
     Channel, ConsentSource, Environment, Telemetry, TelemetryConfig, TelemetryPaths,
     TelemetryState, Uploader,
 };
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::elements::{AppContext, Element};
 use goble_ui::geometry::vec2f;
 use goble_ui::test_util::render_element;
@@ -1034,7 +1035,11 @@ fn the_shortcuts_search_filters_the_page_and_survives_a_rebuild() {
     let search = model.search.as_ref().expect("the page has a search field");
     assert_eq!(search.value, "file tree");
     let commands = fixture.drawn_text(SettingsCategory::Shortcuts);
-    assert!(drawn_contains(&commands, "⌘ + ⇧ + E"));
+    let expected = ShortcutPlatform::CURRENT.chips(&["⌘", "⇧", "E"]);
+    assert!(
+        drawn_contains(&commands, &expected),
+        "the filtered row draws its platform chord {expected:?}"
+    );
 
     fixture.dispatch(SettingsAction::ShortcutsClearSearch);
     let model = fixture.model(SettingsCategory::Shortcuts);
@@ -3829,8 +3834,14 @@ fn browser_download_location_updates_and_reports_a_missing_picker() {
         }));
     }
     // The real action asks the platform picker. A target with no chooser must
-    // not silently change the path.
+    // not silently change the path; inject that headless outcome explicitly so
+    // the test never opens a real dialog on a desktop machine.
+    let _picker = goble_ui::platform::current::set_test_picker_with_availability(
+        false,
+        |_| panic!("unavailable picker must not run"),
+    );
     fixture.dispatch(SettingsAction::BrowserChangeDownloadDir);
+    drop(_picker);
     {
         let state = fixture.state.borrow();
         assert_eq!(
@@ -5643,7 +5654,13 @@ fn execution_send_message_segmented_persists() {
             ..
         } => {
             assert_eq!(path, "app.send_message_shortcut");
-            assert_eq!(options, vec!["Enter", "Cmd+Enter"]);
+            assert_eq!(
+                options,
+                vec![
+                    "Enter".to_string(),
+                    format!("{}+Enter", ShortcutPlatform::CURRENT.command_word()),
+                ]
+            );
             assert_eq!(selected, 0);
         }
         other => panic!("Send message is a Segmented control: {other:?}"),

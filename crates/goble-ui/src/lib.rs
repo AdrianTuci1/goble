@@ -2,9 +2,11 @@ pub mod color;
 pub mod elements;
 pub mod event;
 pub mod geometry;
+pub mod path_util;
 pub mod platform;
 pub mod render;
 pub mod scene;
+pub mod shortcut_platform;
 pub mod style;
 pub mod syntax;
 pub mod test_util;
@@ -20,6 +22,7 @@ pub use elements::ContextUsage;
 pub mod views;
 
 pub use platform::current as platform_current;
+pub use shortcut_platform::ShortcutPlatform;
 
 pub use color::{hsv_to_rgb, rgb_to_hsv, ColorU};
 pub use elements::diff::{ReviewTab as ReviewTabElement, ReviewTabState as ReviewTabOptions};

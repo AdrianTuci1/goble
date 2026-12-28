@@ -11,6 +11,7 @@ use goble_ui::elements::{
 use goble_ui::event::{DispatchedEvent, BUTTON_PRIMARY, BUTTON_SECONDARY};
 use goble_ui::geometry::{rectf, vec2f, RectF, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, SpacingToken, TabColor, TabTint};
 
 use crate::media::medium_icon;
@@ -776,25 +777,17 @@ const DIFF_CONTROL_FONT_SIZE: f32 = 12.0;
 /// the hint reads as the tab's secondary line of information.
 const TAB_HINT_FONT_SIZE: f32 = 11.0;
 
-/// The chord's modifier, as the tab hints spell it: the Command symbol on
-/// macOS, the word on every other platform.
-#[cfg(target_os = "macos")]
-const CHORD: &str = "⌘";
-#[cfg(not(target_os = "macos"))]
-const CHORD: &str = "Ctrl+";
-
-/// The shifted chord's modifier symbol: `⇧` on macOS, the word elsewhere.
-#[cfg(target_os = "macos")]
-const SHIFT: &str = "⇧";
-#[cfg(not(target_os = "macos"))]
-const SHIFT: &str = "Shift+";
-
 /// The shortcut a tab advertises while the chord modifier is held: `⌘⇧1` for
 /// the first tab on macOS, `Ctrl+Shift+1` for it elsewhere. Workspace switching
 /// owns the shifted digit family because the plain Cmd/Ctrl+1..9 belongs to the
 /// sidebar's conversation cards.
 pub(super) fn tab_hint(index: usize) -> String {
-    format!("{CHORD}{SHIFT}{index}")
+    let platform = ShortcutPlatform::CURRENT;
+    format!(
+        "{}{}{index}",
+        platform.command_prefix(),
+        platform.shift_prefix()
+    )
 }
 
 /// What a name cut down to its tab is marked with, at the end it lost.

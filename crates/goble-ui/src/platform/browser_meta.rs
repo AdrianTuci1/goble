@@ -29,6 +29,16 @@ pub struct BrowserMeta {
     /// Whether the native WebView can move forward in its own history.
     #[serde(default)]
     pub can_go_forward: bool,
+    /// Whether the platform WebView has been created successfully in this run.
+    /// `false` while the feature is compiled out, before the first attempt,
+    /// or after creation failed (for example a missing WebView2 Runtime).
+    #[serde(default)]
+    pub native_available: bool,
+    /// Why the platform WebView could not be created when the feature is
+    /// compiled in but the runtime or display is absent. `None` before the
+    /// first attempt and once a WebView succeeds.
+    #[serde(default)]
+    pub unavailable_reason: Option<String>,
 }
 
 /// One decoded favicon ready to be drawn as a square image.
@@ -73,6 +83,28 @@ impl BrowserMeta {
         if self.page_url.is_empty() || !same_page(&self.page_url, url) {
             self.start_page(url);
         }
+    }
+
+    /// The platform WebView was created successfully; any earlier runtime
+    /// failure reason no longer applies.
+    pub fn mark_native_available(&mut self) {
+        self.native_available = true;
+        self.unavailable_reason = None;
+    }
+
+    /// The platform WebView could not be created (missing WebView2 Runtime,
+    /// no X11 display, ...). The Browser tab shows this honest reason instead
+    /// of pretending the build has no webview feature at all.
+    pub fn mark_native_unavailable(&mut self, reason: impl Into<String>) {
+        self.native_available = false;
+        self.unavailable_reason = Some(reason.into());
+    }
+
+    /// The Browser tab closed and its WebView was destroyed: the next open
+    /// starts a fresh creation attempt.
+    pub fn clear_native_status(&mut self) {
+        self.native_available = false;
+        self.unavailable_reason = None;
     }
 }
 
@@ -280,6 +312,25 @@ mod tests {
         assert_eq!(hostname("file:///tmp/a.html"), None);
         assert_eq!(hostname("https://"), None);
         assert_eq!(hostname(""), None);
+    }
+
+    #[test]
+    fn native_runtime_status_tracks_failure_and_recovery() {
+        let mut meta = BrowserMeta::default();
+        assert!(!meta.native_available);
+        assert!(meta.unavailable_reason.is_none());
+        meta.mark_native_unavailable("WebView2 Runtime is not installed");
+        assert!(!meta.native_available);
+        assert_eq!(
+            meta.unavailable_reason.as_deref(),
+            Some("WebView2 Runtime is not installed")
+        );
+        meta.mark_native_available();
+        assert!(meta.native_available);
+        assert!(meta.unavailable_reason.is_none());
+        meta.clear_native_status();
+        assert!(!meta.native_available);
+        assert!(meta.unavailable_reason.is_none());
     }
 
     #[test]

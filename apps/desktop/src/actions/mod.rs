@@ -12,6 +12,7 @@
 
 pub(crate) mod make;
 pub(crate) mod pane_ops;
+pub(crate) mod picker;
 pub(crate) mod prompt;
 pub mod settings_actions;
 
@@ -23,3 +24,5 @@ pub use make::make_actions;
 
 #[cfg(test)]
 mod pane_independence_tests;
+#[cfg(test)]
+mod picker_tests;

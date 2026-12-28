@@ -35,6 +35,15 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'scripts/check-contrast.mjs'
+      # desktop / platform unit + packaging contract
+      - 'apps/desktop/src/notifications.rs'
+      - 'apps/desktop/src/state/links.rs'
+      - 'crates/goble-cua/**'
+      - 'crates/goble-update/**'
+      - 'packaging/**'
+      - 'scripts/release.sh'
+      - 'scripts/cua-windows-build.ps1'
+      - 'scripts/build-macos-cua-helper.sh'
       # all jobs
       - '.config/nextest.toml'
       - '.github/workflows/ci.yml'
@@ -64,6 +73,15 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'scripts/check-contrast.mjs'
+      # desktop / platform unit + packaging contract
+      - 'apps/desktop/src/notifications.rs'
+      - 'apps/desktop/src/state/links.rs'
+      - 'crates/goble-cua/**'
+      - 'crates/goble-update/**'
+      - 'packaging/**'
+      - 'scripts/release.sh'
+      - 'scripts/cua-windows-build.ps1'
+      - 'scripts/build-macos-cua-helper.sh'
       # all jobs
       - '.config/nextest.toml'
       - '.github/workflows/ci.yml'
@@ -201,3 +219,104 @@ jobs:
           name: web-dist
           path: apps/web/dist
           if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Desktop/platform unit + packaging-contract coverage. The Linux job runs the
+  # real notification command tests and the Linux packaging scripts against
+  # fake shipping binaries; the Windows job compiles the C# helper protocol
+  # tests and the cross-platform CUA/update crates. Neither launches a GUI:
+  # the Windows GUI cannot run on the Linux worker and is documented as
+  # untested in docs/platform-support.md.
+  # ---------------------------------------------------------------------------
+  desktop-platform-unit-linux:
+    name: desktop / platform unit (linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore the vendored terminal emulator
+        if: ${{ !hashFiles('vendor/alacritty_terminal/Cargo.toml') }}
+        shell: bash
+        run: ./scripts/fetch-alacritty-terminal.sh --install
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-dev libxcb1-dev \
+            libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libfontconfig1-dev libfreetype-dev
+
+      - name: Run CUA, packaging-contract and updater tests
+        run: |
+          cargo test -p goble-cua
+          cargo test -p goble-update
+          cargo test -p goble-app --lib notifications::tests
+          cargo test -p goble-app --lib notification_settings_tests
+
+  desktop-platform-unit-windows:
+    name: desktop / platform unit (windows)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore the vendored terminal emulator
+        if: ${{ !hashFiles('vendor/alacritty_terminal/Cargo.toml') }}
+        shell: bash
+        run: ./scripts/fetch-alacritty-terminal.sh --install
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Run portable Windows CUA helper protocol tests
+        working-directory: crates/goble-cua/native/windows
+        run: |
+          dotnet restore cua-windows.slnx --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/Protocol.Tests.csproj --configuration Release --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish goble-cua-windows.exe for the Rust helper tests
+        working-directory: crates/goble-cua/native/windows
+        run: |
+          dotnet publish entry/CuaWindows.csproj --configuration Release `
+            --runtime win-x64 --self-contained true --no-restore `
+            --output "$env:GITHUB_WORKSPACE/target/debug"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish desktop-tests/DesktopFixture.csproj --configuration Release `
+            --runtime win-x64 --self-contained true --no-restore `
+            --output "$env:GITHUB_WORKSPACE/target/debug"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run CUA and updater tests on Windows
+        # The Windows GUI requires an interactive desktop and is not launched
+        # here; the live desktop fixture smoke stays opt-in.
+        run: |
+          cargo test -p goble-cua
+          cargo test -p goble-update

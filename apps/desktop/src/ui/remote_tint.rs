@@ -1,10 +1,10 @@
 //! The remote SSH window's chrome tint.
 //!
 //! A remote window must be recognisable at a glance without changing any
-//! content surface: only the sidebar/topbar chrome (`Surface`/`Bg`) shifts a
-//! little toward the theme's live accent. Both colours are derived from the
-//! running theme's tokens, so a custom accent follows and dark/light stay
-//! readable. Local windows return the unmodified tokens.
+//! content surface: only the sidebar/topbar/title-bar chrome (`Surface`)
+//! shifts a little toward the theme's live accent. The colour is derived from
+//! the running theme's tokens, so a custom accent follows and dark/light stay
+//! readable. Local windows return the unmodified token.
 
 use goble_ui::elements::AppContext;
 use goble_ui::ColorU;
@@ -14,38 +14,20 @@ use super::UiSnapshot;
 
 /// How far the remote chrome's surface shifts toward the live accent.
 const REMOTE_SURFACE_TINT: f32 = 0.12;
-/// How far the remote chrome's window ground shifts toward the live accent.
-const REMOTE_BG_TINT: f32 = 0.10;
 
-/// The chrome surface colour for a remote window's sidebar/topbar.
+/// The chrome surface colour for a remote window's sidebar/topbar/title-bar.
 pub fn remote_chrome_surface(theme: &Theme) -> ColorU {
     let base = theme.color(ColorToken::Surface);
     base.mix(&theme.live_accent(), REMOTE_SURFACE_TINT)
 }
 
-/// The chrome ground colour for a remote window's topbar band.
-pub fn remote_chrome_bg(theme: &Theme) -> ColorU {
-    let base = theme.color(ColorToken::Bg);
-    base.mix(&theme.live_accent(), REMOTE_BG_TINT)
-}
-
-/// The sidebar/topbar surface for this window: the plain `Surface` token
-/// locally, the tinted remote chrome in an SSH window.
+/// The sidebar/topbar/title-bar surface for this window: the plain `Surface`
+/// token locally, the tinted remote chrome in an SSH window.
 pub fn chrome_surface(app: &AppContext, state: &UiSnapshot) -> ColorU {
     if state.ssh_window.is_some() {
         remote_chrome_surface(&app.theme)
     } else {
         app.theme.color(ColorToken::Surface)
-    }
-}
-
-/// The window ground for this window's topbar band: plain `Bg` locally,
-/// tinted remote chrome in an SSH window.
-pub fn chrome_bg(app: &AppContext, state: &UiSnapshot) -> ColorU {
-    if state.ssh_window.is_some() {
-        remote_chrome_bg(&app.theme)
-    } else {
-        app.theme.color(ColorToken::Bg)
     }
 }
 

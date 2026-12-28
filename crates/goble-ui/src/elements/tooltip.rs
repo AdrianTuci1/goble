@@ -264,6 +264,12 @@ impl Element for Tooltip {
         self.origin
     }
 
+    /// Forward the wrapped child's accessible name so assistive technology
+    /// sees the control's semantic label, not just its hover tooltip.
+    fn accessibility_label(&self) -> Option<&str> {
+        self.child.accessibility_label()
+    }
+
     fn dispatch_event(
         &mut self,
         event: &DispatchedEvent,

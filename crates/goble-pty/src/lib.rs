@@ -12,28 +12,41 @@
 //! * [`server`] — the socket listener, sessions and broadcast.
 //! * [`client`] — connect, auto-start, request/event reading.
 //!
-//! The daemon is Unix-only: a Unix socket and a pty are the transport.
+//! On Windows the same crate exposes an in-process ConPTY backend
+//! ([`local`]) instead of the Unix-socket daemon; the replay ring, protocol
+//! types and Windows shell helpers stay shared by both.
 
-#![cfg(unix)]
 #![warn(missing_debug_implementations)]
 
+#[cfg(unix)]
 pub mod client;
+pub mod local;
 pub mod protocol;
+#[cfg(unix)]
 pub mod server;
 pub mod session;
+pub mod win_shell;
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 pub use client::Client;
+pub use local::{
+    LocalAttach, LocalEvent, LocalPty, LocalRecv, LocalSpawnOptions, LocalSubscription,
+};
 pub use protocol::{
     decode_bytes, encode_bytes, Request, ServerMessage, SessionInfo, MAX_MESSAGE_BYTES,
 };
+#[cfg(unix)]
 pub use server::Server;
 pub use session::{ReplayRing, REPLAY_CAPACITY};
 
 /// The socket the daemon binds: `$GOBLE_PTY_SOCKET`, else
 /// `$XDG_RUNTIME_DIR/goble/pty.sock`, else `$HOME/.goble/pty.sock`.
+#[cfg(unix)]
 pub fn resolve_socket_path() -> PathBuf {
     if let Some(path) = std::env::var_os("GOBLE_PTY_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
@@ -49,17 +62,20 @@ pub fn resolve_socket_path() -> PathBuf {
 }
 
 /// The pidfile beside a socket: `pty.sock` → `pty.pid`.
+#[cfg(unix)]
 pub fn pid_path_for(socket: &Path) -> PathBuf {
     socket.with_extension("pid")
 }
 
 /// The daemon's log beside a socket: `pty.sock` → `pty.log`.
+#[cfg(unix)]
 pub fn log_path_for(socket: &Path) -> PathBuf {
     socket.with_extension("log")
 }
 
 /// Whether `pid` names a live process. `EPERM` counts as alive: the process is
 /// there, we simply may not signal it.
+#[cfg(unix)]
 pub fn pid_alive(pid: u32) -> bool {
     match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
         Ok(()) => true,
@@ -69,6 +85,7 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 /// Read a pidfile, if it holds a pid.
+#[cfg(unix)]
 pub fn read_pidfile(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path)
         .ok()
@@ -76,6 +93,7 @@ pub fn read_pidfile(path: &Path) -> Option<u32> {
 }
 
 /// Whether the pidfile beside `socket` names a live process.
+#[cfg(unix)]
 pub fn daemon_alive(socket: &Path) -> bool {
     read_pidfile(&pid_path_for(socket)).is_some_and(pid_alive)
 }
@@ -85,6 +103,7 @@ pub fn daemon_alive(socket: &Path) -> bool {
 /// Returns `Ok(true)` when something was removed, `Ok(false)` when the pid in
 /// the pidfile is still alive, and an error when `socket` exists but is not a
 /// socket — never delete a file we did not create.
+#[cfg(unix)]
 pub fn cleanup_stale(socket: &Path, pidfile: &Path) -> std::io::Result<bool> {
     if let Some(pid) = read_pidfile(pidfile) {
         if pid_alive(pid) {
@@ -103,6 +122,7 @@ pub fn cleanup_stale(socket: &Path, pidfile: &Path) -> std::io::Result<bool> {
 /// socket file there is nothing that could answer, so the record is stale
 /// whatever the pid says. Like [`cleanup_stale`], it refuses to delete a
 /// non-socket file at `socket`.
+#[cfg(unix)]
 pub fn remove_stale_record(socket: &Path, pidfile: &Path) -> std::io::Result<bool> {
     if socket.exists() {
         use std::os::unix::fs::FileTypeExt;
@@ -110,10 +130,7 @@ pub fn remove_stale_record(socket: &Path, pidfile: &Path) -> std::io::Result<boo
         if !meta.file_type().is_socket() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                format!(
-                    "refusing to remove {}: not a Unix socket",
-                    socket.display()
-                ),
+                format!("refusing to remove {}: not a Unix socket", socket.display()),
             ));
         }
         std::fs::remove_file(socket)?;
@@ -129,6 +146,7 @@ pub fn remove_stale_record(socket: &Path, pidfile: &Path) -> std::io::Result<boo
 /// Wait (bounded, with backoff) until something accepts connections at
 /// `socket`. Each probe is closed immediately; the daemon treats it as a
 /// client that left without a hello.
+#[cfg(unix)]
 pub fn wait_for_socket(socket: &Path, timeout: Duration) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + timeout;
     let mut delay = Duration::from_millis(10);

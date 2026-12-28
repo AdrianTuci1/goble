@@ -75,14 +75,12 @@ fn chat_action_relay(
 /// keeping any `:line` / `:line:col` mention position the action carried.
 /// Absolute paths are used as they are; relative paths resolve inside `cwd`.
 pub(crate) fn resolve_chat_file_target(cwd: &str, path: &str) -> String {
+    use goble_ui::path_util;
     let (raw_path, position) = goble_ui::elements::chat_content::split_file_position(path);
-    let resolved = if std::path::Path::new(raw_path).is_absolute() {
+    let resolved = if path_util::is_absolute(raw_path) {
         raw_path.to_string()
     } else {
-        std::path::Path::new(cwd)
-            .join(raw_path)
-            .to_string_lossy()
-            .to_string()
+        path_util::join(cwd, raw_path)
     };
     match position {
         Some(goble_ui::elements::chat_content::FilePosition {
@@ -181,6 +179,19 @@ mod relay_tests {
         assert_eq!(
             resolve_chat_file_target("/workspace", "docs/notes.md"),
             "/workspace/docs/notes.md"
+        );
+        assert_eq!(
+            resolve_chat_file_target(r"C:\work\project", r"src\lib.rs:42"),
+            r"C:\work\project\src\lib.rs:42"
+        );
+        assert_eq!(
+            resolve_chat_file_target(r"C:\work\project", r"\\server\share\lib.rs:7:3"),
+            r"\\server\share\lib.rs:7:3"
+        );
+        assert_eq!(
+            resolve_chat_file_target(r"C:\work\project", r"D:/other/lib.rs:2"),
+            "D:/other/lib.rs:2",
+            "an already-absolute drive path keeps its spelling"
         );
     }
 

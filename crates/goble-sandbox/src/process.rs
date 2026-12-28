@@ -345,7 +345,7 @@ fn kill_process_group(pid: u32) {
     // `taskkill /T /F` walks the child tree and terminates every ancestorless
     // descendant, the closest Windows equivalent of a process-group SIGKILL.
     let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .args(crate::windows_taskkill_args(pid))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

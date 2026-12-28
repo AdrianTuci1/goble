@@ -181,7 +181,9 @@ impl TerminalSession {
         }
         #[cfg(not(unix))]
         {
-            false
+            self.local
+                .as_ref()
+                .is_some_and(|link| link.alive.load(std::sync::atomic::Ordering::Relaxed))
         }
     }
 }

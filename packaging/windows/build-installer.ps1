@@ -14,16 +14,25 @@
 #   WINDOWS_SIGN_TIMESTAMP_URL     RFC 3161 timestamp URL (default DigiCert)
 #
 # This script never builds Rust. Run
-# `cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp`
-# first, or point the binary parameters at existing executables.
+# `cargo build --release -p goble-app --features webview -p goble-cli -p goble-mcp -p goble-cua`
+# and
+# `scripts/cua-windows-build.ps1 -TargetRelease -SkipRust -SkipFixture -OutputDirectory target\release\cua-windows`
+# first, or point the binary/directory parameters at existing outputs. Windows
+# runs ConPTY terminals in-process, so there is no goble-pty-daemon binary to
+# stage. The Windows computer-use helper ships as the Rust wrapper
+# `goble-cua-helper.exe` plus the .NET/UIA publish directory
+# (`goble-cua-windows.exe` and its self-contained runtime files), all installed
+# into {app} beside the app.
 
 [CmdletBinding()]
 param(
     [string]$Version,
     [string]$SourceBinary,
-    [string]$PtyDaemonBinary,
     [string]$CliBinary,
     [string]$McpBinary,
+    [string]$CuaHelperBinary,
+    [string]$CuaWindowsHelperBinary,
+    [string]$CuaWindowsHelperDir,
     [string]$OutDir,
     [string]$AppName = 'Goble',
     [ValidateSet('x64', 'arm64')]
@@ -78,23 +87,46 @@ if (-not (Test-Path $SourceBinary)) {
 }
 $SourceBinary = (Resolve-Path $SourceBinary).Path
 
-# The daemon and the control clients ship in the same {app} directory as the
-# app, which is the sibling path the PTY client looks in. They are separate
-# executables, so the installer must carry all of them; a partial package
-# would install an app whose terminal panes cannot start a session.
+# The control clients ship in the same {app} directory as the app. They are
+# separate executables, so the installer must carry all of them; Windows
+# terminals run ConPTY in-process and need no daemon binary beside the app.
 function Resolve-CompanionBinary {
     param([string]$Explicit, [string]$Name)
     if (-not $Explicit) {
         $Explicit = Join-Path (Split-Path -Parent $SourceBinary) ($Name + '.exe')
     }
     if (-not (Test-Path $Explicit)) {
-        throw "companion binary not found: $Explicit`nbuild all four first: cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp"
+        throw "companion binary not found: $Explicit`nbuild the shipping set first: cargo build --release -p goble-app --features webview -p goble-cli -p goble-mcp -p goble-cua and scripts/cua-windows-build.ps1 -TargetRelease"
     }
     return (Resolve-Path $Explicit).Path
 }
-$PtyDaemonBinary = Resolve-CompanionBinary -Explicit $PtyDaemonBinary -Name 'goble-pty-daemon'
 $CliBinary = Resolve-CompanionBinary -Explicit $CliBinary -Name 'goble-cli'
 $McpBinary = Resolve-CompanionBinary -Explicit $McpBinary -Name 'goble-mcp'
+# The Windows computer-use surface is two executables: the Rust helper that
+# speaks the Goble JSONL protocol and the .NET/UIA helper it spawns. A release
+# without them installs an app whose Computer Use tool is permanently
+# unavailable, so both are required next to the app.
+$CuaHelperBinary = Resolve-CompanionBinary -Explicit $CuaHelperBinary -Name 'goble-cua-helper'
+# The .NET/UIA helper is a self-contained publish directory, not a lone exe.
+# Prefer an explicit -CuaWindowsHelperDir or the default sibling
+# target/<...>/release/cua-windows directory; fall back to a single exe only
+# when no publish directory exists (e.g. a future single-file publish).
+if (-not $CuaWindowsHelperDir) {
+    $defaultCuaWindowsDir = Join-Path (Split-Path -Parent $SourceBinary) 'cua-windows'
+    if (Test-Path $defaultCuaWindowsDir -PathType Container) {
+        $CuaWindowsHelperDir = $defaultCuaWindowsDir
+    }
+}
+if ($CuaWindowsHelperDir) {
+    if (-not (Test-Path $CuaWindowsHelperDir -PathType Container)) {
+        throw "Windows CUA helper directory not found: $CuaWindowsHelperDir"
+    }
+    $CuaWindowsHelperDir = (Resolve-Path $CuaWindowsHelperDir).Path
+    if (-not $CuaWindowsHelperBinary) {
+        $CuaWindowsHelperBinary = Join-Path $CuaWindowsHelperDir 'goble-cua-windows.exe'
+    }
+}
+$CuaWindowsHelperBinary = Resolve-CompanionBinary -Explicit $CuaWindowsHelperBinary -Name 'goble-cua-windows'
 
 foreach ($required in @($IssPath, $EulaPath, $IconPath, $LicensePath)) {
     if (-not (Test-Path $required)) { throw "required file missing: $required" }
@@ -258,10 +290,10 @@ try {
     # copies are signed rather than target/release's files, so build output is
     # never modified in place.
     $BinariesToPackage = [ordered]@{
-        'goble-app'        = $SourceBinary
-        'goble-pty-daemon' = $PtyDaemonBinary
-        'goble-cli'        = $CliBinary
-        'goble-mcp'        = $McpBinary
+        'goble-app'         = $SourceBinary
+        'goble-cli'         = $CliBinary
+        'goble-mcp'         = $McpBinary
+        'goble-cua-helper'  = $CuaHelperBinary
     }
     $StagedBinaries = @{}
     foreach ($name in $BinariesToPackage.Keys) {
@@ -280,22 +312,62 @@ try {
         $StagedBinaries[$name] = $dest
     }
     $SourceToPackage = $StagedBinaries['goble-app']
-    $PtyDaemonToPackage = $StagedBinaries['goble-pty-daemon']
     $CliToPackage = $StagedBinaries['goble-cli']
     $McpToPackage = $StagedBinaries['goble-mcp']
+    $CuaHelperToPackage = $StagedBinaries['goble-cua-helper']
+
+    # Stage the whole .NET publish directory (exe + managed/native runtime
+    # files), signing only the host executable. This keeps the Windows helper
+    # runnable from {app} regardless of self-contained publish file count.
+    $CuaWindowsHelperDirToPackage = $null
+    if ($CuaWindowsHelperDir) {
+        $stagedCuaDir = Join-Path $stage 'cua-windows'
+        Copy-Item $CuaWindowsHelperDir $stagedCuaDir -Recurse -Force
+        $stagedCuaExe = Join-Path $stagedCuaDir 'goble-cua-windows.exe'
+        if (-not (Test-Path $stagedCuaExe -PathType Leaf)) {
+            throw "CUA Windows helper exe missing from publish directory: $stagedCuaExe"
+        }
+        if ($signArgs) {
+            Write-Step 'Signing binary: goble-cua-windows.exe'
+            & $SignToolExe @signArgs $stagedCuaExe
+            if ($LASTEXITCODE -ne 0) {
+                throw "signtool failed to sign $stagedCuaExe (exit $LASTEXITCODE)"
+            }
+            Test-SignedFile $stagedCuaExe
+        }
+        $CuaWindowsHelperDirToPackage = $stagedCuaDir
+        $CuaWindowsHelperToPackage = $stagedCuaExe
+    } else {
+        $CuaWindowsHelperToPackage = $CuaWindowsHelperBinary
+        if ($signArgs) {
+            $dest = Join-Path $stage (Split-Path -Leaf $CuaWindowsHelperBinary)
+            Copy-Item $CuaWindowsHelperBinary $dest -Force
+            Write-Step 'Signing binary: goble-cua-windows.exe'
+            & $SignToolExe @signArgs $dest
+            if ($LASTEXITCODE -ne 0) {
+                throw "signtool failed to sign $dest (exit $LASTEXITCODE)"
+            }
+            Test-SignedFile $dest
+            $CuaWindowsHelperToPackage = $dest
+        }
+    }
 
     $isccArgs = @(
         '/Q'
         "/DMyAppVersion=$Version"
         "/DMyAppName=$AppName"
         "/DSourceBinary=$SourceToPackage"
-        "/DPtyDaemonBinary=$PtyDaemonToPackage"
         "/DCliBinary=$CliToPackage"
         "/DMcpBinary=$McpToPackage"
+        "/DCuaHelperBinary=$CuaHelperToPackage"
+        "/DCuaWindowsHelperBinary=$CuaWindowsHelperToPackage"
         "/DOutDir=$OutDir"
         "/DAppIconPath=$IconPath"
         "/DRepoLicense=$LicensePath"
     )
+    if ($CuaWindowsHelperDirToPackage) {
+        $isccArgs += "/DCuaWindowsHelperDir=$CuaWindowsHelperDirToPackage"
+    }
     if ($hasNotices) { $isccArgs += "/DNoticesSource=$NoticesPath" } else { $isccArgs += '/DNoNotices' }
     if ($Arch -eq 'arm64') { $isccArgs += '/DARM64_BUILD' }
 

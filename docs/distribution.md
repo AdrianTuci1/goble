@@ -35,6 +35,26 @@ universal build; for Linux the AppImage, then the `.deb`, then the tarball. The
 updater installs what the manifest names, which is why the AppImage is
 preferred over the archive: it is the one file a running app can replace.
 
+The release binary is built with the `webview` feature so the Browser tab uses
+the platform-native engine (WKWebView / WebView2 / WebKitGTK). Both
+`.github/workflows/release.yml` and `scripts/release.sh` build it this way;
+reference patch copies live in [`docs/workflow-patches/`](workflow-patches/README.md). Runtime
+requirements — WebView2 Evergreen Runtime on Windows, GTK 3 + WebKitGTK 4.1 on
+Linux (declared by the `.deb`, documented for the AppImage/tarball), none extra
+on macOS — are listed in [browser-webview.md](browser-webview.md) and
+[`packaging/README.md`](../packaging/README.md).
+
+Every artifact carries the computer-use helper set in addition to the app, CLI
+and MCP server: `goble-cua-helper` on Linux/macOS, `goble-cua-windows.exe` with
+its `.NET` runtime files plus `goble-cua-helper.exe` on Windows, and the signed
+Swift `goble-cua-helper.app` under `Goble.app/Contents/Helpers/` on macOS. The
+Unix PTY daemon ships beside the app on Linux/macOS; Windows uses its
+in-process ConPTY backend. The Linux packaging scripts build these into the
+AppImage/.deb/.tar.gz, the Inno installer installs the Windows pair into
+`{app}`, and the release workflow builds/signs the macOS nested helper app
+before sealing the `.app`/`.dmg`. See `docs/platform-support.md` and
+`packaging/README.md`.
+
 ## The release pipeline
 
 `.github/workflows/release.yml` has two doors:

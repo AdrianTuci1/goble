@@ -40,6 +40,9 @@ pub mod integration {
     /// The `.zshenv` shim written alongside [`ZSH`]. zsh reads `.zshenv` from
     /// `$ZDOTDIR` alone, so the redirect has to restore the user's own file.
     pub const ZSH_ENV: &str = include_str!("../assets/shell/zsh_env.sh");
+    /// Shell integration for Windows PowerShell 5.1 and PowerShell 7 (`pwsh`).
+    /// The pane starts PowerShell with `-NoExit -Command ". '<this file>'"`.
+    pub const POWERSHELL: &str = include_str!("../assets/shell/powershell.ps1");
 }
 pub mod keys;
 pub mod mouse;

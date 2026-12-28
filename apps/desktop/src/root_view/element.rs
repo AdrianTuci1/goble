@@ -187,9 +187,7 @@ impl Element for RootView {
         }
         // A file save is running on its worker; keep the clock live so its
         // result (and the pane's saved marker) lands as soon as it finishes.
-        if self.file_cache.borrow().saves_pending()
-            || self.diff_files.borrow().saves_pending()
-        {
+        if self.file_cache.borrow().saves_pending() || self.diff_files.borrow().saves_pending() {
             return true;
         }
         // The side panel's opening/closing transition is a short width
@@ -639,6 +637,13 @@ impl Element for RootView {
                     (actions.on_toggle_shortcuts_help.borrow_mut())();
                     return true;
                 }
+                // Cmd/Ctrl+, opens Settings, the same command the macOS native
+                // app menu binds. Handling it before the tree gives Windows and
+                // Linux the advertised chord as well.
+                if has_ctrl_cmd && !modifiers.shift && !modifiers.alt && key == "," {
+                    (actions.on_settings.borrow_mut())();
+                    return true;
+                }
                 // Cmd/Ctrl+Shift+I toggles the global inbox: approvals,
                 // questions and terminal reports from every pane.
                 if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("i") {
@@ -656,9 +661,27 @@ impl Element for RootView {
                     (actions.on_toggle_shortcuts_help.borrow_mut())();
                     return true;
                 }
-                if modifiers.command && modifiers.shift && key.eq_ignore_ascii_case("d") {
+                if has_ctrl_cmd && modifiers.shift && key.eq_ignore_ascii_case("d") {
                     (actions.on_split_down.borrow_mut())();
                     return true;
+                }
+                // Linux/Windows title-bar menu shortcuts: F11 toggles
+                // fullscreen and Ctrl+Shift+B toggles the right sidebar, the
+                // same commands the native macOS menu binds to its own chords.
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if key == "F11" && !has_ctrl_cmd && !modifiers.alt && !modifiers.shift {
+                        (actions.on_toggle_fullscreen.borrow_mut())();
+                        return true;
+                    }
+                    if has_ctrl_cmd
+                        && modifiers.shift
+                        && !modifiers.alt
+                        && key.eq_ignore_ascii_case("b")
+                    {
+                        (actions.on_toggle_right_sidebar.borrow_mut())();
+                        return true;
+                    }
                 }
                 // Cmd/Ctrl+Shift+E folds or unfolds the whole Files tree: every
                 // open folder closes, or every folder under the root opens.

@@ -153,15 +153,15 @@ struct Crumb {
     root: bool,
 }
 
-/// The path's display label: the last component, with `/` and the home
-/// directory collapsing to a readable name.
+/// The path's display label: the last component, with either separator and the
+/// home directory collapsing to a readable name.
 fn label_of(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
+    let trimmed = goble_ui::path_util::trim_trailing_separators(path);
     if trimmed.is_empty() {
         return "/".to_string();
     }
     let shown = crate::state::display_path(trimmed);
-    let last = shown.rsplit('/').next().unwrap_or(&shown);
+    let last = goble_ui::path_util::basename(&shown);
     if last.is_empty() {
         "/".to_string()
     } else {
@@ -175,11 +175,7 @@ fn listing_directory(crumb: &Crumb) -> String {
     if crumb.root {
         return crumb.path.clone();
     }
-    match crumb.path.rsplit_once('/') {
-        Some((parent, _)) if !parent.is_empty() => parent.to_string(),
-        Some(_) => "/".to_string(),
-        None => String::new(),
-    }
+    goble_ui::path_util::parent(&crumb.path).unwrap_or_default()
 }
 
 /// One directory entry the popover can navigate to.
@@ -210,7 +206,7 @@ fn entries_of(dir: &str) -> Vec<Entry> {
             };
             Entry {
                 name: entry.file_name().to_string_lossy().to_string(),
-                path: path.to_string_lossy().to_string(),
+                path: goble_ui::path_util::normalize(&path.to_string_lossy()),
                 is_dir,
             }
         })
@@ -235,43 +231,37 @@ fn crumbs_for(path: &str, workspace_root: &str) -> Vec<Crumb> {
 /// The clock-driven form of [`crumbs_for`], with the component `is_dir` answers
 /// throttled through the frame's breadcrumb cache.
 fn crumbs_for_at(path: &str, workspace_root: &str, now: Instant) -> Vec<Crumb> {
-    let path = path.trim_end_matches('/');
-    let root = workspace_root.trim_end_matches('/');
-    let inside_workspace =
-        !root.is_empty() && (path == root || path.starts_with(&format!("{root}/")));
+    use goble_ui::path_util;
+    let normalized_path = path_util::normalize(path);
+    let normalized_root = path_util::normalize(workspace_root);
+    let inside_workspace = !normalized_root.is_empty()
+        && path_util::is_within(&normalized_root, &normalized_path);
+
+    let split_parts = |relative: &str| -> Vec<String> {
+        relative
+            .split(path_util::is_separator)
+            .filter(|part| !part.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    };
 
     let (root_path, root_label, parts): (String, String, Vec<String>) = if inside_workspace {
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or("")
-            .trim_start_matches('/');
+        let relative =
+            path_util::strip_prefix(&normalized_path, &normalized_root).unwrap_or_default();
         (
-            root.to_string(),
-            label_of(root),
-            relative
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .map(ToString::to_string)
-                .collect(),
+            normalized_root.clone(),
+            label_of(&normalized_root),
+            split_parts(&relative),
         )
-    } else if path.starts_with('/') {
-        (
-            "/".to_string(),
-            "/".to_string(),
-            path.trim_start_matches('/')
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .map(ToString::to_string)
-                .collect(),
-        )
+    } else if path_util::is_absolute(&normalized_path) {
+        let root = path_util::root(&normalized_path);
+        let relative = path_util::strip_prefix(&normalized_path, &root).unwrap_or_default();
+        (root.clone(), root, split_parts(&relative))
     } else {
         (
             String::new(),
             label_of(workspace_root),
-            path.split('/')
-                .filter(|part| !part.is_empty())
-                .map(ToString::to_string)
-                .collect(),
+            split_parts(&normalized_path),
         )
     };
 
@@ -284,13 +274,11 @@ fn crumbs_for_at(path: &str, workspace_root: &str, now: Instant) -> Vec<Crumb> {
     }];
     let mut prefix = root_path;
     for (index, part) in parts.iter().enumerate() {
-        if prefix == "/" {
-            prefix = format!("/{part}");
-        } else if prefix.is_empty() {
-            prefix = part.clone();
+        prefix = if prefix.is_empty() {
+            part.clone()
         } else {
-            prefix = format!("{prefix}/{part}");
-        }
+            path_util::join(&prefix, part)
+        };
         let last = index + 1 == parts.len();
         let is_dir = !last
             || CRUMB_CACHE.with(|cache| cache.borrow_mut().is_dir(&prefix, now));
@@ -307,7 +295,8 @@ fn crumbs_for_at(path: &str, workspace_root: &str, now: Instant) -> Vec<Crumb> {
     // folder).
     if crumbs.len() == 1 {
         if let Some(first) = crumbs.first_mut() {
-            first.current = path == root || path == "/";
+            first.current = normalized_path == normalized_root
+                || path_util::is_root(&normalized_path);
         }
     }
     crumbs
@@ -528,11 +517,8 @@ fn path_of(crumbs: &[Crumb]) -> String {
     for (index, crumb) in crumbs.iter().enumerate() {
         if index == 0 {
             out.push_str(&crumb.label);
-        } else if out.ends_with('/') {
-            out.push_str(&crumb.label);
         } else {
-            out.push('/');
-            out.push_str(&crumb.label);
+            out = goble_ui::path_util::join(&out, &crumb.label);
         }
     }
     out
@@ -766,6 +752,64 @@ mod tests {
         assert_eq!(crumbs[0].label, "/");
         assert_eq!(crumbs[1].label, "opt");
         assert_eq!(crumbs.last().map(|c| c.label.as_str()), Some("file.txt"));
+    }
+
+    #[test]
+    fn windows_drive_paths_split_inside_and_outside_the_workspace() {
+        let crumbs = crumbs_for(
+            r"C:\Users\me\project\src\ui\main.rs",
+            r"C:\Users\me\project",
+        );
+        assert_eq!(crumbs.len(), 4, "{crumbs:?}");
+        assert_eq!(crumbs[0].path, r"C:\Users\me\project");
+        assert_eq!(crumbs[0].label, "project");
+        assert_eq!(crumbs[1].path, r"C:\Users\me\project\src");
+        assert_eq!(crumbs[2].label, "ui");
+        assert_eq!(crumbs[3].label, "main.rs");
+        assert_eq!(crumbs[3].path, r"C:\Users\me\project\src\ui\main.rs");
+        assert!(crumbs[3].current);
+        assert_eq!(
+            listing_directory(crumbs.last().expect("file crumb")),
+            r"C:\Users\me\project\src\ui"
+        );
+
+        let crumbs = crumbs_for(r"D:\work\other\file.txt", r"C:\Users\me\project");
+        assert_eq!(crumbs[0].path, r"D:\");
+        assert_eq!(crumbs[0].label, r"D:\");
+        assert_eq!(crumbs[1].label, "work");
+        assert_eq!(crumbs.last().map(|c| c.label.as_str()), Some("file.txt"));
+        assert_eq!(
+            path_of(&crumbs),
+            r"D:\work\other\file.txt",
+            "the fallback join keeps drive separators"
+        );
+    }
+
+    #[test]
+    fn mixed_separator_and_unc_paths_build_breadcrumbs() {
+        let crumbs = crumbs_for(
+            "C:/Users/me/project/src\\ui/main.rs",
+            "C:\\Users\\me\\project\\",
+        );
+        assert_eq!(crumbs[0].path, r"C:\Users\me\project");
+        assert_eq!(
+            crumbs.last().map(|c| c.path.as_str()),
+            Some(r"C:\Users\me\project\src\ui\main.rs")
+        );
+        assert_eq!(crumbs[2].label, "ui");
+
+        let crumbs = crumbs_for(
+            r"\\server\share\team\project\src\main.rs",
+            r"\\server\share\team\project",
+        );
+        assert_eq!(crumbs[0].path, r"\\server\share\team\project");
+        assert_eq!(crumbs[0].label, "project");
+        assert_eq!(crumbs[1].label, "src");
+        assert_eq!(crumbs[2].label, "main.rs");
+        assert_eq!(
+            listing_directory(crumbs.last().expect("file crumb")),
+            r"\\server\share\team\project\src"
+        );
     }
 
     #[test]

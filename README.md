@@ -5,7 +5,7 @@
   <br><br>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/rust-1.86%2B-orange.svg" alt="Rust 1.86 or newer">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="Platforms: macOS, Linux">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg" alt="Platforms: macOS, Linux, Windows">
 </p>
 
 ## Install
@@ -27,6 +27,8 @@ The installer puts `Goble.app` in `~/Applications` on macOS and the AppImage in
 [v0.3.0](https://github.com/AdrianTuci1/goble/releases/tag/v0.3.0); builds also
 ship as `.dmg`, `.deb`, `.tar.gz` and `Goble-<version>-win-x64-setup.exe` on
 [the releases page](https://github.com/AdrianTuci1/goble/releases/latest).
+Full per-platform feature and qualification status (including what is
+compile-only on the headless Linux worker): [docs/platform-support.md](docs/platform-support.md).
 
 <p align="center">
   <img src="docs/design/previews/hero-dark.png" alt="The Goble app: projects and conversations in the sidebar, a focused agent conversation, and Review diffs in the side panel" width="1200">
@@ -42,6 +44,7 @@ ship as `.dmg`, `.deb`, `.tar.gz` and `Goble-<version>-win-x64-setup.exe` on
 
 Configuration, remote access and the phone client are documented in `~/.goble/docs/user-guide` and
 in [`docs/`](docs): [architecture](docs/ARCHITECTURE.md),
+[platform support](docs/platform-support.md),
 [substrate](docs/substrate-architecture.md), [remote sandboxes](docs/remote-sandboxes.md),
 [mobile client](docs/mobile-remote.md).
 

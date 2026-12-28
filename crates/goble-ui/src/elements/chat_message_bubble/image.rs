@@ -122,9 +122,12 @@ pub(super) fn resolve_image_target(raw: &str) -> ImageTarget {
 /// accept resolves the same way.
 fn home_relative(path: &Path) -> Option<PathBuf> {
     let text = path.to_str()?;
-    let rest = text.strip_prefix("~/")?;
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(rest))
+    let rest = text
+        .strip_prefix("~/")
+        .or_else(|| text.strip_prefix("~\\"))?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let joined = crate::path_util::join(&home.to_string_lossy(), rest);
+    Some(PathBuf::from(joined))
 }
 
 /// `file:///abs`, `file://localhost/abs` and `file:/abs` all name a local path.

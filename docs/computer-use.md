@@ -14,8 +14,8 @@ consent surface on every platform.
 | --- | --- |
 | Linux X11 | Implemented: EWMH app/window discovery, AT-SPI AX tree, XGetImage screenshots, background window-directed input, opt-in XTEST system input, clipboard/paste, scroll/drag, consent/policy gating, locks, snapshots, held-input release. |
 | Linux Wayland | Implemented on Linux with xdg-desktop-portal ScreenCast + RemoteDesktop session (D-Bus request/response, session restore tokens, permissions store, RemoteDesktop pointer/keyboard input) and optional PipeWire capture (`--features wayland-pipewire`); AT-SPI observation remains available. Portal input is system-level level 1; background pointer/keyboard input does not exist on Wayland. Live Wayland qualification is blocked on this host (no compositor/portal/PipeWire session); mock portal session/restore/input/fd tests and feature compile are green. |
-| macOS | Implemented: Rust provider over the bundled signed MIT-licensed DSH Swift helper app (`goble-cua-helper.app`); native AX/CoreGraphics/ScreenCaptureKit/AppKit helper with TCC identity, permission prompts/status, app icons, window Space flags, screenshots with coordinate metadata, window-directed background input, opt-in system pointer/keyboard input, held-input release, session lock, stale/window-changed checks. Build/verify on macOS with `scripts/verify-macos-cua.sh`; opt-in live AppKit desktop qualification with `--desktop-qualification` (`native/macos/tests/desktop_qualify.py`). Live macOS qualification was not run here (Linux host, blocked by OS); unit/adapter tests are green. |
-| Windows | Implemented: MIT DSH-derived `.NET`/UIA helper (`goble-cua-windows.exe`) behind the same Goble protocol/helper surface; AppsFolder/AUMID discovery, running windows, HWND window IDs, UIA tree/actions/value/text, Windows Graphics Capture screenshots, background window-message input (no cursor), explicit SendInput system input, held-input release, input gaps, session lock, consent/policy gating. Portable protocol/contract tests and the WinForms fixture smoke exist; live Windows CI/UIA fixture/VM qualification was not run in this Linux session and is not claimed as passed (`scripts/verify-windows-cua.ps1`, workflow_dispatch `qualify_desktop`). |
+| macOS | Implemented and packaged: Rust provider over the bundled signed MIT-licensed DSH Swift helper app (`goble-cua-helper.app`) shipped in `Goble.app/Contents/Helpers/` beside `Goble.app/Contents/MacOS/goble-cua-helper`; native AX/CoreGraphics/ScreenCaptureKit/AppKit helper with TCC identity, permission prompts/status, app icons, window Space flags, screenshots with coordinate metadata, window-directed background input, opt-in system pointer/keyboard input, held-input release, session lock, stale/window-changed checks. Build/verify on macOS with `scripts/verify-macos-cua.sh`; opt-in live AppKit desktop qualification with `--desktop-qualification` (`native/macos/tests/desktop_qualify.py`). Live macOS qualification was not run here (Linux host, blocked by OS); unit/adapter tests are green. |
+| Windows | Implemented and packaged: MIT DSH-derived `.NET`/UIA helper (`goble-cua-windows.exe`) shipped next to the Rust wrapper `goble-cua-helper.exe` in the Inno installer behind the same Goble protocol/helper surface; AppsFolder/AUMID discovery, running windows, HWND window IDs, UIA tree/actions/value/text, Windows Graphics Capture screenshots, background window-message input (no cursor), explicit SendInput system input, held-input release, input gaps, session lock, consent/policy gating. Portable protocol/contract tests and the WinForms fixture smoke exist; live Windows CI/UIA fixture/VM qualification was not run in this Linux session and is not claimed as passed (`scripts/verify-windows-cua.ps1`, workflow_dispatch `qualify_desktop`). |
 
 ## Configuration (`~/.goble/config.toml`)
 
@@ -45,6 +45,76 @@ On Windows the outer `goble-cua-helper.exe` locates the packaged
 `goble-cua-windows.exe` beside itself (or through `GOBLE_CUA_WINDOWS_HELPER`).
 The optional `GOBLE_CUA_INPUT_GAP_MS` environment variable overrides the
 helper's default 4 ms gap between synthetic background events.
+
+## Installed builds: packaged helpers, permissions and consent
+
+The release workflow builds and packages the computer-use helpers on every
+desktop platform:
+
+| Platform | Artifact | Packaged helper files |
+| --- | --- | --- |
+| Linux | AppImage, `.deb`, `.tar.gz` | `goble-cua-helper` beside `goble-app` (`/usr/bin/goble-cua-helper` in the `.deb`, `usr/bin/goble-cua-helper` in the AppImage, archive root in the tarball) |
+| macOS | `Goble-<v>-*.dmg` / `Goble.app` | `Contents/MacOS/goble-cua-helper` (Rust wrapper) and `Contents/Helpers/goble-cua-helper.app` (signed Swift helper app, release variant `com.goble.computer-use`) |
+| Windows | `Goble-<v>-win-x64-setup.exe` | `{app}\goble-cua-helper.exe` and `{app}\goble-cua-windows.exe` with its self-contained .NET runtime files next to `goble-app.exe` |
+
+Helper discovery is sibling-first: `goble_cua::client::default_helper_path()`
+checks `goble-cua-helper` (`.exe` on Windows) beside the running app, then
+`PATH`; `GOBLE_CUA_HELPER` overrides it. The macOS provider also searches
+`Goble.app/Contents/{Helpers,Resources}/goble-cua-helper.app` (or the dev app
+name). The Windows provider searches for `goble-cua-windows.exe` beside the
+Rust helper and up to four parent directories, with `GOBLE_CUA_WINDOWS_HELPER`
+as the explicit override.
+
+### Permissions and consent by platform
+
+Goble's own policy and per-app consent apply identically everywhere:
+`[cua] enabled = true`, `consent = "ask" | "always" | "deny"`,
+`allow_system_input = false` by default, consent grants stored in
+`~/.goble/cua-consent.json` (override with `GOBLE_CUA_CONSENT_STORE` or
+`[cua] consent_store`), audit log in `~/.goble/cua-audit.jsonl`. The OS also
+has its own permission layer:
+
+- **Linux X11**: no OS permission prompt. AT-SPI observation requires the
+  desktop's accessibility bus (most desktops enable it; otherwise capabilities
+  report it unavailable). Level-1 XTEST system input requires
+  `allow_system_input = true` and the helper `--allow-system-input` flag.
+- **Linux Wayland**: the first screenshot/input request opens the
+  xdg-desktop-portal ScreenCast/RemoteDesktop chooser; approval and the
+  single-use restore token are stored in `~/.goble/cua-portal.json` (0600,
+  `GOBLE_CUA_PORTAL_STORE` override). Portal input is system-level, so
+  pointer/keyboard calls require explicit `useSystemPointer`/`useSystemInput`
+  plus the helper/config gate; background pointer/keyboard does not exist.
+  The release helper is built without the optional `wayland-pipewire` feature,
+  so Wayland screenshot capture returns `PIPEWIRE_UNAVAILABLE` in shipped
+  builds; AT-SPI actions/observation and portal input still work. Rebuild with
+  `cargo build -p goble-cua --features wayland-pipewire` (requires
+  libpipewire-0.3) to enable capture.
+- **macOS**: the nested `Goble Computer Use` helper app (`goble-cua-helper.app`,
+  bundle id `com.goble.computer-use`) owns the TCC identity. On first use macOS
+  prompts for **Accessibility** and **Screen Recording**; grant both to that
+  app under System Settings → Privacy & Security (or use
+  `requestPermission`/`openPermissionSettings`). The outer Goble app needs
+  neither grant. Denied permissions are reported by `permissionStatus` and
+  block AX/capture/input accordingly. The release workflow signs the nested
+  helper before sealing `Goble.app`; live macOS TCC qualification is still a
+  manual/desktop task (see `docs/cua-qualification.md`).
+- **Windows**: no TCC-style grant, but UIA/WGC/background window-message input
+  needs an unlocked interactive desktop session (not a service session), and
+  Windows Graphics Capture needs graphics support. UAC-elevated/protected apps
+  may ignore window messages; use explicit level-1 SendInput (foreground/target
+  checks apply) or UIA patterns. `permissionStatus` reports session lock,
+  elevation, capture availability and helper diagnostics; Windows exposes no
+  per-permission notification/computer-use settings pane, so
+  `requestPermission`/`openPermissionSettings` return structured responses.
+  Live Windows UIA qualification is not claimed from the Linux worker; see
+  `scripts/verify-windows-cua.ps1`.
+
+The installer/package verification test
+`crates/goble-cua/tests/packaging_contract.rs` checks that the Linux
+AppImage/.deb/.tar.gz artifacts contain `goble-cua-helper` and that the
+Windows/macOS packaging scripts and release workflow wire their helpers.
+`docs/platform-support.md` records the implemented/packaged/runtime-tested
+matrix and the honest unqualified platforms.
 
 ## Tool integration
 
@@ -338,9 +408,12 @@ stdio mode.
   exact AUMID or exact absolute `.exe`, as in DSH.
 - Background paste chooses `WM_PASTE` for classic edit/RichEdit controls and
   Ctrl+V key messages otherwise; observe the result before continuing.
-- Windows helper packaging is not part of any release in this phase. The
-  helper requires Windows 10 build 19041+ and an unlocked interactive desktop;
-  WGC capture also needs graphics support.
+- Windows helper packaging is now part of the release installer: both
+  `goble-cua-helper.exe` and `goble-cua-windows.exe` are installed beside the
+  app. The helper requires Windows 10 build 19041+ and an unlocked interactive
+  desktop; WGC capture also needs graphics support. Release installer contents
+  are covered by the packaging contract test; live UIA qualification still
+  requires a Windows desktop.
 
 ## Build and test plan for Windows
 
@@ -368,9 +441,10 @@ levels, system-input gating (host + helper server), Windows AUMID/executable
 identity hashes, session/persistent consent grants and revocation, helper
 result/parameter wire shapes, and Linux/Xvfb backend smoke.
 
-### 2. Windows CI (`.github/workflows/cua-windows.yml`)
+### 2. Windows CI (`.github/workflows/ci.yml`, job `desktop-platform-unit-windows`; full qualification template in `docs/cua-windows-ci.yml`)
 
-- `windows-latest` job: checkout; restore vendored terminal dependency;
+- `windows-latest` job (`desktop-platform-unit-windows` in `ci.yml`):
+  checkout; restore vendored terminal dependency;
   install Rust stable + .NET 10; restore locked C# solution; run
   `Protocol.Tests` (portable admission/framing/text/HTML checks);
   `dotnet publish entry/CuaWindows.csproj --runtime win-x64 --self-contained true`

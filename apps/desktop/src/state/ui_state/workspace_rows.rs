@@ -226,7 +226,7 @@ impl UiState {
         folder: &str,
         desktop: Option<&DesktopState>,
     ) -> bool {
-        let folder = folder.trim().trim_end_matches('/').to_string();
+        let folder = goble_ui::path_util::trim_trailing_separators(folder.trim()).to_string();
         if folder.is_empty() {
             return false;
         }
@@ -408,7 +408,7 @@ impl UiState {
         path: &str,
         desktop: Option<&DesktopState>,
     ) -> Option<SidebarWorkspace> {
-        let path = path.trim().trim_end_matches('/').to_string();
+        let path = goble_ui::path_util::trim_trailing_separators(path.trim()).to_string();
         if path.is_empty() {
             return None;
         }
@@ -467,7 +467,7 @@ impl UiState {
         self.ssh_target_error = None;
         if self.ssh_config_path.trim().is_empty() {
             self.ssh_config_path = crate::state::home_directory()
-                .map(|home| format!("{home}/.ssh/config"))
+                .map(|home| goble_ui::path_util::join(&home, ".ssh/config"))
                 .unwrap_or_else(|| "~/.ssh/config".to_string());
         }
         self.reload_ssh_config_hosts();
@@ -506,7 +506,7 @@ impl UiState {
         }
         if self.ssh_config_path.trim().is_empty() {
             self.ssh_config_path = crate::state::home_directory()
-                .map(|home| format!("{home}/.ssh/config"))
+                .map(|home| goble_ui::path_util::join(&home, ".ssh/config"))
                 .unwrap_or_else(|| "~/.ssh/config".to_string());
         }
         self.reload_ssh_config_hosts();
@@ -874,6 +874,33 @@ mod tests {
         assert_eq!(added.folder(), "goble");
         assert_eq!(added.display_title(), "goble");
         assert_eq!(state.sidebar_workspaces.len(), 1);
+    }
+
+    /// Windows drive and UNC workspace paths keep their own separators and
+    /// derive the folder from the last component, with trailing backslashes
+    /// dropped like trailing slashes.
+    #[test]
+    fn windows_workspace_paths_keep_their_folder_name() {
+        let mut state = state();
+        let added = state
+            .add_workspace(r"C:\Users\me\Projects\goble\", None)
+            .expect("a Windows folder picker result becomes a workspace");
+        assert_eq!(added.path, r"C:\Users\me\Projects\goble");
+        assert_eq!(added.folder(), "goble");
+        assert_eq!(
+            state
+                .add_workspace(r"\\server\share\team\project", None)
+                .expect("a UNC path becomes a workspace")
+                .folder(),
+            "project"
+        );
+        assert!(state.add_project_folder(
+            r"C:\Users\me\Projects\goble",
+            r"C:\Users\me\Projects\extra\",
+            None
+        ));
+        let folders = state.sidebar_workspaces[0].project_folders();
+        assert_eq!(folders, vec![r"C:\Users\me\Projects\goble".to_string(), r"C:\Users\me\Projects\extra".to_string()]);
     }
 
     /// Adding the same directory twice keeps one row.

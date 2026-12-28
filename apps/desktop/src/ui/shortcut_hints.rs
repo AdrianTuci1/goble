@@ -15,6 +15,7 @@
 //! shortcuts view; see [`goble_ui::elements::ShortcutHints`].
 
 use goble_ui::elements::ShortcutHint;
+use goble_ui::shortcut_platform::ShortcutPlatform;
 
 /// The agent rich input's instructions: the gestures this pane's composer
 /// answers, plus the two chords the workspace answers wherever the keyboard is.
@@ -23,13 +24,27 @@ use goble_ui::elements::ShortcutHint;
 /// hint while a turn runs — the same key queues a follow-up instead of starting
 /// a turn — and this composer queues the same way.
 pub(crate) fn agent_rich_input_hints(agent_busy: bool) -> Vec<ShortcutHint> {
+    agent_rich_input_hints_for(ShortcutPlatform::CURRENT, agent_busy)
+}
+
+/// The same hints rendered with an explicit platform, so tests can prove the
+/// macOS and non-macOS labels without a platform-specific build.
+pub(crate) fn agent_rich_input_hints_for(
+    platform: ShortcutPlatform,
+    agent_busy: bool,
+) -> Vec<ShortcutHint> {
+    let hint = |canonical: &[&str], label: &str| -> ShortcutHint {
+        let mapped = platform.keys(canonical);
+        let refs: Vec<&str> = mapped.iter().map(String::as_str).collect();
+        ShortcutHint::new(&refs, label)
+    };
     vec![
-        ShortcutHint::new(&["↵"], if agent_busy { "queue" } else { "send" }),
+        hint(&["↵"], if agent_busy { "queue" } else { "send" }),
         // warp-new's cloud gesture: `⌘⌥⏎` submits the draft to the cloud agent
         // instead of the local one (its `ENTER_CLOUD_AGENT_VIEW_...` chord,
         // worded "submit to cloud agent").
-        ShortcutHint::new(&["⌘", "⌥", "↵"], "send to cloud"),
-        ShortcutHint::new(&["⌘", "⇧", "W"], "tasks"),
+        hint(&["⌘", "⌥", "↵"], "send to cloud"),
+        hint(&["⌘", "⇧", "W"], "tasks"),
     ]
 }
 
@@ -44,13 +59,28 @@ mod tests {
         let idle = agent_rich_input_hints(false);
         let labels: Vec<&str> = idle.iter().map(|hint| hint.label()).collect();
         assert_eq!(labels, vec!["send", "send to cloud", "tasks"]);
-        let caps: Vec<Vec<String>> = idle.iter().map(|hint| hint.keys().to_vec()).collect();
+
+        // Both platform vocabularies are pinned on every build host.
+        let caps_for = |platform: ShortcutPlatform| -> Vec<Vec<String>> {
+            agent_rich_input_hints_for(platform, false)
+                .iter()
+                .map(|hint| hint.keys().to_vec())
+                .collect()
+        };
         assert_eq!(
-            caps,
+            caps_for(ShortcutPlatform::MacOs),
             vec![
                 vec!["↵".to_string()],
                 vec!["⌘".to_string(), "⌥".to_string(), "↵".to_string()],
                 vec!["⌘".to_string(), "⇧".to_string(), "W".to_string()],
+            ]
+        );
+        assert_eq!(
+            caps_for(ShortcutPlatform::Other),
+            vec![
+                vec!["Enter".to_string()],
+                vec!["Ctrl".to_string(), "Alt".to_string(), "Enter".to_string()],
+                vec!["Ctrl".to_string(), "Shift".to_string(), "W".to_string()],
             ]
         );
 

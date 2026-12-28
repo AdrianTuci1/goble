@@ -2,6 +2,7 @@ use goble_ui::elements::{
     AppContext, Button, ButtonVariant, ChatSidebar, Container, CrossAxisAlignment, Divider,
     EdgeInsets, Element, Fill, Flex, Icon, MainAxisSize, RoutineItem, Spacer, Text, TopbarButton,
 };
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, SpacingToken};
 
 use super::super::{UiActions, UiSnapshot, WorkspaceRouting};
@@ -152,10 +153,16 @@ pub(crate) fn build_onboarding_tip(app: &AppContext, actions: &UiActions) -> Box
                 .finish(),
         )
         .with_child(
-            Text::new("You're all set. Use Ctrl/Cmd+Arrows to move between panes, Ctrl/Cmd+Space to split, and Cmd+K for commands.")
-                .with_theme_color(ColorToken::Text, app)
-                .with_font_size(12.0)
-                .finish(),
+            Text::new({
+                let command = ShortcutPlatform::CURRENT.command_key();
+                format!(
+                    "You're all set. Use {command}+Arrows to move between panes, \
+                     {command}+Space to split, and {command}+K for commands."
+                )
+            })
+            .with_theme_color(ColorToken::Text, app)
+            .with_font_size(12.0)
+            .finish(),
         )
         .with_child(Spacer::new().finish())
         .with_child(

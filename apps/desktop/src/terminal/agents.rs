@@ -198,11 +198,57 @@ fn is_assignment(token: &str) -> bool {
 }
 
 /// Whether the bare name `program` is in one of the directories on `PATH`.
+///
+/// On Windows a command is usually installed as `name.exe` / `name.cmd`, not
+/// bare `name`, so the lookup tries the exact name and every `PATHEXT`
+/// extension, case-insensitively by way of the filesystem probe.
 fn on_path(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|dir| is_executable_file(&dir.join(program)))
+    let pathext = std::env::var("PATHEXT").ok();
+    on_path_with(
+        std::env::split_paths(&path),
+        program,
+        pathext.as_deref(),
+        is_executable_file,
+    )
+}
+
+/// [`on_path`] with the directories, `PATHEXT` and file probe injected so the
+/// Windows lookup is testable on Linux.
+pub(super) fn on_path_with(
+    dirs: impl IntoIterator<Item = std::path::PathBuf>,
+    program: &str,
+    pathext: Option<&str>,
+    is_executable: impl Fn(&Path) -> bool,
+) -> bool {
+    let extensions: Vec<String> = pathext
+        .map(|value| {
+            value
+                .split(';')
+                .map(str::trim)
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| {
+                    if ext.starts_with('.') {
+                        ext.to_string()
+                    } else {
+                        format!(".{ext}")
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.into_iter().any(|dir| {
+        let direct = dir.join(program);
+        if is_executable(&direct) {
+            return true;
+        }
+        extensions.iter().any(|ext| {
+            let candidate = dir.join(format!("{program}{ext}"));
+            candidate != direct && is_executable(&candidate)
+        })
+    })
 }
 
 /// Whether `path` is a file this machine can execute. Unix asks for any execute

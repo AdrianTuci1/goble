@@ -369,7 +369,7 @@ pub fn build_ssh_target_overlay(
         .with_width(overlay_kit::modal_width(state.window_size.x))
         .with_height_fraction(overlay_kit::MODAL_HEIGHT_FRACTION)
         .with_max_height(overlay_kit::MODAL_MAX_HEIGHT)
-        .with_top_inset(crate::ui::chrome::CHROME_HEIGHT)
+        .with_top_inset(crate::ui::chrome::TOP_CHROME_HEIGHT)
         .with_close_on_escape(true)
         .with_on_close(move || (on_close.borrow_mut())())
         .finish()

@@ -172,3 +172,42 @@ fn a_path_is_installed_only_when_it_is_an_executable_file() {
         "a directory is not a program"
     );
 }
+
+#[test]
+fn windows_command_lookup_tries_pathext_extensions() {
+    use crate::terminal::agents::on_path_with;
+    use std::path::{Path, PathBuf};
+
+    let tools = PathBuf::from("tools");
+    let empty = PathBuf::from("empty");
+    let dirs = vec![tools.clone(), empty];
+    let claude = tools.join("claude.cmd");
+    let codex = tools.join("codex.exe");
+    let exists = |path: &Path| {
+        // Windows path lookups are case-insensitive; simulate that here so the
+        // PATHEXT candidates match the lowercase fixture files on Unix hosts.
+        let shown = path.to_string_lossy().to_ascii_lowercase();
+        shown == claude.to_string_lossy().to_ascii_lowercase()
+            || shown == codex.to_string_lossy().to_ascii_lowercase()
+    };
+    let pathext = Some(".COM;.EXE;.BAT;.CMD");
+
+    assert!(on_path_with(dirs.clone(), "claude", pathext, &exists));
+    assert!(on_path_with(dirs.clone(), "codex", pathext, &exists));
+    assert!(!on_path_with(dirs, "missing", pathext, &exists));
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("agent.cmd"), "@echo off\r\n").expect("write cmd shim");
+    assert!(on_path_with(
+        vec![dir.path().to_path_buf()],
+        "agent",
+        Some(".cmd"),
+        |path| path.is_file()
+    ));
+    assert!(!on_path_with(
+        vec![dir.path().to_path_buf()],
+        "agent",
+        None,
+        |path| path.is_file()
+    ));
+}

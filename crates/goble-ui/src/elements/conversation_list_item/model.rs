@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::shortcut_platform::ShortcutPlatform;
+
 /// Extra height above and below a card's rows. The card is a full-width band,
 /// so without it the card's rows sit flush against the cards above and below
 /// and the digest reads as one block of text.
@@ -352,18 +354,36 @@ pub fn session_quick_strip_width(buttons: usize) -> f32 {
     let n = buttons.max(1) as f32;
     n * SIDEBAR_QUICK_SLOT + (n - 1.0) * SIDEBAR_SESSION_QUICK_GAP
 }
-/// The Command-key shortcut chip's metrics: a small bordered keycap holding
-/// the Command glyph and the shortcut key with no space between them.
+/// The chord-modifier shortcut chip's metrics: a small bordered keycap holding
+/// the platform's chord modifier (`⌘` as an icon on macOS, `Ctrl+` as text on
+/// Linux/Windows) and the shortcut key with no space between them.
 pub const SIDEBAR_SHORTCUT_ICON: f32 = 11.0;
 pub const SIDEBAR_SHORTCUT_KEY_SIZE: f32 = 11.0;
 pub const SIDEBAR_SHORTCUT_KEY_LINE: f32 = 14.0;
 pub const SIDEBAR_SHORTCUT_CHIP_PAD_X: f32 = 4.0;
 pub const SIDEBAR_SHORTCUT_CHIP_PAD_Y: f32 = 1.0;
 pub const SIDEBAR_SHORTCUT_CHIP_RADIUS: f32 = 4.0;
+
+/// The width of the chip's modifier cell: the Command icon on macOS, the
+/// `Ctrl+` prefix text on the platforms whose chord modifier is Ctrl.
+pub fn sidebar_shortcut_modifier_width() -> f32 {
+    if ShortcutPlatform::CURRENT.is_mac() {
+        SIDEBAR_SHORTCUT_ICON
+    } else {
+        measure_text(
+            ShortcutPlatform::CURRENT.command_prefix(),
+            SIDEBAR_SHORTCUT_KEY_SIZE,
+            SIDEBAR_SHORTCUT_KEY_LINE / SIDEBAR_SHORTCUT_KEY_SIZE,
+            f32::INFINITY,
+        )
+        .x
+    }
+}
+
 /// The shortcut chip's layout width for `key` (`"N"` or `"1"`..`"9"`).
 pub fn sidebar_shortcut_chip_width(key: &str) -> f32 {
     2.0 * SIDEBAR_SHORTCUT_CHIP_PAD_X
-        + SIDEBAR_SHORTCUT_ICON
+        + sidebar_shortcut_modifier_width()
         + measure_text(
             key,
             SIDEBAR_SHORTCUT_KEY_SIZE,

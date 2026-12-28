@@ -46,7 +46,8 @@ pub const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 
 /// Extra flags the Windows installer understands, kept in one place because the
 /// updater and the packaging script both depend on them.
-pub const WINDOWS_SILENT_FLAGS: [&str; 4] = ["/SILENT", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/update=1"];
+pub const WINDOWS_SILENT_FLAGS: [&str; 4] =
+    ["/SILENT", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/update=1"];
 
 /// The machine an update is being planned for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,11 +86,21 @@ impl InstallContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallPlan {
     /// Mount the disk image, check the bundle's signature, and swap it in.
-    ReplaceAppBundle { dmg: PathBuf, target: PathBuf, team_id: Option<String> },
+    ReplaceAppBundle {
+        dmg: PathBuf,
+        target: PathBuf,
+        team_id: Option<String>,
+    },
     /// Replace the AppImage file in place.
     ReplaceAppImage { staged: PathBuf, target: PathBuf },
-    /// Run the vendor installer, which handles the swap itself.
-    RunInstaller { installer: PathBuf },
+    /// Run the vendor installer, which handles the swap itself. `install_dir`
+    /// is the directory the running build lives in (from `current_exe`), passed
+    /// to Inno Setup as `/DIR=<dir>` so an update lands back where the app is
+    /// installed instead of in the download staging directory.
+    RunInstaller {
+        installer: PathBuf,
+        install_dir: Option<PathBuf>,
+    },
     /// This install belongs to something else; the user runs a command.
     Manual { command: String, hint: String },
 }
@@ -104,7 +115,7 @@ impl InstallPlan {
             Self::ReplaceAppImage { target, .. } => {
                 format!("Replace {} and restart", target.display())
             }
-            Self::RunInstaller { installer } => {
+            Self::RunInstaller { installer, .. } => {
                 format!("Run the installer {} and restart", installer.display())
             }
             Self::Manual { command, hint } => format!("Run `{command}` to update. {hint}"),
@@ -157,15 +168,19 @@ pub struct UpdatePaths {
 
 impl UpdatePaths {
     pub fn under(goble_home: impl AsRef<Path>) -> Self {
-        Self { root: goble_home.as_ref().join("updates") }
+        Self {
+            root: goble_home.as_ref().join("updates"),
+        }
     }
 
     /// `~/.goble/updates`, or an error when there is no home directory.
     pub fn detect() -> Result<Self, InstallError> {
-        crate::home_dir().map(Self::under).ok_or_else(|| InstallError::Io {
-            path: PathBuf::from("~/.goble/updates"),
-            reason: "the home directory could not be determined".to_owned(),
-        })
+        crate::home_dir()
+            .map(Self::under)
+            .ok_or_else(|| InstallError::Io {
+                path: PathBuf::from("~/.goble/updates"),
+                reason: "the home directory could not be determined".to_owned(),
+            })
     }
 
     pub fn root(&self) -> &Path {
@@ -208,12 +223,18 @@ impl UpdatePaths {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => {
-                return Err(InstallError::Marker { path, reason: err.to_string() });
+                return Err(InstallError::Marker {
+                    path,
+                    reason: err.to_string(),
+                });
             }
         };
         serde_json::from_str(&text)
             .map(Some)
-            .map_err(|err| InstallError::Marker { path, reason: err.to_string() })
+            .map_err(|err| InstallError::Marker {
+                path,
+                reason: err.to_string(),
+            })
     }
 
     /// Write the pending marker. Called before the swap, so a build that never
@@ -221,8 +242,10 @@ impl UpdatePaths {
     pub fn write_pending(&self, pending: &PendingInstall) -> Result<(), InstallError> {
         std::fs::create_dir_all(&self.root).map_err(|err| io_error(&self.root, err))?;
         let path = self.pending_path();
-        let text = serde_json::to_string_pretty(pending)
-            .map_err(|err| InstallError::Marker { path: path.clone(), reason: err.to_string() })?;
+        let text = serde_json::to_string_pretty(pending).map_err(|err| InstallError::Marker {
+            path: path.clone(),
+            reason: err.to_string(),
+        })?;
         let mut bytes = text.into_bytes();
         bytes.push(b'\n');
         write_atomic(&path, &bytes)
@@ -255,9 +278,9 @@ impl UpdatePaths {
     /// path. The copy is what a rollback restores; the original is never moved,
     /// so a failure here leaves the running build untouched.
     pub fn backup(&self, target: &Path) -> Result<PathBuf, InstallError> {
-        let name = target
-            .file_name()
-            .ok_or_else(|| InstallError::NoBackup { path: target.to_path_buf() })?;
+        let name = target.file_name().ok_or_else(|| InstallError::NoBackup {
+            path: target.to_path_buf(),
+        })?;
         let previous_dir = self.previous_dir();
         std::fs::create_dir_all(&previous_dir).map_err(|err| io_error(&previous_dir, err))?;
         let destination = previous_dir.join(name);
@@ -279,11 +302,15 @@ impl UpdatePaths {
         } else if target.is_file() {
             std::fs::copy(target, &destination).map_err(|err| io_error(target, err))?;
         } else {
-            return Err(InstallError::NoBackup { path: target.to_path_buf() });
+            return Err(InstallError::NoBackup {
+                path: target.to_path_buf(),
+            });
         }
 
         if !destination.exists() {
-            return Err(InstallError::NoBackup { path: target.to_path_buf() });
+            return Err(InstallError::NoBackup {
+                path: target.to_path_buf(),
+            });
         }
         Ok(destination)
     }
@@ -335,9 +362,12 @@ impl UpdatePaths {
 
     fn record_failure(&self, pending: &PendingInstall) -> Result<(), InstallError> {
         let path = self.state_path();
-        let mut state = UpdateState::load(&path).map_err(|err| InstallError::State(err.to_string()))?;
+        let mut state =
+            UpdateState::load(&path).map_err(|err| InstallError::State(err.to_string()))?;
         state.record_failed(pending.version.clone(), pending.epoch);
-        state.save(&path).map_err(|err| InstallError::State(err.to_string()))
+        state
+            .save(&path)
+            .map_err(|err| InstallError::State(err.to_string()))
     }
 }
 
@@ -388,9 +418,16 @@ pub enum LocalRollback {
     /// There was no unfinished install.
     None,
     /// The previous copy is back in place; the failed version is recorded.
-    Restored { failed_version: String, failed_epoch: u64, target: PathBuf },
+    Restored {
+        failed_version: String,
+        failed_epoch: u64,
+        target: PathBuf,
+    },
     /// An install never became healthy, and there was no copy to restore.
-    NothingToRestore { failed_version: String, failed_epoch: u64 },
+    NothingToRestore {
+        failed_version: String,
+        failed_epoch: u64,
+    },
 }
 
 impl LocalRollback {
@@ -433,7 +470,11 @@ pub struct InstallRequest {
 
 impl InstallRequest {
     pub fn new(paths: UpdatePaths, version: impl Into<String>, epoch: u64) -> Self {
-        Self { paths, version: version.into(), epoch }
+        Self {
+            paths,
+            version: version.into(),
+            epoch,
+        }
     }
 }
 
@@ -444,7 +485,9 @@ pub fn plan_install(
 ) -> Result<InstallPlan, InstallError> {
     let staged_path = staged.path.clone();
     let name = staged.file_name();
-    let extension = staged_path.extension().map(|ext| ext.to_string_lossy().to_lowercase());
+    let extension = staged_path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase());
 
     match context.os.as_str() {
         "macos" if extension.as_deref() == Some("dmg") => {
@@ -470,7 +513,10 @@ pub fn plan_install(
             Ok(package_manager_plan(&staged_path, extension.as_deref()))
         }
         "windows" if matches!(extension.as_deref(), Some("exe") | Some("msi")) => {
-            Ok(InstallPlan::RunInstaller { installer: staged_path })
+            Ok(InstallPlan::RunInstaller {
+                installer: staged_path,
+                install_dir: context.current_exe.parent().map(Path::to_path_buf),
+            })
         }
         _ => Ok(InstallPlan::Manual {
             command: format!("open '{}'", staged_path.display()),
@@ -497,6 +543,17 @@ fn package_manager_plan(staged: &Path, extension: Option<&str>) -> InstallPlan {
             command: format!("chmod +x '{path}' && ./'{}'", staged.file_name().unwrap_or_default().to_string_lossy()),
             hint: "This copy is not running as an AppImage, so it cannot replace itself.".to_owned(),
         },
+        Some("gz")
+            if staged
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".tar.gz")) =>
+        {
+            InstallPlan::Manual {
+                command: format!("tar -xzf '{path}'"),
+                hint: "This installation is a plain tarball, so it updates by hand: extract the archive, replace the binaries in the directory where you installed Goble, and restart the app.".to_owned(),
+            }
+        }
         _ => InstallPlan::Manual {
             command: format!("open '{path}'"),
             hint: "Install this archive by hand.".to_owned(),
@@ -507,8 +564,25 @@ fn package_manager_plan(staged: &Path, extension: Option<&str>) -> InstallPlan {
 /// The `*.app` bundle a path belongs to, if any.
 pub fn bundle_root(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
-        .find(|ancestor| ancestor.extension().is_some_and(|extension| extension == "app"))
+        .find(|ancestor| {
+            ancestor
+                .extension()
+                .is_some_and(|extension| extension == "app")
+        })
         .map(Path::to_path_buf)
+}
+
+/// Arguments passed to the Windows Inno Setup updater. Separate from spawning
+/// so the `/DIR` target and silent flags are unit-testable on any host.
+pub fn windows_installer_args(install_dir: Option<&Path>) -> Vec<String> {
+    let mut args: Vec<String> = WINDOWS_SILENT_FLAGS
+        .iter()
+        .map(|flag| (*flag).to_owned())
+        .collect();
+    if let Some(directory) = install_dir {
+        args.push(format!("/DIR={}", directory.display()));
+    }
+    args
 }
 
 impl InstallPlan {
@@ -532,34 +606,46 @@ impl InstallPlan {
                     let _ = std::fs::remove_file(request.paths.pending_path());
                     return Err(err);
                 }
-                Ok(InstallOutcome::Applied { restart_required: true })
+                Ok(InstallOutcome::Applied {
+                    restart_required: true,
+                })
             }
-            Self::RunInstaller { installer } => {
+            Self::RunInstaller {
+                installer,
+                install_dir,
+            } => {
                 let mut command = Command::new(installer);
-                command.args(WINDOWS_SILENT_FLAGS);
-                if let Some(directory) = installer.parent() {
-                    command.arg(format!("/DIR={}", directory.display()));
-                }
+                command.args(windows_installer_args(install_dir.as_deref()));
                 let child = command.spawn().map_err(|err| InstallError::Spawn {
                     program: installer.display().to_string(),
                     reason: err.to_string(),
                 })?;
                 reap_detached(child, "goble-installer-reaper");
-                Ok(InstallOutcome::Applied { restart_required: true })
+                Ok(InstallOutcome::Applied {
+                    restart_required: true,
+                })
             }
-            Self::ReplaceAppBundle { dmg, target, team_id } => {
+            Self::ReplaceAppBundle {
+                dmg,
+                target,
+                team_id,
+            } => {
                 let previous = request.paths.backup(target)?;
                 let pending =
                     PendingInstall::for_bundle(&request.version, request.epoch, target.clone())
                         .with_previous(Some(previous));
                 request.paths.write_pending(&pending)?;
-                let script = bundle_swap_script(dmg, target, std::process::id(), team_id.as_deref());
+                let script =
+                    bundle_swap_script(dmg, target, std::process::id(), team_id.as_deref());
                 spawn_script(&script)?;
-                Ok(InstallOutcome::Applied { restart_required: true })
+                Ok(InstallOutcome::Applied {
+                    restart_required: true,
+                })
             }
-            Self::Manual { command, hint } => {
-                Ok(InstallOutcome::NeedsUser { command: command.clone(), hint: hint.clone() })
-            }
+            Self::Manual { command, hint } => Ok(InstallOutcome::NeedsUser {
+                command: command.clone(),
+                hint: hint.clone(),
+            }),
         }
     }
 }
@@ -595,9 +681,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), InstallError> {
 /// Put `previous` back over `target`, leaving at least one working copy at every
 /// step: the copy is made beside the target and renamed into place.
 fn restore(previous: &Path, target: &Path) -> Result<(), InstallError> {
-    let name = target
-        .file_name()
-        .ok_or_else(|| InstallError::NoBackup { path: target.to_path_buf() })?;
+    let name = target.file_name().ok_or_else(|| InstallError::NoBackup {
+        path: target.to_path_buf(),
+    })?;
     let failed = target.with_file_name(format!("{}.failed", name.to_string_lossy()));
 
     if previous.is_dir() {
@@ -618,7 +704,6 @@ fn restore(previous: &Path, target: &Path) -> Result<(), InstallError> {
     std::fs::rename(&staged, target).map_err(|err| io_error(target, err))
 }
 
-
 /// Replace one file with another, across a device boundary if need be.
 ///
 /// The replaced file is always left executable: an AppImage that loses its
@@ -635,8 +720,7 @@ fn replace_file(staged: &Path, target: &Path) -> Result<(), InstallError> {
         name.push(".new");
         PathBuf::from(name)
     };
-    std::fs::copy(staged, &temporary)
-        .map_err(|err| io_error(&temporary, err))?;
+    std::fs::copy(staged, &temporary).map_err(|err| io_error(&temporary, err))?;
     make_executable(&temporary)?;
     std::fs::rename(&temporary, target).map_err(|err| io_error(target, err))?;
     let _ = std::fs::remove_file(staged);
@@ -646,7 +730,9 @@ fn replace_file(staged: &Path, target: &Path) -> Result<(), InstallError> {
 #[cfg(unix)]
 fn make_executable(path: &Path) -> Result<(), InstallError> {
     use std::os::unix::fs::PermissionsExt as _;
-    let mut permissions = std::fs::metadata(path).map_err(|err| io_error(path, err))?.permissions();
+    let mut permissions = std::fs::metadata(path)
+        .map_err(|err| io_error(path, err))?
+        .permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(path, permissions).map_err(|err| io_error(path, err))
 }
@@ -657,7 +743,10 @@ fn make_executable(_path: &Path) -> Result<(), InstallError> {
 }
 
 fn io_error(path: &Path, err: std::io::Error) -> InstallError {
-    InstallError::Io { path: path.to_path_buf(), reason: err.to_string() }
+    InstallError::Io {
+        path: path.to_path_buf(),
+        reason: err.to_string(),
+    }
 }
 
 /// Start a detached shell that waits for this process to exit and then swaps
@@ -672,7 +761,10 @@ fn spawn_script(script: &str) -> Result<(), InstallError> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|err| InstallError::Spawn { program: "/bin/sh".to_owned(), reason: err.to_string() })?;
+        .map_err(|err| InstallError::Spawn {
+            program: "/bin/sh".to_owned(),
+            reason: err.to_string(),
+        })?;
     reap_detached(child, "goble-swap-reaper");
     Ok(())
 }
@@ -770,8 +862,8 @@ echo "update complete"
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::StagedArtifact;
-    use crate::manifest::Artifact;
+    use crate::client::{decide_update, parse_version, CheckOutcome, StagedArtifact};
+    use crate::manifest::{Artifact, Channel, ChannelManifest};
     use std::path::PathBuf;
 
     fn staged(path: &str) -> StagedArtifact {
@@ -791,16 +883,17 @@ mod tests {
     #[test]
     fn a_bundle_is_found_from_the_executable_inside_it() {
         let exe = Path::new("/Applications/Goble.app/Contents/MacOS/goble-app");
-        assert_eq!(bundle_root(exe), Some(PathBuf::from("/Applications/Goble.app")));
+        assert_eq!(
+            bundle_root(exe),
+            Some(PathBuf::from("/Applications/Goble.app"))
+        );
         assert_eq!(bundle_root(Path::new("/usr/local/bin/goble-app")), None);
     }
 
     #[test]
     fn a_dmg_next_to_a_bundle_is_planned_as_a_swap() {
-        let context = InstallContext::for_os(
-            "macos",
-            "/Applications/Goble.app/Contents/MacOS/goble-app",
-        );
+        let context =
+            InstallContext::for_os("macos", "/Applications/Goble.app/Contents/MacOS/goble-app");
         let plan = plan_install(&context, &staged("Goble-0.2.0-arm64.dmg")).unwrap();
         assert_eq!(
             plan,
@@ -826,7 +919,11 @@ mod tests {
     fn an_appimage_replaces_itself() {
         let mut context = InstallContext::for_os("linux", "/home/ana/Applications/Goble.AppImage");
         context.appimage = Some(PathBuf::from("/home/ana/Applications/Goble.AppImage"));
-        let plan = plan_install(&context, &staged("/tmp/updates/Goble-0.2.0-x86_64.AppImage")).unwrap();
+        let plan = plan_install(
+            &context,
+            &staged("/tmp/updates/Goble-0.2.0-x86_64.AppImage"),
+        )
+        .unwrap();
         assert_eq!(
             plan,
             InstallPlan::ReplaceAppImage {
@@ -842,21 +939,266 @@ mod tests {
 
         let plan = plan_install(&context, &staged("/tmp/updates/goble_0.2.0_amd64.deb")).unwrap();
         assert!(matches!(plan, InstallPlan::Manual { .. }), "{plan:?}");
-        assert!(plan.description().contains("apt install"), "{}", plan.description());
+        assert!(
+            plan.description().contains("apt install"),
+            "{}",
+            plan.description()
+        );
 
         let plan = plan_install(&context, &staged("/tmp/updates/goble-0.2.0.x86_64.rpm")).unwrap();
-        assert!(plan.description().contains("dnf install"), "{}", plan.description());
+        assert!(
+            plan.description().contains("dnf install"),
+            "{}",
+            plan.description()
+        );
 
-        let plan = plan_install(&context, &staged("/tmp/updates/Goble-0.2.0-x86_64.AppImage")).unwrap();
-        assert!(plan.description().contains("chmod +x"), "{}", plan.description());
+        let plan = plan_install(
+            &context,
+            &staged("/tmp/updates/Goble-0.2.0-x86_64.AppImage"),
+        )
+        .unwrap();
+        assert!(
+            plan.description().contains("chmod +x"),
+            "{}",
+            plan.description()
+        );
+
+        let plan = plan_install(
+            &context,
+            &staged("/tmp/updates/goble-0.2.0-linux-x86_64.tar.gz"),
+        )
+        .unwrap();
+        assert!(matches!(plan, InstallPlan::Manual { .. }), "{plan:?}");
+        assert!(
+            plan.description().contains("tar -xzf"),
+            "{}",
+            plan.description()
+        );
+        assert!(
+            plan.description().contains("replace the binaries"),
+            "{}",
+            plan.description()
+        );
     }
 
     #[test]
-    fn a_windows_installer_is_run() {
-        let context = InstallContext::for_os("windows", r"C:\Users\ana\AppData\Local\Goble\goble-app.exe");
+    fn a_windows_installer_is_run_with_the_current_install_directory() {
+        let install_dir = std::env::temp_dir().join("goble-install-dir-test");
+        let exe = install_dir.join("goble-app.exe");
+        let context = InstallContext::for_os("windows", &exe);
         let plan = plan_install(&context, &staged(r"C:\Temp\GobleSetup.exe")).unwrap();
-        assert_eq!(plan, InstallPlan::RunInstaller { installer: PathBuf::from(r"C:\Temp\GobleSetup.exe") });
+        assert_eq!(
+            plan,
+            InstallPlan::RunInstaller {
+                installer: PathBuf::from(r"C:\Temp\GobleSetup.exe"),
+                install_dir: Some(install_dir.clone()),
+            }
+        );
         assert!(plan.needs_restart());
+
+        let args = windows_installer_args(Some(&install_dir));
+        for flag in WINDOWS_SILENT_FLAGS {
+            assert!(args.iter().any(|arg| arg == flag), "{args:?}");
+        }
+        assert!(
+            args.iter()
+                .any(|arg| arg == &format!("/DIR={}", install_dir.display())),
+            "{args:?}"
+        );
+        assert_eq!(
+            windows_installer_args(None),
+            WINDOWS_SILENT_FLAGS
+                .iter()
+                .map(|flag| (*flag).to_owned())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn applying_a_windows_installer_spawns_it_with_flags_and_install_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = UpdatePaths::under(home.path());
+        let log = dir.path().join("installer-args.log");
+        let installer = dir.path().join("GobleSetup.exe");
+        std::fs::write(
+            &installer,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let install_dir = dir.path().join("Goble");
+        let plan = InstallPlan::RunInstaller {
+            installer: installer.clone(),
+            install_dir: Some(install_dir.clone()),
+        };
+        assert_eq!(
+            plan.apply(&request(&paths, "0.2.0", 7)).unwrap(),
+            InstallOutcome::Applied {
+                restart_required: true
+            }
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !log.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let written = std::fs::read_to_string(&log).expect("installer args log");
+        for flag in WINDOWS_SILENT_FLAGS {
+            assert!(written.lines().any(|line| line == flag), "{written}");
+        }
+        assert!(
+            written
+                .lines()
+                .any(|line| line == format!("/DIR={}", install_dir.display())),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_offers_and_applies_the_linux_appimage_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = UpdatePaths::under(home.path());
+        let digest = "b".repeat(64);
+        let manifest = ChannelManifest::parse(&format!(
+            r#"{{
+                "schema": 2,
+                "channels": {{
+                    "stable": {{
+                        "version": "0.2.0",
+                        "epoch": 7,
+                        "yanked": [],
+                        "artifacts": [{{
+                            "os": "linux",
+                            "arch": "x86_64",
+                            "url": "https://releases.goble.dev/v0.2.0/Goble-0.2.0-x86_64.AppImage",
+                            "sha256": "{digest}",
+                            "size": 13
+                        }}]
+                    }}
+                }}
+            }}"#
+        ))
+        .unwrap();
+        let release = manifest.release(Channel::Stable).unwrap();
+        let outcome = decide_update(
+            Channel::Stable,
+            release,
+            parse_version("0.1.0").unwrap(),
+            0,
+            "linux",
+            "x86_64",
+            true,
+        )
+        .unwrap();
+        let CheckOutcome::Available(update) = outcome else {
+            panic!("expected an available update, got {outcome:?}");
+        };
+
+        let staged_path = paths.downloads_dir().join("Goble-0.2.0-x86_64.AppImage");
+        std::fs::create_dir_all(paths.downloads_dir()).unwrap();
+        std::fs::write(&staged_path, b"the new build").unwrap();
+        let staged = StagedArtifact {
+            path: staged_path.clone(),
+            artifact: update.artifact.clone(),
+            digest,
+        };
+        let target = dir.path().join("Goble-0.1.0.AppImage");
+        std::fs::write(&target, b"the old build").unwrap();
+        let mut context = InstallContext::for_os("linux", &target);
+        context.appimage = Some(target.clone());
+        let plan = plan_install(&context, &staged).unwrap();
+        assert_eq!(
+            plan,
+            InstallPlan::ReplaceAppImage {
+                staged: staged_path.clone(),
+                target: target.clone(),
+            }
+        );
+        assert_eq!(
+            plan.apply(&request(&paths, "0.2.0", 7)).unwrap(),
+            InstallOutcome::Applied {
+                restart_required: true
+            }
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"the new build");
+        assert_eq!(
+            std::fs::read(paths.previous_dir().join("Goble-0.1.0.AppImage")).unwrap(),
+            b"the old build"
+        );
+        let pending = paths.pending().unwrap().expect("pending marker");
+        assert_eq!((pending.version.as_str(), pending.epoch), ("0.2.0", 7));
+        assert_eq!(paths.mark_healthy().unwrap().expect("confirmed").epoch, 7);
+    }
+
+    #[test]
+    fn a_manifest_offers_and_plans_the_windows_installer_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let digest = "c".repeat(64);
+        let manifest = ChannelManifest::parse(&format!(
+            r#"{{
+                "schema": 2,
+                "channels": {{
+                    "stable": {{
+                        "version": "0.2.0",
+                        "epoch": 7,
+                        "yanked": [],
+                        "artifacts": [{{
+                            "os": "windows",
+                            "arch": "x86_64",
+                            "url": "https://releases.goble.dev/v0.2.0/Goble-0.2.0-win-x64-setup.exe",
+                            "sha256": "{digest}",
+                            "size": 13
+                        }}]
+                    }}
+                }}
+            }}"#
+        ))
+        .unwrap();
+        let release = manifest.release(Channel::Stable).unwrap();
+        let outcome = decide_update(
+            Channel::Stable,
+            release,
+            parse_version("0.1.0").unwrap(),
+            0,
+            "windows",
+            "x86_64",
+            true,
+        )
+        .unwrap();
+        let CheckOutcome::Available(update) = outcome else {
+            panic!("expected an available update, got {outcome:?}");
+        };
+        let install_dir = dir.path().join("Programs").join("Goble");
+        let exe = install_dir.join("goble-app.exe");
+        let context = InstallContext::for_os("windows", &exe);
+        let staged_path = dir.path().join("Goble-0.2.0-win-x64-setup.exe");
+        std::fs::write(&staged_path, b"the new build").unwrap();
+        let staged = StagedArtifact {
+            path: staged_path.clone(),
+            artifact: update.artifact.clone(),
+            digest,
+        };
+        let plan = plan_install(&context, &staged).unwrap();
+        assert_eq!(
+            plan,
+            InstallPlan::RunInstaller {
+                installer: staged_path,
+                install_dir: Some(install_dir.clone()),
+            }
+        );
+        let args = windows_installer_args(Some(&install_dir));
+        assert!(args.iter().any(|arg| arg == "/update=1"), "{args:?}");
+        assert!(
+            args.iter()
+                .any(|arg| arg == &format!("/DIR={}", install_dir.display())),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -899,10 +1241,15 @@ mod tests {
         let target = install.path().join("Goble.AppImage");
         std::fs::write(&target, b"the old build").unwrap();
 
-        let plan = InstallPlan::ReplaceAppImage { staged: staged_path.clone(), target: target.clone() };
+        let plan = InstallPlan::ReplaceAppImage {
+            staged: staged_path.clone(),
+            target: target.clone(),
+        };
         assert_eq!(
             plan.apply(&request(&paths, "0.2.0", 7)).unwrap(),
-            InstallOutcome::Applied { restart_required: true }
+            InstallOutcome::Applied {
+                restart_required: true
+            }
         );
 
         // The replaced bytes are kept, and the pending marker names what is in
@@ -950,11 +1297,20 @@ mod tests {
 
         assert!(script.contains("while kill -0 4242"), "{script}");
         assert!(script.contains("hdiutil attach"), "{script}");
-        assert!(script.contains("/tmp/updates/Goble-0.2.0-arm64.dmg"), "{script}");
+        assert!(
+            script.contains("/tmp/updates/Goble-0.2.0-arm64.dmg"),
+            "{script}"
+        );
         assert!(script.contains("Goble.app.old"), "{script}");
-        assert!(script.contains("leaf[subject.OU] = \"ABCDE12345\""), "{script}");
+        assert!(
+            script.contains("leaf[subject.OU] = \"ABCDE12345\""),
+            "{script}"
+        );
         assert!(script.contains("/usr/bin/open -n"), "{script}");
-        assert!(script.trim_end().ends_with("echo \"update complete\""), "{script}");
+        assert!(
+            script.trim_end().ends_with("echo \"update complete\""),
+            "{script}"
+        );
     }
 
     #[test]
@@ -1001,7 +1357,11 @@ mod tests {
         let backup = paths.backup(&bundle).unwrap();
         assert!(backup.is_dir());
         assert_eq!(build_of(&backup), "0.1.0");
-        assert_eq!(build_of(&bundle), "0.1.0", "the running bundle is never moved");
+        assert_eq!(
+            build_of(&bundle),
+            "0.1.0",
+            "the running bundle is never moved"
+        );
     }
 
     #[test]
@@ -1014,10 +1374,17 @@ mod tests {
         std::fs::write(&staged, b"new").unwrap();
         let target = staging.path().join("does-not-exist");
 
-        let plan = InstallPlan::ReplaceAppImage { staged: staged.clone(), target };
+        let plan = InstallPlan::ReplaceAppImage {
+            staged: staged.clone(),
+            target,
+        };
         let error = plan.apply(&request(&paths, "0.2.0", 7)).unwrap_err();
         assert!(matches!(error, InstallError::NoBackup { .. }), "{error}");
-        assert_eq!(std::fs::read(&staged).unwrap(), b"new", "the staged build is kept");
+        assert_eq!(
+            std::fs::read(&staged).unwrap(),
+            b"new",
+            "the staged build is kept"
+        );
         assert!(paths.pending().unwrap().is_none());
     }
 
@@ -1025,7 +1392,8 @@ mod tests {
     fn a_healthy_install_clears_the_pending_marker() {
         let home = tempfile::tempdir().unwrap();
         let paths = UpdatePaths::under(home.path());
-        let pending = PendingInstall::for_appimage("0.2.0", 7, PathBuf::from("/tmp/Goble.AppImage"));
+        let pending =
+            PendingInstall::for_appimage("0.2.0", 7, PathBuf::from("/tmp/Goble.AppImage"));
         paths.write_pending(&pending).unwrap();
 
         assert!(paths.pending().unwrap().is_some());
@@ -1096,7 +1464,10 @@ mod tests {
             )
             .unwrap();
 
-        assert!(matches!(paths.recover().unwrap(), LocalRollback::Restored { .. }));
+        assert!(matches!(
+            paths.recover().unwrap(),
+            LocalRollback::Restored { .. }
+        ));
         assert_eq!(build_of(&target), "good");
         #[cfg(unix)]
         {
@@ -1131,7 +1502,10 @@ mod tests {
         );
         assert!(!outcome.restart_required());
         assert_eq!(
-            UpdateState::load(&paths.state_path()).unwrap().failed_version.as_deref(),
+            UpdateState::load(&paths.state_path())
+                .unwrap()
+                .failed_version
+                .as_deref(),
             Some("0.2.1")
         );
     }
@@ -1141,7 +1515,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = UpdatePaths::under(home.path());
         paths
-            .write_pending(&PendingInstall::for_appimage("0.2.0", 7, PathBuf::from("/tmp/x")))
+            .write_pending(&PendingInstall::for_appimage(
+                "0.2.0",
+                7,
+                PathBuf::from("/tmp/x"),
+            ))
             .unwrap();
         std::fs::write(paths.healthy_path(), "2026-10-01T00:00:00Z\n").unwrap();
 

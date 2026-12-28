@@ -339,6 +339,22 @@ impl RootView {
         if !file_refreshes.is_empty() {
             self.file_cache.borrow_mut().invalidate(&file_refreshes);
         }
+        // The Wry download handler reads this shared cell, so a Change in
+        // Settings → Browser takes effect for the very next download.
+        let browser_download_dir = {
+            let state = self.state.borrow();
+            let configured = state.settings.browser_download_dir.trim();
+            let dir = if configured.is_empty() {
+                crate::state::home_directory()
+                    .map(|home| format!("{}/Downloads", home.trim_end_matches('/')))
+                    .unwrap_or_else(|| "~/Downloads".to_string())
+            } else {
+                configured.to_string()
+            };
+            crate::state::expand_path(&dir)
+        };
+        self.window_control
+            .set_browser_download_dir(&browser_download_dir);
         let snapshot = {
             let s = self.state.borrow();
             let pane_chat = s.pane_chat_snapshot();
@@ -614,22 +630,41 @@ impl RootView {
                                         .with_icon("folder")
                                         .with_separator_before()
                                         .with_on_select(move || {
-                                            let Some(path) =
-                                                goble_ui::platform::current::pick_directory()
-                                            else {
-                                                return;
-                                            };
-                                            let mut state = choose_state.borrow_mut();
-                                            state.leave_content_pages();
-                                            state.set_active_pane_path(path.clone());
-                                            if let (Some(chat), Some(desktop)) = (
-                                                state.pane_conversation_id(state.active_pane_id),
-                                                choose_desktop.as_ref(),
+                                            match goble_ui::platform::current::pick(
+                                                goble_ui::platform::current::PickRequest::Directory,
                                             ) {
-                                                if let Err(e) =
-                                                    desktop.set_chat_working_dir(&chat, &path)
-                                                {
-                                                    log::warn!("set_chat_working_dir failed: {e}");
+                                                goble_ui::platform::current::PickOutcome::Picked(
+                                                    paths,
+                                                ) => {
+                                                    let Some(path) = paths.into_iter().next() else {
+                                                        return;
+                                                    };
+                                                    let mut state = choose_state.borrow_mut();
+                                                    state.leave_content_pages();
+                                                    state.set_active_pane_path(path.clone());
+                                                    if let (Some(chat), Some(desktop)) = (
+                                                        state.pane_conversation_id(
+                                                            state.active_pane_id,
+                                                        ),
+                                                        choose_desktop.as_ref(),
+                                                    ) {
+                                                        if let Err(e) =
+                                                            desktop.set_chat_working_dir(
+                                                                &chat, &path,
+                                                            )
+                                                        {
+                                                            log::warn!(
+                                                                "set_chat_working_dir failed: {e}"
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                goble_ui::platform::current::PickOutcome::Cancelled => {}
+                                                goble_ui::platform::current::PickOutcome::Unavailable => {
+                                                    crate::actions::picker::report_unavailable(
+                                                        &mut choose_state.borrow_mut(),
+                                                        "folder",
+                                                    );
                                                 }
                                             }
                                         }),

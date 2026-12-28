@@ -282,6 +282,13 @@ pub fn build_ui(context: &BuildContext<'_>) -> Box<dyn Element> {
     // right of the sidebar is hidden; only the sidebar column remains.
     // The general topbar stays mounted above the Settings sheet: the sheet
     // begins under it (see the overlay's top inset) and never disables it.
+    // Linux/Windows: the dedicated custom title-bar row sits at the very top of
+    // the window, above the existing general chrome row. macOS keeps its
+    // native transparent titlebar/native lights and draws no extra row.
+    #[cfg(not(target_os = "macos"))]
+    {
+        shell_col = shell_col.with_child(chrome::build_title_bar(app, state, actions));
+    }
     shell_col = shell_col.with_child(chrome::build_chrome_row(app, state, actions));
     shell_col = shell_col.with_child(Expanded::new(body).finish());
 

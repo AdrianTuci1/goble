@@ -92,6 +92,10 @@ pub(crate) fn icon_atlas_name(name: IconName) -> IconName {
         "x" => "x-close",
         "minimize" => "minimize-01",
         "maximize" => "maximize-01",
+        // The custom window controls' restore state reuses the pane chrome's
+        // restore glyph; the alias keeps the window-control call site named
+        // for its state.
+        "restore" => "fullscreen-exit",
         "menu" | "hamburger" => "menu-01",
         "search" => "search",
         "bell" | "notification" => "bell",

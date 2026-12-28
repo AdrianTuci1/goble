@@ -928,10 +928,22 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ShellBindings {
                 .set_ssh_target_focus(focused);
         })),
         on_ssh_choose_config: Rc::new(RefCell::new(move || {
-            let Some(path) = goble_ui::platform::current::pick_file() else {
-                return;
-            };
-            on_ssh_choose_config.borrow_mut().choose_ssh_config(path);
+            match goble_ui::platform::current::pick(
+                goble_ui::platform::current::PickRequest::Files { multiple: false },
+            ) {
+                goble_ui::platform::current::PickOutcome::Picked(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        on_ssh_choose_config.borrow_mut().choose_ssh_config(path);
+                    }
+                }
+                goble_ui::platform::current::PickOutcome::Cancelled => {}
+                goble_ui::platform::current::PickOutcome::Unavailable => {
+                    crate::actions::picker::report_unavailable(
+                        &mut on_ssh_choose_config.borrow_mut(),
+                        "file",
+                    );
+                }
+            }
         })),
         on_ssh_target_connect: {
             let desktop = desktop_ssh_target.clone();

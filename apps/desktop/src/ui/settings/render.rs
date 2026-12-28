@@ -22,13 +22,14 @@ use goble_ui::elements::settings::{
 };
 use goble_ui::elements::{
     AppContext, AppMark, Axis, Code, ConstrainedBox, Container, CrossAxisAlignment, Divider,
-    Element, EventContext, Empty, Expanded, Fill, Flex, Icon, IconButton, LayoutContext,
+    Element, Empty, EventContext, Expanded, Fill, Flex, Icon, IconButton, LayoutContext,
     MainAxisAlignment, MainAxisSize, PaintContext, Point, Scrollable, SearchInput, SizeConstraint,
     Text, TextSpan, Tooltip, TooltipPosition,
 };
 use goble_ui::event::DispatchedEvent;
 use goble_ui::geometry::{rectf, vec2f, Vector2F};
 use goble_ui::platform::text_atlas::FontWeight;
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, FontFamily};
 
 use crate::ui::SettingsCategory;
@@ -1468,7 +1469,8 @@ mod tests {
         let commands = render_element(&mut page, vec2f(900.0, 2400.0), &app);
 
         // The chips draw the grouped chord before the trash button.
-        assert!(texts(&commands).iter().any(|text| text == "⌘ + K"));
+        let expected = ShortcutPlatform::CURRENT.chips(&["⌘", "K"]);
+        assert!(texts(&commands).iter().any(|text| *text == expected));
 
         let (origin, size) = commands
             .iter()

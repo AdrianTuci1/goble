@@ -181,7 +181,7 @@ impl UiState {
         let configured = self.settings.browser_download_dir.trim();
         let dir = if configured.is_empty() {
             crate::state::home_directory()
-                .map(|home| format!("{}/Downloads", home.trim_end_matches('/')))
+                .map(|home| goble_ui::path_util::join(&home, "Downloads"))
                 .unwrap_or_else(|| "~/Downloads".to_string())
         } else {
             configured.to_string()
@@ -609,6 +609,44 @@ mod tests {
             vec!["src", "README.md"],
             "the folded subtree is hidden"
         );
+    }
+
+    #[test]
+    fn the_changed_file_tree_groups_windows_backslash_paths() {
+        let files = vec![
+            DiffFileDetail {
+                path: r"src\ui\main.rs".to_string(),
+                ..DiffFileDetail::default()
+            },
+            DiffFileDetail {
+                path: r"src\lib.rs".to_string(),
+                ..DiffFileDetail::default()
+            },
+            DiffFileDetail {
+                path: "README.md".to_string(),
+                ..DiffFileDetail::default()
+            },
+        ];
+        let rows = tree_rows(&files, &BTreeSet::new());
+        let shown: Vec<(&str, usize)> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.depth))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("src", 0),
+                ("ui", 1),
+                ("main.rs", 2),
+                ("lib.rs", 1),
+                ("README.md", 0),
+            ],
+            "backslash paths nest exactly like slash paths"
+        );
+        let folded: BTreeSet<String> = ["src".to_string()].into_iter().collect();
+        let rows = tree_rows(&files, &folded);
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, vec!["src", "README.md"]);
     }
 
     /// A file with no old lines is added, one with no new lines is deleted, and

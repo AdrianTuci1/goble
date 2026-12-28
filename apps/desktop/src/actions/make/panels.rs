@@ -6,6 +6,7 @@ use super::git::*;
 use super::search::*;
 use super::spaces::*;
 use super::*;
+use goble_ui::platform::current::{PickOutcome, PickRequest};
 
 pub(super) struct PanelsBindings {
     pub on_menu: Rc<RefCell<dyn FnMut()>>,
@@ -656,11 +657,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         state.request_diff_refresh(pane_id);
                     }
                     DiffPanelAction::DownloadFile(path) => {
-                        let name = path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(path.as_str())
-                            .to_string();
+                        let name = goble_ui::path_util::basename(&path).to_string();
                         match state.download_file(&path) {
                             Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
                             Err(reason) => {
@@ -955,11 +952,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     }
                 },
                 FileViewAction::DownloadFile(path) => {
-                    let name = path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(path.as_str())
-                        .to_string();
+                    let name = goble_ui::path_util::basename(&path).to_string();
                     match state.download_file(&path) {
                         Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
                         Err(reason) => {
@@ -1132,47 +1125,78 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
         // nothing. It writes no conversation: the separate "New conversation"
         // row, and each workspace row's own New-session control, do that.
         on_add_workspace: Rc::new(RefCell::new(move || {
-            let Some(path) = goble_ui::platform::current::pick_directory() else {
-                return;
-            };
-            let mut state = on_add_workspace.borrow_mut();
-            state.add_workspace(&path, desktop_add_workspace.as_deref());
+            match goble_ui::platform::current::pick(PickRequest::Directory) {
+                PickOutcome::Picked(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        let mut state = on_add_workspace.borrow_mut();
+                        state.add_workspace(&path, desktop_add_workspace.as_deref());
+                    }
+                }
+                PickOutcome::Cancelled => {}
+                PickOutcome::Unavailable => {
+                    crate::actions::picker::report_unavailable(
+                        &mut on_add_workspace.borrow_mut(),
+                        "folder",
+                    );
+                }
+            }
         })),
         on_bind_project: Rc::new(RefCell::new(move || {
-            let Some(path) = goble_ui::platform::current::pick_directory() else {
-                return;
-            };
-            let mut state = on_bind_project.borrow_mut();
-            state.leave_content_pages();
-            state.set_active_pane_path(path.clone());
-            if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
-                if let Some(desktop) = desktop_bind_project.as_ref() {
-                    if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
-                        log::warn!("set_chat_working_dir failed: {e}");
+            match goble_ui::platform::current::pick(PickRequest::Directory) {
+                PickOutcome::Picked(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        let mut state = on_bind_project.borrow_mut();
+                        state.leave_content_pages();
+                        state.set_active_pane_path(path.clone());
+                        if let Some(chat) = state.pane_conversation_id(state.active_pane_id) {
+                            if let Some(desktop) = desktop_bind_project.as_ref() {
+                                if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                                    log::warn!("set_chat_working_dir failed: {e}");
+                                }
+                            }
+                        }
                     }
+                }
+                PickOutcome::Cancelled => {}
+                PickOutcome::Unavailable => {
+                    crate::actions::picker::report_unavailable(
+                        &mut on_bind_project.borrow_mut(),
+                        "folder",
+                    );
                 }
             }
         })),
         on_new_project_conversation: Rc::new(RefCell::new(move || {
-            let Some(path) = goble_ui::platform::current::pick_directory() else {
-                return;
-            };
-            let mut state = on_new_project_conversation.borrow_mut();
-            state.leave_content_pages();
-            create_conversation_space(
-                &mut state,
-                &create_medium_new_project,
-                desktop_new_project_conversation.as_ref(),
-                NEW_CONVERSATION_TITLE,
-                None,
-            );
-            let pane = state.active_pane_id;
-            state.set_active_pane_path(path.clone());
-            if let Some(chat) = state.pane_conversation_id(pane) {
-                if let Some(desktop) = desktop_new_project_conversation.as_ref() {
-                    if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
-                        log::warn!("set_chat_working_dir failed: {e}");
+            match goble_ui::platform::current::pick(PickRequest::Directory) {
+                PickOutcome::Picked(paths) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let mut state = on_new_project_conversation.borrow_mut();
+                    state.leave_content_pages();
+                    create_conversation_space(
+                        &mut state,
+                        &create_medium_new_project,
+                        desktop_new_project_conversation.as_ref(),
+                        NEW_CONVERSATION_TITLE,
+                        None,
+                    );
+                    let pane = state.active_pane_id;
+                    state.set_active_pane_path(path.clone());
+                    if let Some(chat) = state.pane_conversation_id(pane) {
+                        if let Some(desktop) = desktop_new_project_conversation.as_ref() {
+                            if let Err(e) = desktop.set_chat_working_dir(&chat, &path) {
+                                log::warn!("set_chat_working_dir failed: {e}");
+                            }
+                        }
                     }
+                }
+                PickOutcome::Cancelled => {}
+                PickOutcome::Unavailable => {
+                    crate::actions::picker::report_unavailable(
+                        &mut on_new_project_conversation.borrow_mut(),
+                        "folder",
+                    );
                 }
             }
         })),
@@ -1202,56 +1226,89 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
         // gesture. A completed Add Folder/Add Resource closes the dialog and
         // updates the project; Skip/X close it without touching anything.
         on_new_project: Rc::new(RefCell::new(move |action: NewProjectAction| {
-            let mut state = on_new_project.borrow_mut();
+            // The chooser is modal and may pump a nested platform event loop:
+            // never hold the state borrow while it is open.
             match action {
-                NewProjectAction::Open(target) => state.open_new_project_dialog(target),
-                NewProjectAction::Close => state.close_new_project_dialog(),
-                NewProjectAction::SelectTab(tab) => state.new_project.select_tab(tab),
                 NewProjectAction::AddPath => {
-                    let target = state.new_project.target;
-                    let Some(path) = goble_ui::platform::current::pick_directory() else {
-                        return;
-                    };
-                    state.close_new_project_dialog();
-                    complete_new_project(
-                        &mut state,
-                        desktop_new_project.as_ref(),
-                        &media_new_project,
-                        target,
-                        path,
-                    );
+                    let target = on_new_project.borrow().new_project.target;
+                    match goble_ui::platform::current::pick(PickRequest::Directory) {
+                        PickOutcome::Picked(paths) => {
+                            let Some(path) = paths.into_iter().next() else {
+                                return;
+                            };
+                            let mut state = on_new_project.borrow_mut();
+                            state.close_new_project_dialog();
+                            complete_new_project(
+                                &mut state,
+                                desktop_new_project.as_ref(),
+                                &media_new_project,
+                                target,
+                                path,
+                            );
+                        }
+                        PickOutcome::Cancelled => {}
+                        PickOutcome::Unavailable => {
+                            crate::actions::picker::report_unavailable(
+                                &mut on_new_project.borrow_mut(),
+                                "folder",
+                            );
+                        }
+                    }
                 }
-                NewProjectAction::SelectResource(resource) => match resource {
-                    NewProjectResource::UploadFiles => {
-                        let target = state.new_project.target;
-                        let Some(file) = goble_ui::platform::current::pick_file() else {
-                            return;
-                        };
-                        let path = std::path::Path::new(&file)
-                            .parent()
-                            .map(|parent| parent.to_string_lossy().to_string())
-                            .filter(|parent| !parent.trim().is_empty())
-                            .unwrap_or(file);
-                        state.close_new_project_dialog();
-                        complete_new_project(
-                            &mut state,
-                            desktop_new_project.as_ref(),
-                            &media_new_project,
-                            target,
-                            path,
-                        );
+                NewProjectAction::SelectResource(NewProjectResource::UploadFiles) => {
+                    let target = on_new_project.borrow().new_project.target;
+                    match goble_ui::platform::current::pick(PickRequest::Files {
+                        multiple: false,
+                    }) {
+                        PickOutcome::Picked(paths) => {
+                            let Some(file) = paths.into_iter().next() else {
+                                return;
+                            };
+                            let path = std::path::Path::new(&file)
+                                .parent()
+                                .map(|parent| parent.to_string_lossy().to_string())
+                                .filter(|parent| !parent.trim().is_empty())
+                                .unwrap_or(file);
+                            let mut state = on_new_project.borrow_mut();
+                            state.close_new_project_dialog();
+                            complete_new_project(
+                                &mut state,
+                                desktop_new_project.as_ref(),
+                                &media_new_project,
+                                target,
+                                path,
+                            );
+                        }
+                        PickOutcome::Cancelled => {}
+                        PickOutcome::Unavailable => {
+                            crate::actions::picker::report_unavailable(
+                                &mut on_new_project.borrow_mut(),
+                                "file",
+                            );
+                        }
                     }
-                    NewProjectResource::GoogleDrive | NewProjectResource::GitHub => {
-                        state.show_toast(crate::state::ToastKind::ResourceNotConnected {
-                            resource: resource.label().to_string(),
-                        });
-                    }
-                },
-                NewProjectAction::LearnMore => {
-                    if let Err(e) =
-                        crate::state::open_external_url("https://goble.dev/docs/remote-resources")
-                    {
-                        log::warn!("Learn more link not opened: {e}");
+                }
+                other => {
+                    let mut state = on_new_project.borrow_mut();
+                    match other {
+                        NewProjectAction::Open(target) => state.open_new_project_dialog(target),
+                        NewProjectAction::Close => state.close_new_project_dialog(),
+                        NewProjectAction::SelectTab(tab) => state.new_project.select_tab(tab),
+                        NewProjectAction::SelectResource(resource) => {
+                            state.show_toast(crate::state::ToastKind::ResourceNotConnected {
+                                resource: resource.label().to_string(),
+                            });
+                        }
+                        NewProjectAction::LearnMore => {
+                            if let Err(e) = crate::state::open_external_url(
+                                "https://goble.dev/docs/remote-resources",
+                            ) {
+                                log::warn!("Learn more link not opened: {e}");
+                            }
+                        }
+                        NewProjectAction::AddPath => {
+                            unreachable!("handled above without holding the state borrow")
+                        }
                     }
                 }
             }

@@ -40,6 +40,18 @@ impl Default for HelperConfig {
     }
 }
 
+/// Find `goble-cua-helper` beside an application binary, which is the layout
+/// every installer produces (Linux/Windows sibling, macOS Contents/MacOS).
+pub fn helper_beside(app_exe: &Path) -> Option<PathBuf> {
+    let dir = app_exe.parent()?;
+    let sibling = dir.join(if cfg!(windows) {
+        "goble-cua-helper.exe"
+    } else {
+        "goble-cua-helper"
+    });
+    sibling.is_file().then_some(sibling)
+}
+
 /// Find `goble-cua-helper` beside the current executable, or in `PATH`, or via
 /// the `GOBLE_CUA_HELPER` environment variable.
 pub fn default_helper_path() -> PathBuf {
@@ -49,15 +61,8 @@ pub fn default_helper_path() -> PathBuf {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join(if cfg!(windows) {
-                "goble-cua-helper.exe"
-            } else {
-                "goble-cua-helper"
-            });
-            if sibling.exists() {
-                return sibling;
-            }
+        if let Some(sibling) = helper_beside(&exe) {
+            return sibling;
         }
     }
     PathBuf::from("goble-cua-helper")
@@ -355,4 +360,29 @@ pub fn resolve_helper_path(explicit: Option<&Path>) -> PathBuf {
     explicit
         .map(Path::to_path_buf)
         .unwrap_or_else(default_helper_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_beside_finds_the_packaged_sibling_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join(if cfg!(windows) {
+            "goble-app.exe"
+        } else {
+            "goble-app"
+        });
+        std::fs::write(&app, b"app").unwrap();
+        assert_eq!(helper_beside(&app), None);
+
+        let helper = dir.path().join(if cfg!(windows) {
+            "goble-cua-helper.exe"
+        } else {
+            "goble-cua-helper"
+        });
+        std::fs::write(&helper, b"helper").unwrap();
+        assert_eq!(helper_beside(&app), Some(helper));
+    }
 }

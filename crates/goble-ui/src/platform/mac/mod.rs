@@ -13,55 +13,60 @@ pub mod menus;
 /// The macOS menu-bar extra (app icon near the clock).
 pub mod status_item;
 
-/// Open the OS file picker — AppKit's `NSOpenPanel` in open mode — and return
-/// the absolute path of the file the user chose, or `None` when they cancelled
-/// or there is no panel to open.
+/// Open the OS file/directory chooser — AppKit's `NSOpenPanel` — and return the
+/// absolute path(s) the user chose, `Cancelled` when they dismissed it, or
+/// `Unavailable` off the main thread.
 ///
-/// `None` is also the answer off the main thread: AppKit panels are main-thread
-/// only, and a caller that is not the UI thread gets no panel rather than a
-/// crash. The UI dispatches events on the main thread (the menu handler in
-/// [`menus`] is called the same way), so a click on a control lands here.
-pub fn pick_file() -> Option<String> {
-    let mtm = objc2::MainThreadMarker::new()?;
+/// AppKit panels are main-thread only: a caller that is not the UI thread gets
+/// `Unavailable` rather than a crash. The UI dispatches events on the main
+/// thread (the menu handler in [`menus`] is called the same way), so a click on
+/// a control lands here.
+pub(crate) fn os_pick(request: super::picker::PickRequest) -> super::picker::PickOutcome {
+    use super::picker::{PickOutcome, PickRequest};
+
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return PickOutcome::Unavailable;
+    };
     let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseFiles(true);
-    panel.setCanChooseDirectories(false);
-    panel.setAllowsMultipleSelection(false);
-    // A modal panel: the user's answer is this call's return, which is why the
-    // caller can add the path to its own state in the same click.
-    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
-        return None;
+    match request {
+        PickRequest::Directory => {
+            panel.setCanChooseFiles(false);
+            panel.setCanChooseDirectories(true);
+            panel.setAllowsMultipleSelection(false);
+        }
+        PickRequest::Files { multiple } | PickRequest::Images { multiple } => {
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(multiple);
+        }
     }
-    panel
-        .URLs()
-        .firstObject()
-        .and_then(|url| url.path())
-        .map(|path| path.to_string())
+    // A modal panel: the user's answer is this call's return, which is why the
+    // caller can add the path(s) to its own state in the same click.
+    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+        return PickOutcome::Cancelled;
+    }
+    let urls = panel.URLs();
+    let mut paths = Vec::new();
+    for index in 0..urls.count() {
+        if let Some(path) = urls.objectAtIndex(index).path() {
+            paths.push(path.to_string());
+        }
+    }
+    if paths.is_empty() {
+        PickOutcome::Cancelled
+    } else {
+        PickOutcome::Picked(paths)
+    }
 }
 
-/// Open the OS directory picker — AppKit's `NSOpenPanel` in directory mode —
-/// and return the absolute path of the folder the user chose, or `None` when
-/// they cancelled or there is no panel to open.
-///
-/// The add-workspace flow calls this from the "+" button's handler, which runs
-/// on the UI thread, so the modal answer is available before the next frame.
-/// Off the main thread it answers `None` for the same reason as
-/// [`pick_file`]: AppKit panels are main-thread only.
-pub fn pick_directory() -> Option<String> {
-    let mtm = objc2::MainThreadMarker::new()?;
-    let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseFiles(false);
-    panel.setCanChooseDirectories(true);
-    panel.setAllowsMultipleSelection(false);
-    // Like the file panel: modal, so the chosen folder is this call's return.
-    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
-        return None;
-    }
-    panel
-        .URLs()
-        .firstObject()
-        .and_then(|url| url.path())
-        .map(|path| path.to_string())
+/// AppKit's open panel is available on every macOS build; off the main thread
+/// `os_pick` still answers `Unavailable` rather than touching AppKit.
+pub(crate) fn os_picker_available() -> bool {
+    true
+}
+
+pub(crate) fn os_picker_backend() -> &'static str {
+    "appkit-nsopenpanel"
 }
 
 /// Reveal `path` in Finder, selecting it in its enclosing folder — DSH's

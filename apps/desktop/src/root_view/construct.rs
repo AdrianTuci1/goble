@@ -32,6 +32,15 @@ impl RootView {
         state.borrow_mut().browser_meta = app.window_control.browser_meta_handle();
         state.borrow_mut().browser_close_requested =
             app.window_control.browser_close_handle();
+        app.window_control
+            .install_browser_url(state.borrow().browser_url.clone());
+        // A page's target=_blank/window.open goes through the same guarded
+        // external opener as the Browser topbar's Open external control.
+        app.window_control.install_external_open(|url| {
+            if let Err(error) = crate::state::open_external_url(url) {
+                log::warn!("browser external link refused {url}: {error}");
+            }
+        });
         state.borrow_mut().window_focused = app.window_control.focused_handle();
         if let Some(width) = desktop.get_ui_sidebar_width() {
             state.borrow_mut().sidebar_width = width.clamp(200.0, 480.0);

@@ -1286,8 +1286,7 @@ fn the_session_card_actions_are_one_compact_cluster() {
         origin_gap < 22.0,
         "the two actions read as one compact cluster: origin gap {origin_gap}"
     );
-    let centre_gap =
-        (ellipsis.x + ellipsis_size / 2.0) - (archive.x + archive_size / 2.0);
+    let centre_gap = (ellipsis.x + ellipsis_size / 2.0) - (archive.x + archive_size / 2.0);
     assert!(
         (centre_gap - 20.0).abs() < 0.01,
         "the slots are 16pt plus the compact 4pt gap: centre gap {centre_gap}"
@@ -1297,46 +1296,23 @@ fn the_session_card_actions_are_one_compact_cluster() {
         "the compact hit targets do not overlap"
     );
     assert!(
-        (session_quick_strip_width(2)
-            - (2.0 * SIDEBAR_QUICK_SLOT + SIDEBAR_SESSION_QUICK_GAP))
+        (session_quick_strip_width(2) - (2.0 * SIDEBAR_QUICK_SLOT + SIDEBAR_SESSION_QUICK_GAP))
             .abs()
             < 0.01
     );
 }
 
-/// LW (TODOs 2354-2355): while Command is held a conversation card shows its
-/// Command-digit shortcut chip — the Command glyph immediately followed by the
-/// digit, no `+`, no gap — in place of the time, and its hover actions are not
-/// drawn. Releasing Command restores the time / regular action strip.
+/// LW (TODOs 2354-2355): while the chord modifier is held a conversation card
+/// shows its modifier-digit shortcut chip — `⌘3` on macOS (Command glyph
+/// immediately followed by the digit, no `+`), `Ctrl+3` on Linux/Windows — in
+/// place of the time, and its hover actions are not drawn. Releasing the
+/// modifier restores the time / regular action strip.
 #[test]
 fn a_command_held_card_shows_its_digit_chip_and_hides_its_actions() {
+    use crate::shortcut_platform::ShortcutPlatform;
     use crate::theme::Theme;
 
-    let chip = |commands: &[RenderCommand]| {
-        let command = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawIcon {
-                    name,
-                    origin,
-                    size,
-                    color,
-                    ..
-                } if name == "key-command" => Some((*origin, *size, *color)),
-                _ => None,
-            })
-            .expect("the Command shortcut chip draws its glyph");
-        let digit = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawText {
-                    text, origin, color, ..
-                } if text == "3" => Some((*origin, *color)),
-                _ => None,
-            })
-            .expect("the Command shortcut chip draws its digit");
-        (command, digit)
-    };
+    let platform = ShortcutPlatform::CURRENT;
 
     for theme in [Theme::dark(), Theme::light()] {
         let app = AppContext {
@@ -1352,57 +1328,127 @@ fn a_command_held_card_shows_its_digit_chip_and_hides_its_actions() {
                 .finish();
             render_element(&mut row, vec2f(284.0, 1000.0), &app)
         };
+        let modifier_present = |commands: &[RenderCommand]| -> bool {
+            if platform.is_mac() {
+                icons(commands).iter().any(|name| name == "key-command")
+            } else {
+                texts(commands)
+                    .iter()
+                    .any(|(text, _)| text == platform.command_prefix())
+            }
+        };
 
-        // Resting while Command is held: the chip replaces the time.
+        // Resting while the modifier is held: the chip replaces the time.
         let held = render(true, false);
-        let ((command_at, command_size, command_ink), (digit_at, digit_ink)) = chip(&held);
+        let digit = held
+            .iter()
+            .find_map(|command| match command {
+                RenderCommand::DrawText {
+                    text,
+                    origin,
+                    color,
+                    ..
+                } if text == "3" => Some((*origin, *color)),
+                _ => None,
+            })
+            .expect("the shortcut chip draws its digit");
         assert_eq!(
-            command_ink,
+            digit.1,
             app.theme.color(ColorToken::Muted),
             "the chip uses the quiet muted ink"
         );
-        assert_eq!(digit_ink, command_ink);
-        assert!(
-            (digit_at.x - (command_at.x + command_size)).abs() < 0.01,
-            "the Command icon and key glyph have no gap between them: icon {command_at:?}+{command_size}, digit {digit_at:?}"
-        );
+        if platform.is_mac() {
+            let command = held
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name,
+                        origin,
+                        size,
+                        color,
+                        ..
+                    } if name == "key-command" => Some((*origin, *size, *color)),
+                    _ => None,
+                })
+                .expect("the Command shortcut chip draws its glyph");
+            assert_eq!(
+                command.2,
+                app.theme.color(ColorToken::Muted),
+                "the chip uses the quiet muted ink"
+            );
+            assert_eq!(digit.1, command.2);
+            assert!(
+                (digit.0.x - (command.0.x + command.1)).abs() < 0.01,
+                "the Command icon and key glyph have no gap between them: icon {:?}+{}, digit {:?}",
+                command.0,
+                command.1,
+                digit.0
+            );
+            let command_icons = icons(&held)
+                .iter()
+                .filter(|name| *name == "key-command")
+                .count();
+            assert_eq!(command_icons, 1, "one Command icon per card chip");
+            assert!(
+                !texts(&held).iter().any(|(text, _)| text.contains('+')),
+                "the macOS shortcut chip draws no plus sign: {:?}",
+                texts(&held)
+            );
+        } else {
+            let modifier = held
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText {
+                        text,
+                        origin,
+                        color,
+                        ..
+                    } if text == platform.command_prefix() => Some((*origin, *color)),
+                    _ => None,
+                })
+                .expect("the non-macOS chip draws its Ctrl+ prefix");
+            assert_eq!(
+                modifier.1,
+                app.theme.color(ColorToken::Muted),
+                "the chip uses the quiet muted ink"
+            );
+            assert_eq!(digit.1, modifier.1);
+            assert!(
+                digit.0.x > modifier.0.x && (digit.0.y - modifier.0.y).abs() < 2.0,
+                "the Ctrl+ prefix and key sit on one line: modifier {:?}, digit {:?}",
+                modifier.0,
+                digit.0
+            );
+            assert!(
+                !icons(&held).iter().any(|name| name == "key-command"),
+                "non-macOS chips never draw the Command glyph"
+            );
+        }
         assert!(
             !texts(&held).iter().any(|(text, _)| text == "4min"),
             "the time is replaced by the shortcut chip: {:?}",
             texts(&held)
         );
-        assert!(
-            !texts(&held).iter().any(|(text, _)| text.contains('+')),
-            "the shortcut chip draws no plus sign: {:?}",
-            texts(&held)
-        );
-        let command_icons = icons(&held)
-            .iter()
-            .filter(|name| *name == "key-command")
-            .count();
-        assert_eq!(command_icons, 1, "one Command icon per card chip");
 
-        // Hovering while Command is held keeps the chip and hides both actions.
+        // Hovering while the modifier is held keeps the chip and hides both actions.
         let held_hover = render(true, true);
         assert!(
-            icons(&held_hover).iter().any(|name| name == "key-command"),
+            modifier_present(&held_hover),
             "the shortcut chip stays visible under the pointer"
         );
         let hover_icons = icons(&held_hover);
         assert!(
             !hover_icons.iter().any(|name| name == SIDEBAR_ICON_ARCHIVE),
-            "Archive is not rendered while Command is held: {hover_icons:?}"
+            "Archive is not rendered while the modifier is held: {hover_icons:?}"
         );
         assert!(
             !hover_icons
                 .iter()
                 .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL),
-            "the ellipsis is not rendered while Command is held: {hover_icons:?}"
+            "the ellipsis is not rendered while the modifier is held: {hover_icons:?}"
         );
         assert!(
-            !hover_icons
-                .iter()
-                .any(|name| name == SIDEBAR_ICON_PIN_FILL),
+            !hover_icons.iter().any(|name| name == SIDEBAR_ICON_PIN_FILL),
             "the resting pin is replaced by the chip too: {hover_icons:?}"
         );
 
@@ -1410,17 +1456,19 @@ fn a_command_held_card_shows_its_digit_chip_and_hides_its_actions() {
         let released_hover = render(false, true);
         let released_icons = icons(&released_hover);
         assert!(
-            released_icons.iter().any(|name| name == SIDEBAR_ICON_ARCHIVE),
-            "releasing Command restores Archive: {released_icons:?}"
+            released_icons
+                .iter()
+                .any(|name| name == SIDEBAR_ICON_ARCHIVE),
+            "releasing the modifier restores Archive: {released_icons:?}"
         );
         assert!(
             released_icons
                 .iter()
                 .any(|name| name == SIDEBAR_ICON_ELLIPSIS_VERTICAL),
-            "releasing Command restores the ellipsis: {released_icons:?}"
+            "releasing the modifier restores the ellipsis: {released_icons:?}"
         );
         assert!(
-            !released_icons.iter().any(|name| name == "key-command"),
+            !modifier_present(&released_hover),
             "the shortcut chip is gone after release: {released_icons:?}"
         );
         assert!(
@@ -1432,23 +1480,25 @@ fn a_command_held_card_shows_its_digit_chip_and_hides_its_actions() {
         let released = render(false, false);
         assert!(
             texts(&released).iter().any(|(text, _)| text == "4min"),
-            "releasing Command restores the time: {:?}",
+            "releasing the modifier restores the time: {:?}",
             texts(&released)
         );
         assert!(
-            !icons(&released).iter().any(|name| name == "key-command"),
-            "no chip at rest without Command"
+            !modifier_present(&released),
+            "no chip at rest without the chord modifier"
         );
     }
 }
 
-/// LW (TODO 2354): the New conversation row advertises its Command+N shortcut
-/// as a chip at the trailing edge with no `+` sign and no gap between the
-/// Command icon and the `N`.
+/// LW (TODO 2354): the New conversation row advertises its modifier+N shortcut
+/// as a chip at the trailing edge — `⌘N` on macOS (Command icon, no `+`, no
+/// gap), `Ctrl+N` on Linux/Windows.
 #[test]
 fn the_new_conversation_row_shows_command_n_without_plus_or_gap() {
+    use crate::shortcut_platform::ShortcutPlatform;
     use crate::theme::Theme;
 
+    let platform = ShortcutPlatform::CURRENT;
     for theme in [Theme::dark(), Theme::light()] {
         let app = AppContext {
             theme,
@@ -1461,15 +1511,6 @@ fn the_new_conversation_row_shows_command_n_without_plus_or_gap() {
                 .with_shortcut("N")
                 .finish();
         let commands = render_element(&mut row, vec2f(284.0, 1000.0), &app);
-        let command_at = commands
-            .iter()
-            .find_map(|command| match command {
-                RenderCommand::DrawIcon {
-                    name, origin, size, ..
-                } if name == "key-command" => Some((*origin, *size)),
-                _ => None,
-            })
-            .expect("the New conversation row draws the Command icon");
         let label_at = commands
             .iter()
             .find_map(|command| match command {
@@ -1487,29 +1528,60 @@ fn the_new_conversation_row_shows_command_n_without_plus_or_gap() {
             })
             .expect("the New conversation row draws the N shortcut key");
         assert!(
-            (n_at.x - (command_at.0.x + command_at.1)).abs() < 0.01,
-            "the Command icon and N have no gap: icon {command_at:?}, N {n_at:?}"
-        );
-        assert!(
             n_at.x > label_at.x,
             "the shortcut chip sits at the trailing end of the row"
         );
-        assert!(
-            !texts(&commands).iter().any(|(text, _)| text.contains('+')),
-            "the shortcut chip draws no plus sign: {:?}",
-            texts(&commands)
-        );
-        assert!(
-            !icons(&commands)
+        if platform.is_mac() {
+            let command_at = commands
                 .iter()
-                .filter(|name| *name == "key-command")
-                .count()
-                > 1,
-            "one Command glyph for the row's chip"
-        );
+                .find_map(|command| match command {
+                    RenderCommand::DrawIcon {
+                        name, origin, size, ..
+                    } if name == "key-command" => Some((*origin, *size)),
+                    _ => None,
+                })
+                .expect("the New conversation row draws the Command icon");
+            assert!(
+                (n_at.x - (command_at.0.x + command_at.1)).abs() < 0.01,
+                "the Command icon and N have no gap: icon {command_at:?}, N {n_at:?}"
+            );
+            assert!(
+                !texts(&commands).iter().any(|(text, _)| text.contains('+')),
+                "the macOS shortcut chip draws no plus sign: {:?}",
+                texts(&commands)
+            );
+            assert_eq!(
+                icons(&commands)
+                    .iter()
+                    .filter(|name| *name == "key-command")
+                    .count(),
+                1,
+                "one Command glyph for the row's chip"
+            );
+        } else {
+            let modifier_at = commands
+                .iter()
+                .find_map(|command| match command {
+                    RenderCommand::DrawText { text, origin, .. }
+                        if text == platform.command_prefix() =>
+                    {
+                        Some(*origin)
+                    }
+                    _ => None,
+                })
+                .expect("the non-macOS row draws its Ctrl+ prefix");
+            assert!(
+                n_at.x > modifier_at.x && (n_at.y - modifier_at.y).abs() < 0.5,
+                "the Ctrl+ prefix and N share the chip line: modifier {modifier_at:?}, N {n_at:?}"
+            );
+            assert!(
+                !icons(&commands).iter().any(|name| name == "key-command"),
+                "non-macOS rows never draw the Command icon"
+            );
+        }
     }
 
-    // Without Command the row draws no shortcut chip.
+    // Without the chord modifier the row draws no shortcut chip.
     let app = app();
     let mut plain: Box<dyn Element> =
         SidebarActionRow::new(SIDEBAR_ICON_NEW_CHAT, "New conversation")
@@ -1518,10 +1590,16 @@ fn the_new_conversation_row_shows_command_n_without_plus_or_gap() {
     let commands = render_element(&mut plain, vec2f(284.0, 1000.0), &app);
     assert!(
         !icons(&commands).iter().any(|name| name == "key-command"),
-        "no Command chip with Command released"
+        "no Command chip with the modifier released"
     );
     assert!(
         !texts(&commands).iter().any(|(text, _)| text == "N"),
-        "no N shortcut key with Command released"
+        "no N shortcut key with the modifier released"
+    );
+    assert!(
+        !texts(&commands)
+            .iter()
+            .any(|(text, _)| text == platform.command_prefix()),
+        "no modifier prefix with the modifier released"
     );
 }

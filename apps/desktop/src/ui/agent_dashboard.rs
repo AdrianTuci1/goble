@@ -17,18 +17,12 @@ use goble_ui::elements::{
     MainAxisSize, Padding, Scrollable, Spacer, StatusMark, StatusMarkKind, Text, TextInput,
     TopbarButton,
 };
+use goble_ui::shortcut_platform::ShortcutPlatform;
 use goble_ui::theme::{ColorToken, SpacingToken};
 use goble_ui::{ChatMessage, ChatMessageBubble, ChatRole};
 
 use super::{AgentDashboardAction, AgentDashboardGrouping, CronEntry, UiActions, UiSnapshot};
 use crate::state::{InboxItem, InboxKind};
-
-/// The key chord the footer names for a shortcut. The window's own chords are
-/// Command on macOS and Ctrl elsewhere.
-#[cfg(target_os = "macos")]
-const CHORD: &str = "⌘";
-#[cfg(not(target_os = "macos"))]
-const CHORD: &str = "Ctrl+";
 
 /// The close control's hit box, and the height the row's right end always
 /// reserves so swapping the age for the control does not resize the row.
@@ -303,13 +297,16 @@ pub fn build_agent_dashboard(
         card
     });
     // grok-build's own hint row: key first, action second, one pipe between
-    // entries. The chords name Ctrl because that is the harness's own habit,
-    // and the panel answers both Ctrl and Command.
+    // entries. The panel answers both Ctrl and Command; the labels name the
+    // platform's own chord modifier.
+    let platform = ShortcutPlatform::CURRENT;
+    let chord = platform.command_prefix();
+    let delete_key = platform.key("⌫");
     column = column.with_child(
-        Text::new(
-            "Enter: open | Tab: list | Esc: new agent | Ctrl+x: stop | Ctrl+t: pin | \
-             Ctrl+r: rename | Ctrl+⌫: delete | Ctrl+/: search",
-        )
+        Text::new(format!(
+            "Enter: open | Tab: list | Esc: new agent | {chord}x: stop | {chord}t: pin | \
+             {chord}r: rename | {chord}{delete_key}: delete | {chord}/: search"
+        ))
         .with_font_size(11.0)
         .with_theme_color(ColorToken::Muted, app)
         .finish(),
@@ -908,7 +905,10 @@ fn directory_chip(entry: &ConversationEntry) -> Option<String> {
         return None;
     }
     let display = crate::state::display_path(directory);
-    let segment = display.rsplit('/').find(|part| !part.is_empty())?;
+    if goble_ui::path_util::is_root(&display) {
+        return None;
+    }
+    let segment = goble_ui::path_util::basename(&display);
     (!segment.is_empty()).then(|| segment.to_string())
 }
 
@@ -970,7 +970,8 @@ fn roster_row(
         close_control(app, actions, entry, armed)
     } else {
         Text::new(if armed {
-            format!("{CHORD}⌫ again")
+            let platform = ShortcutPlatform::CURRENT;
+            format!("{}{} again", platform.command_prefix(), platform.key("⌫"))
         } else {
             entry.timestamp.clone()
         })
@@ -1325,6 +1326,7 @@ mod ui_tests {
     use goble_ui::event::{DispatchedEvent, ModifiersState};
     use goble_ui::geometry::{vec2f, RectF, Vector2F};
     use goble_ui::render::RenderCommand;
+    use goble_ui::shortcut_platform::ShortcutPlatform;
     use goble_ui::test_util::render_element;
     use goble_ui::theme::ColorToken;
 
@@ -1579,7 +1581,10 @@ mod ui_tests {
             s.agent_dashboard.open = true;
             s.agent_dashboard.selected = Some("a".to_string());
         }
-        let commands = render_element(&mut root, window(), &app);
+        // Keep the card's available content height the same as before the
+        // Linux/Windows title-bar row was added above the chrome.
+        let scene = vec2f(window().x, window().y + crate::ui::chrome::TITLE_BAR_HEIGHT);
+        let commands = render_element(&mut root, scene, &app);
         let texts = drawn_texts(&commands);
 
         // Inside the panel, the roster's row is the only flattened preview.
@@ -1677,10 +1682,7 @@ mod ui_tests {
             // The question is a real live ask on the pane that owns the row;
             // the frame derives the card's Waiting status from that, not from a
             // hand-set status that the refresh would overwrite.
-            s.pane_sessions
-                .get_mut(&1)
-                .expect("pane 1")
-                .conversation_id = "a".to_string();
+            s.pane_sessions.get_mut(&1).expect("pane 1").conversation_id = "a".to_string();
             s.apply_ask_user("a", "Which branch?", Vec::new());
             s.agent_dashboard.open = true;
         }
@@ -2123,11 +2125,11 @@ mod ui_tests {
             "the first press arms the row"
         );
         let texts = drawn_texts(&render_element(&mut root, window(), &app));
+        let platform = ShortcutPlatform::CURRENT;
+        let expected = format!("{}{} again", platform.command_prefix(), platform.key("⌫"));
         assert!(
-            texts
-                .iter()
-                .any(|text| text == &format!("{}⌫ again", super::CHORD)),
-            "the row asks for the second press: {texts:?}"
+            texts.iter().any(|text| text == &expected),
+            "the row asks for the second press with the platform chord ({expected:?}): {texts:?}"
         );
     }
 

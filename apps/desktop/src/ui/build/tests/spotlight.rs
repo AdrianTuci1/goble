@@ -346,7 +346,11 @@ fn the_file_topbar_actions_are_not_muted_and_keep_one_sidebar_toggle() {
     let size = vec2f(1200.0, 900.0);
     let commands = render_element(&mut root, size, &app);
     let ink = app.theme.color(ColorToken::Text);
-    let file_row = |y: f32| y >= 44.0 && y <= 82.0 && y <= size.y;
+    let file_row = |y: f32| {
+        y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+            && y <= crate::ui::chrome::TOP_CHROME_HEIGHT + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT
+            && y <= size.y
+    };
     let icons: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
@@ -535,8 +539,13 @@ fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "main.rs" && origin.x > left && (44.0..=82.0).contains(&origin.y) =>
-            {
+                if text == "main.rs"
+                    && origin.x > left
+                    && origin.y >= crate::ui::chrome::TOP_CHROME_HEIGHT
+                    && origin.y
+                        < crate::ui::chrome::TOP_CHROME_HEIGHT
+                            + crate::ui::chrome::SIDE_TAB_TOPBAR_HEIGHT =>
+                {
                 Some(*origin)
             }
             _ => None,
@@ -562,8 +571,11 @@ fn file_and_folder_context_menus_open_from_the_tree_and_the_file_topbar() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "main.rs" && origin.x > left && origin.y < 44.0 =>
-            {
+                if text == "main.rs"
+                    && origin.x > left
+                    && origin.y >= crate::ui::chrome::TITLE_BAR_HEIGHT
+                    && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
+                {
                 Some(*origin)
             }
             _ => None,

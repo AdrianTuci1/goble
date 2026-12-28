@@ -57,6 +57,10 @@ pub enum ToastKind {
     Downloaded { name: String },
     /// A file view's Download action could not copy the file.
     DownloadFailed { reason: String },
+    /// A picker action found no usable native chooser on this machine (for
+    /// example headless Linux without a portal, zenity or kdialog). The notice
+    /// says so instead of silently doing nothing.
+    PickerUnavailable { what: String },
 }
 
 impl ToastKind {
@@ -86,6 +90,9 @@ impl ToastKind {
             }
             Self::Downloaded { name } => format!("Downloaded {name}."),
             Self::DownloadFailed { reason } => format!("Couldn’t download the file: {reason}"),
+            Self::PickerUnavailable { what } => {
+                format!("No {what} picker is available on this system.")
+            }
         }
     }
 
@@ -102,6 +109,7 @@ impl ToastKind {
                 | Self::ResourceNotConnected { .. }
                 | Self::WorktreeFailed { .. }
                 | Self::DownloadFailed { .. }
+                | Self::PickerUnavailable { .. }
         )
     }
 
@@ -126,7 +134,8 @@ impl ToastKind {
             | Self::RemoteUnavailable
             | Self::ResourceNotConnected { .. }
             | Self::WorktreeFailed { .. }
-            | Self::DownloadFailed { .. } => BLOCKED_TOAST,
+            | Self::DownloadFailed { .. }
+            | Self::PickerUnavailable { .. } => BLOCKED_TOAST,
             Self::Downloaded { .. } => SHORT_TOAST,
         }
     }

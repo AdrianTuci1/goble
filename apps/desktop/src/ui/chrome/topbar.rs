@@ -1,7 +1,17 @@
 use super::controls::{build_overview_popover_content, OverviewPopover, TopLayer};
 use super::pills::{truncate_label, AnchorProbe, TabStripScroller};
+use goble_ui::shortcut_platform::ShortcutPlatform;
+
 use super::*;
 use crate::ui::{AppTab, Pane, SplitDir};
+
+/// The leading controls' small left inset on Linux/Windows (where no native
+/// traffic lights occupy the edge). macOS keeps zero here because the traffic
+/// band already includes its entire reserved inset.
+#[cfg(target_os = "macos")]
+const LEADING_SECTION_LEFT_PADDING: f32 = 0.0;
+#[cfg(not(target_os = "macos"))]
+const LEADING_SECTION_LEFT_PADDING: f32 = SIDE_SECTION_PADDING;
 
 pub(super) fn glyph(app: &AppContext, name: &'static str) -> Box<dyn Element> {
     // The topbar's primary-ink controls (search, Overview, panel toggles).
@@ -138,10 +148,41 @@ pub(super) fn topbar_pane_split(state: &UiSnapshot) -> Option<TopbarPaneSplit> {
     })
 }
 
-/// The single top row, partitioned left to right: the sidebar section (lights,
-/// sidebar toggle and navigation), the main section (the active conversation
-/// name, More and the side-panel toggle), and — while the side panel is open —
-/// the side-panel section (its tab chips, add-tab and window controls).
+/// Mirror the body's workspace-sheet geometry exactly: the sidebar's animated
+/// column plus the shell margin's left inset is the sheet's origin, and the
+/// remaining width minus the trailing `WORKSPACE_MARGIN` is the sheet width.
+/// The side panel's split (and its hairline) is laid out inside this sheet, so
+/// the chrome row uses the same numbers to place its separator on the body's
+/// boundary — including when the sidebar is hidden (the sheet then starts at
+/// the shell's left margin instead of the window edge).
+fn body_workspace_geometry(state: &UiSnapshot, window_width: f32) -> (f32, f32) {
+    let sidebar_fraction = if !state.responsive.sidebar_collapsed
+        && (state.sidebar_visible || state.sidebar_fraction > 0.0)
+    {
+        state.sidebar_fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let sidebar_shown = sidebar_fraction > 0.001;
+    let column_width = if sidebar_shown {
+        state.sidebar_width * sidebar_fraction
+    } else {
+        0.0
+    };
+    let left_inset = crate::ui::shell::WORKSPACE_MARGIN * (1.0 - sidebar_fraction);
+    let sheet_left = column_width + left_inset;
+    let sheet_width =
+        (window_width - column_width - left_inset - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
+    (sheet_left, sheet_width)
+}
+
+/// The general chrome row, partitioned left to right: the sidebar section
+/// (lights, sidebar toggle and navigation), the main section (the active
+/// conversation name, More and the side-panel toggle), and — while the side
+/// panel is open — the side-panel section (its tab chips, add-tab and panel
+/// controls). On Linux/Windows the dedicated title bar above owns the real
+/// window buttons, so this row keeps the full width and every section boundary
+/// still matches the body below it.
 pub fn build_chrome_row(
     app: &AppContext,
     state: &UiSnapshot,
@@ -272,23 +313,28 @@ pub fn build_chrome_row(
     );
     let controls = Container::new(controls.finish())
         .with_padding(EdgeInsets::new(
-            0.0,
+            LEADING_SECTION_LEFT_PADDING,
             SECTION_TOP_PADDING,
             0.0,
             SECTION_VERTICAL_PADDING,
         ))
         .finish();
-    let leading = ConstrainedBox::new(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(CONTROL_SPACING)
-            .with_child(traffic_lights(app))
-            .with_child(controls)
-            .finish(),
-    )
-    .with_width(sidebar_width)
-    .finish();
+    let mut leading_row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(CONTROL_SPACING);
+    // macOS keeps the reserved band for the real OS-drawn traffic lights;
+    // Linux/Windows have no lights at the leading edge (the real window
+    // controls live at the far right), so the sidebar toggle starts at the
+    // row's small leading inset.
+    #[cfg(target_os = "macos")]
+    {
+        leading_row = leading_row.with_child(traffic_lights(app));
+    }
+    leading_row = leading_row.with_child(controls);
+    let leading = ConstrainedBox::new(leading_row.finish())
+        .with_width(sidebar_width)
+        .finish();
 
     // The main section names the active conversation in a rounded pill (V).
     // Clicking it turns the same pill into an inline editor; the modal rename
@@ -552,12 +598,13 @@ pub fn build_chrome_row(
     let name_for_copy = conversation_name.clone();
     let id_for_copy = selected.clone();
     let project_for_copy = project_name.clone();
+    let platform = ShortcutPlatform::CURRENT;
     let split_children = vec![
         PopupMenuItem::new("Split right")
-            .with_shortcut("⌘ Space")
+            .with_shortcut(platform.chord(&["⌘", "Space"]))
             .with_on_select(move || (copy_split_right.borrow_mut())()),
         PopupMenuItem::new("Split down")
-            .with_shortcut("⌘ ⇧ D")
+            .with_shortcut(platform.chord(&["⌘", "⇧", "D"]))
             .with_on_select(move || (copy_split_down.borrow_mut())()),
         PopupMenuItem::new("Replace with new").with_on_select(move || (copy_create.borrow_mut())()),
     ];
@@ -584,11 +631,11 @@ pub fn build_chrome_row(
     let more_items = vec![
         PopupMenuItem::new("Rename")
             .with_icon("pencil")
-            .with_shortcut("⌘ R"),
+            .with_shortcut(platform.chord(&["⌘", "R"])),
         PopupMenuItem::new(pin_label).with_icon("pin"),
         PopupMenuItem::new("Archive")
             .with_icon("archive-arrow-down")
-            .with_shortcut("⌘ ⇧ A"),
+            .with_shortcut(platform.chord(&["⌘", "⇧", "A"])),
         PopupMenuItem::new("Split")
             .with_icon("square-split-horizontal")
             .with_children(split_children)
@@ -780,7 +827,7 @@ pub fn build_chrome_row(
         )
         .with_width(sidebar_width)
         .finish();
-        let row = Flex::row()
+        let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(sidebar_bar)
@@ -793,8 +840,8 @@ pub fn build_chrome_row(
                         .finish(),
                 )
                 .finish(),
-            )
-            .finish();
+            );
+        let row = row.finish();
         let row = Container::new(row)
             .with_background(Fill::Solid(chrome_surface))
             .with_border(Border::bottom(1.0).with_border_color(app.theme.color(ColorToken::Border)))
@@ -895,23 +942,12 @@ pub fn build_chrome_row(
             .finish();
         // The strip's panel-2 section must start on the body's own split
         // boundary, so the topbar rule and the panel hairline are the same
-        // vertical line. Mirror the body's geometry exactly: the sheet keeps
-        // `WORKSPACE_MARGIN` inside the shell (sidebar or window edge), the pane
-        // area cancels its right inset by `PANE_INSET + 1`, and the split takes
-        // its ratio of that area.
+        // vertical line. Mirror the body's workspace-sheet geometry exactly
+        // (including a hidden sidebar's left shell margin), then reserve the
+        // trailing window-controls lane WITHOUT moving the boundary: the side
+        // section's width ends at the lane's leading edge.
         let window_width = state.window_size.x;
-        let body_sidebar_width = if sidebar_shown {
-            state.sidebar_width
-        } else {
-            0.0
-        };
-        let content_width = (window_width - body_sidebar_width - SEPARATOR_WIDTH).max(0.0);
-        // The sheet is flush to the topbar and the sidebar and keeps
-        // `WORKSPACE_MARGIN` on its right, so the panel section's boundary
-        // follows the sheet, not the window edge. The width still animates
-        // with the body's own `side_panel_fraction`; the three-section
-        // segmentation itself is unchanged.
-        let sheet_width = (content_width - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
+        let (sheet_left, sheet_width) = body_workspace_geometry(state, window_width);
         let side_width = if maximized {
             sheet_width
         } else {
@@ -919,10 +955,18 @@ pub fn build_chrome_row(
                 * crate::ui::build::resolved_side_split_ratio(state.side_split_ratio, sheet_width)
                 * state.side_panel_fraction.clamp(0.0, 1.0)
         };
-        let boundary_x = body_sidebar_width + SEPARATOR_WIDTH + (sheet_width - side_width);
-        let side_section_width = if maximized {
-            content_width
+        let boundary_x = sheet_left + sheet_width - side_width;
+        let side_section_width = if window_width <= 0.0 {
+            0.0
+        } else if maximized {
+            // Maximized panel: the section fills everything after the leading
+            // sidebar/nav controls and before the window-controls lane.
+            (window_width - sidebar_width).max(0.0)
         } else {
+            // The separator's 9 pt hit band starts 4 pt left of the body
+            // boundary and the section's leading edge sits 5 pt right of it
+            // (SIDE_SECTION_LEFT_OFFSET). Ending the section at the lane's
+            // leading edge keeps the painted rule exactly on the boundary.
             (window_width - boundary_x - SIDE_SECTION_LEFT_OFFSET).max(0.0)
         };
         // The first frame (and a headless test) can build before the window
@@ -954,14 +998,8 @@ pub fn build_chrome_row(
             // the body's split seam and its only general-topbar control is its
             // own X — no maximize and no side-panel toggle.
             let window_width = state.window_size.x;
-            let strip_left = if sidebar_shown {
-                state.sidebar_width
-            } else {
-                sidebar_controls_width()
-            };
-            let area_width =
-                (window_width - strip_left - crate::ui::shell::WORKSPACE_MARGIN).max(0.0);
-            let boundary_x = strip_left + area_width * split.ratio.clamp(0.0, 1.0);
+            let (sheet_left, sheet_width) = body_workspace_geometry(state, window_width);
+            let boundary_x = sheet_left + sheet_width * split.ratio.clamp(0.0, 1.0);
             let secondary_width = (window_width - boundary_x).max(0.0);
             let secondary = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
@@ -1022,69 +1060,46 @@ pub fn build_chrome_row(
         .finish()
 }
 
+/// The reserved macOS leading band for the real OS-drawn traffic lights. The
+/// OS draws the lights itself over this strip, so the app paints no dots; the
+/// band only keeps the sidebar toggle and navigation clear of them. Linux and
+/// Windows have no such leading band.
+#[cfg(target_os = "macos")]
 pub(super) fn traffic_lights(app: &AppContext) -> Box<dyn Element> {
     let mut row = Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(TRAFFIC_LIGHT_GAP);
-    // A zero-width sizer fixes the row's height at the dot size on macOS, where
-    // no preview dots are drawn, so the band is always CHROME_HEIGHT tall.
-    if cfg!(target_os = "macos") {
-        row = row.with_child(
-            Empty::new()
-                .with_size(vec2f(0.0, TRAFFIC_LIGHT_SIZE))
-                .finish(),
-        );
-    }
-    if !cfg!(target_os = "macos") {
-        for color in ["#ff5f57", "#febc2e", "#28c840"] {
-            row = row.with_child(
-                Container::new(
-                    Empty::new()
-                        .with_size(vec2f(TRAFFIC_LIGHT_SIZE, TRAFFIC_LIGHT_SIZE))
-                        .finish(),
-                )
-                .with_background(Fill::Solid(ColorU::hex(
-                    u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0),
-                )))
-                .with_corner_radius(TRAFFIC_LIGHT_SIZE / 2.0)
-                .finish(),
-            );
-        }
-    }
+    // A zero-width sizer fixes the row's height at the dot size on macOS,
+    // where no preview dots are drawn, so the band is always CHROME_HEIGHT tall.
+    row = row.with_child(
+        Empty::new()
+            .with_size(vec2f(0.0, TRAFFIC_LIGHT_SIZE))
+            .finish(),
+    );
     let _ = app;
-    // The reserved band is this element's own width, so the sidebar toggle and
-    // navigation that follow it in the leading flex are always laid out past
-    // the lights. macOS keeps the whole inset clear for the OS-drawn lights;
-    // elsewhere the preview dots sit after the (smaller) edge inset.
-    //
-    // The vertical padding makes this band exactly CHROME_HEIGHT tall, so the
-    // leading flex centers the 12 pt dots on the full bar's middle line rather
-    // than pinning them to the top or to the controls' content band.
     let vertical = (CHROME_HEIGHT - TRAFFIC_LIGHT_SIZE) / 2.0;
     ConstrainedBox::new(
         Container::new(row.finish())
             .with_padding(EdgeInsets::new(TRAFFIC_INSET, vertical, 0.0, vertical))
             .finish(),
     )
-    .with_width(TRAFFIC_INSET + traffic_preview_width())
+    .with_width(TRAFFIC_INSET)
     .finish()
 }
 
-/// The preview dots' width on platforms where the app draws them. macOS keeps
-/// the same space inside [`TRAFFIC_INSET`] for the OS-drawn lights, so it adds
-/// nothing after the inset.
-pub(super) fn traffic_preview_width() -> f32 {
-    if cfg!(target_os = "macos") {
-        0.0
-    } else {
-        TRAFFIC_LIGHTS_WIDTH
-    }
-}
-
-/// The width the leading section needs when the sidebar is hidden: the reserved
-/// traffic band, the four controls, and the gaps between all five children.
+/// The width the leading section needs when the sidebar is hidden: the
+/// reserved macOS traffic band (when present), the four controls, and the gaps
+/// between the children.
 pub(super) fn sidebar_controls_width() -> f32 {
-    TRAFFIC_INSET + traffic_preview_width() + CONTROL_SPACING * 4.0 + CONTROL_BUTTON_SIZE * 4.0
+    let controls = CONTROL_BUTTON_SIZE * 4.0 + CONTROL_SPACING * 3.0;
+    #[cfg(target_os = "macos")]
+    {
+        TRAFFIC_INSET + CONTROL_SPACING + controls
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        LEADING_SECTION_LEFT_PADDING + controls
+    }
 }
 
 /// The bar's empty surface starts the native window drag. Interactive children
@@ -1149,6 +1164,29 @@ impl Element for TopbarDragSurface {
                             return true;
                         }
                         app.window_control.start_window_drag();
+                        return true;
+                    }
+                }
+            }
+        }
+        // Non-macOS borderless windows have no OS titlebar to handle the
+        // double click on its title area: double-clicking an empty area of the
+        // chrome row maximizes/restores the real window through the same
+        // WindowControl seam as the maximize button. macOS keeps the native
+        // window gesture untouched.
+        #[cfg(not(target_os = "macos"))]
+        if let DispatchedEvent::MouseDoubleClick { position, button } = event {
+            if *button == BUTTON_PRIMARY {
+                if let (Some(size), Some(origin)) = (self.size, self.origin) {
+                    let inside = position.x >= origin.x()
+                        && position.x <= origin.x() + size.x
+                        && position.y >= origin.y()
+                        && position.y <= origin.y() + size.y;
+                    if inside {
+                        if self.child.dispatch_event(event, ctx, app) {
+                            return true;
+                        }
+                        app.window_control.toggle_maximize();
                         return true;
                     }
                 }

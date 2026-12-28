@@ -137,40 +137,70 @@ fn customizations_row_uses_the_more_glyph_and_opens_the_plugins_page() {
         "the Automations page is not drawn underneath"
     );
 
-    // The topbar band is present but empty on the content side: no panel
-    // title and none of the trailing controls.
+    // The top chrome block is present but the general chrome row is empty of
+    // page chrome on the content side: no panel title and none of the page's
+    // trailing controls. On Linux/Windows the dedicated title bar at the top
+    // carries the three real window controls at the far right (macOS draws no
+    // extra row and adds none here; its native lights stay at the leading
+    // edge).
     let sidebar_width = state.borrow().sidebar_width;
-    let topbar_content: Vec<String> = commands
+    let content_texts: Vec<&str> = commands
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawText { origin, text, .. }
-                if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
+                if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT && origin.x > sidebar_width =>
             {
-                Some(format!("text {text:?}"))
-            }
-            RenderCommand::DrawIcon { origin, name, .. }
-                if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > sidebar_width =>
-            {
-                Some(format!("icon {name:?}"))
+                Some(text.as_str())
             }
             _ => None,
         })
         .collect();
     assert!(
-        topbar_content.is_empty(),
-        "the content topbar shows no title or right controls: {topbar_content:?}"
+        content_texts.is_empty(),
+        "the content topbar shows no title: {content_texts:?}"
     );
+    let content_icons: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::DrawIcon { origin, name, .. }
+                if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT && origin.x > sidebar_width =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    if cfg!(not(target_os = "macos")) {
+        for expected in ["window-minimize", "window-maximize", "window-close"] {
+            assert!(
+                content_icons.contains(&expected),
+                "the real window controls stay reachable on Customizations: {content_icons:?}"
+            );
+        }
+        assert!(
+            content_icons.iter().all(|name| matches!(
+                *name,
+                "window-minimize" | "window-maximize" | "window-restore" | "window-close"
+            )),
+            "only the window controls remain on the content side: {content_icons:?}"
+        );
+    } else {
+        assert!(
+            content_icons.is_empty(),
+            "macOS adds no trailing controls here: {content_icons:?}"
+        );
+    }
     let surface = app.theme.color(ColorToken::Surface);
     assert!(
         commands.iter().any(|command| matches!(
             command,
             RenderCommand::FillRect { rect, color, .. }
                 if *color == surface
-                    && rect.min_y() <= 0.5
-                    && rect.max_y() >= crate::ui::chrome::CHROME_HEIGHT - 0.5
+                    && rect.min_y() <= crate::ui::chrome::TITLE_BAR_HEIGHT + 0.5
+                    && rect.max_y() >= crate::ui::chrome::TOP_CHROME_HEIGHT - 0.5
                     && rect.max_x() > sidebar_width + 100.0
         )),
-        "the general topbar's Surface band still spans the content area"
+        "the general chrome row's Surface band still spans the content area"
     );
 }
 
@@ -546,7 +576,7 @@ fn customizations_page_has_one_large_title_and_no_tagline() {
                 font_size,
                 font_weight,
                 ..
-            } if origin.x > sidebar_width && origin.y > crate::ui::chrome::CHROME_HEIGHT => {
+            } if origin.x > sidebar_width && origin.y > crate::ui::chrome::TOP_CHROME_HEIGHT => {
                 Some((text.clone(), *font_size, *font_weight, *origin))
             }
             _ => None,
@@ -677,7 +707,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
                 if (*color == selected_fill || *color == surface)
                     && rect.width() > 300.0
                     && rect.min_x() > sidebar_width
-                    && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT
+                    && rect.min_y() > crate::ui::chrome::TOP_CHROME_HEIGHT
         )),
         "rows have no persistent card background"
     );
@@ -688,7 +718,7 @@ fn customizations_rows_are_independent_hover_only_cards() {
                 if *color == border
                     && rect.width() > 300.0
                     && rect.min_x() > sidebar_width
-                    && rect.min_y() > crate::ui::chrome::CHROME_HEIGHT
+                    && rect.min_y() > crate::ui::chrome::TOP_CHROME_HEIGHT
         )),
         "rows have no persistent card border or shared group panel"
     );

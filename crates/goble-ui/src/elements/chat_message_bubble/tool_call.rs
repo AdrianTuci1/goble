@@ -1035,7 +1035,7 @@ fn shell_words(line: &str) -> Vec<String> {
 }
 
 fn command_program(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+    crate::path_util::basename(word)
 }
 
 fn is_env_assignment(word: &str) -> bool {

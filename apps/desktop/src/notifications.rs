@@ -946,19 +946,58 @@ fn bundled_sound_file() -> Result<PathBuf, String> {
                 let temp = dir.join(format!("agent-notification-{}.wav", std::process::id()));
                 std::fs::write(&temp, notification_wav_bytes())
                     .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-                std::fs::rename(&temp, &path)
-                    .map_err(|error| format!("could not move {}: {error}", path.display()))?;
+                if let Err(error) = std::fs::rename(&temp, &path) {
+                    // Another process may have won the race between the check
+                    // and the rename (Windows refuses to rename over an
+                    // existing file). Accept the existing valid file; remove
+                    // our temporary copy otherwise.
+                    let _ = std::fs::remove_file(&temp);
+                    if !path.is_file() {
+                        return Err(format!("could not move {}: {error}", path.display()));
+                    }
+                }
             }
             Ok(path)
         })
         .clone()
 }
 
-/// The sound file to play. `GOBLE_AGENT_SOUND_FILE` overrides it (used by e2e
-/// tests and packagers); otherwise the OS sound theme is preferred and the
-/// bundled WAV is the fallback.
-pub fn sound_file() -> Result<PathBuf, String> {
-    if let Some(override_path) = std::env::var_os("GOBLE_AGENT_SOUND_FILE") {
+#[allow(dead_code)]
+const MACOS_SOUND_CANDIDATES: &[&str] = &[
+    "/System/Library/Sounds/Glass.aiff",
+    "/System/Library/Sounds/Ping.aiff",
+    "/System/Library/Sounds/Tink.aiff",
+];
+#[allow(dead_code)]
+const LINUX_SOUND_CANDIDATES: &[&str] = &[
+    "/usr/share/sounds/freedesktop/stereo/complete.oga",
+    "/usr/share/sounds/freedesktop/stereo/message.oga",
+    "/usr/share/sounds/freedesktop/stereo/info.oga",
+    "/usr/share/sounds/freedesktop/stereo/bell.oga",
+];
+
+fn platform_sound_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        MACOS_SOUND_CANDIDATES
+    }
+    #[cfg(target_os = "linux")]
+    {
+        LINUX_SOUND_CANDIDATES
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        &[]
+    }
+}
+
+/// Resolve the sound file with an explicit override and a list of preferred
+/// OS sound-theme paths; the bundled wav is the last resort on every platform.
+fn resolve_sound_file(
+    override_path: Option<&std::ffi::OsStr>,
+    system_candidates: &[&str],
+) -> Result<PathBuf, String> {
+    if let Some(override_path) = override_path {
         let path = PathBuf::from(override_path);
         if path.is_file() {
             return Ok(path);
@@ -968,32 +1007,22 @@ pub fn sound_file() -> Result<PathBuf, String> {
             path.display()
         ));
     }
-    #[cfg(target_os = "macos")]
-    {
-        for candidate in [
-            "/System/Library/Sounds/Glass.aiff",
-            "/System/Library/Sounds/Ping.aiff",
-            "/System/Library/Sounds/Tink.aiff",
-        ] {
-            if Path::new(candidate).is_file() {
-                return Ok(PathBuf::from(candidate));
-            }
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        for candidate in [
-            "/usr/share/sounds/freedesktop/stereo/complete.oga",
-            "/usr/share/sounds/freedesktop/stereo/message.oga",
-            "/usr/share/sounds/freedesktop/stereo/info.oga",
-            "/usr/share/sounds/freedesktop/stereo/bell.oga",
-        ] {
-            if Path::new(candidate).is_file() {
-                return Ok(PathBuf::from(candidate));
-            }
+    for candidate in system_candidates {
+        if Path::new(candidate).is_file() {
+            return Ok(PathBuf::from(candidate));
         }
     }
     bundled_sound_file()
+}
+
+/// The sound file to play. `GOBLE_AGENT_SOUND_FILE` overrides it (used by e2e
+/// tests and packagers); otherwise the OS sound theme is preferred and the
+/// bundled WAV is the fallback.
+pub fn sound_file() -> Result<PathBuf, String> {
+    resolve_sound_file(
+        std::env::var_os("GOBLE_AGENT_SOUND_FILE").as_deref(),
+        platform_sound_candidates(),
+    )
 }
 
 /// PulseAudio `paplay --volume` takes 0..=65536.
@@ -1013,15 +1042,140 @@ fn canberra_volume_db(percent: u8) -> String {
     format!("{:.2}", 20.0 * percent.log10())
 }
 
-/// FNV-1a hash rendered as 12 hex chars, safe as a Windows toast group/tag.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn short_group_hash(value: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Pure macOS notification/sound command construction, compiled off macOS for
+/// unit tests so the payload and afplay argument shape are verified on Linux.
+#[cfg(any(target_os = "macos", test))]
+mod mac_scripts {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct MacNotificationPayload {
+        pub identifier: String,
+        pub title: String,
+        pub subtitle: String,
+        pub body: String,
+        pub thread_identifier: String,
+        pub conversation_id: String,
     }
-    format!("{hash:016x}").chars().take(12).collect()
+
+    pub(super) fn notification_payload(
+        request: &NotificationRequest,
+        sequence: u64,
+    ) -> MacNotificationPayload {
+        let thread_identifier = request.group_id();
+        MacNotificationPayload {
+            identifier: format!("{thread_identifier}-{sequence}"),
+            title: request.title.clone(),
+            subtitle: request.subtitle.clone(),
+            body: request.body.clone(),
+            thread_identifier,
+            conversation_id: request.conversation_id.clone(),
+        }
+    }
+
+    /// `afplay -v <0.00-1.00> <file>`; Apple documents `-v` as logarithmic,
+    /// but the linear 0..1 fraction is what the settings slider maps to.
+    pub(super) fn afplay_args(file: &Path, volume: u8) -> Vec<String> {
+        vec![
+            "-v".to_string(),
+            format!("{:.2}", f32::from(volume.min(100)) / 100.0),
+            file.to_string_lossy().to_string(),
+        ]
+    }
+}
+
+/// Pure Windows PowerShell toast/sound script construction, compiled off
+/// Windows for unit tests so escaping, grouping and volume arguments are
+/// verified on Linux.
+#[cfg(any(target_os = "windows", test))]
+mod windows_scripts {
+    use super::*;
+
+    const TOAST_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml('<toast activationType="foreground" launch="goble://conversation/__CONVERSATION__"><visual><binding template="ToastGeneric"><text>__TITLE__</text><text>__BODY__</text></binding></visual></toast>')
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+$toast.Tag = '__TAG__'
+$toast.Group = '__GROUP__'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Goble').Show($toast)
+"#;
+
+    const SOUND_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName PresentationCore
+  $player = New-Object System.Windows.Media.MediaPlayer
+  $player.Open([System.Uri]'__FILE__')
+  $player.Volume = __VOLUME__
+  $player.Play()
+  Start-Sleep -Milliseconds 450
+  $player.Stop()
+} catch {
+  $sp = New-Object System.Media.SoundPlayer '__FILE__'
+  $sp.PlaySync()
+}
+"#;
+
+    fn xml_escape(value: &str) -> String {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    fn ps_single_quote(value: &str) -> String {
+        value.replace('\'', "''")
+    }
+
+    /// FNV-1a hash rendered as 12 hex chars, safe as a Windows toast group/tag.
+    pub(super) fn short_group_hash(value: &str) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in value.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}").chars().take(12).collect()
+    }
+
+    pub(super) fn toast_script(request: &NotificationRequest) -> String {
+        let title = xml_escape(&request.title);
+        let body = xml_escape(&format!("{} — {}", request.subtitle, request.body));
+        let conversation = sanitize_id(&request.conversation_id);
+        let group = short_group_hash(&request.group_id());
+        let tag = short_group_hash(&format!("{}:{}", request.group_id(), request.kind.slug()));
+        TOAST_SCRIPT
+            .replace("__TITLE__", &title)
+            .replace("__BODY__", &body)
+            .replace("__CONVERSATION__", &conversation)
+            .replace("__TAG__", &tag)
+            .replace("__GROUP__", &group)
+    }
+
+    pub(super) fn sound_script(file: &Path, volume: u8) -> String {
+        let path = file.to_string_lossy().replace('/', "\\");
+        SOUND_SCRIPT
+            .replace("__FILE__", &ps_single_quote(&path))
+            .replace(
+                "__VOLUME__",
+                &format!("{:.2}", f32::from(volume.min(100)) / 100.0),
+            )
+    }
+
+    pub(super) fn powershell_args(script: &str, extra_args: &[&str]) -> Vec<String> {
+        let mut args = vec![
+            "-NoProfile".to_string(),
+            "-NonInteractive".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+        ];
+        args.extend(extra_args.iter().map(|arg| (*arg).to_string()));
+        args.push("-Command".to_string());
+        args.push(script.to_string());
+        args
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,10 +1475,12 @@ mod mac {
                     "could not allocate UNMutableNotificationContent".to_string(),
                 );
             }
-            let title = NSString::from_str(&request.title);
-            let subtitle = NSString::from_str(&request.subtitle);
-            let body = NSString::from_str(&request.body);
-            let thread = NSString::from_str(&request.group_id());
+            let sequence = REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let payload = mac_scripts::notification_payload(request, sequence);
+            let title = NSString::from_str(&payload.title);
+            let subtitle = NSString::from_str(&payload.subtitle);
+            let body = NSString::from_str(&payload.body);
+            let thread = NSString::from_str(&payload.thread_identifier);
             let _: () = msg_send![content, setTitle: &*title];
             let _: () = msg_send![content, setSubtitle: &*subtitle];
             let _: () = msg_send![content, setBody: &*body];
@@ -1333,13 +1489,12 @@ mod mac {
             let user_info: *mut AnyObject = msg_send![class!(NSMutableDictionary), dictionary];
             if !user_info.is_null() {
                 let key = NSString::from_str("conversation_id");
-                let value = NSString::from_str(&request.conversation_id);
+                let value = NSString::from_str(&payload.conversation_id);
                 let _: () = msg_send![user_info, setObject: &*value, forKey: &*key];
                 let _: () = msg_send![content, setUserInfo: user_info];
             }
 
-            let seq = REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let identifier = NSString::from_str(&format!("{}-{}", request.group_id(), seq));
+            let identifier = NSString::from_str(&payload.identifier);
             let request_obj: *mut AnyObject = msg_send![
                 class!(UNNotificationRequest),
                 requestWithIdentifier: &*identifier,
@@ -1382,10 +1537,7 @@ mod mac {
             Err(error) => return DeliveryResult::Failed(error),
         };
         let mut command = backend.command("afplay");
-        command
-            .arg("-v")
-            .arg(format!("{:.2}", f32::from(volume) / 100.0))
-            .arg(file);
+        command.args(mac_scripts::afplay_args(&file, volume));
         let child = match spawn_piped(&mut command) {
             Ok(child) => child,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -1410,45 +1562,6 @@ mod windows {
     use super::*;
     use std::io::ErrorKind;
 
-    const TOAST_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
-[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
-[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml('<toast activationType="foreground" launch="goble://conversation/__CONVERSATION__"><visual><binding template="ToastGeneric"><text>__TITLE__</text><text>__BODY__</text></binding></visual></toast>')
-$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
-$toast.Tag = '__TAG__'
-$toast.Group = '__GROUP__'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Goble').Show($toast)
-"#;
-
-    const SOUND_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
-try {
-  Add-Type -AssemblyName PresentationCore
-  $player = New-Object System.Windows.Media.MediaPlayer
-  $player.Open([System.Uri]'__FILE__')
-  $player.Volume = __VOLUME__
-  $player.Play()
-  Start-Sleep -Milliseconds 450
-  $player.Stop()
-} catch {
-  $sp = New-Object System.Media.SoundPlayer '__FILE__'
-  $sp.PlaySync()
-}
-"#;
-
-    fn xml_escape(value: &str) -> String {
-        value
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&apos;")
-    }
-
-    fn ps_single_quote(value: &str) -> String {
-        value.replace('\'', "''")
-    }
-
     fn run_powershell(
         backend: &CommandBackend,
         script: &str,
@@ -1457,14 +1570,7 @@ try {
         let mut failures = Vec::new();
         for program in ["powershell", "pwsh"] {
             let mut command = backend.command(program);
-            command
-                .arg("-NoProfile")
-                .arg("-NonInteractive")
-                .arg("-ExecutionPolicy")
-                .arg("Bypass")
-                .args(extra_args)
-                .arg("-Command")
-                .arg(script);
+            command.args(windows_scripts::powershell_args(script, extra_args));
             let child = match spawn_piped(&mut command) {
                 Ok(child) => child,
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -1492,17 +1598,7 @@ try {
         backend: &CommandBackend,
         request: &NotificationRequest,
     ) -> DeliveryResult {
-        let title = xml_escape(&request.title);
-        let body = xml_escape(&format!("{} — {}", request.subtitle, request.body));
-        let conversation = sanitize_id(&request.conversation_id);
-        let group = short_group_hash(&request.group_id());
-        let tag = short_group_hash(&format!("{}:{}", request.group_id(), request.kind.slug()));
-        let script = TOAST_SCRIPT
-            .replace("__TITLE__", &title)
-            .replace("__BODY__", &body)
-            .replace("__CONVERSATION__", &conversation)
-            .replace("__TAG__", &tag)
-            .replace("__GROUP__", &group);
+        let script = windows_scripts::toast_script(request);
         run_powershell(backend, &script, &[])
     }
 
@@ -1515,10 +1611,7 @@ try {
             Ok(file) => file,
             Err(error) => return DeliveryResult::Failed(error),
         };
-        let path = file.to_string_lossy().replace('/', "\\");
-        let script = SOUND_SCRIPT
-            .replace("__FILE__", &ps_single_quote(&path))
-            .replace("__VOLUME__", &format!("{:.2}", f32::from(volume) / 100.0));
+        let script = windows_scripts::sound_script(&file, volume);
         run_powershell(backend, &script, &["-Sta"])
     }
 }
@@ -1774,6 +1867,165 @@ mod tests {
             44_100
         );
         assert!(bytes.len() > 44);
+    }
+
+    #[test]
+    fn bundled_sound_fallback_is_a_valid_wav_on_every_platform() {
+        // Empty system candidates force the bundled wav path that every
+        // platform relies on when its sound theme (or any player) is absent.
+        let path = resolve_sound_file(None, &[]).expect("bundled wav fallback");
+        assert!(path.is_file(), "{}", path.display());
+        let bytes = std::fs::read(&path).expect("read bundled wav");
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(&bytes[12..16], b"fmt ");
+        assert!(bytes.len() > 44);
+    }
+
+    #[test]
+    fn sound_file_prefers_existing_candidates_and_rejects_a_missing_override() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let existing = dir.path().join("chime.wav");
+        std::fs::write(&existing, b"candidate").expect("candidate");
+        let missing = dir.path().join("missing.wav");
+        let existing_str = existing.to_string_lossy().to_string();
+        let missing_str = missing.to_string_lossy().to_string();
+
+        let picked = resolve_sound_file(None, &[&missing_str, &existing_str])
+            .expect("existing candidate wins");
+        assert_eq!(picked, existing);
+
+        let overridden =
+            resolve_sound_file(Some(existing.as_os_str()), &[]).expect("explicit override wins");
+        assert_eq!(overridden, existing);
+
+        let error = resolve_sound_file(Some(missing.as_os_str()), &[])
+            .expect_err("missing explicit override must not fall back silently");
+        assert!(error.contains("GOBLE_AGENT_SOUND_FILE"), "{error}");
+    }
+
+    #[test]
+    fn sound_file_env_override_is_honoured() {
+        let _env_guard = crate::test_support::lock_process_env();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("override.aiff");
+        std::fs::write(&file, b"override").expect("write override");
+        std::env::set_var("GOBLE_AGENT_SOUND_FILE", &file);
+        assert_eq!(sound_file().expect("override path"), file);
+        std::env::set_var("GOBLE_AGENT_SOUND_FILE", dir.path().join("absent.wav"));
+        assert!(sound_file().is_err());
+        std::env::remove_var("GOBLE_AGENT_SOUND_FILE");
+    }
+
+    #[test]
+    fn windows_toast_script_escapes_xml_and_carries_group_tag() {
+        let req = request(
+            NotificationKind::ActionNeeded,
+            "conv one!",
+            "Approve <A> & \"B\" 'C'",
+            "run <rm> & go",
+        );
+        let mut req = req;
+        req.subtitle = "Ada & Bob".to_string();
+        let script = windows_scripts::toast_script(&req);
+
+        assert!(
+            script.contains("CreateToastNotifier('Goble').Show($toast)"),
+            "{script}"
+        );
+        assert!(
+            script.contains("launch=\"goble://conversation/conv_one_\""),
+            "{script}"
+        );
+        assert!(
+            script.contains("Approve &lt;A&gt; &amp; &quot;B&quot; &apos;C&apos;"),
+            "{script}"
+        );
+        assert!(
+            script.contains("Ada &amp; Bob — run &lt;rm&gt; &amp; go"),
+            "{script}"
+        );
+        let group = windows_scripts::short_group_hash(&req.group_id());
+        let tag =
+            windows_scripts::short_group_hash(&format!("{}:{}", req.group_id(), req.kind.slug()));
+        assert_eq!(group.len(), 12);
+        assert_eq!(tag.len(), 12);
+        assert!(group.chars().all(|ch| ch.is_ascii_hexdigit()), "{group}");
+        assert!(
+            script.contains(&format!("$toast.Group = '{group}'")),
+            "{script}"
+        );
+        assert!(
+            script.contains(&format!("$toast.Tag = '{tag}'")),
+            "{script}"
+        );
+        assert_ne!(group, tag);
+    }
+
+    #[test]
+    fn windows_sound_script_quotes_paths_sets_volume_and_has_soundplayer_fallback() {
+        let script = windows_scripts::sound_script(Path::new("/tmp/Ada's chime.wav"), 42);
+        assert!(
+            script.contains("[System.Uri]'\\tmp\\Ada''s chime.wav'"),
+            "{script}"
+        );
+        assert!(script.contains("$player.Volume = 0.42"), "{script}");
+        assert!(
+            script.contains("System.Media.SoundPlayer '\\tmp\\Ada''s chime.wav'"),
+            "{script}"
+        );
+        assert!(
+            script.contains("Add-Type -AssemblyName PresentationCore"),
+            "{script}"
+        );
+        // Volumes clamp at 100 rather than producing >1.0.
+        let full = windows_scripts::sound_script(Path::new(r"C:\tmp\chime.wav"), 150);
+        assert!(full.contains("$player.Volume = 1.00"), "{full}");
+    }
+
+    #[test]
+    fn windows_powershell_invocation_keeps_flags_and_sta() {
+        let args = windows_scripts::powershell_args("Write-Host hi", &["-Sta"]);
+        assert_eq!(
+            args,
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Sta",
+                "-Command",
+                "Write-Host hi",
+            ]
+        );
+        let toast_args = windows_scripts::powershell_args("toast", &[]);
+        assert!(!toast_args.contains(&"-Sta".to_string()));
+    }
+
+    #[test]
+    fn macos_notification_payload_and_afplay_arguments() {
+        let req = request(
+            NotificationKind::TurnFinished,
+            "conv one",
+            "Agent turn finished",
+            "Ada — done",
+        );
+        let payload = mac_scripts::notification_payload(&req, 7);
+        assert_eq!(payload.identifier, "goble-conversation-conv_one-7");
+        assert_eq!(payload.title, "Agent turn finished");
+        assert_eq!(payload.subtitle, "");
+        assert_eq!(payload.body, "Ada — done");
+        assert_eq!(payload.thread_identifier, "goble-conversation-conv_one");
+        assert_eq!(payload.conversation_id, "conv one");
+
+        assert_eq!(
+            mac_scripts::afplay_args(Path::new("/System/Library/Sounds/Glass.aiff"), 42),
+            vec!["-v", "0.42", "/System/Library/Sounds/Glass.aiff"]
+        );
+        assert_eq!(
+            mac_scripts::afplay_args(Path::new("/tmp/chime.wav"), 100),
+            vec!["-v", "1.00", "/tmp/chime.wav"]
+        );
     }
 
     #[test]

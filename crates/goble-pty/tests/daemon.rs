@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! End-to-end tests over a real Unix socket and real ptys.
 //!
 //! These are the survival properties the daemon exists for: a session keeps

@@ -14,8 +14,13 @@ From the repository root (PowerShell):
 
 ```powershell
 ./scripts/cua-windows-build.ps1 -TargetRelease
-# builds target/release/goble-cua-helper.exe and places
-# target/release/goble-cua-windows.exe beside it
+# builds target/release/goble-cua-helper.exe and publishes the self-contained
+# .NET helper (goble-cua-windows.exe plus its runtime files) beside it
+
+# For release installer packaging, publish into a dedicated directory so the
+# installer stages the whole publish output without mixing it with app files:
+./scripts/cua-windows-build.ps1 -TargetRelease -SkipRust -SkipFixture `
+  -OutputDirectory target/release/cua-windows
 ```
 
 Manual equivalent:
@@ -60,8 +65,10 @@ checks the packaged layout, runs the portable protocol tests and Rust CUA
 contract/policy tests, then runs `tests/windows_smoke.rs` against the fixture
 (discovery, UIA tree, screenshots, background window-message input without
 cursor movement, held-input release and the explicit SendInput gate) and
-writes `target/release/cua-windows-qualification.json`. The GitHub workflow
-(`.github/workflows/cua-windows.yml`) runs the portable/Rust tests always and
-the live fixture smoke only on manual dispatch with `qualify_desktop=true`; a
-live-desktop run has not been recorded in this repository yet, so Windows
-parity is not claimed beyond the implemented contract and opt-in fixture.
+writes `target/release/cua-windows-qualification.json`. The active
+`desktop-platform-unit-windows` job in `.github/workflows/ci.yml` runs the
+portable C# tests and Rust CUA/updater tests on `windows-latest`; the full
+fixture qualification template is in `docs/cua-windows-ci.yml` and is opt-in
+with `qualify_desktop=true`. A live-desktop run has not been recorded in this
+repository yet, so Windows parity is not claimed beyond the implemented
+contract and opt-in fixture.

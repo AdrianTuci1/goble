@@ -21,8 +21,9 @@ fn the_general_topbar_is_gone_and_the_panel_owns_the_top_edge() {
         })
         .expect("the sidebar starts with New conversation");
     assert!(
-        new_conversation.y < 75.0,
-        "the sidebar owns the top edge, got {new_conversation:?}"
+        new_conversation.y > crate::ui::chrome::TOP_CHROME_HEIGHT
+            && new_conversation.y < crate::ui::chrome::TOP_CHROME_HEIGHT + 60.0,
+        "the sidebar starts right below the top chrome, got {new_conversation:?}"
     );
     let title = commands
         .iter()
@@ -36,16 +37,27 @@ fn the_general_topbar_is_gone_and_the_panel_owns_the_top_edge() {
         })
         .expect("the chrome row names the conversation");
     assert!(
-        title.y < 40.0,
-        "the panel header is at the window's top, got {title:?}"
+        title.y >= crate::ui::chrome::TITLE_BAR_HEIGHT
+            && title.y < crate::ui::chrome::TOP_CHROME_HEIGHT,
+        "the panel header sits in the general chrome row under the title bar, got {title:?}"
+    );
+    let has_app_name = commands.iter().any(|command| {
+        matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "Goble"
+        )
+    });
+    assert_eq!(
+        has_app_name,
+        cfg!(not(target_os = "macos")),
+        "the app name is in the custom title bar only off macOS"
     );
     assert!(
         !commands.iter().any(|command| matches!(
             command,
-            RenderCommand::DrawText { text, .. }
-                if text == "Goble" || text == "Workspaces"
+            RenderCommand::DrawText { text, .. } if text == "Workspaces"
         )),
-        "no general-topbar/crumb text survives"
+        "no old crumb text survives"
     );
     let _ = state;
 }
@@ -157,7 +169,7 @@ fn the_chrome_row_owns_the_title_and_the_overview_panel_lists_real_rows() {
             _ => None,
         })
         .expect("the chrome row names the conversation");
-    assert!(title < crate::ui::chrome::CHROME_HEIGHT);
+    assert!(title < crate::ui::chrome::TOP_CHROME_HEIGHT);
     state.borrow_mut().right_sidebar_open = true;
     state.borrow_mut().side_tabs = vec![SideTabKind::Overview];
     state.borrow_mut().active_side_tab = 0;
@@ -249,8 +261,20 @@ fn the_panel_more_menu_offers_split_replace_and_their_shortcuts() {
             })
             .collect()
     };
+    let platform = goble_ui::shortcut_platform::ShortcutPlatform::CURRENT;
+    let rename_hint = platform.chord(&["⌘", "R"]);
+    let archive_hint = platform.chord(&["⌘", "⇧", "A"]);
     let top = texts(&commands);
-    for expected in ["Rename", "Pin", "Archive", "Split", "Copy", "Close pane"] {
+    for expected in [
+        "Rename",
+        "Pin",
+        "Archive",
+        "Split",
+        "Copy",
+        "Close pane",
+        rename_hint.as_str(),
+        archive_hint.as_str(),
+    ] {
         assert!(
             top.iter().any(|text| text == expected),
             "the More menu draws {expected:?}: {top:?}"
@@ -260,6 +284,12 @@ fn the_panel_more_menu_offers_split_replace_and_their_shortcuts() {
         !top.iter().any(|text| text == "Split right"),
         "the inline split rows are gone: {top:?}"
     );
+    if !platform.is_mac() {
+        assert!(
+            !top.iter().any(|text| text.contains('⌘')),
+            "non-macOS More menu hints never print Command glyphs: {top:?}"
+        );
+    }
 
     // Highlight Split (0 Rename, 1 Pin, 2 Archive, 3 Split) and open it.
     for _ in 0..4 {
@@ -268,16 +298,24 @@ fn the_panel_more_menu_offers_split_replace_and_their_shortcuts() {
     key(&mut root, &mut ctx, "ArrowRight");
     let commands = render_element(&mut root, vec2f(1200.0, 1400.0), &app);
     let flyout = texts(&commands);
+    let split_right_hint = platform.chord(&["⌘", "Space"]);
+    let split_down_hint = platform.chord(&["⌘", "⇧", "D"]);
     for expected in [
         "Split right",
         "Split down",
         "Replace with new",
-        "⌘ Space",
-        "⌘ ⇧ D",
+        split_right_hint.as_str(),
+        split_down_hint.as_str(),
     ] {
         assert!(
             flyout.iter().any(|text| text == expected),
             "the Split flyout draws {expected:?}: {flyout:?}"
+        );
+    }
+    if !platform.is_mac() {
+        assert!(
+            !flyout.iter().any(|text| text.contains('⌘')),
+            "non-macOS split hints never print Command glyphs: {flyout:?}"
         );
     }
 
@@ -417,7 +455,7 @@ fn the_topbar_title_pill_edits_inline() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Alpha title" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Alpha title" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(*origin)
             }
@@ -470,7 +508,7 @@ fn the_topbar_title_pill_edits_inline() {
         .iter()
         .find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Beta title" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Beta title" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(*origin)
             }
@@ -536,7 +574,7 @@ fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
             .find_map(|command| match command {
                 RenderCommand::DrawText { origin, text, .. }
                     if text.starts_with("Logic Pro")
-                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -550,7 +588,7 @@ fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::ClipRect(rect)
-                    if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                    if rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT
                         && rect.width() > 20.0
                         && rect.height() < 28.0 =>
                 {
@@ -568,7 +606,7 @@ fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
                     max_width,
                     ..
                 } if text.starts_with("Logic Pro")
-                    && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some((*origin, *max_width))
                 }
@@ -633,7 +671,7 @@ fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::ClipRect(rect)
-                    if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                    if rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT
                         && rect.width() > 20.0
                         && rect.height() < 28.0 =>
                 {
@@ -689,7 +727,7 @@ fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::ClipRect(rect)
-                    if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                    if rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT
                         && rect.width() > 20.0
                         && rect.height() < 28.0 =>
                 {
@@ -703,7 +741,7 @@ fn the_inline_title_selects_once_and_scrolls_with_the_caret() {
             .find_map(|command| match command {
                 RenderCommand::DrawText { origin, text, .. }
                     if text.starts_with("Logic Pro")
-                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -771,7 +809,7 @@ fn the_inline_title_matches_the_pill_and_never_reaches_more() {
             .find_map(|command| match command {
                 RenderCommand::DrawText { origin, text, .. }
                     if text.starts_with("Logic Pro")
-                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -786,7 +824,7 @@ fn the_inline_title_matches_the_pill_and_never_reaches_more() {
             .find_map(|command| match command {
                 RenderCommand::FillRect { rect, color, .. }
                     if *color == app.theme.color(ColorToken::Selected)
-                        && rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                        && rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT
                         && rect.height() > 20.0
                         && rect.height() < 30.0
                         && rect.width() > 20.0 =>
@@ -803,7 +841,7 @@ fn the_inline_title_matches_the_pill_and_never_reaches_more() {
             .iter()
             .find_map(|command| match command {
                 RenderCommand::ClipRect(rect)
-                    if rect.min_y() < crate::ui::chrome::CHROME_HEIGHT
+                    if rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT
                         && rect.width() > 20.0
                         && rect.height() < 28.0 =>
                 {
@@ -824,7 +862,7 @@ fn the_inline_title_matches_the_pill_and_never_reaches_more() {
             .find_map(|command| match command {
                 RenderCommand::DrawIcon { origin, name, .. }
                     if name == "ellipsis-vertical"
-                        && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                        && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(*origin)
                 }
@@ -847,7 +885,7 @@ fn the_inline_title_matches_the_pill_and_never_reaches_more() {
                     max_width,
                     ..
                 } if text.starts_with("Logic Pro")
-                    && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some((*origin, *max_width))
                 }
@@ -885,7 +923,7 @@ fn the_review_owns_its_icon_row_below_the_general_topbar() {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if origin.y < crate::ui::chrome::CHROME_HEIGHT && origin.x > split =>
+                if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT && origin.x > split =>
             {
                 Some(name.as_str())
             }
@@ -908,8 +946,8 @@ fn the_review_owns_its_icon_row_below_the_general_topbar() {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if origin.y > crate::ui::chrome::CHROME_HEIGHT
-                    && origin.y < crate::ui::chrome::CHROME_HEIGHT + 40.0 =>
+                if origin.y > crate::ui::chrome::TOP_CHROME_HEIGHT
+                    && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT + 40.0 =>
             {
                 Some(name.as_str())
             }
@@ -1000,7 +1038,8 @@ fn side_panel_topbars_share_one_symmetric_lateral_inset() {
             .expect("the side panel's shared boundary hairline");
         let panel_right = size.x - crate::ui::shell::WORKSPACE_MARGIN;
         let content_band = |y: f32| {
-            y > chrome::CHROME_HEIGHT && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+            y > chrome::TOP_CHROME_HEIGHT
+                && y < chrome::TOP_CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
         };
         let zsh = commands
             .iter()
@@ -1028,7 +1067,7 @@ fn side_panel_topbars_share_one_symmetric_lateral_inset() {
                 RenderCommand::DrawIcon {
                     name, origin, size, ..
                 } if (name == "panel-right-filled" || name == "panel-right-outline")
-                    && origin.y < chrome::CHROME_HEIGHT =>
+                    && origin.y < chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some((*origin, *size))
                 }
@@ -1040,7 +1079,7 @@ fn side_panel_topbars_share_one_symmetric_lateral_inset() {
             .find_map(|command| match command {
                 RenderCommand::FillRect { rect, color, .. }
                     if *color == app.theme.color(ColorToken::Selected)
-                        && rect.min_y() < chrome::CHROME_HEIGHT
+                        && rect.min_y() < chrome::TOP_CHROME_HEIGHT
                         && (18.0..=32.0).contains(&rect.height())
                         && rect.min_x() > boundary =>
                 {
@@ -1062,7 +1101,7 @@ fn side_panel_topbars_share_one_symmetric_lateral_inset() {
                     if *color == border
                         && rect.width() <= 1.2
                         && (24.0..=28.0).contains(&rect.height())
-                        && rect.min_y() < chrome::CHROME_HEIGHT
+                        && rect.min_y() < chrome::TOP_CHROME_HEIGHT
                         && rect.min_x() > boundary =>
                 {
                     Some(rect.min_x())
@@ -1118,7 +1157,8 @@ fn the_review_and_file_topbars_use_the_list_toggle_only() {
     let app = AppContext::default();
     let window_size = vec2f(1200.0, 900.0);
     let content_band = |y: f32| {
-        y > chrome::CHROME_HEIGHT && y < chrome::CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
+        y > chrome::TOP_CHROME_HEIGHT
+            && y < chrome::TOP_CHROME_HEIGHT + chrome::SIDE_TAB_TOPBAR_HEIGHT
     };
     let icon = |commands: &[RenderCommand], name: &str, content: bool| {
         commands.iter().find_map(|command| match command {
@@ -1132,7 +1172,7 @@ fn the_review_and_file_topbars_use_the_list_toggle_only() {
                 && (if content {
                     content_band(origin.y)
                 } else {
-                    origin.y < chrome::CHROME_HEIGHT
+                    origin.y < chrome::TOP_CHROME_HEIGHT
                 })
                 && origin.x > window_size.x * 0.5 =>
             {
@@ -1248,7 +1288,7 @@ fn topbar_rules_align_with_the_body_columns() {
                 if *color == border
                     && rect.width() <= 1.01
                     && rect.height() >= 40.0
-                    && rect.min_y() < crate::ui::chrome::CHROME_HEIGHT =>
+                    && rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(rect.min_x())
             }
@@ -1269,7 +1309,7 @@ fn topbar_rules_align_with_the_body_columns() {
                 if *color == border
                     && rect.width() <= 1.01
                     && rect.height() >= 40.0
-                    && rect.min_y() >= crate::ui::chrome::CHROME_HEIGHT =>
+                    && rect.min_y() >= crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(rect.min_x())
             }
@@ -1310,7 +1350,7 @@ fn the_maximized_panel_topbar_hides_the_panel_one_title() {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(text.as_str())
             }
@@ -1336,7 +1376,7 @@ fn the_maximized_panel_topbar_hides_the_panel_one_title() {
                 if *color == border
                     && rect.width() <= 1.01
                     && rect.height() >= 40.0
-                    && rect.min_y() < crate::ui::chrome::CHROME_HEIGHT =>
+                    && rect.min_y() < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(rect.min_x())
             }
@@ -1401,7 +1441,7 @@ fn split_right_draws_one_x_per_pane_over_a_one_pixel_seam() {
             .filter_map(|command| match command {
                 RenderCommand::DrawIcon {
                     name, origin, size, ..
-                } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                } if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                     Some(*origin + vec2f(*size / 2.0, *size / 2.0))
                 }
                 _ => None,
@@ -1425,7 +1465,7 @@ fn split_right_draws_one_x_per_pane_over_a_one_pixel_seam() {
                 !commands.iter().any(|command| matches!(
                     command,
                     RenderCommand::DrawIcon { name, origin, .. }
-                        if name == forbidden && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                        if name == forbidden && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
                 )),
                 "the split topbar has no maximize ({theme:?})"
             );
@@ -1435,7 +1475,7 @@ fn split_right_draws_one_x_per_pane_over_a_one_pixel_seam() {
                 !commands.iter().any(|command| matches!(
                     command,
                     RenderCommand::DrawIcon { name, origin, .. }
-                        if name == forbidden && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                        if name == forbidden && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
                 )),
                 "the split topbar has no side-panel toggle ({theme:?})"
             );
@@ -1466,7 +1506,7 @@ fn split_right_draws_one_x_per_pane_over_a_one_pixel_seam() {
                 matches!(
                     command,
                     RenderCommand::DrawIcon { name, origin, .. }
-                        if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                        if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
                 )
             })
             .count();
@@ -1491,7 +1531,7 @@ fn split_right_secondary_x_closes_only_the_secondary_pane() {
         .filter_map(|command| match command {
             RenderCommand::DrawIcon {
                 name, origin, size, ..
-            } if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+            } if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                 Some(*origin + vec2f(*size / 2.0, *size / 2.0))
             }
             _ => None,
@@ -1513,7 +1553,7 @@ fn split_right_secondary_x_closes_only_the_secondary_pane() {
         !after.iter().any(|command| matches!(
             command,
             RenderCommand::DrawIcon { name, origin, .. }
-                if name == "x-close" && origin.y < crate::ui::chrome::CHROME_HEIGHT
+                if name == "x-close" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT
         )),
         "the split topbar X section is gone with the split"
     );
@@ -1624,7 +1664,7 @@ fn more_split_right_replaces_the_open_side_panel_with_x_only_topbar() {
         .iter()
         .filter_map(|command| match command {
             RenderCommand::DrawIcon { name, origin, .. }
-                if origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(name.as_str())
             }
@@ -1697,7 +1737,7 @@ fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shel
             .iter()
             .filter_map(|command| match command {
                 RenderCommand::DrawText { text, origin, .. }
-                    if origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                    if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
                 {
                     Some(text.clone())
                 }
@@ -1708,7 +1748,7 @@ fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shel
     let terminal_chip = |commands: &[RenderCommand]| -> Option<Vector2F> {
         commands.iter().find_map(|command| match command {
             RenderCommand::DrawText { text, origin, .. }
-                if text == "Terminal" && origin.y < crate::ui::chrome::CHROME_HEIGHT =>
+                if text == "Terminal" && origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT =>
             {
                 Some(*origin)
             }
@@ -1740,7 +1780,9 @@ fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shel
         topbar_texts(&commands)
     );
     assert!(
-        topbar_texts(&commands).iter().any(|text| text == "Task output"),
+        topbar_texts(&commands)
+            .iter()
+            .any(|text| text == "Task output"),
         "the side-panel strip keeps the Task output tab: {:?}",
         topbar_texts(&commands)
     );
@@ -1764,7 +1806,7 @@ fn background_tasks_stay_in_the_side_panel_and_the_terminal_tab_tracks_live_shel
         )
     });
     assert!(
-        chip.y < crate::ui::chrome::CHROME_HEIGHT,
+        chip.y < crate::ui::chrome::TOP_CHROME_HEIGHT,
         "the Terminal chip sits in the side-panel topbar: {chip:?}"
     );
     assert!(
@@ -1840,7 +1882,7 @@ fn the_general_topbar_more_icon_is_muted_and_centred_in_its_button() {
                         origin,
                         size,
                         color,
-                    } if origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    } if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                         Some((name.as_str(), *origin, *size, *color))
                     }
                     _ => None,
@@ -1975,7 +2017,7 @@ fn the_general_topbar_overview_keeps_its_neighbours_unchanged() {
                 .filter_map(|command| match command {
                     RenderCommand::DrawIcon {
                         name, origin, size, ..
-                    } if origin.y < crate::ui::chrome::CHROME_HEIGHT => {
+                    } if origin.y < crate::ui::chrome::TOP_CHROME_HEIGHT => {
                         Some((name.as_str(), *origin, *size))
                     }
                     _ => None,

@@ -39,7 +39,11 @@ fn is_executable(path: &Path) -> bool {
 fn find_shell(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
-        .map(|dir| dir.join(name))
+        .flat_map(|dir| {
+            let bare = dir.join(name);
+            let with_exe = dir.join(format!("{name}.exe"));
+            [bare, with_exe]
+        })
         .find(|candidate| is_executable(candidate))
 }
 
@@ -158,4 +162,102 @@ fn bash_script_emits_the_hook_channel() {
 #[test]
 fn zsh_script_emits_the_hook_channel() {
     integration_round_trips("zsh");
+}
+
+/// The PowerShell integration must speak the same hook channel. On a host
+/// with `pwsh`/`powershell` installed this runs the script and decodes every
+/// hook it emits; on Linux without PowerShell it still verifies the script
+/// carries the schema and wrapper names the pane relies on.
+#[test]
+fn powershell_script_emits_the_hook_channel() {
+    let script = goble_terminal::integration::POWERSHELL;
+    for marker in [
+        "__GobleEmitInitShell",
+        "__GobleEmitBootstrapped",
+        "__GobleEmitPreexec",
+        "__GobleEmitCommandFinished",
+        "__GobleEmitPrecmd",
+        "PSConsoleHostReadLine",
+        "LASTEXITCODE",
+        "honor_ps1",
+    ] {
+        assert!(
+            script.contains(marker),
+            "PowerShell integration is missing {marker}"
+        );
+    }
+
+    let Some(shell) = ["pwsh", "powershell"]
+        .iter()
+        .find_map(|name| find_shell(name))
+    else {
+        eprintln!(
+            "skipping PowerShell runtime round-trip: neither pwsh nor powershell is installed"
+        );
+        return;
+    };
+    let script_path = manifest_dir().join("assets/shell/powershell.ps1");
+    let command = format!(
+        ". '{}'; __GobleEmitPreexec 'echo \"hi\"'; __GobleEmitCommandFinished 7; __GobleEmitPrecmd",
+        script_path.display().to_string().replace('\'', "''")
+    );
+    let output = Command::new(&shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+        .env("GOBLE_SESSION_ID", "ps-test")
+        .output()
+        .unwrap_or_else(|err| panic!("running PowerShell integration: {err}"));
+    assert!(
+        output.status.success(),
+        "PowerShell exited with {:?}\nstderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let hooks = decode(&output.stdout);
+    match hooks.first() {
+        Some(HookEvent::InitShell(value)) => {
+            assert_eq!(value.session_id.as_deref(), Some("ps-test"));
+            assert!(
+                value
+                    .shell
+                    .as_deref()
+                    .is_some_and(|shell| shell == "pwsh" || shell == "powershell"),
+                "InitShell shell: {value:?}"
+            );
+            assert!(
+                value.cwd.as_deref().is_some_and(|pwd| !pwd.is_empty()),
+                "InitShell must carry the working directory: {value:?}"
+            );
+        }
+        other => panic!("first hook must be InitShell, got {other:?}"),
+    }
+    assert!(matches!(hooks.get(1), Some(HookEvent::Bootstrapped(_))));
+    assert!(
+        matches!(hooks.get(2), Some(HookEvent::Precmd(_))),
+        "the script emits its first Precmd on load: {hooks:?}"
+    );
+    match hooks.get(3) {
+        Some(HookEvent::Preexec(value)) => {
+            assert_eq!(value.command.as_deref(), Some(r#"echo "hi""#));
+        }
+        other => panic!("Preexec missing: {other:?}"),
+    }
+    match hooks.get(4) {
+        Some(HookEvent::CommandFinished(value)) => {
+            assert_eq!(value.exit_code, 7);
+            assert!(value.next_block_id.is_some());
+        }
+        other => panic!("CommandFinished missing: {other:?}"),
+    }
+    match hooks.get(5) {
+        Some(HookEvent::Precmd(value)) => {
+            assert_eq!(value.honor_ps1, Some(true));
+            assert!(value.pwd.as_deref().is_some_and(|pwd| !pwd.is_empty()));
+        }
+        other => panic!("Precmd missing: {other:?}"),
+    }
+    assert_eq!(
+        hooks.len(),
+        6,
+        "exactly the handshake plus one of each hook: {hooks:?}"
+    );
 }

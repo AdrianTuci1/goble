@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use goble_ui::elements::{
@@ -75,7 +75,7 @@ fn children(dir: &str) -> Vec<Entry> {
         out.push(Entry {
             name,
             is_dir,
-            path: path.to_string_lossy().to_string(),
+            path: goble_ui::path_util::normalize(&path.to_string_lossy()),
         });
     }
     out.sort_by(|a, b| {
@@ -94,11 +94,12 @@ pub(crate) fn root_display_name(root: &str) -> String {
     // 1346: the home fallback's root reads `~`, the same label the composer
     // and breadcrumbs give it; any other directory keeps its own last segment.
     let shown = crate::state::display_path(root);
-    Path::new(&shown)
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(shown)
+    let name = goble_ui::path_util::basename(&shown);
+    if name.is_empty() {
+        shown
+    } else {
+        name.to_string()
+    }
 }
 
 /// Every directory under `root`, recursively, for the root row's "expand all".
@@ -120,7 +121,7 @@ pub(crate) fn all_directories(root: &str) -> HashSet<String> {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 continue;
             }
-            out.insert(path.to_string_lossy().to_string());
+            out.insert(goble_ui::path_util::normalize(&path.to_string_lossy()));
             pending.push(path);
         }
     }
@@ -163,14 +164,20 @@ impl ExplorerCache {
     /// the next time it is opened. A directory closed and opened again is read
     /// again, which is how a file created in the meantime appears.
     pub fn rows(&mut self, root: &str, expanded: &HashSet<String>, open: bool) -> Vec<ExplorerRow> {
+        use goble_ui::path_util;
         if !open {
             self.root.clear();
             self.listings.clear();
             self.row_cache = None;
             return Vec::new();
         }
+        let root = path_util::normalize(root);
+        let expanded: HashSet<String> = expanded
+            .iter()
+            .map(|path| path_util::normalize(path))
+            .collect();
         if self.root != root {
-            self.root = root.to_string();
+            self.root = root.clone();
             self.listings.clear();
             self.row_cache = None;
         }
@@ -182,11 +189,11 @@ impl ExplorerCache {
             }
         }
         let mut rows = Vec::new();
-        self.flatten(root, 0, expanded, &mut rows);
+        self.flatten(&root, 0, &expanded, &mut rows);
         self.listings
-            .retain(|path, _| path == root || expanded.contains(path));
+            .retain(|path, _| path == &root || expanded.contains(path));
         self.row_cache = Some(RowCache {
-            root: root.to_string(),
+            root,
             expanded: expanded_key,
             rows: rows.clone(),
         });
@@ -553,6 +560,13 @@ mod tests {
                 "{root} keeps its parents"
             );
         }
+        assert_eq!(root_display_name(r"C:\work\goble"), "goble");
+        assert_eq!(root_display_name(r"C:\work\goble\"), "goble");
+        assert_eq!(root_display_name(r"C:\"), r"C:\");
+        assert_eq!(
+            root_display_name(r"\\server\share\team\goble"),
+            "goble"
+        );
     }
 
     /// 1325: the root row's expand-all is every directory under the root,

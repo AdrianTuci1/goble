@@ -2850,6 +2850,9 @@ impl ChatView {
         if let Some(cb) = self.on_attach.clone() {
             composer = composer.with_on_attach(move || (cb.borrow_mut())());
         }
+        if let Some(cb) = self.on_image.clone() {
+            composer = composer.with_on_image(move || (cb.borrow_mut())());
+        }
         if let Some(cb) = self.on_remove_composer_attachment.clone() {
             composer = composer.with_on_remove_attachment(move |index| (cb.borrow_mut())(index));
         }

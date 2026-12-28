@@ -34,13 +34,14 @@ use crate::emulator::Emulator;
 use super::claim::{ClaimOutcome, PaneCommands, PendingCommandClaim, CLAIM_TIMEOUT};
 use super::shell::{default_shell, resolve_cwd, shell_command};
 
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 use goble_pty::protocol::{decode_bytes, ProtocolError, Request, ServerMessage};
 #[cfg(unix)]
 use goble_pty::{resolve_socket_path, Client};
+#[cfg(not(unix))]
+use goble_pty::{LocalPty, LocalRecv, LocalSpawnOptions, LocalSubscription};
 
 mod access;
 mod claims;
@@ -103,6 +104,33 @@ impl Write for DaemonWriter {
     }
 }
 
+/// The in-process ConPTY session a Windows pane is attached to.
+#[cfg(not(unix))]
+struct LocalLink {
+    session: LocalPty,
+    session_id: String,
+    alive: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+/// The Windows pane's writer, over the in-process ConPTY master.
+#[cfg(not(unix))]
+struct LocalWriter {
+    session: LocalPty,
+}
+
+#[cfg(not(unix))]
+impl Write for LocalWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.session.write(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// One PTY-backed shell session for a terminal pane.
 ///
 /// The reader thread owns the blocking read end and interprets bytes into the
@@ -114,6 +142,9 @@ pub struct TerminalSession {
     /// The daemon session behind this pane, while it is attached.
     #[cfg(unix)]
     link: Option<DaemonLink>,
+    /// The in-process ConPTY session behind this pane on Windows.
+    #[cfg(not(unix))]
+    local: Option<LocalLink>,
     /// The grid size the screen and the daemon were last told about.
     size: (u16, u16),
     /// Font metrics, for the reports that are measured in pixels. The pane owns
@@ -195,6 +226,8 @@ impl TerminalSession {
             writer: None,
             #[cfg(unix)]
             link: None,
+            #[cfg(not(unix))]
+            local: None,
             size: (24, 80),
             cell: (0, 0),
             palette: Palette::xterm(),
@@ -289,23 +322,116 @@ impl TerminalSession {
         )
     }
 
+    /// Windows spawns or reattaches an in-process ConPTY session instead of
+    /// talking to the Unix-socket daemon. The same persisted id is reused
+    /// while that session is alive in this process; after an app restart the
+    /// in-process table is empty and a fresh shell starts.
     #[cfg(not(unix))]
     pub(crate) fn spawn_for(
-        _pane_id: u64,
-        _cwd: &str,
-        _daemon_session_id: Option<&str>,
+        pane_id: u64,
+        cwd: &str,
+        daemon_session_id: Option<&str>,
     ) -> Result<Self, String> {
-        Err("terminal sessions need the PTY daemon, which is Unix-only".to_string())
+        Self::spawn_with_local(pane_id, cwd, daemon_session_id)
     }
 
     #[cfg(not(unix))]
     pub(crate) fn spawn_at(
         _socket: &Path,
-        _pane_id: u64,
-        _cwd: &str,
-        _daemon_session_id: Option<&str>,
+        pane_id: u64,
+        cwd: &str,
+        daemon_session_id: Option<&str>,
     ) -> Result<Self, String> {
-        Err("terminal sessions need the PTY daemon, which is Unix-only".to_string())
+        Self::spawn_with_local(pane_id, cwd, daemon_session_id)
+    }
+
+    #[cfg(not(unix))]
+    fn spawn_with_local(pane_id: u64, cwd: &str, wanted: Option<&str>) -> Result<Self, String> {
+        let attach = wanted.and_then(|session_id| match LocalPty::attach(session_id, 0) {
+            Ok(attached) if attached.info.alive => Some(attached),
+            _ => None,
+        });
+        let (info, subscription, handle, integration_dir) = match attach {
+            Some(attached) => (attached.info, attached.subscription, attached.session, None),
+            None => {
+                let launch = shell_command(&default_shell());
+                let options = LocalSpawnOptions {
+                    pane_id: format!("pane-{pane_id}"),
+                    program: launch.program,
+                    args: launch.args,
+                    env: launch.env,
+                    cwd: resolve_cwd(cwd).display().to_string(),
+                    cols: 80,
+                    rows: 24,
+                };
+                let session = match LocalPty::spawn(options) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        remove_integration_dir(launch.integration_dir);
+                        return Err(format!("start the Windows terminal shell: {error:#}"));
+                    }
+                };
+                let info = session.info();
+                let subscription = match session.subscribe(0) {
+                    Ok(subscription) => subscription,
+                    Err(error) => {
+                        session.kill();
+                        remove_integration_dir(launch.integration_dir);
+                        return Err(format!("attach to the terminal shell: {error}"));
+                    }
+                };
+                (info, subscription, session, launch.integration_dir)
+            }
+        };
+
+        let state = Arc::new(Mutex::new(Emulator::new(
+            info.cols as usize,
+            info.rows as usize,
+        )));
+        let alive = Arc::new(AtomicBool::new(info.alive));
+        let stop = Arc::new(AtomicBool::new(false));
+        let session_id = info.session_id.clone();
+        {
+            let out = Arc::clone(&state);
+            let alive = Arc::clone(&alive);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                read_local_events(subscription, out, alive, stop);
+            });
+        }
+
+        let writer = Box::new(LocalWriter {
+            session: handle.clone(),
+        }) as Box<dyn Write + Send>;
+        Ok(Self {
+            state,
+            writer: Some(writer),
+            local: Some(LocalLink {
+                session: handle,
+                session_id,
+                alive,
+                stop,
+            }),
+            size: (info.rows, info.cols),
+            cell: (0, 0),
+            palette: Palette::xterm(),
+            title: None,
+            bell: false,
+            hooks: VecDeque::new(),
+            osc: VecDeque::new(),
+            cwd: None,
+            cwd_handed: None,
+            spawned: true,
+            integration_dir,
+            pending_claim: None,
+            claim_outcomes: VecDeque::new(),
+            claim_timeout: CLAIM_TIMEOUT,
+            commands: Arc::new(Mutex::new(PaneCommands::default())),
+            awaiting: HashMap::new(),
+            tool_results: Vec::new(),
+            pending_writes: Vec::new(),
+            sections: RefCell::new(Default::default()),
+        })
     }
 
     #[cfg(unix)]
@@ -398,12 +524,20 @@ impl TerminalSession {
         let mut reader = match Client::connect(&socket) {
             Ok(reader) => reader,
             Err(e) => {
-                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                cleanup_failed_spawn(
+                    &mut control,
+                    integration_dir.take(),
+                    created_session.as_deref(),
+                );
                 return Err(format!("connect a reader to the PTY daemon: {e}"));
             }
         };
         if let Err(e) = reader.set_read_timeout(Some(Duration::from_secs(10))) {
-            cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+            cleanup_failed_spawn(
+                &mut control,
+                integration_dir.take(),
+                created_session.as_deref(),
+            );
             return Err(format!("set the PTY daemon reader timeout: {e}"));
         }
         let id = reader.next_id();
@@ -413,13 +547,21 @@ impl TerminalSession {
         }) {
             Ok(ServerMessage::Ok { .. }) => {}
             Ok(other) => {
-                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                cleanup_failed_spawn(
+                    &mut control,
+                    integration_dir.take(),
+                    created_session.as_deref(),
+                );
                 return Err(format!(
                     "the PTY daemon refused the reader hello: {other:?}"
                 ));
             }
             Err(e) => {
-                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                cleanup_failed_spawn(
+                    &mut control,
+                    integration_dir.take(),
+                    created_session.as_deref(),
+                );
                 return Err(format!("hello the PTY daemon reader: {e}"));
             }
         }
@@ -434,22 +576,38 @@ impl TerminalSession {
                 ..
             }) => info,
             Ok(ServerMessage::Error { message, .. }) => {
-                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                cleanup_failed_spawn(
+                    &mut control,
+                    integration_dir.take(),
+                    created_session.as_deref(),
+                );
                 return Err(format!("attach to the PTY daemon session: {message}"));
             }
             Ok(other) => {
-                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                cleanup_failed_spawn(
+                    &mut control,
+                    integration_dir.take(),
+                    created_session.as_deref(),
+                );
                 return Err(format!(
                     "unexpected attach response from the PTY daemon: {other:?}"
                 ));
             }
             Err(e) => {
-                cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+                cleanup_failed_spawn(
+                    &mut control,
+                    integration_dir.take(),
+                    created_session.as_deref(),
+                );
                 return Err(format!("attach to the PTY daemon session: {e}"));
             }
         };
         if !attached.alive {
-            cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+            cleanup_failed_spawn(
+                &mut control,
+                integration_dir.take(),
+                created_session.as_deref(),
+            );
             return Err(format!(
                 "the PTY daemon session {} is not alive",
                 attached.session_id
@@ -457,7 +615,11 @@ impl TerminalSession {
         }
         let info = attached;
         if let Err(e) = reader.set_read_timeout(Some(Duration::from_millis(200))) {
-            cleanup_failed_spawn(&mut control, integration_dir.take(), created_session.as_deref());
+            cleanup_failed_spawn(
+                &mut control,
+                integration_dir.take(),
+                created_session.as_deref(),
+            );
             return Err(format!("set the PTY daemon reader polling timeout: {e}"));
         }
 
@@ -524,11 +686,11 @@ impl TerminalSession {
         }
         #[cfg(not(unix))]
         {
-            None
+            self.local.as_ref().map(|link| link.session_id.as_str())
         }
     }
 
-    /// Close the daemon session behind this pane. This is the pane-close path;
+    /// Close the shell session behind this pane. This is the pane-close path;
     /// dropping a session only detaches.
     pub fn kill(&mut self) {
         self.kill_with_timeout(Duration::from_secs(2));
@@ -552,7 +714,14 @@ impl TerminalSession {
             }
         }
         #[cfg(not(unix))]
-        let _ = timeout;
+        {
+            let _ = timeout;
+            if let Some(link) = self.local.take() {
+                link.stop.store(true, Ordering::SeqCst);
+                link.session.kill();
+                link.alive.store(false, Ordering::SeqCst);
+            }
+        }
         self.writer = None;
     }
 
@@ -572,6 +741,19 @@ impl TerminalSession {
                     pixel_height: rows.saturating_mul(cell_height),
                 });
             }
+        }
+    }
+
+    /// Resize the in-process ConPTY on Windows.
+    #[cfg(not(unix))]
+    pub(super) fn resize_daemon(&self, rows: u16, cols: u16, cell_width: u16, cell_height: u16) {
+        if let Some(link) = self.local.as_ref() {
+            let _ = link.session.resize(
+                cols,
+                rows,
+                cols.saturating_mul(cell_width),
+                rows.saturating_mul(cell_height),
+            );
         }
     }
 }
@@ -613,8 +795,42 @@ fn read_events(
     }
 }
 
+#[cfg(not(unix))]
+fn read_local_events(
+    subscription: LocalSubscription,
+    state: Arc<Mutex<Emulator>>,
+    alive: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) {
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        match subscription.next_timeout(goble_pty::local::SUBSCRIPTION_POLL) {
+            LocalRecv::Event(goble_pty::LocalEvent::Output { bytes, .. }) => {
+                if let Ok(mut screen) = state.lock() {
+                    screen.feed(&bytes);
+                }
+            }
+            LocalRecv::Event(goble_pty::LocalEvent::Exit { .. }) => {
+                alive.store(false, Ordering::SeqCst);
+                break;
+            }
+            LocalRecv::Timeout => {}
+            LocalRecv::Closed => {
+                alive.store(false, Ordering::SeqCst);
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
-fn cleanup_failed_spawn(control: &mut Client, integration_dir: Option<PathBuf>, created: Option<&str>) {
+fn cleanup_failed_spawn(
+    control: &mut Client,
+    integration_dir: Option<PathBuf>,
+    created: Option<&str>,
+) {
     remove_integration_dir(integration_dir);
     if let Some(session_id) = created {
         let _ = control.set_read_timeout(Some(Duration::from_secs(2)));
@@ -647,6 +863,13 @@ impl Drop for TerminalSession {
                     session_id: link.session_id,
                 });
             }
+        }
+        // On Windows the in-process session stays alive in the local table
+        // when its pane is dropped: dropping only detaches, and the reader
+        // thread exits after its next poll and releases the subscription.
+        #[cfg(not(unix))]
+        if let Some(link) = self.local.take() {
+            link.stop.store(true, Ordering::SeqCst);
         }
         remove_integration_dir(self.integration_dir.take());
     }

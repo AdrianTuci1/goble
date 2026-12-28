@@ -12,6 +12,7 @@
 #     goble-pty-daemon
 #     goble-cli
 #     goble-mcp
+#     goble-cua-helper
 #     goble.desktop
 #     goble.png
 #     LICENSE
@@ -19,6 +20,10 @@
 #     README.txt
 
 set -euo pipefail
+# Archives must not inherit a restrictive interactive umask (e.g. 077):
+# dpkg-deb rejects a 0700 DEBIAN directory and AppDir/tarball directories
+# should be world-readable when installed.
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGING_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -33,6 +38,7 @@ BIN_NAME="${BIN_NAME:-goble-app}"
 PTY_DAEMON_NAME="${PTY_DAEMON_NAME:-goble-pty-daemon}"
 CLI_NAME="${CLI_NAME:-goble-cli}"
 MCP_NAME="${MCP_NAME:-goble-mcp}"
+CUA_HELPER_NAME="${CUA_HELPER_NAME:-goble-cua-helper}"
 VERSION="${VERSION:-0.0.0}"
 
 DEFAULT_ICON="$ROOT_DIR/crates/goble-desktop-native/resources/icons/128x128@2x.png"
@@ -49,6 +55,7 @@ Options:
   --pty-daemon-binary PATH  PTY daemon (default: target/release/${PTY_DAEMON_NAME})
   --cli-binary PATH         Control CLI (default: target/release/${CLI_NAME})
   --mcp-binary PATH         MCP server (default: target/release/${MCP_NAME})
+  --cua-helper-binary PATH  Computer-use helper (default: target/release/${CUA_HELPER_NAME})
   --outdir DIR      Output directory (default: <repo>/dist)
   --version VERSION Version used in file names (default: ${VERSION})
   --arch ARCH       x86_64 | aarch64 (default: host arch)
@@ -65,6 +72,7 @@ BINARY=""
 PTY_DAEMON_BINARY=""
 CLI_BINARY=""
 MCP_BINARY=""
+CUA_HELPER_BINARY=""
 OUTDIR="$ROOT_DIR/dist"
 DISPLAY_VERSION="$VERSION"
 ARCH=""
@@ -76,6 +84,7 @@ while [[ $# -gt 0 ]]; do
         --pty-daemon-binary) PTY_DAEMON_BINARY="${2:?--pty-daemon-binary needs a path}"; shift 2 ;;
         --cli-binary) CLI_BINARY="${2:?--cli-binary needs a path}"; shift 2 ;;
         --mcp-binary) MCP_BINARY="${2:?--mcp-binary needs a path}"; shift 2 ;;
+        --cua-helper-binary) CUA_HELPER_BINARY="${2:?--cua-helper-binary needs a path}"; shift 2 ;;
         --outdir)   OUTDIR="${2:?--outdir needs a path}"; shift 2 ;;
         --version)  DISPLAY_VERSION="${2:?--version needs a value}"; shift 2 ;;
         --arch)     ARCH="${2:?--arch needs a value}"; shift 2 ;;
@@ -90,11 +99,12 @@ BINARY="${BINARY:-$ROOT_DIR/target/release/$BIN_NAME}"
 PTY_DAEMON_BINARY="${PTY_DAEMON_BINARY:-$ROOT_DIR/target/release/$PTY_DAEMON_NAME}"
 CLI_BINARY="${CLI_BINARY:-$ROOT_DIR/target/release/$CLI_NAME}"
 MCP_BINARY="${MCP_BINARY:-$ROOT_DIR/target/release/$MCP_NAME}"
-BINARY_NAMES=("$BIN_NAME" "$PTY_DAEMON_NAME" "$CLI_NAME" "$MCP_NAME")
-BINARY_PATHS=("$BINARY" "$PTY_DAEMON_BINARY" "$CLI_BINARY" "$MCP_BINARY")
+CUA_HELPER_BINARY="${CUA_HELPER_BINARY:-$ROOT_DIR/target/release/$CUA_HELPER_NAME}"
+BINARY_NAMES=("$BIN_NAME" "$PTY_DAEMON_NAME" "$CLI_NAME" "$MCP_NAME" "$CUA_HELPER_NAME")
+BINARY_PATHS=("$BINARY" "$PTY_DAEMON_BINARY" "$CLI_BINARY" "$MCP_BINARY" "$CUA_HELPER_BINARY")
 for i in "${!BINARY_NAMES[@]}"; do
     [[ -f "${BINARY_PATHS[$i]}" ]] || die "${BINARY_NAMES[$i]} binary not found: ${BINARY_PATHS[$i]}
-build all four first: cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp"
+build the shipping set first: cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp -p goble-cua"
 done
 [[ -f "$ICON_SRC" ]] || die "icon not found: $ICON_SRC"
 
@@ -144,12 +154,21 @@ Install per-user (no root):
     install -Dm755 $PTY_DAEMON_NAME    ~/.local/bin/$PTY_DAEMON_NAME
     install -Dm755 $CLI_NAME           ~/.local/bin/$CLI_NAME
     install -Dm755 $MCP_NAME           ~/.local/bin/$MCP_NAME
+    install -Dm755 $CUA_HELPER_NAME    ~/.local/bin/$CUA_HELPER_NAME
     install -Dm644 $APP_SLUG.desktop   ~/.local/share/applications/$APP_SLUG.desktop
     install -Dm644 $APP_SLUG.png       ~/.local/share/icons/hicolor/256x256/apps/$APP_SLUG.png
 
 Runtime requirements: a Vulkan or GL driver, plus the X11/Wayland client
-libraries and fontconfig (see the .deb Depends list for the exact package
-names on Debian/Ubuntu).
+libraries and fontconfig. The built-in Browser needs GTK 3 and WebKitGTK 4.1
+(on Debian/Ubuntu: libgtk-3-0 or libgtk-3-0t64 plus libwebkit2gtk-4.1-0; on
+Fedora: gtk3 and webkit2gtk4.1). Its native child view uses X11/XWayland; on a
+pure Wayland session without XWayland the Browser shows an unavailable message
+instead of the page. Computer use additionally needs an X11 desktop or
+xdg-desktop-portal (Wayland ScreenCast/RemoteDesktop); notification banners
+use notify-send when installed. The bundled helper is built without the
+optional PipeWire capture feature, so Wayland screenshots require a build with
+--features wayland-pipewire (see docs/computer-use.md). See the .deb Depends
+list and packaging/README.md for the full distro requirements.
 
 Source and releases: $HOMEPAGE
 README

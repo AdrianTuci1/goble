@@ -90,6 +90,14 @@ pub struct WindowControl {
     /// Starts an OS window drag (the titlebar gesture the app implements on
     /// the bar's empty surfaces, since background movability is off).
     drag_handler: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
+    /// Minimizes the real window (Linux/Windows custom chrome controls).
+    minimize_handler: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
+    /// Toggles the real window's maximized state (Linux/Windows custom chrome
+    /// controls and the empty-topbar double click).
+    toggle_maximize_handler: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
+    /// The window's maximized state as the platform last reported it, shared
+    /// between every clone. `None` until a window or mock answers.
+    maximized: Rc<Cell<Option<bool>>>,
     /// Registered app commands (name -> callback). Rebuilt by the app layer each
     /// frame (the closures are fresh per frame); the native menu bar and the
     /// command palette dispatch into this table by name.
@@ -106,6 +114,20 @@ pub struct WindowControl {
     /// WebView on the next sync so its renderer/network processes don't live
     /// for the rest of the app's lifetime.
     browser_close_requested: Rc<Cell<bool>>,
+    /// Settings → Browser's download folder, kept in one shared cell so a
+    /// Wry download handler created earlier sees later setting changes. Empty
+    /// keeps Wry's own Downloads folder.
+    browser_download_dir: Rc<RefCell<String>>,
+    /// The active conversation's live Browser URL cell, installed by the root
+    /// view. When the WebView commits an in-page navigation (link click,
+    /// redirect, back/forward), the platform loop writes the committed URL
+    /// here so the address bar and saved conversation state follow the page.
+    browser_url: Rc<RefCell<Option<Rc<RefCell<String>>>>>,
+    /// The app's guarded external opener (the same one the Browser topbar's
+    /// Open external control uses), installed by the root view so a page's
+    /// `target=_blank`/`window.open` opens in the system browser instead of a
+    /// second unmanaged WebView.
+    external_open_handler: Rc<RefCell<Option<Box<dyn FnMut(&str)>>>>,
     /// A close requested by the tree itself (for example a remote SSH window
     /// whose Stop SSH Server action finished stopping the remote process). The
     /// platform event loop exits on the next frame/event tick.
@@ -130,11 +152,17 @@ impl Default for WindowControl {
             cursor_handler: Rc::default(),
             movable_handler: Rc::default(),
             drag_handler: Rc::default(),
+            minimize_handler: Rc::default(),
+            toggle_maximize_handler: Rc::default(),
+            maximized: Rc::default(),
             commands: Rc::default(),
             browser: Rc::default(),
             browser_frame: Rc::default(),
             browser_meta: Rc::default(),
             browser_close_requested: Rc::default(),
+            browser_download_dir: Rc::default(),
+            browser_url: Rc::default(),
+            external_open_handler: Rc::default(),
             close_requested: Rc::default(),
             focused: Rc::new(Cell::new(true)),
             activate_requested: Rc::new(Cell::new(false)),
@@ -205,6 +233,51 @@ impl WindowControl {
         *self.drag_handler.borrow_mut() = Some(Box::new(handler));
     }
 
+    /// Minimize the real window. No-op until the platform event loop installs
+    /// a handler (a headless tree still compiles and can install a mock).
+    pub fn minimize(&self) {
+        if let Some(handler) = self.minimize_handler.borrow_mut().as_mut() {
+            handler();
+        }
+    }
+
+    /// Install the handler that minimizes the real window.
+    pub fn install_minimize<F: FnMut() + 'static>(&self, handler: F) {
+        *self.minimize_handler.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Toggle the real window between maximized and restored. No-op until the
+    /// platform event loop installs a handler (tests can install a mock).
+    pub fn toggle_maximize(&self) {
+        if let Some(handler) = self.toggle_maximize_handler.borrow_mut().as_mut() {
+            handler();
+        }
+    }
+
+    /// Install the handler that toggles the real window's maximized state.
+    pub fn install_toggle_maximize<F: FnMut() + 'static>(&self, handler: F) {
+        *self.toggle_maximize_handler.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Record the real window's maximized state, as the platform reports it
+    /// each frame. Also used by tests/mocks to drive the maximize/restore
+    /// control's icon and label.
+    pub fn note_window_maximized(&self, maximized: bool) {
+        self.maximized.set(Some(maximized));
+    }
+
+    /// The window's maximized state as last reported, or `None` when no window
+    /// has answered yet.
+    pub fn window_maximized(&self) -> Option<bool> {
+        self.maximized.get()
+    }
+
+    /// Whether the window is maximized. A plain shared-cell read, like
+    /// [`WindowControl::is_fullscreen`].
+    pub fn is_maximized(&self) -> bool {
+        self.maximized.get().unwrap_or(false)
+    }
+
     /// Ask the window to show `kind`. Repeated requests for the cursor it is
     /// already showing are dropped, so an element may call this every frame
     /// (which is what makes hover tracking cheap): the window is told only when
@@ -266,14 +339,96 @@ impl WindowControl {
         self.browser_close_requested.replace(false)
     }
 
+    /// Set the folder built-in Browser downloads save to. An empty value
+    /// leaves Wry's own Downloads folder in place.
+    pub fn set_browser_download_dir(&self, dir: &str) {
+        let mut current = self.browser_download_dir.borrow_mut();
+        if current.as_str() != dir {
+            *current = dir.to_string();
+        }
+    }
+
+    /// The configured Browser download folder. Empty means the WebView
+    /// default.
+    pub fn browser_download_dir(&self) -> String {
+        self.browser_download_dir.borrow().clone()
+    }
+
+    /// Shared handle the Wry download-start handler reads on each download.
+    pub fn browser_download_dir_handle(&self) -> Rc<RefCell<String>> {
+        self.browser_download_dir.clone()
+    }
+
+    /// Register the per-conversation live Browser URL cell so a WebView
+    /// commit can update it without rebuilding the tree around an old URL.
+    pub fn install_browser_url(&self, url: Rc<RefCell<String>>) {
+        *self.browser_url.borrow_mut() = Some(url);
+    }
+
+    /// Install the app's guarded external-URL opener for page popups/new
+    /// windows (`target=_blank`, `window.open`).
+    pub fn install_external_open<F: FnMut(&str) + 'static>(&self, handler: F) {
+        *self.external_open_handler.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Hand a page-requested URL to the app's external opener. Answers `false`
+    /// when no opener was installed (a headless tree or preview).
+    pub fn open_external(&self, url: &str) -> bool {
+        if let Some(handler) = self.external_open_handler.borrow_mut().as_mut() {
+            handler(url);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The platform WebView was created successfully.
+    pub fn note_browser_available(&self) {
+        self.browser_meta.borrow_mut().mark_native_available();
+    }
+
+    /// The platform WebView could not be created; `reason` is the honest
+    /// runtime explanation the Browser tab shows instead of the page.
+    pub fn note_browser_unavailable(&self, reason: impl Into<String>) {
+        self.browser_meta
+            .borrow_mut()
+            .mark_native_unavailable(reason);
+    }
+
+    /// Reset the runtime status when the Browser tab closes and destroys its
+    /// WebView, so reopening tries a fresh creation.
+    pub fn clear_browser_status(&self) {
+        self.browser_meta.borrow_mut().clear_native_status();
+    }
+
     /// 1015: the page reported a new document title.
     pub fn note_browser_title(&self, title: &str) {
         self.browser_meta.borrow_mut().set_title(title);
     }
 
-    /// 1015: the frame committed a URL (navigation, redirect or SPA route).
+    /// 1015: the page reported a committed URL (navigation/redirect/SPA
+    /// route) for the shared page metadata record.
     pub fn note_browser_page(&self, url: &str) {
         self.browser_meta.borrow_mut().note_page_url(url);
+    }
+
+    /// The WebView's committed URL changed during use (link click, redirect,
+    /// history move, SPA route). Update both the shared page record and the
+    /// installed live URL cell so the address bar follows the page without
+    /// looking like a fresh typed navigation.
+    pub fn note_browser_committed(&self, url: &str) {
+        let url = url.trim();
+        if url.is_empty() {
+            return;
+        }
+        self.browser_meta.borrow_mut().note_page_url(url);
+        let handle = self.browser_url.borrow().clone();
+        if let Some(handle) = handle {
+            let changed = handle.borrow().as_str() != url;
+            if changed {
+                *handle.borrow_mut() = url.to_string();
+            }
+        }
     }
 
     /// 1017: the page's favicon script posted its icon over IPC.
@@ -424,6 +579,52 @@ fn adjust_zoom(current: f32, delta: f32) -> f32 {
     clamp_zoom(current + delta)
 }
 
+/// The outer resize grab band of a borderless (Linux/Windows) window, in
+/// logical points. Matches the pane/sidebar handle half-widths and keeps the
+/// topbar controls (which start past a 10 pt leading inset) clear.
+const BORDERLESS_RESIZE_EDGE: f32 = 5.0;
+/// The general chrome row's height. The far-right Windows/Linux window
+/// controls sit flush to the trailing edge for this band, so the trailing
+/// resize edge below the row yields to their clicks; the top edge still
+/// resizes the top-right corner in the quiet band above the buttons.
+const BORDERLESS_TOPBAR_HEIGHT: f32 = 44.0;
+
+/// Which edge/corner of a borderless window the pointer is on, if any.
+///
+/// `position` and `size` are logical layout points (zoomed). The trailing edge
+/// inside the topbar's control buttons band is deliberately not a resize
+/// target so a click on Close cannot be swallowed by a resize gesture.
+fn borderless_resize_direction_at(
+    position: Vector2F,
+    size: Vector2F,
+) -> Option<winit::window::ResizeDirection> {
+    use winit::window::ResizeDirection;
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return None;
+    }
+    let edge = BORDERLESS_RESIZE_EDGE.min(size.x / 2.0).min(size.y / 2.0);
+    let near_left = position.x <= edge;
+    let near_right = position.x >= size.x - edge;
+    let near_top = position.y <= edge;
+    let near_bottom = position.y >= size.y - edge;
+    // The right edge under the topbar's window-control buttons belongs to the
+    // buttons, not to a resize gesture. The top edge still owns the corner
+    // above them.
+    let right_blocked = near_right && !near_top && position.y < BORDERLESS_TOPBAR_HEIGHT;
+    let near_right = near_right && !right_blocked;
+    match (near_top, near_bottom, near_left, near_right) {
+        (true, _, true, _) => Some(ResizeDirection::NorthWest),
+        (true, _, _, true) => Some(ResizeDirection::NorthEast),
+        (_, true, true, _) => Some(ResizeDirection::SouthWest),
+        (_, true, _, true) => Some(ResizeDirection::SouthEast),
+        (true, _, _, _) => Some(ResizeDirection::North),
+        (_, true, _, _) => Some(ResizeDirection::South),
+        (_, _, true, _) => Some(ResizeDirection::West),
+        (_, _, _, true) => Some(ResizeDirection::East),
+        _ => None,
+    }
+}
+
 pub fn run_with_root(
     root: Box<dyn Element>,
     app_context: Rc<RefCell<AppContext>>,
@@ -433,6 +634,22 @@ pub fn run_with_root(
     #[cfg(target_os = "macos")]
     crate::platform::mac::menus::prepare_app_name();
 
+    // Wry's Linux child WebView is X11-only (Wayland gets
+    // `UnsupportedWindowHandle`). When the webview feature is compiled in and
+    // an X display exists (a native X11 session or a Wayland desktop with
+    // XWayland), force winit onto X11 so the WebView can attach. A pure
+    // Wayland session with no DISPLAY keeps the native backend and the Browser
+    // tab reports the honest unavailable state.
+    #[cfg(all(target_os = "linux", feature = "webview"))]
+    let event_loop = {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        let mut builder = EventLoop::builder();
+        if std::env::var_os("DISPLAY").is_some() {
+            builder.with_x11();
+        }
+        builder.build()?
+    };
+    #[cfg(not(all(target_os = "linux", feature = "webview")))]
     let event_loop = EventLoop::new()?;
     let mut app = App {
         window: None,
@@ -518,6 +735,14 @@ fn end_press(
 struct NativeBrowser {
     webview: Option<wry::WebView>,
     url: String,
+    /// Whether a page load is in flight (`Started` until `Finished`). URL
+    /// polling waits for the load to settle so a stale URL cannot look like a
+    /// new navigation and restore the previous page.
+    loading: Rc<Cell<bool>>,
+    /// The URL whose WebView creation already failed. Avoids retrying (and
+    /// re-logging) every frame while the tab is visible; a new URL or a tab
+    /// reopen clears it and tries again.
+    failed_url: Option<String>,
 }
 
 /// Without the native webview feature the Browser tab keeps its honest
@@ -530,7 +755,13 @@ struct NativeBrowser {
 
 #[cfg(not(feature = "webview"))]
 impl NativeBrowser {
-    fn sync(&mut self, _window: &Window, _request: &BrowserRequest, control: &WindowControl) {
+    fn sync(
+        &mut self,
+        _window: &Window,
+        _request: &BrowserRequest,
+        control: &WindowControl,
+        _render_scale: f64,
+    ) {
         // There is no child WebView in this build; consume the close signal so
         // it cannot outlive the tab that requested it.
         let _ = control.take_browser_close();
@@ -620,6 +851,57 @@ const FAVICON_SCRIPT: &str = r#"
 })();
 "#;
 
+/// Convert the Browser tab's logical layout rect into Wry's coordinate space.
+///
+/// Layout works in app-logical points (already divided by the display scale
+/// and the whole-app zoom), while Wry places the child view in physical
+/// pixels and divides by the display scale itself. Passing the physical rect
+/// computed from `render_scale = display_scale * zoom` keeps the composited
+/// page edge-to-edge with the painted tab at every zoom and HiDPI scale.
+#[cfg(feature = "webview")]
+fn wry_bounds(rect: RectF, render_scale: f64) -> wry::Rect {
+    let position = winit::dpi::PhysicalPosition::new(
+        rect.min_x() as f64 * render_scale,
+        rect.min_y() as f64 * render_scale,
+    );
+    let size = winit::dpi::PhysicalSize::new(
+        (rect.width() as f64 * render_scale).max(1.0),
+        (rect.height() as f64 * render_scale).max(1.0),
+    );
+    wry::Rect {
+        position: position.into(),
+        size: size.into(),
+    }
+}
+
+/// Turn a Wry creation error into the honest Browser-tab explanation. The
+/// common runtime absence on Windows is the WebView2 Evergreen Runtime; on
+/// Linux Wry's child view is X11-only (XWayland counts) and needs GTK 3 +
+/// WebKitGTK 4.1.
+#[cfg(feature = "webview")]
+fn browser_unavailable_reason(error: &wry::Error) -> String {
+    let raw = error.to_string();
+    let lower = raw.to_ascii_lowercase();
+    if cfg!(target_os = "windows") && lower.contains("webview2") {
+        return "WebView2 Runtime is not installed or failed to start. Install the Microsoft Edge WebView2 Evergreen Runtime and reopen the Browser tab.".to_string();
+    }
+    if cfg!(target_os = "linux") {
+        if matches!(error, wry::Error::UnsupportedWindowHandle) {
+            return "The native web view needs an X11 window; this session has no X11/XWayland display available. Start Goble with DISPLAY pointing at X11 or XWayland.".to_string();
+        }
+        if lower.contains("x11 display") {
+            return "The native web view could not connect to an X11 display. Check DISPLAY and that GTK 3 + WebKitGTK 4.1 are installed.".to_string();
+        }
+        return format!(
+            "The Linux web view could not be created: {raw}. GTK 3 and WebKitGTK 4.1 (libgtk-3-0, libwebkit2gtk-4.1-0) must be installed, and the window must use X11/XWayland."
+        );
+    }
+    if cfg!(target_os = "macos") {
+        return format!("The WKWebView could not be created: {raw}");
+    }
+    format!("The platform web view could not be created: {raw}")
+}
+
 #[cfg(feature = "webview")]
 impl NativeBrowser {
     /// Destroy the child WebView and its renderer/network processes. The next
@@ -630,11 +912,20 @@ impl NativeBrowser {
             drop(webview);
         }
         self.url.clear();
+        self.loading.set(false);
+        self.failed_url = None;
     }
 
-    fn sync(&mut self, window: &Window, request: &BrowserRequest, control: &WindowControl) {
+    fn sync(
+        &mut self,
+        window: &Window,
+        request: &BrowserRequest,
+        control: &WindowControl,
+        render_scale: f64,
+    ) {
         if control.take_browser_close() {
             self.destroy();
+            control.clear_browser_status();
         }
         let Some(rect) = request.rect.filter(|_| request.visible) else {
             if let Some(webview) = self.webview.as_ref() {
@@ -642,7 +933,15 @@ impl NativeBrowser {
             }
             return;
         };
-        let mut loading = false;
+        // A failed creation is remembered for that URL only: navigating to a
+        // new URL (or reopening the tab) tries again, while repainting the
+        // same page does not hammer the missing runtime every frame.
+        if self.failed_url.as_deref() != Some(request.url.as_str()) {
+            self.failed_url = None;
+        }
+        if self.webview.is_none() && self.failed_url.is_some() {
+            return;
+        }
         if self.webview.is_none() {
             // 1015/1017: the page's own events feed the shared record. The
             // title handler is the platform's document-title notification, so
@@ -652,14 +951,22 @@ impl NativeBrowser {
             let title_control = control.clone();
             let load_control = control.clone();
             let ipc_control = control.clone();
-            match wry::WebViewBuilder::new()
+            let external_control = control.clone();
+            let loading_flag = self.loading.clone();
+            let download_dir = control.browser_download_dir_handle();
+            let builder = wry::WebViewBuilder::new()
                 .with_url(&request.url)
+                .with_bounds(wry_bounds(rect, render_scale))
                 .with_document_title_changed_handler(move |title| {
                     title_control.note_browser_title(&title);
                 })
-                .with_on_page_load_handler(move |event, url| {
-                    if matches!(event, wry::PageLoadEvent::Started) {
+                .with_on_page_load_handler(move |event, url| match event {
+                    wry::PageLoadEvent::Started => {
+                        loading_flag.set(true);
                         load_control.note_browser_page(&url);
+                    }
+                    wry::PageLoadEvent::Finished => {
+                        loading_flag.set(false);
                     }
                 })
                 .with_ipc_handler(move |ipc_request: wry::http::Request<String>| {
@@ -667,16 +974,57 @@ impl NativeBrowser {
                     ipc_control.note_browser_ipc(ipc_request.body(), &frame_url);
                 })
                 .with_initialization_script(FAVICON_SCRIPT)
-                .build_as_child(window)
-            {
+                .with_download_started_handler(move |url, path| {
+                    let configured = download_dir.borrow().clone();
+                    match crate::platform::browser_download::resolve_download_destination(
+                        &configured,
+                        path,
+                        &url,
+                    ) {
+                        Some(destination) => {
+                            *path = destination;
+                            true
+                        }
+                        None => {
+                            log::warn!("browser download refused for {url}: no file name");
+                            false
+                        }
+                    }
+                })
+                .with_download_completed_handler(move |url, path, success| {
+                    if success {
+                        log::info!("browser download finished: {url} -> {path:?}");
+                    } else {
+                        log::warn!("browser download failed: {url}");
+                    }
+                })
+                .with_new_window_req_handler(move |url, _features| {
+                    // A side-panel browser has no tabbed child windows: a
+                    // target=_blank/window.open link goes to the system
+                    // browser through the app's guarded opener instead of a
+                    // second unmanaged WebView.
+                    if !external_control.open_external(&url) {
+                        log::warn!("browser new-window URL has no external opener: {url}");
+                    }
+                    wry::NewWindowResponse::Deny
+                });
+            // Mark the first load in flight before Wry starts it, so a fast
+            // `Finished` event can never be overwritten by a later `true`.
+            self.loading.set(true);
+            match builder.build_as_child(window) {
                 Ok(webview) => {
                     self.url = request.url.clone();
-                    control.note_browser_page(&request.url);
+                    self.failed_url = None;
+                    control.note_browser_committed(&request.url);
+                    control.note_browser_available();
                     self.webview = Some(webview);
-                    loading = true;
                 }
                 Err(error) => {
+                    let reason = browser_unavailable_reason(&error);
                     log::warn!("native Browser unavailable: {error}");
+                    self.loading.set(false);
+                    self.failed_url = Some(request.url.clone());
+                    control.note_browser_unavailable(reason);
                     return;
                 }
             }
@@ -684,22 +1032,23 @@ impl NativeBrowser {
         let Some(webview) = self.webview.as_ref() else {
             return;
         };
-        if request.url != self.url {
-            self.url = request.url.clone();
-            control.note_browser_page(&request.url);
-            let _ = webview.load_url(&request.url);
-            loading = true;
-        }
         // 1015: a link click, redirect or SPA route can move the committed URL
-        // without the address bar changing. Poll it here (once a frame, a
-        // string compare) so the page record, and the hostname fallback in the
-        // chip, follow the page.
-        if !loading {
+        // without the address bar changing. Poll it only once the load has
+        // settled, so a stale pre-navigation URL cannot masquerade as a new
+        // page and undo a typed navigation.
+        if !self.loading.get() {
             if let Ok(url) = webview.url() {
-                if !url.is_empty() {
-                    control.note_browser_page(&url);
+                if !url.is_empty() && url != self.url {
+                    self.url = url.clone();
+                    control.note_browser_committed(&url);
                 }
             }
+        }
+        if request.url != self.url {
+            self.url = request.url.clone();
+            self.loading.set(true);
+            control.note_browser_committed(&request.url);
+            let _ = webview.load_url(&request.url);
         }
         if request.back {
             let _ = webview.go_back();
@@ -717,11 +1066,8 @@ impl NativeBrowser {
                 control.note_browser_history(can_go_back, can_go_forward);
             }
         }
+        let _ = webview.set_bounds(wry_bounds(rect, render_scale));
         let _ = webview.set_visible(true);
-        let _ = webview.set_bounds(wry::Rect {
-            position: winit::dpi::LogicalPosition::new(rect.min_x(), rect.min_y()).into(),
-            size: winit::dpi::LogicalSize::new(rect.width(), rect.height()).into(),
-        });
     }
 }
 
@@ -764,6 +1110,20 @@ impl App {
                 .borrow()
                 .window_control
                 .note_window_fullscreen(fullscreen);
+        }
+    }
+
+    /// Record the real window's maximized state on the shared
+    /// [`WindowControl`], so the Linux/Windows custom maximize control draws
+    /// Restore while maximized and Maximize while restored — including when
+    /// the window was maximized by the OS directly.
+    fn sync_window_maximized(&self) {
+        if let Some(window) = self.window.as_ref() {
+            let maximized = window.is_maximized();
+            self.app_context
+                .borrow()
+                .window_control
+                .note_window_maximized(maximized);
         }
     }
 
@@ -833,6 +1193,17 @@ impl ApplicationHandler for App {
                 .with_fullsize_content_view(true);
         }
 
+        // Linux/Windows: drop the OS titlebar/frame entirely. The app's own
+        // general chrome row owns the top edge (exactly like the macOS
+        // transparent titlebar), so there is no double topbar; the row's empty
+        // surfaces drag the window and its borderless edges resize it (see
+        // `borderless_resize_direction_at`), and the custom controls far right
+        // drive minimize/maximize/close.
+        #[cfg(not(target_os = "macos"))]
+        {
+            window_attributes = window_attributes.with_decorations(false);
+        }
+
         let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
         // IME composition (CJK input and dead-key composition on platforms that
         // deliver it through the IME) commits through `WindowEvent::Ime`, which
@@ -864,6 +1235,7 @@ impl ApplicationHandler for App {
         // now on; the frame loop keeps the record current. Recording it here
         // means the first frame reads a real answer instead of "no window".
         window_control.note_window_fullscreen(window.fullscreen().is_some());
+        window_control.note_window_maximized(window.is_maximized());
         window_control.note_window_focused(window.has_focus());
         #[cfg(target_os = "macos")]
         {
@@ -880,6 +1252,22 @@ impl ApplicationHandler for App {
             let drag_window = Arc::clone(&window);
             window_control.install_drag(move || {
                 let _ = drag_window.drag_window();
+            });
+        }
+        // Custom chrome controls (Linux/Windows) and the empty-topbar double
+        // click drive the real window's minimize/maximize state through these
+        // handlers. Close uses `WindowControl::request_close`, which makes the
+        // event loop exit normally so `main` runs all shutdown/telemetry/update
+        // cleanup.
+        {
+            let minimize_window = Arc::clone(&window);
+            window_control.install_minimize(move || {
+                minimize_window.set_minimized(true);
+            });
+            let maximize_window = Arc::clone(&window);
+            window_control.install_toggle_maximize(move || {
+                let next = !maximize_window.is_maximized();
+                maximize_window.set_maximized(next);
             });
         }
 
@@ -962,12 +1350,7 @@ impl ApplicationHandler for App {
                 window.request_redraw();
             }
             winit::event::WindowEvent::RedrawRequested => {
-                if self
-                    .app_context
-                    .borrow()
-                    .window_control
-                    .close_requested()
-                {
+                if self.app_context.borrow().window_control.close_requested() {
                     self.browser.destroy();
                     event_loop.exit();
                     return;
@@ -987,6 +1370,7 @@ impl ApplicationHandler for App {
                 // laid out, so this frame already draws the padding that state
                 // asks for.
                 self.sync_window_fullscreen();
+                self.sync_window_maximized();
                 // A flick from last gesture glides on these frames: the motion
                 // it has travelled since the last one lands before the tree
                 // lays out, so this frame paints it.
@@ -1046,7 +1430,7 @@ impl ApplicationHandler for App {
                 {
                     let control = self.app_context.borrow().window_control.clone();
                     let request = control.take_browser_request();
-                    self.browser.sync(window, &request, &control);
+                    self.browser.sync(window, &request, &control, render_scale);
                 }
                 if let Some(surface_state) = self.surface_state.as_mut() {
                     if let Err(e) = surface_state.render(&renderer, render_scale) {
@@ -1095,6 +1479,24 @@ impl ApplicationHandler for App {
                     _ => 2,
                 };
                 let position = self.cursor_position;
+                // A decoration-less window (Linux/Windows) has no OS resize
+                // border, so its outer band starts a native resize gesture
+                // before the press reaches the element tree. The far-right
+                // topbar button band is excluded in the helper, so the custom
+                // window controls keep their clicks.
+                #[cfg(not(target_os = "macos"))]
+                if state == winit::event::ElementState::Pressed
+                    && button == winit::event::MouseButton::Left
+                {
+                    let zoom = *self.app_context.borrow().ui_zoom.borrow();
+                    let render_scale = render_scale_for(window.scale_factor(), zoom);
+                    let logical = window.inner_size().to_logical::<f64>(render_scale);
+                    let size = vec2f(logical.width as f32, logical.height as f32);
+                    if let Some(direction) = borderless_resize_direction_at(position, size) {
+                        let _ = window.drag_resize_window(direction);
+                        return;
+                    }
+                }
                 // The press is counted here and the gesture reported on the
                 // release that ends it: a row's own click has run by then, so a
                 // section that opens on a click closes on the double click that
@@ -1279,12 +1681,7 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self
-            .app_context
-            .borrow()
-            .window_control
-            .close_requested()
-        {
+        if self.app_context.borrow().window_control.close_requested() {
             self.browser.destroy();
             event_loop.exit();
             return;
@@ -1363,14 +1760,9 @@ fn key_event_string(event: &winit::event::KeyEvent) -> Option<String> {
 
 /// Split out from [`key_event_string`] so the conversion is testable without a
 /// live window or OS event.
-fn key_press_string(
-    logical_key: &winit::keyboard::Key,
-    text: Option<&str>,
-) -> Option<String> {
+fn key_press_string(logical_key: &winit::keyboard::Key, text: Option<&str>) -> Option<String> {
     match logical_key {
-        winit::keyboard::Key::Named(named) => {
-            named_key_string(*named).map(|key| key.to_string())
-        }
+        winit::keyboard::Key::Named(named) => named_key_string(*named).map(|key| key.to_string()),
         winit::keyboard::Key::Character(character) => {
             // The OS-composed text wins when it differs from the logical key
             // (dead-key fallback, IME-ish composition). Control characters are
@@ -1390,9 +1782,7 @@ fn key_press_string(
         // If the OS produced text for the press, that text is the printable
         // result; otherwise the dead key stays pending for the next press.
         _ => text
-            .filter(|text| {
-                !text.is_empty() && !text.chars().any(char::is_control)
-            })
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
             .map(str::to_string),
     }
 }
@@ -1561,6 +1951,83 @@ mod tests {
     }
 
     #[test]
+    fn browser_requests_are_frame_scoped_and_navigation_is_one_shot() {
+        let wc = WindowControl::default();
+        wc.begin_browser_frame();
+        wc.show_browser("https://example.com/", rectf(10.0, 46.0, 600.0, 400.0));
+        wc.browser_back();
+        wc.browser_forward();
+        wc.browser_reload();
+        let request = wc.take_browser_request();
+        assert!(request.visible);
+        assert_eq!(request.url, "https://example.com/");
+        assert_eq!(request.rect, Some(rectf(10.0, 46.0, 600.0, 400.0)));
+        assert!(request.back && request.forward && request.reload);
+        // One-shot flags clear after the frame that consumed them.
+        let again = wc.take_browser_request();
+        assert!(!again.back && !again.forward && !again.reload);
+        // A frame in which the Browser tab did not paint hides the native
+        // view instead of leaving it floating over another tab.
+        wc.begin_browser_frame();
+        let stale = wc.take_browser_request();
+        assert!(!stale.visible);
+        assert!(stale.rect.is_none());
+    }
+
+    #[test]
+    fn browser_close_is_shared_and_consumed_once() {
+        let wc = WindowControl::default();
+        let close = wc.browser_close_handle();
+        assert!(!wc.take_browser_close());
+        close.set(true);
+        assert!(wc.take_browser_close());
+        assert!(!wc.take_browser_close());
+        wc.request_browser_close();
+        assert!(wc.take_browser_close());
+    }
+
+    #[test]
+    fn browser_download_dir_roundtrips_through_the_shared_handle() {
+        let wc = WindowControl::default();
+        assert_eq!(wc.browser_download_dir(), "");
+        let handle = wc.browser_download_dir_handle();
+        wc.set_browser_download_dir("/tmp/goble-downloads");
+        assert_eq!(wc.browser_download_dir(), "/tmp/goble-downloads");
+        assert_eq!(*handle.borrow(), "/tmp/goble-downloads");
+        *handle.borrow_mut() = "/tmp/other".to_string();
+        assert_eq!(wc.browser_download_dir(), "/tmp/other");
+    }
+
+    #[test]
+    fn external_open_uses_the_installed_handler_and_reports_when_absent() {
+        let wc = WindowControl::default();
+        assert!(!wc.open_external("https://example.com/"));
+        let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen2 = Rc::clone(&seen);
+        wc.install_external_open(move |url| seen2.borrow_mut().push(url.to_string()));
+        assert!(wc.open_external("https://example.com/a"));
+        assert_eq!(*seen.borrow(), vec!["https://example.com/a".to_string()]);
+    }
+
+    #[test]
+    fn browser_runtime_status_is_shared_with_the_ui_meta() {
+        let wc = WindowControl::default();
+        let meta = wc.browser_meta_handle();
+        wc.note_browser_unavailable("WebView2 Runtime is not installed");
+        assert!(!meta.borrow().native_available);
+        assert_eq!(
+            meta.borrow().unavailable_reason.as_deref(),
+            Some("WebView2 Runtime is not installed")
+        );
+        wc.note_browser_available();
+        assert!(meta.borrow().native_available);
+        assert!(meta.borrow().unavailable_reason.is_none());
+        wc.clear_browser_status();
+        assert!(!meta.borrow().native_available);
+        assert!(meta.borrow().unavailable_reason.is_none());
+    }
+
+    #[test]
     fn run_command_invokes_registered_callback() {
         let wc = WindowControl::default();
         let calls = Rc::new(RefCell::new(0i32));
@@ -1617,19 +2084,115 @@ mod tests {
     }
 
     #[test]
+    fn minimize_and_maximize_requests_use_installed_handlers_and_shared_state() {
+        let wc = WindowControl::default();
+        assert_eq!(wc.window_maximized(), None);
+        assert!(!wc.is_maximized());
+
+        // Headless requests are safe no-ops before a window installs handlers.
+        wc.minimize();
+        wc.toggle_maximize();
+
+        let minimized = Rc::new(RefCell::new(0u32));
+        let minimized2 = Rc::clone(&minimized);
+        wc.install_minimize(move || *minimized2.borrow_mut() += 1);
+        let toggled = Rc::new(RefCell::new(0u32));
+        let toggled2 = Rc::clone(&toggled);
+        wc.install_toggle_maximize(move || *toggled2.borrow_mut() += 1);
+
+        wc.minimize();
+        wc.minimize();
+        assert_eq!(
+            *minimized.borrow(),
+            2,
+            "each minimize call reaches the window"
+        );
+        wc.toggle_maximize();
+        assert_eq!(*toggled.borrow(), 1, "each toggle reaches the window");
+
+        // The platform (or a mock) reports the real state; every clone reads it.
+        let clone = wc.clone();
+        wc.note_window_maximized(true);
+        assert_eq!(clone.window_maximized(), Some(true));
+        assert!(clone.is_maximized());
+        clone.note_window_maximized(false);
+        assert!(!wc.is_maximized());
+    }
+
+    #[test]
+    fn borderless_resize_direction_covers_edges_and_corners() {
+        use winit::window::ResizeDirection as D;
+        let size = vec2f(1000.0, 800.0);
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(500.0, 400.0), size),
+            None
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(2.0, 400.0), size),
+            Some(D::West)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(998.0, 400.0), size),
+            Some(D::East)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(500.0, 798.0), size),
+            Some(D::South)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(500.0, 2.0), size),
+            Some(D::North)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(2.0, 2.0), size),
+            Some(D::NorthWest)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(998.0, 2.0), size),
+            Some(D::NorthEast)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(2.0, 798.0), size),
+            Some(D::SouthWest)
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(998.0, 798.0), size),
+            Some(D::SouthEast)
+        );
+        // The topbar's far-right window-control buttons keep their clicks: the
+        // right resize edge yields to them inside the chrome row.
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(998.0, 20.0), size),
+            None,
+            "the close control's trailing edge is not a resize handle"
+        );
+        assert_eq!(
+            borderless_resize_direction_at(vec2f(998.0, 100.0), size),
+            Some(D::East),
+            "the same edge below the chrome row resizes"
+        );
+    }
+
+    #[test]
     fn focus_and_activate_state_is_shared_and_consumed() {
         let wc = WindowControl::default();
         assert!(wc.is_window_focused(), "headless trees start focused");
         let handle = wc.focused_handle();
         wc.note_window_focused(false);
         assert!(!wc.is_window_focused());
-        assert!(!handle.get(), "the shared app-state cell follows the window");
+        assert!(
+            !handle.get(),
+            "the shared app-state cell follows the window"
+        );
         handle.set(true);
         assert!(wc.is_window_focused(), "window reads the shared cell back");
 
         assert!(!wc.take_activate_request());
         wc.request_activate();
-        assert!(wc.take_activate_request(), "the platform consumes one request");
+        assert!(
+            wc.take_activate_request(),
+            "the platform consumes one request"
+        );
         assert!(!wc.take_activate_request(), "the request is one-shot");
     }
 

@@ -3,7 +3,9 @@ use std::time::Duration;
 use super::*;
 use crate::harness::*;
 
-use crate::harness::runner::{shell_line, split_command_line};
+use crate::harness::runner::{
+    shell_line, shell_line_with, split_command_line, split_command_line_with, QuoteStyle,
+};
 use futures::StreamExt;
 use goble_sandbox::Sandbox;
 
@@ -134,6 +136,107 @@ fn a_pane_line_composes_the_argv_and_quotes_what_the_shell_would_change() {
         Some("echo 'it'\\''s'")
     );
     assert_eq!(shell_line("   ", &[]), None);
+}
+
+#[test]
+fn windows_quoting_uses_powershell_single_quotes_and_preserves_paths() {
+    assert_eq!(
+        shell_line_with(
+            "echo",
+            &["a b".to_string(), "it's".to_string()],
+            QuoteStyle::Windows
+        )
+        .as_deref(),
+        Some("echo 'a b' 'it''s'")
+    );
+    assert_eq!(
+        shell_line_with(
+            "type",
+            &[r"C:\Users\O'Brien\My Files\notes.txt".to_string()],
+            QuoteStyle::Windows
+        )
+        .as_deref(),
+        Some(r"type 'C:\Users\O''Brien\My Files\notes.txt'")
+    );
+    assert_eq!(
+        shell_line_with("echo", &["a b".to_string()], QuoteStyle::Posix).as_deref(),
+        Some("echo 'a b'")
+    );
+    assert_eq!(
+        shell_line_with("echo", &["it's".to_string()], QuoteStyle::Posix).as_deref(),
+        Some("echo 'it'\''s'")
+    );
+}
+
+#[test]
+fn windows_command_lines_split_powershell_quotes_and_backslash_paths() {
+    assert_eq!(
+        split_command_line_with("echo 'a b' 'it''s'", QuoteStyle::Windows),
+        Some((
+            "echo".to_string(),
+            vec!["a b".to_string(), "it's".to_string()]
+        ))
+    );
+    assert_eq!(
+        split_command_line_with(
+            "\"C:\\Program Files\\Goble\\goble.exe\" --flag \"D:\\a dir\\\\\"",
+            QuoteStyle::Windows
+        ),
+        Some((
+            "C:\\Program Files\\Goble\\goble.exe".to_string(),
+            vec!["--flag".to_string(), "D:\\a dir\\".to_string()]
+        ))
+    );
+    assert_eq!(split_command_line_with("   ", QuoteStyle::Windows), None);
+}
+
+#[test]
+fn windows_shell_line_round_trips_through_the_windows_splitter() {
+    let command = "powershell";
+    let args = vec![
+        "-NoProfile".to_string(),
+        "-Command".to_string(),
+        "Write-Output 'hello world'".to_string(),
+    ];
+    let line = shell_line_with(command, &args, QuoteStyle::Windows).expect("compose");
+    let (program, parsed) = split_command_line_with(&line, QuoteStyle::Windows).expect("split");
+    assert_eq!(program, command);
+    assert_eq!(parsed, args);
+}
+
+/// Windows `run_command` reaches both direct programs (`cmd /C`,
+/// `powershell -Command`) and approved shell-wrapper lines; this test is
+/// compile-checked by the Windows cross-target check and runs on a Windows
+/// host.
+#[cfg(windows)]
+#[tokio::test]
+async fn run_command_executes_programs_and_shell_wrappers_on_windows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let runner = SandboxedCommandRunner::new(["cmd", "powershell"], 30, dir.path().to_path_buf());
+    let out = runner
+        .run("cmd", &["/C".to_string(), "echo hello-cmd".to_string()])
+        .await
+        .expect("cmd /C runs");
+    assert!(out.contains("hello-cmd"), "{out}");
+
+    let out = runner
+        .run_line("cmd /C 'echo hello-line'")
+        .await
+        .expect("an approved cmd line runs");
+    assert!(out.contains("hello-line"), "{out}");
+
+    let out = runner
+        .run(
+            "powershell",
+            &[
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                "Write-Output hello-ps".to_string(),
+            ],
+        )
+        .await
+        .expect("powershell -Command runs");
+    assert!(out.contains("hello-ps"), "{out}");
 }
 
 #[test]

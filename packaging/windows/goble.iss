@@ -9,6 +9,12 @@
 ;            /DOutputDir=C:\path\to\dist ^
 ;            goble.iss
 ;
+; NOTE: The built-in Browser uses the WebView2 Evergreen Runtime (shipped by
+; Windows 11 and current Windows 10). The installer does not bundle a fixed
+; WebView2 runtime; if it is missing the app still starts and the Browser tab
+; shows an honest unavailable message with the runtime requirement. See
+; packaging/README.md and docs/browser-webview.md.
+;
 ; NOTE: LicenseFile is resolved relative to this script, so this file must be
 ; compiled from a directory that also contains EULA.txt. build-installer.ps1
 ; stages a copy of both in a temp directory with @VERSION@/@DATE@ substituted
@@ -65,16 +71,20 @@
   #define SourceBinary "..\..\target\release\goble-app.exe"
 #endif
 
-#ifndef PtyDaemonBinary
-  #define PtyDaemonBinary "..\..\target\release\goble-pty-daemon.exe"
-#endif
-
 #ifndef CliBinary
   #define CliBinary "..\..\target\release\goble-cli.exe"
 #endif
 
 #ifndef McpBinary
   #define McpBinary "..\..\target\release\goble-mcp.exe"
+#endif
+
+#ifndef CuaHelperBinary
+  #define CuaHelperBinary "..\..\target\release\goble-cua-helper.exe"
+#endif
+
+#ifndef CuaWindowsHelperBinary
+  #define CuaWindowsHelperBinary "..\..\target\release\cua-windows\goble-cua-windows.exe"
 #endif
 
 #ifndef AppIconPath
@@ -183,11 +193,19 @@ Name: "startupicon"; Description: "Start {#MyAppName} when you sign in"; GroupDe
 
 [Files]
 Source: "{#SourceBinary}"; DestDir: "{app}"; DestName: "{#MyExeName}"; Flags: ignoreversion
-; The PTY daemon and the control clients live next to the app: that sibling
-; path is where the app resolves the daemon before falling back to PATH.
-Source: "{#PtyDaemonBinary}"; DestDir: "{app}"; DestName: "goble-pty-daemon.exe"; Flags: ignoreversion
+; The control clients live next to the app. Windows terminals run ConPTY
+; in-process, so no PTY daemon binary is packaged on Windows.
 Source: "{#CliBinary}"; DestDir: "{app}"; DestName: "goble-cli.exe"; Flags: ignoreversion
 Source: "{#McpBinary}"; DestDir: "{app}"; DestName: "goble-mcp.exe"; Flags: ignoreversion
+; Computer Use: the Rust helper resolves the .NET/UIA engine beside itself.
+Source: "{#CuaHelperBinary}"; DestDir: "{app}"; DestName: "goble-cua-helper.exe"; Flags: ignoreversion
+#ifdef CuaWindowsHelperDir
+; The self-contained .NET/UIA helper needs its full publish output (runtime
+; DLLs, deps/runtimeconfig) beside the exe in {app}.
+Source: "{#CuaWindowsHelperDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
+Source: "{#CuaWindowsHelperBinary}"; DestDir: "{app}"; DestName: "goble-cua-windows.exe"; Flags: ignoreversion
+#endif
 Source: "{#AppIconPath}"; DestDir: "{app}"; DestName: "goble.ico"; Flags: ignoreversion
 Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoLicense}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion

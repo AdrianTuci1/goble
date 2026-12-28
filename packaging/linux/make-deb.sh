@@ -8,6 +8,10 @@
 # regardless of the build user.
 
 set -euo pipefail
+# Archives must not inherit a restrictive interactive umask (e.g. 077):
+# dpkg-deb rejects a 0700 DEBIAN directory and AppDir/tarball directories
+# should be world-readable when installed.
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGING_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -22,6 +26,7 @@ BIN_NAME="${BIN_NAME:-goble-app}"
 PTY_DAEMON_NAME="${PTY_DAEMON_NAME:-goble-pty-daemon}"
 CLI_NAME="${CLI_NAME:-goble-cli}"
 MCP_NAME="${MCP_NAME:-goble-mcp}"
+CUA_HELPER_NAME="${CUA_HELPER_NAME:-goble-cua-helper}"
 VERSION="${VERSION:-0.0.0}"
 MAINTAINER="${MAINTAINER:-Goble Contributors <dev@goble.app>}"
 
@@ -39,6 +44,7 @@ Options:
   --pty-daemon-binary PATH  PTY daemon (default: target/release/${PTY_DAEMON_NAME})
   --cli-binary PATH         Control CLI (default: target/release/${CLI_NAME})
   --mcp-binary PATH         MCP server (default: target/release/${MCP_NAME})
+  --cua-helper-binary PATH  Computer-use helper (default: target/release/${CUA_HELPER_NAME})
   --outdir DIR      Output directory (default: <repo>/dist)
   --version VERSION Version used in the package (default: ${VERSION})
   --arch ARCH       amd64 | arm64 (default: host arch)
@@ -57,6 +63,7 @@ BINARY=""
 PTY_DAEMON_BINARY=""
 CLI_BINARY=""
 MCP_BINARY=""
+CUA_HELPER_BINARY=""
 OUTDIR="$ROOT_DIR/dist"
 DISPLAY_VERSION="$VERSION"
 ARCH=""
@@ -69,6 +76,7 @@ while [[ $# -gt 0 ]]; do
         --pty-daemon-binary) PTY_DAEMON_BINARY="${2:?--pty-daemon-binary needs a path}"; shift 2 ;;
         --cli-binary) CLI_BINARY="${2:?--cli-binary needs a path}"; shift 2 ;;
         --mcp-binary) MCP_BINARY="${2:?--mcp-binary needs a path}"; shift 2 ;;
+        --cua-helper-binary) CUA_HELPER_BINARY="${2:?--cua-helper-binary needs a path}"; shift 2 ;;
         --outdir)     OUTDIR="${2:?--outdir needs a path}"; shift 2 ;;
         --version)    DISPLAY_VERSION="${2:?--version needs a value}"; shift 2 ;;
         --arch)       ARCH="${2:?--arch needs a value}"; shift 2 ;;
@@ -86,11 +94,12 @@ BINARY="${BINARY:-$ROOT_DIR/target/release/$BIN_NAME}"
 PTY_DAEMON_BINARY="${PTY_DAEMON_BINARY:-$ROOT_DIR/target/release/$PTY_DAEMON_NAME}"
 CLI_BINARY="${CLI_BINARY:-$ROOT_DIR/target/release/$CLI_NAME}"
 MCP_BINARY="${MCP_BINARY:-$ROOT_DIR/target/release/$MCP_NAME}"
-BINARY_NAMES=("$BIN_NAME" "$PTY_DAEMON_NAME" "$CLI_NAME" "$MCP_NAME")
-BINARY_PATHS=("$BINARY" "$PTY_DAEMON_BINARY" "$CLI_BINARY" "$MCP_BINARY")
+CUA_HELPER_BINARY="${CUA_HELPER_BINARY:-$ROOT_DIR/target/release/$CUA_HELPER_NAME}"
+BINARY_NAMES=("$BIN_NAME" "$PTY_DAEMON_NAME" "$CLI_NAME" "$MCP_NAME" "$CUA_HELPER_NAME")
+BINARY_PATHS=("$BINARY" "$PTY_DAEMON_BINARY" "$CLI_BINARY" "$MCP_BINARY" "$CUA_HELPER_BINARY")
 for i in "${!BINARY_NAMES[@]}"; do
     [[ -f "${BINARY_PATHS[$i]}" ]] || die "${BINARY_NAMES[$i]} binary not found: ${BINARY_PATHS[$i]}
-build all four first: cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp"
+build the shipping set first: cargo build --release -p goble-app -p goble-pty -p goble-cli -p goble-mcp -p goble-cua"
 done
 [[ -f "$ICON_SRC" ]] || die "icon not found: $ICON_SRC"
 
@@ -165,8 +174,10 @@ fi
 chmod 0644 "$STAGE/usr/share/doc/$APP_SLUG/copyright"
 
 # Runtime dependencies. wgpu resolves Vulkan or GL at runtime and winit needs
-# the X11/Wayland client libraries; the set below is the minimum that makes the
-# AppImage-less install work on Debian/Ubuntu. See packaging/README.md.
+# the X11/Wayland client libraries; the built-in Browser links GTK 3 and
+# WebKitGTK 4.1. The set below is the minimum that makes the .deb install work
+# on Debian/Ubuntu (Ubuntu 24.04 renamed gtk3 to libgtk-3-0t64, so accept the
+# alternative name). See packaging/README.md.
 INSTALLED_KB="$(du -sk "$STAGE" | awk '{print $1}')"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: $APP_SLUG
@@ -176,7 +187,8 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: $MAINTAINER
 Installed-Size: $INSTALLED_KB
-Depends: libc6 (>= 2.34), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libvulkan1, libegl1, libgl1, libfontconfig1, libfreetype6
+Depends: libc6 (>= 2.34), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libvulkan1, libegl1, libgl1, libfontconfig1, libfreetype6, libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0
+Recommends: libnotify-bin, xdg-desktop-portal
 Homepage: $HOMEPAGE
 Description: Reversible execution substrate for agentic work
  $APP_NAME is a native desktop application (wgpu + winit) that turns an agent's

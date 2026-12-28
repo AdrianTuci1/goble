@@ -165,7 +165,7 @@ pub fn build_tab_strip(
                 state
                     .side_file_tab
                     .as_deref()
-                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_string()),
+                    .map(|path| goble_ui::path_util::basename(path).to_string()),
                 None,
             )
         } else if let Some(id) = kind.preview_id() {
@@ -174,7 +174,7 @@ pub fn build_tab_strip(
                     .preview_tabs
                     .iter()
                     .find(|tab| tab.id == id)
-                    .map(|tab| tab.path.rsplit('/').next().unwrap_or(&tab.path).to_string()),
+                    .map(|tab| goble_ui::path_util::basename(&tab.path).to_string()),
                 None,
             )
         } else {

@@ -199,10 +199,8 @@ fn file_row(
     on_review: Rc<RefCell<dyn FnMut()>>,
     on_open_file: Rc<RefCell<dyn FnMut(String)>>,
 ) -> Box<dyn Element> {
-    let (name, dir) = match file.path.rsplit_once('/') {
-        Some((dir, name)) => (name.to_string(), dir.to_string()),
-        None => (file.path.clone(), String::new()),
-    };
+    let name = crate::path_util::basename(&file.path).to_string();
+    let dir = crate::path_util::parent(&file.path).unwrap_or_default();
     let identity = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -353,7 +351,10 @@ fn left_truncated(text: &str, max_chars: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut start = count - keep;
     // Prefer a component boundary so the tail reads as a path, not a word.
-    if let Some(offset) = chars[start..count].iter().position(|ch| *ch == '/') {
+    if let Some(offset) = chars[start..count]
+        .iter()
+        .position(|ch| crate::path_util::is_separator(*ch))
+    {
         start += offset;
     }
     let tail: String = chars[start..count].iter().collect();
@@ -444,5 +445,11 @@ mod tests {
         let shown = left_truncated("src/components/panels/review.tsx", 24);
         assert!(shown.starts_with(".../"), "{shown}");
         assert!(shown.ends_with("panels/review.tsx"), "{shown}");
+        // A Windows path keeps its backslash boundary instead of cutting a
+        // component in half.
+        let shown = left_truncated(r"C:\Users\adrian\scratch\wheelmq\deploy\grafana", 24);
+        assert!(shown.starts_with("...\\"), "{shown}");
+        assert!(shown.ends_with(r"deploy\grafana"), "{shown}");
+        assert!(shown.chars().count() <= 24, "{shown}");
     }
 }

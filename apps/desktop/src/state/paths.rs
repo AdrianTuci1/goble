@@ -206,18 +206,11 @@ pub fn is_no_project_workspace(path: &str) -> bool {
     if path.is_empty() {
         return true;
     }
-    // Compare the real directories, ignoring a trailing slash so `/Users/me`
-    // and `/Users/me/` are the same workspace. The filesystem root keeps its
-    // slash and is never mistaken for an empty path.
-    let normalized = |path: &str| -> String {
-        let trimmed = path.trim_end_matches('/');
-        if trimmed.is_empty() {
-            "/".to_string()
-        } else {
-            trimmed.to_string()
-        }
-    };
-    normalized(path) == normalized(&home_workspace_path())
+    // Compare the real directories, ignoring a trailing separator so
+    // `/Users/me`, `/Users/me/`, `C:\Users\me` and `C:\Users\me\` name
+    // the same workspace. The filesystem root keeps its slash and is never
+    // mistaken for an empty path.
+    goble_ui::path_util::same_path(path, &home_workspace_path())
 }
 
 /// The real path behind a label [`display_path`] produced: a leading `~`
@@ -230,8 +223,11 @@ pub fn expand_path(path: &str) -> String {
     if path == "~" {
         return home;
     }
-    match path.strip_prefix("~/") {
-        Some(rest) => format!("{}/{}", home.trim_end_matches('/'), rest),
+    match path
+        .strip_prefix("~/")
+        .or_else(|| path.strip_prefix("~\\"))
+    {
+        Some(rest) => goble_ui::path_util::join(&home, rest),
         None => path.to_string(),
     }
 }
@@ -243,20 +239,24 @@ pub fn expand_path(path: &str) -> String {
 /// comparison (`/Users/me/` reads as `~` the way `/Users/me` does); the
 /// filesystem root keeps its one slash.
 fn collapse_home(path: &str, home: Option<&str>) -> String {
-    let trimmed = path.trim_end_matches('/');
+    use goble_ui::path_util;
+    let trimmed = path_util::trim_trailing_separators(path);
     let path = if trimmed.is_empty() { path } else { trimmed };
     let Some(home) = home
-        .map(|home| home.trim_end_matches('/'))
+        .map(path_util::trim_trailing_separators)
         .filter(|home| !home.is_empty())
     else {
         return path.to_string();
     };
-    match path.strip_prefix(home) {
-        Some("") => "~".to_string(),
+    match path_util::strip_prefix(path, home) {
+        Some(relative) if relative.is_empty() => "~".to_string(),
         // Only a component boundary collapses: `/Users/melanie` is not under
         // `/Users/me`, so it keeps its absolute form.
-        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-        _ => path.to_string(),
+        Some(relative) => {
+            let sep = path_util::preferred_separator(path);
+            format!("~{sep}{relative}")
+        }
+        None => path.to_string(),
     }
 }
 
@@ -265,7 +265,7 @@ fn collapse_home(path: &str, home: Option<&str>) -> String {
 pub(crate) fn home_directory() -> Option<String> {
     for key in ["HOME", "USERPROFILE"] {
         if let Ok(value) = std::env::var(key) {
-            let value = value.trim_end_matches('/');
+            let value = goble_ui::path_util::trim_trailing_separators(value.trim());
             if !value.is_empty() {
                 return Some(value.to_string());
             }
@@ -479,6 +479,32 @@ mod tests {
         assert_eq!(
             display_path("/definitely/not/under/home"),
             "/definitely/not/under/home"
+        );
+    }
+
+    /// Windows drive and UNC paths collapse under the same home rule, with
+    /// backslash boundaries and trailing separators.
+    #[test]
+    fn windows_home_paths_collapse_and_keep_siblings_absolute() {
+        assert_eq!(
+            collapse_home(r"C:\Users\me", Some(r"C:\Users\me")),
+            "~"
+        );
+        assert_eq!(
+            collapse_home("C:\\Users\\me\\", Some(r"C:\Users\me")),
+            "~"
+        );
+        assert_eq!(
+            collapse_home(r"C:\Users\me\Projects\goble", Some(r"C:\Users\me")),
+            r"~\Projects\goble"
+        );
+        assert_eq!(
+            collapse_home(r"C:\Users\melanie\Projects", Some(r"C:\Users\me")),
+            r"C:\Users\melanie\Projects"
+        );
+        assert_eq!(
+            collapse_home(r"\\server\share\proj\src", Some(r"C:\Users\me")),
+            r"\\server\share\proj\src"
         );
     }
 }

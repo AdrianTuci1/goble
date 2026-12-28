@@ -145,9 +145,11 @@ pub struct ReviewTreeRow {
 /// hiding the rows below it. The directories are implied by the file paths,
 /// so no extra read is needed to list them.
 pub fn tree_rows(files: &[DiffFileDetail], folded: &BTreeSet<String>) -> Vec<ReviewTreeRow> {
+    use goble_ui::path_util;
     let mut dirs: BTreeSet<String> = BTreeSet::new();
     for file in files {
-        let parts: Vec<&str> = file.path.split('/').collect();
+        let normalized = path_util::normalize(&file.path);
+        let parts = path_util::components(&normalized);
         for depth in 1..parts.len() {
             dirs.insert(parts[..depth].join("/"));
         }
@@ -157,10 +159,14 @@ pub fn tree_rows(files: &[DiffFileDetail], folded: &BTreeSet<String>) -> Vec<Rev
     rows
 }
 
-fn parent_of(path: &str) -> &str {
-    path.rsplit_once('/')
-        .map(|(parent, _)| parent)
-        .unwrap_or("")
+fn parent_of(path: &str) -> String {
+    use goble_ui::path_util;
+    let normalized = path_util::normalize(path);
+    let parts = path_util::components(&normalized);
+    if parts.len() <= 1 {
+        return String::new();
+    }
+    parts[..parts.len() - 1].join("/")
 }
 
 fn append_level(
@@ -180,7 +186,7 @@ fn append_level(
         let is_folded = folded.contains(dir);
         rows.push(ReviewTreeRow {
             path: dir.clone(),
-            name: dir.rsplit('/').next().unwrap_or(dir).to_string(),
+            name: goble_ui::path_util::basename(dir).to_string(),
             depth,
             is_dir: true,
             file: None,
@@ -199,12 +205,7 @@ fn append_level(
     for (index, file) in child_files {
         rows.push(ReviewTreeRow {
             path: file.path.clone(),
-            name: file
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&file.path)
-                .to_string(),
+            name: goble_ui::path_util::basename(&file.path).to_string(),
             depth,
             is_dir: false,
             file: Some(index),
@@ -1813,17 +1814,26 @@ fn rail_row(
 }
 
 fn short_name(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_string()
+    goble_ui::path_util::basename(path).to_string()
 }
 
 fn short_dir(path: &str) -> String {
-    let parent = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-    let parts: Vec<&str> = parent.split('/').filter(|part| !part.is_empty()).collect();
-    let tail = parts[parts.len().saturating_sub(2)..].join("/");
+    use goble_ui::path_util;
+    let trimmed = path_util::trim_trailing_separators(path);
+    let Some(index) = trimmed.rfind(path_util::is_separator) else {
+        return String::new();
+    };
+    let sep = trimmed[index..].chars().next().unwrap_or('/');
+    let parent = &trimmed[..index];
+    let parts: Vec<&str> = parent
+        .split(path_util::is_separator)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let tail = parts[parts.len().saturating_sub(2)..].join(&sep.to_string());
     if tail.is_empty() {
         String::new()
     } else {
-        format!("…/{tail}")
+        format!("…{sep}{tail}")
     }
 }
 

@@ -507,27 +507,38 @@ fn artifact_index_for_call(records: &[Artifact], call: &ToolCall) -> Option<usiz
 /// through a symlink (`/tmp` vs `/private/tmp`). Relative paths are matched
 /// against the `.goble`-relative display path and the path's stable suffix.
 fn artifact_path_matches(record: &Artifact, raw: &str) -> bool {
+    use goble_ui::path_util;
     if raw.trim().is_empty() {
         return false;
     }
     let raw = raw.trim();
-    let raw = raw.trim_start_matches("./");
-    if Path::new(raw).is_absolute() {
+    let raw = raw
+        .strip_prefix("./")
+        .or_else(|| raw.strip_prefix(".\\"))
+        .unwrap_or(raw);
+    if Path::new(raw).is_absolute() || path_util::is_absolute(raw) {
         let normalized = normalize_lexically(Path::new(raw));
-        if normalized.to_string_lossy() == record.path {
+        if path_util::same_path(&normalized.to_string_lossy(), &record.path) {
             return true;
         }
-        if let (Ok(call_path), Ok(record_path)) = (
-            std::fs::canonicalize(&normalized),
-            std::fs::canonicalize(&record.path),
-        ) {
-            return call_path == record_path;
+        if Path::new(raw).is_absolute() {
+            if let (Ok(call_path), Ok(record_path)) = (
+                std::fs::canonicalize(&normalized),
+                std::fs::canonicalize(&record.path),
+            ) {
+                return call_path == record_path;
+            }
         }
         return false;
     }
-    record.display_path.trim_start_matches("./") == raw
-        || record.path.ends_with(&format!("/{raw}"))
-        || record.display_path.ends_with(&format!("/{raw}"))
+    let display = record
+        .display_path
+        .strip_prefix("./")
+        .or_else(|| record.display_path.strip_prefix(".\\"))
+        .unwrap_or(&record.display_path);
+    path_util::same_path(display, raw)
+        || path_util::ends_with_path(&record.path, raw)
+        || path_util::ends_with_path(&record.display_path, raw)
 }
 
 /// A workspace is only a project when it is an explicit directory other than
@@ -1604,5 +1615,25 @@ mod plan_document_tests {
             message.artifacts[0].preview,
             "Detailed steps for the release, written as a real Markdown document."
         );
+    }
+
+    #[test]
+    fn artifact_write_paths_match_across_windows_separators() {
+        let record = Artifact {
+            path: r"C:\Users\me\project\.goble\report.md".to_string(),
+            display_path: ".goble/report.md".to_string(),
+            workspace: r"C:\Users\me\project".to_string(),
+            conversation_id: "chat".to_string(),
+            title: "Report".to_string(),
+            preview: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            source: ArtifactSource::AgentWrite,
+            message_id: None,
+        };
+        assert!(artifact_path_matches(&record, r".goble\report.md"));
+        assert!(artifact_path_matches(&record, r"C:/Users/me/project/.goble/report.md"));
+        assert!(artifact_path_matches(&record, r"C:\Users\me\project\.goble\report.md"));
+        assert!(!artifact_path_matches(&record, r".goble\other.md"));
     }
 }

@@ -469,14 +469,19 @@ fn normalized_cwd(cwd: &str) -> String {
         "~" => home()
             .map(|home| home.to_string_lossy().into_owned())
             .unwrap_or_else(|| cwd.trim().to_string()),
-        path => match path.strip_prefix("~/") {
+        path => match path
+            .strip_prefix("~/")
+            .or_else(|| path.strip_prefix("~\\"))
+        {
             Some(rest) => home()
-                .map(|home| format!("{}/{}", home.to_string_lossy().trim_end_matches('/'), rest))
+                .map(|home| {
+                    goble_ui::path_util::join(&home.to_string_lossy(), rest)
+                })
                 .unwrap_or_else(|| path.to_string()),
             None => path.to_string(),
         },
     };
-    let trimmed = expanded.trim_end_matches('/');
+    let trimmed = goble_ui::path_util::trim_trailing_separators(&expanded);
     if trimmed.is_empty() {
         "/".to_string()
     } else {
@@ -1001,6 +1006,17 @@ mod tests {
         assert_eq!(
             percent_encode_path("/Users/me/My Notes/v1.2_x~"),
             "%2FUsers%2Fme%2FMy%20Notes%2Fv1.2_x~"
+        );
+    }
+
+    #[test]
+    fn normalized_cwd_handles_windows_separators_and_trailing_backslashes() {
+        assert_eq!(normalized_cwd("/tmp/project/"), "/tmp/project");
+        assert_eq!(normalized_cwd(r"C:\Users\me\project\"), r"C:\Users\me\project");
+        assert_eq!(normalized_cwd(r"C:\"), r"C:\");
+        assert_eq!(
+            normalized_cwd(r"\\server\share\project\"),
+            r"\\server\share\project"
         );
     }
 

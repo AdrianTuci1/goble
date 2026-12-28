@@ -289,7 +289,10 @@ fn git_diff(cwd: &str, cancel: Option<&AtomicBool>) -> Option<GitDiff> {
             let added = hunks.iter().map(Hunk::added).sum::<usize>() as u32;
             let removed = hunks.iter().map(Hunk::removed).sum::<usize>() as u32;
             GitDiffFile {
-                absolute_path: root.join(&path).to_string_lossy().to_string(),
+                absolute_path: goble_ui::path_util::join(
+                    &root.to_string_lossy(),
+                    &path,
+                ),
                 staged: staged_paths.contains(&path),
                 unstaged: unstaged_paths.contains(&path),
                 path,
@@ -473,7 +476,7 @@ fn untracked_detail(root: &Path, path: &str) -> GitDiffFile {
     let absolute = root.join(path);
     let mut file = GitDiffFile {
         path: path.to_string(),
-        absolute_path: absolute.to_string_lossy().to_string(),
+        absolute_path: goble_ui::path_util::join(&root.to_string_lossy(), path),
         unstaged: true,
         ..GitDiffFile::default()
     };
@@ -1363,12 +1366,11 @@ pub fn resolve(cwd: &str, target: &str) -> String {
     if target.is_empty() {
         return cwd.to_string();
     }
-    let candidate = if Path::new(target).is_absolute() {
-        PathBuf::from(target)
+    if goble_ui::path_util::is_absolute(target) {
+        target.to_string()
     } else {
-        Path::new(cwd).join(target)
-    };
-    candidate.to_string_lossy().to_string()
+        goble_ui::path_util::join(cwd, target)
+    }
 }
 
 #[cfg(test)]
@@ -1411,6 +1413,26 @@ mod tests {
         assert_eq!(
             resolve("/Users/example/project", &parent.path),
             "/Users/example"
+        );
+    }
+
+    #[test]
+    fn directory_targets_resolve_windows_drive_unc_and_mixed_separators() {
+        assert_eq!(
+            resolve(r"C:\Users\example\project", r"src\ui"),
+            r"C:\Users\example\project\src\ui"
+        );
+        assert_eq!(
+            resolve(r"C:\Users\example\project", r"D:\other"),
+            r"D:\other"
+        );
+        assert_eq!(
+            resolve(r"C:\Users\example\project", r"\\server\share\docs"),
+            r"\\server\share\docs"
+        );
+        assert_eq!(
+            resolve(r"C:\Users\example\project", ".."),
+            r"C:\Users\example\project\.."
         );
     }
 

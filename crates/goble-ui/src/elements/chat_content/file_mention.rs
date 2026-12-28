@@ -68,16 +68,31 @@ pub fn inline_code_file_mention(code: &str) -> Option<FileMention<'_>> {
     let (path, position) = split_file_position(raw);
     // A mention names its place: a directory or a line. A lone file name is a
     // code run, the way a lone word is prose.
-    if position.is_none() && !path.contains('/') {
+    let has_separator = path.contains(crate::path_util::is_separator);
+    if position.is_none() && !has_separator {
         return None;
     }
-    if path.is_empty() || path.ends_with('/') || path.starts_with("../") {
+    if path.is_empty()
+        || path.ends_with(crate::path_util::is_separator)
+        || path.starts_with("../")
+        || path.starts_with("..\\")
+    {
         return None;
     }
-    // A leading `./` is how a model spells "the workspace root"; every other
-    // `.`/`..` segment would name a place outside it.
-    let mut segments = path.split('/');
-    if path.starts_with("./") {
+    // A leading `./` (or `.\`) is how a model spells "the workspace root";
+    // every other `.`/`..` segment would name a place outside it. Leading
+    // empty segments from an absolute or UNC prefix are allowed; empty
+    // segments inside the path are not.
+    let unc = crate::path_util::is_unc_path(path);
+    let absolute_sep = path.starts_with(crate::path_util::is_separator) && !unc;
+    let mut segments = path.split(crate::path_util::is_separator);
+    if unc {
+        segments.next();
+        segments.next();
+    } else if absolute_sep {
+        segments.next();
+    }
+    if path.starts_with("./") || path.starts_with(".\\") {
         segments.next();
     }
     if segments.any(|segment| {
@@ -85,7 +100,7 @@ pub fn inline_code_file_mention(code: &str) -> Option<FileMention<'_>> {
     }) {
         return None;
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = crate::path_util::basename(path);
     let (stem, extension) = name.rsplit_once('.')?;
     if stem.is_empty() || extension.is_empty() || extension.len() > 8 {
         return None;
@@ -122,35 +137,8 @@ pub fn inline_code_file_path(code: &str) -> Option<&str> {
 /// which uses it to open a mention at its line and to parse a path an action
 /// carries.
 pub fn split_file_position(text: &str) -> (&str, Option<FilePosition>) {
-    let mut path = text;
-    let mut numbers: Vec<u32> = Vec::new();
-    for _ in 0..2 {
-        let Some((head, tail)) = path.rsplit_once(':') else {
-            break;
-        };
-        if tail.is_empty()
-            || !tail.chars().all(|c| c.is_ascii_digit())
-            || !head.contains('.')
-        {
-            break;
-        }
-        let Ok(number) = tail.parse::<u32>() else {
-            break;
-        };
-        path = head;
-        numbers.push(number);
-    }
-    let position = match numbers.as_slice() {
-        [] => None,
-        [line] => Some(FilePosition {
-            line: *line,
-            column: None,
-        }),
-        [column, line, ..] => Some(FilePosition {
-            line: *line,
-            column: Some(*column),
-        }),
-    };
+    let (path, position) = crate::path_util::split_position_suffix(text);
+    let position = position.map(|(line, column)| FilePosition { line, column });
     (path, position)
 }
 
@@ -299,6 +287,92 @@ mod tests {
             )
         );
         for text in ["https://x.ai/docs", "a:b.rs", "src/lib.rs:abc"] {
+            assert_eq!(split_file_position(text), (text, None), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn windows_backslash_and_absolute_mentions_are_recognised() {
+        assert_eq!(
+            inline_code_file_path(r"src\ui\main.rs"),
+            Some(r"src\ui\main.rs")
+        );
+        assert_eq!(
+            inline_code_file_path(r".\package.json"),
+            Some(r".\package.json")
+        );
+        assert_eq!(
+            inline_code_file_path(r"C:\work\project\src\lib.rs"),
+            Some(r"C:\work\project\src\lib.rs")
+        );
+        assert_eq!(
+            inline_code_file_path(r"\\server\share\project\src\lib.rs"),
+            Some(r"\\server\share\project\src\lib.rs")
+        );
+        assert_eq!(
+            inline_code_file_mention(r"src\ui\main.rs:42:7"),
+            Some(FileMention {
+                raw: r"src\ui\main.rs:42:7",
+                path: r"src\ui\main.rs",
+                position: Some(FilePosition {
+                    line: 42,
+                    column: Some(7),
+                }),
+            })
+        );
+        assert_eq!(
+            inline_code_file_mention(r"src\ui\main.rs:42")
+                .unwrap()
+                .open_target(),
+            r"src\ui\main.rs:42"
+        );
+        for text in [
+            r"src\",
+            r"..\outside.rs",
+            r"src\..\outside.rs",
+            r"src\\main.rs",
+        ] {
+            assert_eq!(inline_code_file_path(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_position_splitter_handles_drive_letters_and_unc_paths() {
+        assert_eq!(
+            split_file_position(r"C:\Users\me\proj\src\lib.rs:12"),
+            (
+                r"C:\Users\me\proj\src\lib.rs",
+                Some(FilePosition {
+                    line: 12,
+                    column: None
+                })
+            )
+        );
+        assert_eq!(
+            split_file_position(r"C:\Users\me\proj\src\lib.rs:12:3"),
+            (
+                r"C:\Users\me\proj\src\lib.rs",
+                Some(FilePosition {
+                    line: 12,
+                    column: Some(3)
+                })
+            )
+        );
+        assert_eq!(
+            split_file_position(r"\\server\share\proj\src\lib.rs:7"),
+            (
+                r"\\server\share\proj\src\lib.rs",
+                Some(FilePosition {
+                    line: 7,
+                    column: None
+                })
+            )
+        );
+        for text in [
+            r"C:\Users\me\proj\src\lib.rs",
+            r"\\server\share\proj\src\lib.rs",
+            "C:/work/proj/src/lib.rs",
+        ] {
             assert_eq!(split_file_position(text), (text, None), "{text:?}");
         }
     }

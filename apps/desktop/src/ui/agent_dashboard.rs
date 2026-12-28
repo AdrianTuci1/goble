@@ -905,7 +905,10 @@ fn directory_chip(entry: &ConversationEntry) -> Option<String> {
         return None;
     }
     let display = crate::state::display_path(directory);
-    let segment = display.rsplit('/').find(|part| !part.is_empty())?;
+    if goble_ui::path_util::is_root(&display) {
+        return None;
+    }
+    let segment = goble_ui::path_util::basename(&display);
     (!segment.is_empty()).then(|| segment.to_string())
 }
 

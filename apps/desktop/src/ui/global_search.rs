@@ -600,7 +600,7 @@ fn regex_escape(pattern: &str) -> String {
 }
 
 fn file_name(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_string()
+    goble_ui::path_util::basename(path).to_string()
 }
 
 /// One row of the result: a file's own row naming it under its icon, or a

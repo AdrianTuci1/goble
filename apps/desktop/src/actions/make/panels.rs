@@ -657,11 +657,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                         state.request_diff_refresh(pane_id);
                     }
                     DiffPanelAction::DownloadFile(path) => {
-                        let name = path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(path.as_str())
-                            .to_string();
+                        let name = goble_ui::path_util::basename(&path).to_string();
                         match state.download_file(&path) {
                             Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
                             Err(reason) => {
@@ -956,11 +952,7 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> PanelsBindings {
                     }
                 },
                 FileViewAction::DownloadFile(path) => {
-                    let name = path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(path.as_str())
-                        .to_string();
+                    let name = goble_ui::path_util::basename(&path).to_string();
                     match state.download_file(&path) {
                         Ok(_) => state.show_toast(crate::state::ToastKind::Downloaded { name }),
                         Err(reason) => {

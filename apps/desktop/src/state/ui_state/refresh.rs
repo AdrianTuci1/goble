@@ -1561,7 +1561,9 @@ impl UiState {
         chat.title
             .strip_prefix(&prefix)
             .map(str::trim)
-            .filter(|directory| directory.starts_with('/') || directory.starts_with('~'))
+            .filter(|directory| {
+                goble_ui::path_util::is_absolute(directory) || directory.starts_with('~')
+            })
             .map(crate::state::expand_path)
             .unwrap_or_default()
     }
@@ -2328,12 +2330,8 @@ impl UiState {
                     .filter(|dir| !dir.is_empty())
                     .is_some_and(|dir| {
                         remote_folders.iter().any(|folder| {
-                            let folder = folder.trim_end_matches('/');
-                            !folder.is_empty()
-                                && (dir == folder
-                                    || dir
-                                        .strip_prefix(folder)
-                                        .is_some_and(|rest| rest.starts_with('/')))
+                            let folder = folder.trim();
+                            !folder.is_empty() && goble_ui::path_util::is_within(folder, dir)
                         })
                     })
             });
@@ -3229,13 +3227,18 @@ pub fn conversation_group(directory: Option<&str>) -> String {
     if crate::state::is_no_project_workspace(directory) {
         return "Conversations".to_string();
     }
-    let path = std::path::Path::new(directory);
-    if path.parent().is_none() {
+    let normalized = goble_ui::path_util::normalize(directory);
+    if normalized.is_empty() {
         return "General".to_string();
     }
-    match path.file_name().and_then(|name| name.to_str()) {
-        Some(name) if !name.is_empty() => name.to_string(),
-        _ => "General".to_string(),
+    if goble_ui::path_util::is_root(&normalized) {
+        return "General".to_string();
+    }
+    let name = goble_ui::path_util::basename(&normalized);
+    if name.is_empty() {
+        "General".to_string()
+    } else {
+        name.to_string()
     }
 }
 
@@ -3278,6 +3281,23 @@ mod conversation_group_tests {
         );
         // Only the filesystem root keeps the legacy fallback.
         assert_eq!(conversation_group(Some("/")), "General");
+    }
+
+    #[test]
+    fn windows_and_unc_project_directories_keep_their_last_segment() {
+        assert_eq!(
+            conversation_group(Some(r"C:\Users\me\Projects\goble")),
+            "goble"
+        );
+        assert_eq!(
+            conversation_group(Some(r"C:\Users\me\Projects\goble\")),
+            "goble"
+        );
+        assert_eq!(
+            conversation_group(Some(r"\\server\share\team\acme-storefront")),
+            "acme-storefront"
+        );
+        assert_eq!(conversation_group(Some(r"C:\")), "General");
     }
 }
 

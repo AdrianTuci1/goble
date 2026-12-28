@@ -96,7 +96,7 @@ impl TabStripScroller {
                 state
                     .side_file_tab
                     .as_deref()
-                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_string())
+                    .map(|path| goble_ui::path_util::basename(path).to_string())
                     .unwrap_or_else(|| "File".to_string())
             } else if *kind == SideTabKind::Browser {
                 browser_tab_label(state)
@@ -108,7 +108,7 @@ impl TabStripScroller {
                     .preview_tabs
                     .iter()
                     .find(|tab| tab.id == id)
-                    .map(|tab| tab.path.rsplit('/').next().unwrap_or(&tab.path).to_string())
+                    .map(|tab| goble_ui::path_util::basename(&tab.path).to_string())
                     .unwrap_or_else(|| kind.title().to_string())
             } else {
                 kind.title().to_string()

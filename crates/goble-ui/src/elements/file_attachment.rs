@@ -58,13 +58,7 @@ pub const FILE_ATTACHMENT_TAG_GAP: f32 = 6.0;
 /// remote or cross-platform host still shows just the file name. A path with
 /// no final component falls back to the original string.
 pub fn attachment_basename(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    if name.is_empty() {
-        path.to_string()
-    } else {
-        name.to_string()
-    }
+    crate::path_util::basename(path).to_string()
 }
 
 fn close_dims(removable: bool) -> f32 {
@@ -599,6 +593,11 @@ mod tests {
     fn attachment_basename_keeps_only_the_final_component() {
         assert_eq!(attachment_basename("/tmp/workspace/notes.md"), "notes.md");
         assert_eq!(attachment_basename("C:\\work\\notes.md"), "notes.md");
+        assert_eq!(attachment_basename("C:\\work\\notes.md\\"), "notes.md");
+        assert_eq!(
+            attachment_basename("\\\\server\\share\\docs\\report.pdf"),
+            "report.pdf"
+        );
         assert_eq!(attachment_basename("notes.md"), "notes.md");
         assert_eq!(attachment_basename("/tmp/with space/report.pdf"), "report.pdf");
         assert_eq!(attachment_basename(""), "");

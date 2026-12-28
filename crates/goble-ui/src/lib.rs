@@ -2,6 +2,7 @@ pub mod color;
 pub mod elements;
 pub mod event;
 pub mod geometry;
+pub mod path_util;
 pub mod platform;
 pub mod render;
 pub mod scene;

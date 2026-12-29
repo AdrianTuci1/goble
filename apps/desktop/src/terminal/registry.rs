@@ -13,6 +13,7 @@ use goble_terminal::blocks::BlockView;
 use goble_terminal::{BlockId, Palette};
 
 use crate::emulator::VisibleBlock;
+use crate::remote_backend::RemoteBackend;
 
 use super::agents::{self, TerminalMode, TuiAgent};
 use super::claim::PaneCommandRunner;
@@ -133,6 +134,9 @@ pub struct TerminalRegistry {
     /// same reason the sessions are: the pane's element tree is rebuilt every
     /// frame, and the state has to outlive it.
     pub ui: HashMap<u64, super::PaneTerminalState>,
+    /// For an SSH/remote window: the worker backend its panes' PTYs live on.
+    /// `None` keeps the local embedded PTY daemon/ConPTY path unchanged.
+    remote: Option<Arc<RemoteBackend>>,
 }
 
 impl TerminalRegistry {
@@ -178,6 +182,17 @@ impl TerminalRegistry {
     #[cfg(not(unix))]
     fn ensure_daemon(&self) {}
 
+    /// Point this registry at a remote daemon backend (SSH window / browser
+    /// build) so new panes open durable PTYs on the worker instead of local.
+    pub fn set_remote_backend(&mut self, backend: Option<Arc<RemoteBackend>>) {
+        self.remote = backend;
+    }
+
+    /// The remote backend currently attached to this registry, if any.
+    pub fn remote_backend(&self) -> Option<&Arc<RemoteBackend>> {
+        self.remote.as_ref()
+    }
+
     /// The host the pane's shell is on, or `None` when it is local.
     pub fn ssh_session(&self, pane_id: u64) -> Option<&SshSession> {
         self.ssh_sessions.get(&pane_id)
@@ -219,6 +234,22 @@ impl TerminalRegistry {
         }
         self.sessions.remove(&pane_id);
         self.failed.remove(&pane_id);
+        if let Some(remote) = self.remote.as_ref() {
+            let key = format!("pane-{pane_id}");
+            let spawned = TerminalSession::spawn_remote(Arc::clone(remote), &key, cwd);
+            match spawned {
+                Ok(session) => {
+                    self.session_ids.insert(pane_id, key);
+                    self.sessions.insert(pane_id, session);
+                }
+                Err(e) => {
+                    log::warn!("failed to open remote terminal for pane {pane_id}: {e}");
+                    self.failed.insert(pane_id);
+                    self.sessions.insert(pane_id, TerminalSession::failed(e));
+                }
+            }
+            return;
+        }
         self.ensure_daemon();
         let persisted = self.session_ids.get(&pane_id).map(String::as_str);
         #[cfg(unix)]
@@ -259,6 +290,21 @@ impl TerminalRegistry {
         }
         self.agent_sessions.remove(&pane_id);
         self.failed_agents.remove(&pane_id);
+        if let Some(remote) = self.remote.as_ref() {
+            let key = format!("agent-{pane_id}");
+            match TerminalSession::spawn_remote(Arc::clone(remote), &key, cwd) {
+                Ok(session) => {
+                    self.agent_sessions.insert(pane_id, session);
+                }
+                Err(e) => {
+                    log::warn!("failed to open remote agent shell for pane {pane_id}: {e}");
+                    self.failed_agents.insert(pane_id);
+                    self.agent_sessions
+                        .insert(pane_id, TerminalSession::failed(e));
+                }
+            }
+            return;
+        }
         self.ensure_daemon();
         #[cfg(unix)]
         let spawned = match &self.socket {

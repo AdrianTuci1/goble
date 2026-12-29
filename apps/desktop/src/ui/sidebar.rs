@@ -318,7 +318,7 @@ fn agents_view(
 fn ssh_status_row(app: &AppContext, ssh: &super::SshWindowSnapshot) -> Box<dyn Element> {
     use crate::ssh_remote::SshConnectionState;
     let color = match &ssh.state {
-        SshConnectionState::Failed(_) => ColorToken::Error,
+        SshConnectionState::Failed(_) | SshConnectionState::Reconnecting(_) => ColorToken::Error,
         _ => ColorToken::Muted,
     };
     // During connect/progress the remote window shows only the simple notice
@@ -328,6 +328,7 @@ fn ssh_status_row(app: &AppContext, ssh: &super::SshWindowSnapshot) -> Box<dyn E
         SshConnectionState::Connecting
         | SshConnectionState::InstallingGoble
         | SshConnectionState::StartingServer => format!("Connecting to {}…", ssh.host),
+        SshConnectionState::Reconnecting(_) => "Reconnecting…".to_string(),
         SshConnectionState::Connected => "Connected".to_string(),
         SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
         SshConnectionState::Stopped => "SSH server stopped".to_string(),
@@ -393,6 +394,7 @@ fn ssh_workspace_selector(
         SshConnectionState::Connecting
         | SshConnectionState::InstallingGoble
         | SshConnectionState::StartingServer => format!("Connecting to {}…", ssh.host),
+        SshConnectionState::Reconnecting(_) => format!("Reconnecting to {}…", ssh.host),
         SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
         SshConnectionState::Stopped => "SSH server stopped".to_string(),
         SshConnectionState::Failed(_) => "Connection failed".to_string(),

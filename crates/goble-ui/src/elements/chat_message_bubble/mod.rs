@@ -22,7 +22,8 @@ mod tool_call;
 pub use bubble::ChatMessageBubble;
 pub use plan_card::build_plan_card;
 pub use image::{
-    decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,
+    decode_image_bytes_cancellable, decode_image_path, decode_image_path_cancellable,
+    image_extension_supported, image_format_label,
     wait_for_image_decodes, DecodedImage, FileImageView, ImageCacheStats, ImageDecodeError,
     ImageFitMode, ImagePreview, ImagePreviewState,
 };

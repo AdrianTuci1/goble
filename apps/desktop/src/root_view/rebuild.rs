@@ -111,6 +111,12 @@ impl RootView {
         #[cfg(unix)]
         self.process_control_requests();
         self.drain_events();
+        // Fold remote daemon transport events/snapshots into the UI state
+        // before any surface reads its caches (SSH window / remote backend).
+        self.state
+            .borrow_mut()
+            .pump_remote_backend(self.desktop.as_deref());
+        let remote_backend = self.state.borrow_mut().sync_remote_backend();
         // A clicked OS notification names the conversation to open/focus. The
         // backend queues the id off the UI thread; adopt it here on the frame
         // thread, then ask the window to come forward.
@@ -740,7 +746,14 @@ impl RootView {
                             .pane_ssh
                             .get(&pid)
                             .is_some_and(|binding| binding.session.is_some());
-                        ctx.diff = if s.pane_workers.contains_key(&pid) || bound_to_ssh {
+                        ctx.diff = if let Some(backend) = remote_backend.as_deref() {
+                            match backend.changed_state(&cwd) {
+                                crate::remote_backend::DiffSlot::Ready(json) => {
+                                    crate::ui::pickers::diff_summary_from_remote(&json)
+                                }
+                                _ => None,
+                            }
+                        } else if s.pane_workers.contains_key(&pid) || bound_to_ssh {
                             None
                         } else {
                             pickers.diff(&cwd)
@@ -776,7 +789,8 @@ impl RootView {
                         .iter()
                         .any(|(_, kind)| matches!(kind, crate::state::PaneKind::Explorer))
                 });
-            let explorer_rows = self.explorer.borrow_mut().rows(
+            let explorer_rows = self.explorer.borrow_mut().rows_with_remote(
+                remote_backend.as_deref(),
                 &explorer_root,
                 &s.explorer_expanded,
                 explorer_visible,
@@ -826,7 +840,10 @@ impl RootView {
                     active.insert(crate::state::SIDE_FILE_PANE_ID, path);
                     lists.insert(crate::state::SIDE_FILE_PANE_ID, Vec::new());
                 }
-                let contents = self.file_cache.borrow_mut().read_open(&open, &active);
+                let contents = self
+                    .file_cache
+                    .borrow_mut()
+                    .read_open_with(remote_backend.as_deref(), &open, &active);
                 (contents, lists)
             };
             // The editing state sits beside the read it was just settled
@@ -870,19 +887,34 @@ impl RootView {
                 }
                 panes
             };
-            let pane_diffs: HashMap<u64, Option<Rc<crate::ui::pickers::DiffDetail>>> = {
-                let mut pickers = self.pickers.borrow_mut();
-                review_panes
-                    .iter()
-                    .filter_map(|(id, cwd)| {
-                        let generation = *s.pane_controls(*id).diff_refresh.borrow();
-                        let detail = pickers.diff_detail(cwd, generation);
-                        pickers
-                            .diff_detail_ready(cwd)
-                            .then_some((*id, detail))
-                    })
-                    .collect()
-            };
+            let pane_diffs: HashMap<u64, Option<Rc<crate::ui::pickers::DiffDetail>>> =
+                if let Some(backend) = remote_backend.as_deref() {
+                    review_panes
+                        .iter()
+                        .map(|(id, cwd)| {
+                            let detail = match backend.diff_state(cwd, None) {
+                                crate::remote_backend::DiffSlot::Ready(json) => {
+                                    crate::ui::pickers::diff_detail_from_remote(&json, None)
+                                        .map(Rc::new)
+                                }
+                                _ => None,
+                            };
+                            (*id, detail)
+                        })
+                        .collect()
+                } else {
+                    let mut pickers = self.pickers.borrow_mut();
+                    review_panes
+                        .iter()
+                        .filter_map(|(id, cwd)| {
+                            let generation = *s.pane_controls(*id).diff_refresh.borrow();
+                            let detail = pickers.diff_detail(cwd, generation);
+                            pickers
+                                .diff_detail_ready(cwd)
+                                .then_some((*id, detail))
+                        })
+                        .collect()
+                };
             // The changed files the review panes last laid out. Only those are
             // read: the file pane's own parser and highlighter do the work, the
             // path-keyed cache keeps the read between frames, and a review of a
@@ -929,7 +961,10 @@ impl RootView {
                         }
                     }
                 }
-                let editors = self.diff_files.borrow_mut().read(&editors_wanted);
+                let editors = self
+                    .diff_files
+                    .borrow_mut()
+                    .read_with_remote(remote_backend.as_deref(), &editors_wanted);
                 self.diff_files
                     .borrow_mut()
                     .highlight_diffs(&cards_wanted, &pane_diffs);

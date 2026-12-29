@@ -9,7 +9,7 @@ publish.workspace = true
 # The landed goble-ui `FileDiffView` is the default comparison painter. The
 # app's fallback (`ReviewDiff`) stays behind the feature's absence for a
 # checkout where goble-ui's diff element is not yet present.
-default = ["file-diff-view"]
+default = ["file-diff-view", "daemon"]
 # Composes the remote WebSocket daemon-client codec. The daemon seam (local
 # embedded) is always available; this feature readies the remote transport.
 daemon = ["goble-daemon-client/remote"]
@@ -42,6 +42,7 @@ goble-update = { path = "../../crates/goble-update" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
+uuid = { workspace = true }
 
 wgpu = { version = "25.0", default-features = false, features = ["wgsl", "metal", "dx12", "vulkan", "gles"] }
 winit = { version = "0.30", features = ["rwh_06"] }

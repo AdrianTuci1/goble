@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use goble_core::thread::{Thread, ThreadMessage};
 use parking_lot::Mutex;
@@ -25,13 +25,31 @@ impl ThreadStore {
             profile: Mutex::new(None),
             keys: Mutex::new(Vec::new()),
             base_path,
+            persistent: true,
         };
 
         store.load()?;
         Ok(store)
     }
 
+    /// An in-memory thread store for a remote window's UI mirror: no directory
+    /// is created and nothing is read from or written to the local disk.
+    pub fn in_memory() -> Self {
+        Self {
+            threads: Mutex::new(Vec::new()),
+            messages: Mutex::new(HashMap::new()),
+            last_read_at: Mutex::new(HashMap::new()),
+            profile: Mutex::new(None),
+            keys: Mutex::new(Vec::new()),
+            base_path: PathBuf::new(),
+            persistent: false,
+        }
+    }
+
     pub(super) fn save(&self) -> anyhow::Result<()> {
+        if !self.persistent {
+            return Ok(());
+        }
         let threads = self.threads.lock();
         let messages = self.messages.lock();
         let profile = self.profile.lock();
@@ -74,6 +92,9 @@ impl ThreadStore {
     }
 
     fn load(&self) -> anyhow::Result<()> {
+        if !self.persistent {
+            return Ok(());
+        }
         let threads_path = self.base_path.join(THREADS_FILE);
         if threads_path.exists() {
             let data = std::fs::read_to_string(&threads_path)?;

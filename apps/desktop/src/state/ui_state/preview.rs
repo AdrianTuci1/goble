@@ -21,6 +21,7 @@ use goble_ui::elements::{
 };
 
 use crate::preview::video::{self, VideoCommand, VideoError, VideoEvent, VideoSession};
+use crate::remote_backend::{MediaSlot, RemoteBackend};
 
 use super::*;
 
@@ -88,6 +89,8 @@ pub struct PreviewTabRecord {
 pub struct PreviewData {
     pub image: Option<Arc<DecodedImage>>,
     pub image_error: Option<ImageDecodeError>,
+    /// The worker/transport error when the remote media read failed.
+    pub remote_error: Option<String>,
     pub bytes: u64,
     pub format: &'static str,
 }
@@ -109,6 +112,10 @@ pub struct PreviewTabEntry {
     /// Frames decoded ahead of the playhead by the playback thread. The topbar
     /// and tests can inspect it; the canvas draws the newest.
     pub recent_frames: VecDeque<usize>,
+    /// Set when this tab reads media through the remote daemon transport.
+    remote: Option<Arc<RemoteBackend>>,
+    /// The last remote media fetch error, cleared when a decode starts.
+    remote_error: Option<String>,
 }
 
 /// The parts of a preview tab the frame snapshot needs. Cloning this shares the
@@ -126,12 +133,35 @@ pub struct PreviewTabSnapshot {
 impl PreviewTabEntry {
     /// Open a tab record and start its background reader.
     pub fn open(id: u32, path: String, kind: PreviewKind) -> Self {
+        Self::open_inner(id, path, kind, None)
+    }
+
+    /// Open a media tab whose bytes come from the remote daemon transport.
+    /// Nothing is read from the local filesystem; loading and errors are
+    /// reported honestly while the fetch runs.
+    pub fn open_remote(
+        id: u32,
+        path: String,
+        kind: PreviewKind,
+        backend: Arc<RemoteBackend>,
+    ) -> Self {
+        Self::open_inner(id, path, kind, Some(backend))
+    }
+
+    fn open_inner(
+        id: u32,
+        path: String,
+        kind: PreviewKind,
+        remote: Option<Arc<RemoteBackend>>,
+    ) -> Self {
         let data = Rc::new(RefCell::new(PreviewData {
             format: goble_ui::elements::image_format_label(&path),
             ..PreviewData::default()
         }));
-        if let Ok(metadata) = std::fs::metadata(&path) {
-            data.borrow_mut().bytes = metadata.len();
+        if remote.is_none() {
+            if let Ok(metadata) = std::fs::metadata(&path) {
+                data.borrow_mut().bytes = metadata.len();
+            }
         }
         let mut entry = Self {
             id,
@@ -146,8 +176,16 @@ impl PreviewTabEntry {
             image_cancel: None,
             video_session: None,
             recent_frames: VecDeque::new(),
+            remote,
+            remote_error: None,
         };
-        entry.start_reader();
+        if entry.remote.is_none() {
+            entry.start_reader();
+        } else if entry.kind == PreviewKind::Video {
+            entry.video_state.borrow_mut().status = VideoStatus::Error(
+                "remote video preview is not available over the daemon transport yet".to_string(),
+            );
+        }
         entry
     }
 
@@ -183,6 +221,36 @@ impl PreviewTabEntry {
         }
     }
 
+    /// Start a decode worker over bytes fetched by the remote transport.
+    fn start_remote_image_reader(&mut self, bytes: Arc<Vec<u8>>) {
+        let path = self.path.clone();
+        let (sender, receiver) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
+            .name("goble-image-preview".to_string())
+            .spawn(move || {
+                let decoded = goble_ui::elements::decode_image_bytes_cancellable(
+                    &bytes,
+                    &path,
+                    None,
+                    0,
+                    &thread_cancel,
+                );
+                if !thread_cancel.load(Ordering::Relaxed) {
+                    let _ = sender.send(decoded);
+                }
+                let _ = done_tx.send(());
+            })
+            .ok();
+        self.image_receiver = Some(receiver);
+        self.image_thread = thread;
+        self.image_done = Some(done);
+        self.image_cancel = Some(cancel);
+        self.remote_error = None;
+    }
+
     /// Join a finished image worker once its result has been taken. The worker
     /// sends its result just before sending done, so this is immediate; a
     /// bounded wait guards against an odd scheduling delay.
@@ -203,6 +271,32 @@ impl PreviewTabEntry {
     /// can repaint.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if let Some(backend) = self.remote.clone() {
+            if self.kind == PreviewKind::Image
+                && self.image_receiver.is_none()
+                && self.data.borrow().image.is_none()
+                && self.data.borrow().image_error.is_none()
+                && self.remote_error.is_none()
+            {
+                match backend.media_state(&self.path) {
+                    MediaSlot::Loading => {}
+                    MediaSlot::Error(message) => {
+                        self.remote_error = Some(message.clone());
+                        let mut data = self.data.borrow_mut();
+                        data.remote_error = Some(message);
+                        data.image_error = Some(ImageDecodeError::Unreadable);
+                        changed = true;
+                    }
+                    MediaSlot::Ready {
+                        bytes, total_size, ..
+                    } => {
+                        self.data.borrow_mut().bytes = total_size;
+                        self.start_remote_image_reader(bytes);
+                        changed = true;
+                    }
+                }
+            }
+        }
         let image_result = self
             .image_receiver
             .as_ref()
@@ -211,11 +305,14 @@ impl PreviewTabEntry {
             match result {
                 Ok(Ok(decoded)) => {
                     let mut data = self.data.borrow_mut();
-                    data.bytes = std::fs::metadata(&self.path)
-                        .map(|metadata| metadata.len())
-                        .unwrap_or(data.bytes);
+                    if self.remote.is_none() {
+                        data.bytes = std::fs::metadata(&self.path)
+                            .map(|metadata| metadata.len())
+                            .unwrap_or(data.bytes);
+                    }
                     data.image = Some(Arc::new(decoded));
                     data.image_error = None;
+                    data.remote_error = None;
                     changed = true;
                     self.image_receiver = None;
                     drop(data);
@@ -223,6 +320,15 @@ impl PreviewTabEntry {
                 }
                 Ok(Err(error)) => {
                     self.data.borrow_mut().image_error = Some(error);
+                    if self.remote.is_some() {
+                        let message = self
+                            .data
+                            .borrow()
+                            .remote_error
+                            .clone()
+                            .unwrap_or_else(|| "the remote image could not be decoded".to_string());
+                        self.data.borrow_mut().remote_error = Some(message);
+                    }
                     changed = true;
                     self.image_receiver = None;
                     self.finish_image_worker();
@@ -306,6 +412,11 @@ impl PreviewTabEntry {
 
     pub fn is_pending(&self) -> bool {
         self.image_receiver.is_some()
+            || (self.remote.is_some()
+                && self.kind == PreviewKind::Image
+                && self.data.borrow().image.is_none()
+                && self.data.borrow().image_error.is_none()
+                && self.remote_error.is_none())
             || (self.kind == PreviewKind::Video
                 && self.video_state.borrow().status == VideoStatus::Loading)
     }
@@ -481,8 +592,11 @@ impl UiState {
         }
         let id = self.preview_next_id.max(1);
         self.preview_next_id = id.wrapping_add(1).max(1);
-        self.preview_tabs
-            .push(PreviewTabEntry::open(id, path, kind));
+        let entry = match self.remote_backend() {
+            Some(backend) => PreviewTabEntry::open_remote(id, path, kind, backend),
+            None => PreviewTabEntry::open(id, path, kind),
+        };
+        self.preview_tabs.push(entry);
         self.add_side_tab(kind.side_tab(id));
         self.right_sidebar_open = true;
         true

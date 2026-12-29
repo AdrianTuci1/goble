@@ -20,6 +20,24 @@ pub(super) fn answer_pending_ask(
     {
         return false;
     }
+    if state.remote_backend().is_some() {
+        if state.send_remote_answer_user(pane_id, response) {
+            if let Some(rt) = state.pane_runtime.get_mut(&pane_id) {
+                rt.busy = true;
+                rt.pending_ask = None;
+                rt.agent_state = crate::state::PaneAgentState::Working;
+            }
+            state.agent_busy = true;
+            state.pending_ask = None;
+            let chat_id = state.pane_conversation_id(pane_id).unwrap_or_default();
+            state.settle_inbox_prompts(pane_id, &chat_id, &[InboxKind::Question]);
+            if let Some(desktop) = desktop {
+                state.refresh_messages(desktop);
+            }
+            return true;
+        }
+        return false;
+    }
     let model = if state.selected_model.trim().is_empty() {
         state.settings_llm_model.clone()
     } else {

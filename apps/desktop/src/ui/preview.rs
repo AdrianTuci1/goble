@@ -188,11 +188,15 @@ fn image_surface(app: &AppContext, tab: &PreviewTabSnapshot) -> Box<dyn Element>
     let body: Box<dyn Element> = if let Some(decoded) = data.image.clone() {
         ImagePreview::new(decoded, Rc::clone(&tab.image_state), app).finish()
     } else if let Some(error) = &data.image_error {
+        let detail = data
+            .remote_error
+            .clone()
+            .unwrap_or_else(|| error.to_string());
         placeholder(
             app,
             "image",
             "This image cannot be previewed",
-            &error.to_string(),
+            &detail,
         )
     } else {
         placeholder(app, "image", "Loading image…", "Decoding the picture off the UI thread.")

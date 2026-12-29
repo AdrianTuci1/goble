@@ -523,6 +523,90 @@ fn untracked_detail(root: &Path, path: &str) -> GitDiffFile {
     file
 }
 
+/// Build a [`DiffSummary`] from a remote `ChangedFiles` reply.
+pub fn diff_summary_from_remote(value: &serde_json::Value) -> Option<DiffSummary> {
+    let files = value.get("files")?.as_array()?;
+    let stats = files
+        .iter()
+        .filter_map(|file| {
+            let path = file.get("path")?.as_str()?.to_string();
+            let added = file.get("added").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let removed = file.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            Some(DiffFileStat::new(path, added, removed))
+        })
+        .collect::<Vec<_>>();
+    Some(DiffSummary::new(stats))
+}
+
+/// Build a [`DiffDetail`] from the worker's `Diff` reply JSON, parsing each
+/// file's unified diff into the hunks the review pane draws.
+pub fn diff_detail_from_remote(
+    value: &serde_json::Value,
+    previous: Option<&DiffDetail>,
+) -> Option<DiffDetail> {
+    let root = value.get("root")?.as_str()?.to_string();
+    let branch = value
+        .get("branch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let files = value.get("files")?.as_array()?;
+    let mut out = Vec::new();
+    for file in files {
+        let path = file
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let absolute_path = file
+            .get("absolute_path")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| goble_ui::path_util::join(&root, &path));
+        let diff_text = file.get("diff").and_then(|v| v.as_str()).unwrap_or("");
+        let hunks = parse_unified_diff(diff_text);
+        let added = file
+            .get("added")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .unwrap_or_else(|| hunks.iter().map(Hunk::added).sum::<usize>() as u32);
+        let removed = file
+            .get("removed")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .unwrap_or_else(|| hunks.iter().map(Hunk::removed).sum::<usize>() as u32);
+        out.push(GitDiffFile {
+            path,
+            absolute_path,
+            added,
+            removed,
+            hunks,
+            binary: file.get("binary").and_then(|v| v.as_bool()).unwrap_or(false),
+            truncated: file
+                .get("truncated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            staged: file.get("staged").and_then(|v| v.as_bool()).unwrap_or(false),
+            unstaged: file
+                .get("unstaged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Some(assemble_detail(
+        GitDiff {
+            branch,
+            root,
+            files: out,
+        },
+        previous,
+    ))
+}
+
 /// The branch menu's "Work in a New Worktree" row id. It is not a branch, so
 /// the selection handler recognises it before the checkout path.
 pub(crate) const NEW_WORKTREE_ROW: &str = "\u{0}goble-new-worktree";

@@ -43,6 +43,7 @@ mod llm;
 mod load;
 mod mcp;
 mod remote;
+mod remote_mirror;
 mod sandboxes;
 mod settings;
 mod settings_file;

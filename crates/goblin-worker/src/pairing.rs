@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
@@ -19,12 +19,34 @@ pub struct PairRequest {
 pub struct PairResponse {
     pub worker_id: String,
     pub paired: bool,
+    /// Session token the client presents on `/ws` (`Authorization: Bearer …` or
+    /// `?token=…`) once `/pair` has issued one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
+}
+
+fn request_origin(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
 }
 
 pub async fn pair_handler(
     Extension(state): Extension<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<PairRequest>,
 ) -> impl IntoResponse {
+    if !AppState::origin_allowed(request_origin(&headers)) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(PairResponse {
+                worker_id: state.worker_id.to_string(),
+                paired: false,
+                auth_token: None,
+            }),
+        );
+    }
+    let auth_token = Some(state.issue_auth_token());
     if state.is_mtls_active() {
         // The client certificate authenticates the desktop, so it may set or
         // replace the link.
@@ -36,6 +58,7 @@ pub async fn pair_handler(
             Json(PairResponse {
                 worker_id: state.worker_id.to_string(),
                 paired: true,
+                auth_token,
             }),
         );
     }
@@ -53,6 +76,7 @@ pub async fn pair_handler(
     let response = PairResponse {
         worker_id: state.worker_id.to_string(),
         paired: true,
+        auth_token,
     };
     (StatusCode::OK, Json(response))
 }
@@ -61,6 +85,7 @@ pub async fn status_handler(Extension(state): Extension<Arc<AppState>>) -> impl 
     let response = PairResponse {
         worker_id: state.worker_id.to_string(),
         paired: state.is_mtls_active() || state.pairing_hash.lock().is_some(),
+        auth_token: None,
     };
     (StatusCode::OK, Json(response))
 }

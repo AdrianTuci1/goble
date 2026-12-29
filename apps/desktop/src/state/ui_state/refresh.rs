@@ -936,6 +936,7 @@ impl UiState {
             ssh_recent_hosts: Vec::new(),
             ssh_target_error: None,
             ssh_window: None,
+            remote_traces: HashMap::new(),
             ssh_connect_progress: None,
             ssh_connect_status_file: None,
             ssh_connect_status_checked: None,

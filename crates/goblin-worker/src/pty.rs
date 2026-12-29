@@ -1,10 +1,13 @@
 //! PTY sessions for the worker's WebSocket transport.
 //!
-//! A browser client opens a terminal with `OpenPty`; the worker owns a real
-//! child shell (`portable-pty`) for it and streams its output back as base64
-//! `PtyOutput` frames. The worker is the PTY daemon here, so unlike
-//! `goble-pty` there is no separate process: panes live and die with the
-//! connection that opened them (see [`PtyManager::close_owned`]).
+//! A client opens a terminal with `OpenPty`; the worker owns a real child shell
+//! (`portable-pty`) for it and streams its output back as base64 `PtyOutput`
+//! frames. Panes are durable across WebSocket disconnects: a reconnect with
+//! the same `pane_id` (`OpenPty` or `AttachPty`) transfers the pane to the new
+//! connection and replays a bounded scrollback ring so the GUI reconstructs the
+//! screen, then carries on with the same shell process. `ClosePty` (or the
+//! worker shutting down) is what kills the child; dropping a connection only
+//! detaches it. `close_owned` remains for explicit cleanup/tests.
 //!
 //! Concurrency:
 //! * `spawn` runs the openpty/spawn synchronously; the `panes` lock serializes
@@ -24,7 +27,7 @@
 //! see another connection's `PtyOutput`; per-connection fan-out would need the
 //! socket to filter the event stream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,6 +51,9 @@ const OUTPUT_QUEUE: usize = 32;
 /// How long a shutdown waits for the waiter tasks to reap closed children.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How many raw output bytes a durable pane keeps for replay on reconnect.
+const REPLAY_BUFFER_BYTES: usize = 256 * 1024;
+
 /// Owns the worker's PTY children, one per `pane_id`.
 pub struct PtyManager {
     event_tx: broadcast::Sender<WorkerMessage>,
@@ -64,7 +70,9 @@ struct Pane {
     /// Distinguishes a pane from a later pane that reuses the same `pane_id`,
     /// so a stale exit task cannot remove the new one.
     generation: u64,
-    owner: String,
+    /// The connection that currently controls the pane. A reconnect with the
+    /// same pane id transfers ownership to the new connection.
+    owner: Mutex<String>,
     pane_id: String,
     /// Direct child pid (also the PTY session/process-group leader on Unix).
     pid: Option<u32>,
@@ -75,6 +83,8 @@ struct Pane {
     /// Set when the pane is closed so the output task stops promptly instead
     /// of waiting for the child's death to close the read side.
     cancel: watch::Sender<bool>,
+    /// Bounded scrollback ring of raw output for re-attaching clients.
+    replay: Mutex<VecDeque<u8>>,
 }
 
 impl std::fmt::Debug for PtyManager {
@@ -137,11 +147,34 @@ impl PtyManager {
             }
         }
 
-        // Held across the spawn so the duplicate check and the insert are one
-        // step. Spawning a child takes milliseconds; opens therefore serialize.
+        // Held across the spawn so the duplicate/attach check and the insert
+        // are one step. Spawning a child takes milliseconds; opens therefore
+        // serialize.
         let mut panes = self.panes.lock();
-        if panes.contains_key(pane_id) {
-            return vec![pty_error(pane_id, "a pane with this id is already open")];
+        if let Some(existing) = panes.get(pane_id).cloned() {
+            let current_owner = existing.owner.lock().clone();
+            if current_owner == owner {
+                return vec![pty_error(pane_id, "a pane with this id is already open")];
+            }
+            // A reconnect: transfer control of the durable shell to the new
+            // connection, apply its size, and replay the scrollback ring so it
+            // can rebuild the screen before live output resumes.
+            *existing.owner.lock() = owner.to_string();
+            if cols > 0 && rows > 0 {
+                let _ = existing.master.lock().resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+                *existing.size.lock() = (cols, rows);
+            }
+            drop(panes);
+            let mut events = vec![WorkerMessage::PtyOpened {
+                pane_id: pane_id.to_string(),
+            }];
+            events.extend(replay_events(&existing));
+            return events;
         }
 
         let shell = self
@@ -196,7 +229,7 @@ impl PtyManager {
         let (cancel, cancel_rx) = watch::channel(false);
         let pane = Arc::new(Pane {
             generation,
-            owner: owner.to_string(),
+            owner: Mutex::new(owner.to_string()),
             pane_id: pane_id.to_string(),
             pid: child_pid,
             writer: Mutex::new(writer),
@@ -204,16 +237,56 @@ impl PtyManager {
             killer: Mutex::new(child.clone_killer()),
             size: Mutex::new((cols, rows)),
             cancel,
+            replay: Mutex::new(VecDeque::new()),
         });
         panes.insert(pane_id.to_string(), Arc::clone(&pane));
         drop(panes);
 
-        self.spawn_reader(pane_id.to_string(), reader, cancel_rx);
+        self.spawn_reader(Arc::clone(&pane), reader, cancel_rx);
         self.spawn_waiter(generation, pane_id.to_string(), child, &pane);
 
         vec![WorkerMessage::PtyOpened {
             pane_id: pane_id.to_string(),
         }]
+    }
+
+    /// Re-attach `pane_id` from a reconnected client without starting a new
+    /// shell. The pane must already exist; a missing (exited or closed) pane is
+    /// a `PtyError` so the caller can decide to open a fresh one. On success the
+    /// returned events are `PtyOpened` followed by replay chunks.
+    pub fn attach(
+        &self,
+        owner: &str,
+        pane_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Vec<WorkerMessage> {
+        if cols == 0 || rows == 0 {
+            return vec![pty_error(
+                pane_id,
+                "cols and rows must be greater than zero",
+            )];
+        }
+        let pane = {
+            let panes = self.panes.lock();
+            match panes.get(pane_id).cloned() {
+                Some(pane) => pane,
+                None => return vec![pty_error(pane_id, "no such pane")],
+            }
+        };
+        *pane.owner.lock() = owner.to_string();
+        let _ = pane.master.lock().resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        *pane.size.lock() = (cols, rows);
+        let mut events = vec![WorkerMessage::PtyOpened {
+            pane_id: pane_id.to_string(),
+        }];
+        events.extend(replay_events(&pane));
+        events
     }
 
     /// Write base64 keystrokes to the pane's stdin.
@@ -274,7 +347,7 @@ impl PtyManager {
         let pane = {
             let mut panes = self.panes.lock();
             match panes.get(pane_id) {
-                Some(pane) if pane.owner != owner => {
+                Some(pane) if pane.owner.lock().as_str() != owner => {
                     return vec![pty_error(pane_id, "pane belongs to another connection")]
                 }
                 _ => panes.remove(pane_id),
@@ -289,10 +362,26 @@ impl PtyManager {
         }
     }
 
-    /// Close every pane `owner` opened. Called when its WebSocket disconnects:
-    /// panes are connection-scoped, so nothing else may outlive the socket.
+    /// Close every pane owned by `owner`. Kept for explicit cleanup/tests; a
+    /// WebSocket disconnect deliberately detaches instead so a GUI reconnect
+    /// can reattach to the still-running shell.
     pub fn close_owned(&self, owner: &str) -> Vec<WorkerMessage> {
-        self.close_where(|pane| pane.owner == owner)
+        self.close_where(|pane| pane.owner.lock().as_str() == owner)
+    }
+
+    /// Detach a connection from every pane it owns without killing the
+    /// children. Called when a WebSocket disconnects: the worker keeps the
+    /// session for a later `OpenPty`/`AttachPty` reconnect.
+    pub fn detach_owned(&self, owner: &str) -> usize {
+        let mut detached = 0usize;
+        for pane in self.panes.lock().values() {
+            let mut current = pane.owner.lock();
+            if current.as_str() == owner {
+                current.clear();
+                detached += 1;
+            }
+        }
+        detached
     }
 
     /// Close every pane and wait (bounded) for the child processes to be
@@ -384,7 +473,7 @@ impl PtyManager {
         self.panes
             .lock()
             .get(pane_id)
-            .is_some_and(|pane| pane.owner == owner)
+            .is_some_and(|pane| pane.owner.lock().as_str() == owner)
     }
 
     /// Live pane count, regardless of owner.
@@ -405,7 +494,13 @@ impl PtyManager {
     /// gets a `PtyError` rather than control of the terminal.
     fn owned(&self, owner: &str, pane_id: &str) -> Result<Arc<Pane>, Vec<WorkerMessage>> {
         match self.panes.lock().get(pane_id) {
-            Some(pane) if pane.owner == owner => Ok(Arc::clone(pane)),
+            Some(pane) if pane.owner.lock().as_str() == owner => Ok(Arc::clone(pane)),
+            Some(pane) if pane.owner.lock().is_empty() => {
+                // Detached pane after a reconnect: the next input/action
+                // reclaims it for whichever connection asks.
+                *pane.owner.lock() = owner.to_string();
+                Ok(Arc::clone(pane))
+            }
             Some(_) => Err(vec![pty_error(
                 pane_id,
                 "pane belongs to another connection",
@@ -421,7 +516,7 @@ impl PtyManager {
     /// Pump the pty into a bounded queue on a blocking thread.
     fn spawn_reader(
         self: &Arc<Self>,
-        pane_id: String,
+        pane: Arc<Pane>,
         mut reader: Box<dyn Read + Send>,
         mut cancel: watch::Receiver<bool>,
     ) {
@@ -443,6 +538,8 @@ impl PtyManager {
         });
 
         let manager = Arc::clone(self);
+        let replay_pane = Arc::clone(&pane);
+        let pane_id = pane.pane_id.clone();
         tokio::spawn(async move {
             // A chunk that did not fit in the previous frame; it goes out
             // before the queue is read again so no byte is dropped.
@@ -484,6 +581,14 @@ impl PtyManager {
                         }
                         Err(_) => break,
                     }
+                }
+                {
+                    let mut replay = replay_pane.replay.lock();
+                    let overflow = (replay.len() + batch.len()).saturating_sub(REPLAY_BUFFER_BYTES);
+                    for _ in 0..overflow {
+                        replay.pop_front();
+                    }
+                    replay.extend(batch.iter().copied());
                 }
                 manager.emit(WorkerMessage::PtyOutput {
                     pane_id: pane_id.clone(),
@@ -550,6 +655,23 @@ impl Drop for ReapGuard {
     fn drop(&mut self) {
         self.0.child_reaped();
     }
+}
+
+/// Split a pane's bounded replay ring into `PtyOutput` frames no larger than
+/// [`MAX_OUTPUT_EVENT`] raw bytes, oldest first.
+fn replay_events(pane: &Pane) -> Vec<WorkerMessage> {
+    let replay = pane.replay.lock();
+    if replay.is_empty() {
+        return Vec::new();
+    }
+    let bytes: Vec<u8> = replay.iter().copied().collect();
+    bytes
+        .chunks(MAX_OUTPUT_EVENT)
+        .map(|chunk| WorkerMessage::PtyOutput {
+            pane_id: pane.pane_id.clone(),
+            data: encode_pty_bytes(chunk),
+        })
+        .collect()
 }
 
 /// Cancel the output stream, signal the direct child, and terminate the whole

@@ -33,6 +33,12 @@ const LINK_ID_SETTING: &str = "telemetry_link_id";
 pub struct AppState {
     pub worker_id: WorkerId,
     pub pairing_hash: Mutex<Option<String>>,
+    /// Session token issued by `/pair` and required on `/ws` once issued. A
+    /// freshly started worker that has never been paired through `/pair` still
+    /// accepts the legacy WebSocket `PairRequest` flow (tests and gateway
+    /// workers connect that way), so the token is an additive hardening of the
+    /// tunnel trust boundary, not a replacement for pairing.
+    auth_token: Mutex<Option<String>>,
     /// The pseudonymous link id the pairing desktop shared. Persisted in the
     /// worker's store, so a restart keeps it. This is the adoption seam for a
     /// worker that runs telemetry: it starts `goble_telemetry` with
@@ -108,6 +114,7 @@ impl AppState {
         Arc::new(Self {
             worker_id,
             pairing_hash: Mutex::new(None),
+            auth_token: Mutex::new(None),
             link_id: Mutex::new(None),
             worker_bundle: Mutex::new(None),
             desktop_identity: Mutex::new(None),
@@ -313,6 +320,65 @@ impl AppState {
 
     pub fn scheduler(&self) -> Option<Arc<Scheduler>> {
         self.scheduler.lock().clone()
+    }
+
+    /// Issue and store a fresh session token for the `/pair` answer.
+    pub fn issue_auth_token(&self) -> String {
+        let token = format!("gbl_{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        *self.auth_token.lock() = Some(token.clone());
+        token
+    }
+
+    /// The current session token, if `/pair` has issued one.
+    pub fn auth_token(&self) -> Option<String> {
+        self.auth_token.lock().clone()
+    }
+
+    /// Whether `candidate` authenticates a `/ws` connection. When no token has
+    /// been issued yet the legacy pairing handshake authenticates the client;
+    /// once `/pair` has issued one, a matching token is required.
+    pub fn accepts_auth_token(&self, candidate: Option<&str>) -> bool {
+        match self.auth_token.lock().as_deref() {
+            None => true,
+            Some(expected) => candidate.is_some_and(|value| value == expected),
+        }
+    }
+
+    /// Whether `origin` is allowed to open a browser WebSocket to this worker.
+    ///
+    /// No origin (native SSH-window client, gateway tunnel, tests) is allowed:
+    /// browsers always send `Origin`, and a browser page from another site must
+    /// not be able to reach a localhost worker port. Localhost/loopback origins
+    /// and any explicitly configured `GOBLIN_ALLOWED_ORIGINS` are permitted.
+    pub fn origin_allowed(origin: Option<&str>) -> bool {
+        let Some(origin) = origin.map(str::trim).filter(|value| !value.is_empty()) else {
+            return true;
+        };
+        if let Ok(list) = std::env::var("GOBLIN_ALLOWED_ORIGINS") {
+            if list.split(',').map(str::trim).any(|allowed| allowed == origin) {
+                return true;
+            }
+        }
+        let rest = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .or_else(|| origin.strip_prefix("ws://"))
+            .or_else(|| origin.strip_prefix("wss://"));
+        let Some(authority) = rest else {
+            return false;
+        };
+        let host = if let Some(bracketed) = authority.strip_prefix('[') {
+            bracketed.split(']').next().unwrap_or("")
+        } else {
+            authority
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .rsplit_once(':')
+                .map(|(host, _)| host)
+                .unwrap_or_else(|| authority.split('/').next().unwrap_or(""))
+        };
+        matches!(host, "localhost" | "127.0.0.1" | "::1")
     }
 
     pub fn set_pairing_hash(&self, hash: String) {

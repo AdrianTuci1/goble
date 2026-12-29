@@ -338,6 +338,9 @@ impl UiState {
     /// so the pane reports Idle directly; the suspended approval belongs to the
     /// turn that is no longer running and goes with it.
     pub fn stop_turn(&mut self, pane_id: u64) {
+        if self.remote_backend().is_some() {
+            self.send_remote_cancel(pane_id);
+        }
         let rt = self.pane_runtime.entry(pane_id).or_default();
         rt.busy = false;
         rt.turn_started_at = None;

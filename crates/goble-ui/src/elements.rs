@@ -44,7 +44,8 @@ pub use accent::{
     HIGHLIGHT_BG_MIX, MIN_ACCENT_CONTRAST,
 };
 pub use chat_message_bubble::{
-    decode_image_path, decode_image_path_cancellable, image_extension_supported, image_format_label,
+    decode_image_bytes_cancellable, decode_image_path, decode_image_path_cancellable,
+    image_extension_supported, image_format_label,
     wait_for_image_decodes, ChatMessageBubble, DecodedImage, FileImageView, ImageCacheStats,
     ImageDecodeError, ImageFitMode, ImagePreview, ImagePreviewState,
 };

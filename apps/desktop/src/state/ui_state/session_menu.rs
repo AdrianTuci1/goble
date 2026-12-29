@@ -61,6 +61,8 @@ pub enum ToastKind {
     /// example headless Linux without a portal, zenity or kdialog). The notice
     /// says so instead of silently doing nothing.
     PickerUnavailable { what: String },
+    /// A notice or error from the remote daemon transport/worker.
+    RemoteNotice { message: String, warning: bool },
 }
 
 impl ToastKind {
@@ -93,6 +95,7 @@ impl ToastKind {
             Self::PickerUnavailable { what } => {
                 format!("No {what} picker is available on this system.")
             }
+            Self::RemoteNotice { message, .. } => message.clone(),
         }
     }
 
@@ -110,6 +113,7 @@ impl ToastKind {
                 | Self::WorktreeFailed { .. }
                 | Self::DownloadFailed { .. }
                 | Self::PickerUnavailable { .. }
+                | Self::RemoteNotice { warning: true, .. }
         )
     }
 
@@ -135,7 +139,8 @@ impl ToastKind {
             | Self::ResourceNotConnected { .. }
             | Self::WorktreeFailed { .. }
             | Self::DownloadFailed { .. }
-            | Self::PickerUnavailable { .. } => BLOCKED_TOAST,
+            | Self::PickerUnavailable { .. }
+            | Self::RemoteNotice { .. } => BLOCKED_TOAST,
             Self::Downloaded { .. } => SHORT_TOAST,
         }
     }

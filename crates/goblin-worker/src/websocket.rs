@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use futures::{SinkExt, StreamExt};
 use goble_core::protocol::{
@@ -69,10 +70,53 @@ impl Drop for ConnectionTask {
     }
 }
 
+/// Authorization header / query token extraction for `/ws`.
+fn presented_token(headers: &HeaderMap, query: &std::collections::HashMap<String, String>) -> Option<String> {
+    if let Some(value) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    {
+        if let Some(token) = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")) {
+            if !token.trim().is_empty() {
+                return Some(token.trim().to_string());
+            }
+        }
+    }
+    query
+        .get("token")
+        .or_else(|| query.get("access_token"))
+        .filter(|token| !token.trim().is_empty())
+        .cloned()
+}
+
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
+    // A browser Origin from another site must not reach a localhost worker
+    // port. Native/gateway clients send no Origin and are allowed.
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if !AppState::origin_allowed(origin) {
+        return (
+            StatusCode::FORBIDDEN,
+            "origin not allowed to open a worker WebSocket",
+        )
+            .into_response();
+    }
+    // Once `/pair` has issued a session token it is required on `/ws`; a
+    // freshly started worker that was never paired keeps the legacy path.
+    let token = presented_token(&headers, &query);
+    if !state.accepts_auth_token(token.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid worker auth token",
+        )
+            .into_response();
+    }
     ws.on_upgrade(|socket| handle_socket(socket, state))
 }
 
@@ -252,10 +296,12 @@ pub(crate) async fn run_connection(
         }
     }
 
-    // The socket is gone: so are its terminals. The children are killed here;
-    // their `PtyExit` frames have no socket left to reach.
-    for event in state.pty.close_owned(&pane_owner) {
-        state.emit(event);
+    // The socket is gone, but its terminals are durable: detach only so a
+    // reconnecting GUI can reattach to the still-running shell and replay its
+    // scrollback. `ClosePty` (or worker shutdown) is what kills a child.
+    let detached = state.pty.detach_owned(&pane_owner);
+    if detached > 0 {
+        tracing::debug!("detached {detached} PTY pane(s) after WebSocket close");
     }
 }
 
@@ -284,6 +330,11 @@ pub fn handle_pty_desktop_message(
             rows,
         } => state.pty.resize(owner, pane_id, *cols, *rows),
         DM::ClosePty { pane_id } => state.pty.close(owner, pane_id),
+        DM::AttachPty {
+            pane_id,
+            cols,
+            rows,
+        } => state.pty.attach(owner, pane_id, *cols, *rows),
         _ => return None,
     };
     Some(events)
@@ -371,6 +422,7 @@ fn pty_pane_id(msg: &DesktopMessage) -> Option<String> {
         DesktopMessage::OpenPty { pane_id, .. }
         | DesktopMessage::PtyInput { pane_id, .. }
         | DesktopMessage::PtyResize { pane_id, .. }
+        | DesktopMessage::AttachPty { pane_id, .. }
         | DesktopMessage::ClosePty { pane_id } => Some(pane_id.clone()),
         _ => None,
     }
@@ -381,7 +433,87 @@ async fn handle_desktop_message(
     runner: &Runner,
     msg: DesktopMessage,
 ) -> anyhow::Result<()> {
+    // Request-correlated UI backend RPCs (snapshot/settings/chats/files/media/
+    // git/cancel) are self-contained and answered from `remote_ops`.
+    if let Some(result) = crate::remote_ops::handle_rpc(state, &msg) {
+        match result {
+            Ok(reply) => {
+                let topic = match &reply {
+                    WorkerMessage::SettingUpdated { .. } => Some("settings"),
+                    WorkerMessage::MessageStored { .. }
+                    | WorkerMessage::ChatDeleted { .. } => Some("chats"),
+                    WorkerMessage::FileWritten { .. } => Some("files"),
+                    _ => None,
+                };
+                state.emit(reply);
+                if let Some(topic) = topic {
+                    state.emit(WorkerMessage::Event {
+                        topic: topic.to_string(),
+                        payload: serde_json::json!({}),
+                    });
+                }
+            }
+            Err((request_id, error)) => {
+                state.emit(crate::remote_ops::RpcError::error(request_id, error));
+            }
+        }
+        return Ok(());
+    }
     match msg {
+        DesktopMessage::Hello {
+            protocol_version,
+            client_id,
+            token,
+            capabilities,
+            origin,
+        } => {
+            if let Some(origin) = origin {
+                if !AppState::origin_allowed(Some(&origin)) {
+                    state.emit(WorkerMessage::OperationError {
+                        request_id: None,
+                        code: "origin_rejected".to_string(),
+                        message: format!("origin {origin} is not allowed"),
+                    });
+                    return Ok(());
+                }
+            }
+            if !state.accepts_auth_token(token.as_deref()) {
+                state.emit(WorkerMessage::OperationError {
+                    request_id: None,
+                    code: "auth_rejected".to_string(),
+                    message: "missing or invalid worker auth token".to_string(),
+                });
+                return Ok(());
+            }
+            tracing::debug!(
+                "client {client_id} hello: protocol {protocol_version}, capabilities {capabilities:?}"
+            );
+            state.emit(WorkerMessage::HelloAck {
+                worker_id: state.worker_id.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                protocol_version: goble_core::protocol::PROTOCOL_VERSION,
+                capabilities: goble_core::protocol::worker_capabilities(),
+            });
+        }
+        // Handled at the top of this function; these arms keep the match
+        // exhaustive.
+        DesktopMessage::SnapshotRequest { .. }
+        | DesktopMessage::SettingsRequest { .. }
+        | DesktopMessage::SetSettingRequest { .. }
+        | DesktopMessage::ProjectsRequest { .. }
+        | DesktopMessage::ChatsRequest { .. }
+        | DesktopMessage::ChatRequest { .. }
+        | DesktopMessage::CreateChatRequest { .. }
+        | DesktopMessage::AppendChatMessageRequest { .. }
+        | DesktopMessage::DeleteChatRequest { .. }
+        | DesktopMessage::ListDirRequest { .. }
+        | DesktopMessage::ReadFileRequest { .. }
+        | DesktopMessage::ReadMediaRequest { .. }
+        | DesktopMessage::WriteFileRequest { .. }
+        | DesktopMessage::ChangedFilesRequest { .. }
+        | DesktopMessage::DiffRequest { .. }
+        | DesktopMessage::CancelRequest { .. }
+        | DesktopMessage::Subscribe { .. } => {}
         // Daemon transcript reversibility + workflow host requests are handled
         // by the shared (and independently testable) `handle_daemon_desktop_message`.
         msg @ (DesktopMessage::Rewind { .. }
@@ -401,6 +533,7 @@ async fn handle_desktop_message(
         msg @ (DesktopMessage::OpenPty { .. }
         | DesktopMessage::PtyInput { .. }
         | DesktopMessage::PtyResize { .. }
+        | DesktopMessage::AttachPty { .. }
         | DesktopMessage::ClosePty { .. }) => {
             if let Some(pane_id) = pty_pane_id(&msg) {
                 state.emit(WorkerMessage::PtyError {

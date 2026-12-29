@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 
 - Agent-mentioned photo files open in the side-panel ImagePreview tab; only user-attached photo tiles use the full-window photo overlay (a lingering overlay is dismissed when a file/mention opens).
 - Photos and file mentions work through the real OS pickers on Linux/Windows; the composer and side-panel composer both attach picked images/files.
+- The Windows CUA helper build accepts .NET 10 or newer SDKs, so runners whose default `dotnet` is a next-major SDK still build the helper.
 
 ## [0.3.0] - 2026-12-26
 

@@ -17,9 +17,12 @@ use std::thread::JoinHandle;
 use goble_core::hosts::HostEntry;
 
 use super::*;
+use crate::remote_backend::RemoteBackend;
 use crate::ssh_remote::{
-    SshConnectionState, SshRemoteReady, SshRemoteSession, HARNESS_BINARY, REMOTE_DIR,
+    RemoteTransportConnector, SshConnectionState, SshRemoteReady, SshRemoteSession,
+    TunnelRemoteConnector, HARNESS_BINARY, REMOTE_DIR,
 };
+use goble_daemon_client::ConnectionPhase;
 
 /// How often the main-window SSH overlay polls the remote window's status
 /// file while a connection is in progress.
@@ -49,6 +52,10 @@ struct Attempt {
     status_file: Option<std::path::PathBuf>,
     generation_counter: Arc<AtomicU64>,
     server_may_be_running: Arc<AtomicBool>,
+    transport: Option<Arc<dyn RemoteTransportConnector>>,
+    backend: Arc<Mutex<Option<Arc<RemoteBackend>>>>,
+    monitor_stop: Arc<AtomicBool>,
+    monitor: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl Attempt {
@@ -131,6 +138,91 @@ impl Attempt {
         }
     }
 
+    fn fail(&self, error: String) {
+        if self.inactive() {
+            return;
+        }
+        let mut applied = false;
+        if let Ok(mut slot) = self.state.lock() {
+            if !matches!(
+                *slot,
+                SshConnectionState::Stopping
+                    | SshConnectionState::Stopped
+                    | SshConnectionState::Failed(_)
+            ) {
+                *slot = SshConnectionState::Failed(error.clone());
+                applied = true;
+            }
+        }
+        if applied {
+            if let Some(path) = &self.status_file {
+                crate::ssh_remote::write_ssh_connection_status(
+                    path,
+                    &SshConnectionState::Failed(error),
+                );
+            }
+        }
+    }
+
+    fn start_transport_monitor(&self, backend: Arc<RemoteBackend>) {
+        let stop = Arc::clone(&self.monitor_stop);
+        stop.store(false, Ordering::SeqCst);
+        let state = Arc::clone(&self.state);
+        let token = Arc::clone(&self.token);
+        let generation_counter = Arc::clone(&self.generation_counter);
+        let generation = self.generation;
+        let status_file = self.status_file.clone();
+        let handle = std::thread::spawn(move || {
+            let mut last: Option<SshConnectionState> = None;
+            while !stop.load(Ordering::SeqCst) {
+                let phase = backend.client().wait_phase_change(std::time::Duration::from_millis(100));
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let next = match phase {
+                    ConnectionPhase::Connected { .. } => SshConnectionState::Connected,
+                    ConnectionPhase::Reconnecting { last_error, .. } => {
+                        SshConnectionState::Reconnecting(last_error)
+                    }
+                    ConnectionPhase::Failed(error) => SshConnectionState::Failed(error),
+                    ConnectionPhase::Stopped => break,
+                    ConnectionPhase::Connecting => continue,
+                };
+                if last.as_ref() != Some(&next) {
+                    last = Some(next.clone());
+                    if token.load(Ordering::SeqCst)
+                        || generation_counter.load(Ordering::SeqCst) != generation
+                    {
+                        break;
+                    }
+                    let mut changed = false;
+                    if let Ok(mut slot) = state.lock() {
+                        if !matches!(
+                            *slot,
+                            SshConnectionState::Stopping | SshConnectionState::Stopped
+                        ) && *slot != next
+                        {
+                            *slot = next.clone();
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        if let Some(path) = &status_file {
+                            crate::ssh_remote::write_ssh_connection_status(path, &next);
+                        }
+                    }
+                    if matches!(next, SshConnectionState::Failed(_)) {
+                        break;
+                    }
+                }
+            }
+        });
+        *self
+            .monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+    }
+
     fn run(&self) {
         let prepared = match self
             .remote
@@ -175,12 +267,33 @@ impl Attempt {
                 self.server_may_be_running.store(false, Ordering::SeqCst);
                 return;
             }
-            *slot = Some(prepared);
+            *slot = Some(prepared.clone());
         }
 
         if self.inactive() {
             self.drain_and_stop();
             return;
+        }
+
+        if let Some(transport) = &self.transport {
+            match transport.connect(&prepared) {
+                Ok(backend) => {
+                    if self.inactive() {
+                        backend.client().shutdown();
+                        self.drain_and_stop();
+                        return;
+                    }
+                    *self
+                        .backend
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&backend));
+                    self.start_transport_monitor(backend);
+                }
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            }
         }
 
         {
@@ -242,6 +355,14 @@ pub struct SshWindowSession {
     /// Optional status-file channel writable by the launched remote window
     /// process so the local window's SSH overlay can show the current phase.
     status_file: Option<std::path::PathBuf>,
+    /// Builds the remote daemon transport once the SSH tunnel is up. `None` in
+    /// the legacy SSH-window fixtures that only exercise the SSH lifecycle.
+    transport: Option<Arc<dyn RemoteTransportConnector>>,
+    /// The live remote UI backend, once the tunnel endpoint answered.
+    backend: Arc<Mutex<Option<Arc<RemoteBackend>>>>,
+    /// Stops/joins the phase-monitor thread.
+    monitor_stop: Arc<AtomicBool>,
+    monitor: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl std::fmt::Debug for SshWindowSession {
@@ -260,6 +381,7 @@ impl SshWindowSession {
         label: String,
         remote: Arc<dyn SshRemoteSession>,
         spawn: bool,
+        transport: Option<Arc<dyn RemoteTransportConnector>>,
     ) -> Self {
         Self {
             host,
@@ -276,6 +398,10 @@ impl SshWindowSession {
             spawn,
             close_after_stop: Arc::new(AtomicBool::new(false)),
             status_file: std::env::var_os("GOBLE_SSH_STATUS_FILE").map(std::path::PathBuf::from),
+            transport,
+            backend: Arc::new(Mutex::new(None)),
+            monitor_stop: Arc::new(AtomicBool::new(false)),
+            monitor: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -320,10 +446,39 @@ impl SshWindowSession {
         }
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.remote.cancel();
+        self.stop_remote_transport();
         self.worker
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
+    }
+
+    fn stop_remote_transport(&self) {
+        self.monitor_stop.store(true, Ordering::SeqCst);
+        let handle = self
+            .monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+        if let Some(backend) = self
+            .backend
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            backend.client().shutdown();
+        }
+    }
+
+    /// The live remote daemon backend for this SSH window, when it connected.
+    pub fn remote_backend(&self) -> Option<Arc<RemoteBackend>> {
+        self.backend
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn attempt(&self, generation: u64, token: Arc<AtomicBool>) -> Attempt {
@@ -337,6 +492,10 @@ impl SshWindowSession {
             status_file: self.status_file.clone(),
             generation_counter: Arc::clone(&self.generation),
             server_may_be_running: Arc::clone(&self.server_may_be_running),
+            transport: self.transport.clone(),
+            backend: Arc::clone(&self.backend),
+            monitor_stop: Arc::clone(&self.monitor_stop),
+            monitor: Arc::clone(&self.monitor),
         }
     }
 
@@ -539,6 +698,11 @@ impl SshWindowSession {
         {
             self.server_may_be_running.store(false, Ordering::SeqCst);
         }
+        if let Some(backend) = self.remote_backend() {
+            backend.close_all_pty();
+            backend.shutdown(std::time::Duration::from_millis(500));
+        }
+        self.stop_remote_transport();
         if !self.state().is_stopped() {
             self.set_state(SshConnectionState::Stopped);
             self.publish_status(&SshConnectionState::Stopped);
@@ -636,8 +800,21 @@ impl UiState {
         remote: Arc<dyn SshRemoteSession>,
         spawn: bool,
     ) {
+        self.enter_ssh_window_with_transport(host, label, remote, None, spawn);
+    }
+
+    /// Enter the SSH-window session with an explicit remote daemon transport
+    /// connector (tests/previews inject a fake; production uses the tunnel).
+    pub fn enter_ssh_window_with_transport(
+        &mut self,
+        host: HostEntry,
+        label: String,
+        remote: Arc<dyn SshRemoteSession>,
+        transport: Option<Arc<dyn RemoteTransportConnector>>,
+        spawn: bool,
+    ) {
         self.reset_to_ssh_layout(&host, &label);
-        let session = SshWindowSession::new(host, label, remote, spawn);
+        let session = SshWindowSession::new(host, label, remote, spawn, transport);
         if spawn {
             session.start();
         } else {
@@ -647,11 +824,21 @@ impl UiState {
         *self.ssh_selector_menu_open.borrow_mut() = false;
     }
 
-    /// Enter the SSH-window session with the production SSH transport.
+    /// Enter the SSH-window session with the production SSH transport and
+    /// the production tunnel remote-daemon transport.
     pub fn enter_ssh_window(&mut self, host: HostEntry, label: String) {
         let remote: Arc<dyn SshRemoteSession> =
             Arc::new(crate::ssh_remote::RealSshRemote::new());
-        self.enter_ssh_window_with_remote(host, label, remote, true);
+        let transport: Arc<dyn RemoteTransportConnector> =
+            Arc::new(TunnelRemoteConnector::default());
+        self.enter_ssh_window_with_transport(host, label, remote, Some(transport), true);
+    }
+
+    /// The live remote daemon backend for this window, when it connected.
+    pub fn remote_backend(&self) -> Option<Arc<RemoteBackend>> {
+        self.ssh_window
+            .as_ref()
+            .and_then(SshWindowSession::remote_backend)
     }
 
     /// The SSH connection state of this window, when it is a remote window.

@@ -103,6 +103,10 @@ pub enum FileBody {
     NotText,
     /// The path is not a readable file at all.
     Unreadable,
+    /// A remote file read is in flight.
+    Loading,
+    /// A remote file read failed (the worker's size/path/transport error).
+    Error(String),
 }
 
 impl FileBody {
@@ -120,6 +124,8 @@ impl FileBody {
             FileBody::Image { width, height } => format!("{width} × {height}"),
             FileBody::NotText => "not text".to_string(),
             FileBody::Unreadable => "not readable".to_string(),
+            FileBody::Loading => "loading…".to_string(),
+            FileBody::Error(_) => "unavailable".to_string(),
         }
     }
 
@@ -132,6 +138,14 @@ impl FileBody {
             FileBody::Image { .. } => String::new(),
             FileBody::NotText => "This file is not text.".to_string(),
             FileBody::Unreadable => "This file cannot be read.".to_string(),
+            FileBody::Loading => "Loading the file from the remote worker…".to_string(),
+            FileBody::Error(message) => {
+                if message.trim().is_empty() {
+                    "This remote file could not be read.".to_string()
+                } else {
+                    format!("This remote file could not be read: {}", message.trim())
+                }
+            }
             FileBody::Lines { .. } => String::new(),
         }
     }
@@ -166,6 +180,12 @@ pub struct FileContent {
     /// cache its parse by path + revision without re-hashing the file on each
     /// frame.
     revision: u64,
+    /// Whether this content came from the remote daemon transport (never the
+    /// local filesystem); such files are read-only for now.
+    remote: bool,
+    /// Identity of the remote byte buffer this content was built from, so a
+    /// frame that changes nothing reuses the read.
+    remote_identity: Option<(usize, usize)>,
 }
 
 /// A run carries a click callback, so the runs themselves are not printable;
@@ -267,9 +287,20 @@ impl FileCache {
         open: &[(u64, String)],
         active: &HashMap<u64, String>,
     ) -> HashMap<u64, FileContent> {
+        self.read_open_with(None, open, active)
+    }
+
+    /// As [`Self::read_open`], reading through the remote backend instead of
+    /// the local filesystem when `remote` is set.
+    pub fn read_open_with(
+        &mut self,
+        remote: Option<&crate::remote_backend::RemoteBackend>,
+        open: &[(u64, String)],
+        active: &HashMap<u64, String>,
+    ) -> HashMap<u64, FileContent> {
         let mut contents = HashMap::new();
         for (pane_id, path) in open {
-            contents.insert((*pane_id, path.clone()), self.content(path));
+            contents.insert((*pane_id, path.clone()), self.content_with(path, remote));
         }
         self.files
             .retain(|path, _| open.iter().any(|(_, wanted)| wanted == path));
@@ -293,11 +324,53 @@ impl FileCache {
         self.buffers.clone()
     }
 
-    fn content(&mut self, path: &str) -> FileContent {
-        self.content_at(path, Instant::now())
+    fn content_with(
+        &mut self,
+        path: &str,
+        remote: Option<&crate::remote_backend::RemoteBackend>,
+    ) -> FileContent {
+        self.content_at_with(path, Instant::now(), remote)
     }
 
     fn content_at(&mut self, path: &str, now: Instant) -> FileContent {
+        self.content_at_with(path, now, None)
+    }
+
+    fn content_at_with(
+        &mut self,
+        path: &str,
+        now: Instant,
+        remote: Option<&crate::remote_backend::RemoteBackend>,
+    ) -> FileContent {
+        if let Some(remote) = remote {
+            let slot = remote.file_state(path);
+            match &slot {
+                crate::remote_backend::FileSlot::Ready { bytes, .. } => {
+                    let identity = (bytes.len(), Arc::as_ptr(bytes) as *const u8 as usize);
+                    if let Some(cached) = self.files.get(path) {
+                        if cached.remote && cached.remote_identity == Some(identity) {
+                            return cached.clone();
+                        }
+                    }
+                    let content = content_from_remote_ready(path, bytes, true);
+                    self.files.insert(path.to_string(), content.clone());
+                    return content;
+                }
+                crate::remote_backend::FileSlot::Loading => {
+                    if let Some(cached) = self.files.get(path) {
+                        if cached.remote && matches!(cached.body, FileBody::Loading) {
+                            return cached.clone();
+                        }
+                    }
+                    let content = content_from_remote_slot(path, &slot, true);
+                    self.files.insert(path.to_string(), content.clone());
+                    return content;
+                }
+                crate::remote_backend::FileSlot::Error(_) => {
+                    return content_from_remote_slot(path, &slot, true);
+                }
+            }
+        }
         if let Some(cached) = self.files.get(path) {
             if self
                 .stat_checked
@@ -644,6 +717,16 @@ impl DiffFileCache {
         &mut self,
         wanted: &[(u64, String)],
     ) -> HashMap<u64, HashMap<String, Rc<DiffEditor>>> {
+        self.read_with_remote(None, wanted)
+    }
+
+    /// As [`Self::read`], reading changed-file bodies through the remote
+    /// backend when `remote` is set.
+    pub fn read_with_remote(
+        &mut self,
+        remote: Option<&crate::remote_backend::RemoteBackend>,
+        wanted: &[(u64, String)],
+    ) -> HashMap<u64, HashMap<String, Rc<DiffEditor>>> {
         let keep: std::collections::HashSet<String> =
             wanted.iter().map(|(_, path)| path.clone()).collect();
         self.collect();
@@ -662,7 +745,7 @@ impl DiffFileCache {
         }
         for path in &keep {
             self.touch(path);
-            let content = self.content(path);
+            let content = self.content_with(path, remote);
             self.settle(path, &content);
             self.request_highlight(path, &content);
         }
@@ -797,11 +880,53 @@ impl DiffFileCache {
         runs
     }
 
-    fn content(&mut self, path: &str) -> FileContent {
-        self.content_at(path, Instant::now())
+    fn content_with(
+        &mut self,
+        path: &str,
+        remote: Option<&crate::remote_backend::RemoteBackend>,
+    ) -> FileContent {
+        self.content_at_with(path, Instant::now(), remote)
     }
 
     fn content_at(&mut self, path: &str, now: Instant) -> FileContent {
+        self.content_at_with(path, now, None)
+    }
+
+    fn content_at_with(
+        &mut self,
+        path: &str,
+        now: Instant,
+        remote: Option<&crate::remote_backend::RemoteBackend>,
+    ) -> FileContent {
+        if let Some(remote) = remote {
+            let slot = remote.file_state(path);
+            match &slot {
+                crate::remote_backend::FileSlot::Ready { bytes, .. } => {
+                    let identity = (bytes.len(), Arc::as_ptr(bytes) as *const u8 as usize);
+                    if let Some(cached) = self.files.get(path) {
+                        if cached.remote && cached.remote_identity == Some(identity) {
+                            return cached.clone();
+                        }
+                    }
+                    let content = content_from_remote_ready(path, bytes, true);
+                    self.files.insert(path.to_string(), content.clone());
+                    return content;
+                }
+                crate::remote_backend::FileSlot::Loading => {
+                    if let Some(cached) = self.files.get(path) {
+                        if cached.remote && matches!(cached.body, FileBody::Loading) {
+                            return cached.clone();
+                        }
+                    }
+                    let content = content_from_remote_slot(path, &slot, true);
+                    self.files.insert(path.to_string(), content.clone());
+                    return content;
+                }
+                crate::remote_backend::FileSlot::Error(_) => {
+                    return content_from_remote_slot(path, &slot, true);
+                }
+            }
+        }
         if let Some(cached) = self.files.get(path) {
             if self
                 .stat_checked
@@ -1085,6 +1210,8 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
             text: None,
             stamp,
             revision: content_revision(stamp, None),
+            remote: false,
+            remote_identity: None,
         }
     }
 
@@ -1145,7 +1272,122 @@ fn read_inner(path: &str, highlight: bool) -> FileContent {
         text: whole.then(|| Rc::new(text)),
         stamp,
         revision,
+        remote: false,
+        remote_identity: None,
     }
+}
+
+/// Build a [`FileContent`] from a remote file slot (loading/error/ready).
+pub(crate) fn content_from_remote_slot(
+    path: &str,
+    slot: &crate::remote_backend::FileSlot,
+    highlight: bool,
+) -> FileContent {
+    match slot {
+        crate::remote_backend::FileSlot::Loading => FileContent {
+            body: FileBody::Loading,
+            runs: None,
+            text: None,
+            stamp: None,
+            revision: content_revision(None, Some("remote-loading")),
+            remote: true,
+            remote_identity: None,
+        },
+        crate::remote_backend::FileSlot::Error(message) => FileContent {
+            body: FileBody::Error(message.clone()),
+            runs: None,
+            text: None,
+            stamp: None,
+            revision: content_revision(None, Some(message)),
+            remote: true,
+            remote_identity: None,
+        },
+        crate::remote_backend::FileSlot::Ready {
+            bytes, total_size, ..
+        } => {
+            let identity = (bytes.len(), Arc::as_ptr(bytes) as *const u8 as usize);
+            let mut content = content_from_remote_bytes_with_total(path, bytes, *total_size, highlight);
+            content.remote_identity = Some(identity);
+            content
+        }
+    }
+}
+
+fn content_from_remote_ready(path: &str, bytes: &Arc<Vec<u8>>, highlight: bool) -> FileContent {
+    let mut content = content_from_remote_bytes_with_total(path, bytes, bytes.len() as u64, highlight);
+    content.remote_identity = Some((bytes.len(), Arc::as_ptr(bytes) as *const u8 as usize));
+    content
+}
+
+fn content_from_remote_bytes_with_total(
+    path: &str,
+    bytes: &[u8],
+    total_size: u64,
+    highlight: bool,
+) -> FileContent {
+    let content = |body: FileBody, stamp: Option<FileStamp>, text: Option<Rc<String>>| {
+        let runs = match (&body, highlight) {
+            (FileBody::Lines { shown, .. }, true) => highlight_lines(shown, path),
+            _ => None,
+        };
+        let revision = content_revision(stamp, text.as_deref().map(String::as_str));
+        FileContent {
+            body,
+            runs,
+            text,
+            stamp,
+            revision,
+            remote: true,
+            remote_identity: None,
+        }
+    };
+    let stamp = Some((total_size, None));
+    if total_size > MAX_FILE_BYTES as u64 || bytes.len() as u64 > MAX_FILE_BYTES as u64 {
+        return content(
+            FileBody::TooLarge {
+                bytes: total_size.max(bytes.len() as u64),
+            },
+            stamp,
+            None,
+        );
+    }
+    if is_image_path(path) {
+        return match image_size_bytes(path, bytes) {
+            Some((width, height)) => content(FileBody::Image { width, height }, stamp, None),
+            None => content(FileBody::NotText, stamp, None),
+        };
+    }
+    if bytes.iter().take(8 * 1024).any(|byte| *byte == 0) {
+        return content(FileBody::NotText, stamp, None);
+    }
+    let Ok(text) = std::str::from_utf8(bytes).map(str::to_string) else {
+        return content(FileBody::NotText, stamp, None);
+    };
+    let total = text.lines().count();
+    let shown: Vec<String> = text.lines().take(MAX_LINES).map(str::to_string).collect();
+    let whole = total == shown.len();
+    content(
+        FileBody::Lines {
+            shown: Rc::new(shown),
+            total,
+        },
+        stamp,
+        whole.then(|| Rc::new(text)),
+    )
+}
+
+fn image_size_bytes(path: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    if Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+    {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.into_dimensions().ok()
 }
 
 /// 939: whether a path names an image the file viewer can decode. The
@@ -1196,6 +1438,9 @@ fn highlight_lines(lines: &[String], path: &str) -> Option<Rc<Vec<HighlightedLin
 /// name, and [`FileBuffer::save`] refuses on it, so the refusal is a rule of the
 /// state machine rather than a button the view chose not to draw.
 fn read_only_reason(content: &FileContent) -> Option<&'static str> {
+    if content.remote {
+        return Some("on the remote worker");
+    }
     match &content.body {
         FileBody::Lines { shown, total } if *total <= shown.len() => None,
         FileBody::Lines { .. } => Some("too long to edit"),
@@ -1203,6 +1448,8 @@ fn read_only_reason(content: &FileContent) -> Option<&'static str> {
         FileBody::Image { .. } => Some("an image, so not editable"),
         FileBody::NotText => Some("not text, so not editable"),
         FileBody::Unreadable => Some("not readable, so not editable"),
+        FileBody::Loading => Some("still loading"),
+        FileBody::Error(_) => Some("not readable, so not editable"),
     }
 }
 

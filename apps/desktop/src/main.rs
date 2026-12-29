@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goble_app::root_view::RootView;
-use goble_desktop_service::{CollectingEventBus, DesktopState};
+use goble_desktop_service::{CollectingEventBus, DesktopState, ThreadStore};
 use goble_telemetry::{Channel, ProcessEnv, Telemetry, TelemetryConfig, TelemetryPaths};
 use goble_ui::elements::AppContext;
 use goble_ui::platform::run_with_root;
@@ -49,35 +49,49 @@ fn main() -> anyhow::Result<()> {
         goble_update::UNKNOWN_EPOCH,
     );
 
+    // An SSH workspace launches this executable with its host flags; that
+    // process opens its own window with its own RootView/UiState and leaves
+    // the local window exactly where it was. Its desktop service is an
+    // in-memory UI mirror fed by the remote daemon transport: no local user
+    // store, config file, scheduler or daemon runs for a remote window.
+    let ssh_launch = goble_app::ssh_remote::parse_ssh_window_args(std::env::args().skip(1));
+    let is_ssh_window = ssh_launch.is_some();
+
     // Open the real backend state. If the store genuinely cannot be opened we
     // surface an error instead of silently substituting mock data: the app
     // never runs on a fabricated backend.
-    let desktop = DesktopState::open_default()?;
+    let desktop = if is_ssh_window {
+        DesktopState::new(
+            goble_core::store::Store::open_in_memory()?,
+            ThreadStore::in_memory(),
+        )
+    } else {
+        DesktopState::open_default()?
+    };
     // The Settings -> Application advanced preference decides whether the
     // periodic automatic check runs; a manual check from the app menu still
     // works when it is off.
-    if let Some(service) = &updates {
-        service.set_automatic_checks(
-            desktop
-                .config()
-                .app
-                .automatic_update_check
-                .unwrap_or(true),
-        );
-        service.start();
+    if !is_ssh_window {
+        if let Some(service) = &updates {
+            service.set_automatic_checks(
+                desktop
+                    .config()
+                    .app
+                    .automatic_update_check
+                    .unwrap_or(true),
+            );
+            service.start();
+        }
     }
     let bus = CollectingEventBus::new();
     desktop.set_event_bus(Arc::new(bus.clone()));
     // Cron workflows live in the store; this is the clock that fires them. It
     // starts after the bus so a due run's `workflows:updated` is delivered.
-    goble_desktop_service::start_workflow_scheduler(&desktop);
+    if !is_ssh_window {
+        goble_desktop_service::start_workflow_scheduler(&desktop);
+    }
 
     let app_context = Rc::new(RefCell::new(AppContext::default()));
-    // An SSH workspace launches this executable with its host flags; that
-    // process opens its own window with its own RootView/UiState and leaves
-    // the local window exactly where it was.
-    let ssh_launch = goble_app::ssh_remote::parse_ssh_window_args(std::env::args().skip(1));
-    let is_ssh_window = ssh_launch.is_some();
     let root = {
         let ctx = app_context.borrow();
         let root = match &ssh_launch {
@@ -91,9 +105,9 @@ fn main() -> anyhow::Result<()> {
             None => RootView::new(&ctx, &desktop, Some(bus)),
         };
         let root = root.with_app_context(app_context.clone());
-        let root = match &updates {
-            Some(service) => root.with_updates(Arc::clone(service)),
-            None => root,
+        let root = match (&updates, is_ssh_window) {
+            (Some(service), false) => root.with_updates(Arc::clone(service)),
+            _ => root,
         };
         root.with_ssh_window_launcher(|host, label| {
             goble_app::ssh_remote::spawn_ssh_window_process(host, label)
@@ -105,17 +119,21 @@ fn main() -> anyhow::Result<()> {
     // thread from the PTY daemon. A socket that cannot bind (another app
     // instance owns it) is logged, never fatal: the window still opens.
     #[cfg(unix)]
-    let root = match goble_app::control::start_default() {
-        Ok(control) => {
-            log::info!(
-                "control socket listening at {}",
-                control.socket_path().display()
-            );
-            root.with_control(control)
-        }
-        Err(err) => {
-            log::warn!("control socket is off for this run: {err}");
-            root
+    let root = if is_ssh_window {
+        root
+    } else {
+        match goble_app::control::start_default() {
+            Ok(control) => {
+                log::info!(
+                    "control socket listening at {}",
+                    control.socket_path().display()
+                );
+                root.with_control(control)
+            }
+            Err(err) => {
+                log::warn!("control socket is off for this run: {err}");
+                root
+            }
         }
     };
 

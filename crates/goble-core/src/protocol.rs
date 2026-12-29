@@ -4,6 +4,51 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{AgentId, AgentSpec, McpServer};
 use crate::worker::WorkerId;
 
+/// Wire protocol version for the UI-facing desktop/worker transport.
+///
+/// Version 2 adds the capability handshake, request-correlated queries, durable
+/// re-attachable PTYs and range/blob file+media reads on top of the original
+/// frame set. Both sides negotiate the version in [`DesktopMessage::Hello`] /
+/// [`WorkerMessage::HelloAck`]; an older peer that never sends `Hello` keeps
+/// working through the original frames.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Capability: remote PTY sessions (`OpenPty`/`AttachPty`/`Pty*`).
+pub const CAP_PTY: &str = "pty";
+/// Capability: agent turns and approval/cancel/resume frames.
+pub const CAP_AGENTS: &str = "agents";
+/// Capability: workspace/mutation/query RPCs beyond PTY.
+pub const CAP_FILES: &str = "files";
+/// Capability: chunked/range media reads.
+pub const CAP_MEDIA: &str = "media";
+/// Capability: chat/project/settings snapshots and queries.
+pub const CAP_UI_STATE: &str = "ui_state";
+/// Capability: git changed-files/diff queries.
+pub const CAP_GIT: &str = "git";
+/// Capability: notification/error events.
+pub const CAP_EVENTS: &str = "events";
+
+/// The capabilities a current worker advertises in `HelloAck`.
+pub fn worker_capabilities() -> Vec<String> {
+    [
+        CAP_PTY,
+        CAP_AGENTS,
+        CAP_FILES,
+        CAP_MEDIA,
+        CAP_UI_STATE,
+        CAP_GIT,
+        CAP_EVENTS,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+/// The largest raw file a single `ReadFile` may return.
+pub const MAX_FILE_READ_BYTES: usize = 4 * 1024 * 1024;
+/// The largest raw chunk a single `ReadMedia` frame may carry.
+pub const MAX_MEDIA_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DesktopMessage {
@@ -178,6 +223,109 @@ pub enum DesktopMessage {
     },
     ClosePty {
         pane_id: String,
+    },
+    // --- capability/auth handshake ---
+    /// First frame on a connection: protocol version, client identity and
+    /// capabilities. `token` may carry the session token obtained from `/pair`
+    /// when the transport cannot pass it in the WebSocket handshake.
+    Hello {
+        protocol_version: u32,
+        client_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        #[serde(default)]
+        capabilities: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+    },
+    // --- request-correlated UI backend RPCs ---
+    SnapshotRequest {
+        request_id: String,
+    },
+    SettingsRequest {
+        request_id: String,
+    },
+    SetSettingRequest {
+        request_id: String,
+        key: String,
+        value: String,
+    },
+    ProjectsRequest {
+        request_id: String,
+    },
+    ChatsRequest {
+        request_id: String,
+    },
+    ChatRequest {
+        request_id: String,
+        chat_id: String,
+    },
+    CreateChatRequest {
+        request_id: String,
+        chat_id: String,
+        title: String,
+    },
+    AppendChatMessageRequest {
+        request_id: String,
+        chat_id: String,
+        role: String,
+        content: String,
+    },
+    DeleteChatRequest {
+        request_id: String,
+        chat_id: String,
+    },
+    ListDirRequest {
+        request_id: String,
+        path: String,
+    },
+    ReadFileRequest {
+        request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
+    ReadMediaRequest {
+        request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
+    WriteFileRequest {
+        request_id: String,
+        path: String,
+        /// Base64 of the bytes to write.
+        data: String,
+    },
+    ChangedFilesRequest {
+        request_id: String,
+        path: String,
+    },
+    DiffRequest {
+        request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
+    CancelRequest {
+        request_id: String,
+    },
+    /// Subscribe to server-pushed state topics (for a browser/SSH UI). Replies
+    /// with `Subscribed`; later changes arrive as `WorkerMessage::Event`.
+    Subscribe {
+        request_id: String,
+        topics: Vec<String>,
+    },
+    /// Re-attach to an existing durable PTY after a reconnect; unlike
+    /// `OpenPty` this never starts a fresh shell when the pane is gone.
+    AttachPty {
+        pane_id: String,
+        cols: u16,
+        rows: u16,
     },
     Ping,
 }
@@ -368,6 +516,118 @@ pub enum WorkerMessage {
     PtyError {
         pane_id: String,
         message: String,
+    },
+    // --- capability/auth handshake ---
+    HelloAck {
+        worker_id: WorkerId,
+        version: String,
+        protocol_version: u32,
+        capabilities: Vec<String>,
+    },
+    // --- request-correlated UI backend replies ---
+    Snapshot {
+        request_id: String,
+        snapshot: serde_json::Value,
+    },
+    SettingsSnapshot {
+        request_id: String,
+        settings: serde_json::Value,
+    },
+    SettingUpdated {
+        request_id: String,
+        key: String,
+        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Projects {
+        request_id: String,
+        projects: Vec<serde_json::Value>,
+    },
+    Chats {
+        request_id: String,
+        chats: Vec<serde_json::Value>,
+    },
+    Chat {
+        request_id: String,
+        chat: Option<serde_json::Value>,
+    },
+    MessageStored {
+        request_id: String,
+        chat_id: String,
+        message_id: Option<String>,
+    },
+    ChatDeleted {
+        request_id: String,
+        chat_id: String,
+    },
+    DirListing {
+        request_id: String,
+        path: String,
+        entries: Vec<serde_json::Value>,
+    },
+    /// One range of a file's bytes. `data` is base64; `eof` marks the last
+    /// chunk of the file (or of this read when a range was requested).
+    FileChunk {
+        request_id: String,
+        path: String,
+        offset: u64,
+        total_size: u64,
+        mime: String,
+        data: String,
+        eof: bool,
+    },
+    /// One range of a media file's bytes, for previews and attachments.
+    MediaChunk {
+        request_id: String,
+        path: String,
+        offset: u64,
+        total_size: u64,
+        mime: String,
+        data: String,
+        eof: bool,
+    },
+    FileWritten {
+        request_id: String,
+        path: String,
+        size: u64,
+    },
+    ChangedFiles {
+        request_id: String,
+        root: String,
+        branch: String,
+        files: Vec<serde_json::Value>,
+    },
+    Diff {
+        request_id: String,
+        diff: serde_json::Value,
+    },
+    RequestCancelled {
+        request_id: String,
+    },
+    Subscribed {
+        request_id: String,
+        topics: Vec<String>,
+    },
+    /// A request-correlated operation failed. `request_id` is `None` for an
+    /// error that belongs to the connection rather than one request.
+    OperationError {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        code: String,
+        message: String,
+    },
+    /// A server-pushed notification the UI surfaces to the user.
+    Notification {
+        level: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    },
+    /// A server-pushed state subscription event (`topic` names the collection).
+    Event {
+        topic: String,
+        payload: serde_json::Value,
     },
 }
 
@@ -767,6 +1027,79 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json["kind"], "pty_exit");
+    }
+
+    #[test]
+    fn test_roundtrip_remote_rpc_frames() {
+        let desktop = vec![
+            DesktopMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_id: "desktop-1".to_string(),
+                token: Some("tok".to_string()),
+                capabilities: vec![CAP_PTY.to_string(), CAP_FILES.to_string()],
+                origin: Some("http://127.0.0.1:8787".to_string()),
+            },
+            DesktopMessage::SnapshotRequest {
+                request_id: "r1".to_string(),
+            },
+            DesktopMessage::ReadFileRequest {
+                request_id: "r2".to_string(),
+                path: "/workspace/a.txt".to_string(),
+                offset: Some(4),
+                max_bytes: Some(16),
+            },
+            DesktopMessage::ReadMediaRequest {
+                request_id: "r3".to_string(),
+                path: "/workspace/a.png".to_string(),
+                offset: None,
+                max_bytes: None,
+            },
+            DesktopMessage::CancelRequest {
+                request_id: "r4".to_string(),
+            },
+            DesktopMessage::AttachPty {
+                pane_id: "pane-1".to_string(),
+                cols: 80,
+                rows: 24,
+            },
+        ];
+        for msg in desktop {
+            let json = serde_json::to_string(&msg).unwrap();
+            let decoded: DesktopMessage = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, msg, "wire form: {json}");
+        }
+        let worker = vec![
+            WorkerMessage::HelloAck {
+                worker_id: WorkerId::generate(),
+                version: "0.4.0".to_string(),
+                protocol_version: PROTOCOL_VERSION,
+                capabilities: worker_capabilities(),
+            },
+            WorkerMessage::FileChunk {
+                request_id: "r2".to_string(),
+                path: "/workspace/a.txt".to_string(),
+                offset: 4,
+                total_size: 10,
+                mime: "text/plain".to_string(),
+                data: encode_attachment_bytes(b"1234"),
+                eof: true,
+            },
+            WorkerMessage::OperationError {
+                request_id: Some("r2".to_string()),
+                code: "not_found".to_string(),
+                message: "no such file".to_string(),
+            },
+            WorkerMessage::Notification {
+                level: "info".to_string(),
+                message: "connected".to_string(),
+                code: None,
+            },
+        ];
+        for msg in worker {
+            let json = serde_json::to_string(&msg).unwrap();
+            let decoded: WorkerMessage = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, msg, "wire form: {json}");
+        }
     }
 
     #[test]

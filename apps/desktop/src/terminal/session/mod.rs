@@ -30,6 +30,8 @@ use tokio::sync::oneshot;
 use goble_terminal::{HookEvent, OscEvent, Palette, ToolResult};
 
 use crate::emulator::Emulator;
+use crate::remote_backend::{PtySink, RemoteBackend};
+use goble_daemon_client::PtyEvent;
 
 use super::claim::{ClaimOutcome, PaneCommands, PendingCommandClaim, CLAIM_TIMEOUT};
 use super::shell::{default_shell, resolve_cwd, shell_command};
@@ -104,6 +106,33 @@ impl Write for DaemonWriter {
     }
 }
 
+/// A pane's durable remote PTY link: writes and resizes travel over the
+/// daemon transport, and the backend's sink feeds output/exit into the screen.
+struct RemoteLink {
+    backend: Arc<RemoteBackend>,
+    pane_id: String,
+    alive: Arc<AtomicBool>,
+}
+
+/// The remote pane's writer, over `PtyInput` frames.
+struct RemoteWriter {
+    backend: Arc<RemoteBackend>,
+    pane_id: String,
+}
+
+impl Write for RemoteWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.backend
+            .pty_input(&self.pane_id, buf)
+            .map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The in-process ConPTY session a Windows pane is attached to.
 #[cfg(not(unix))]
 struct LocalLink {
@@ -145,6 +174,8 @@ pub struct TerminalSession {
     /// The in-process ConPTY session behind this pane on Windows.
     #[cfg(not(unix))]
     local: Option<LocalLink>,
+    /// The remote worker PTY behind this pane, when the window is remote.
+    remote: Option<RemoteLink>,
     /// The grid size the screen and the daemon were last told about.
     size: (u16, u16),
     /// Font metrics, for the reports that are measured in pixels. The pane owns
@@ -228,6 +259,7 @@ impl TerminalSession {
             link: None,
             #[cfg(not(unix))]
             local: None,
+            remote: None,
             size: (24, 80),
             cell: (0, 0),
             palette: Palette::xterm(),
@@ -412,6 +444,7 @@ impl TerminalSession {
                 alive,
                 stop,
             }),
+            remote: None,
             size: (info.rows, info.cols),
             cell: (0, 0),
             palette: Palette::xterm(),
@@ -655,6 +688,7 @@ impl TerminalSession {
                 alive,
                 stop,
             }),
+            remote: None,
             size: (info.rows, info.cols),
             cell: (0, 0),
             palette: Palette::xterm(),
@@ -677,9 +711,98 @@ impl TerminalSession {
         })
     }
 
+    /// Attach a pane to a durable PTY on the remote worker.
+    ///
+    /// Nothing local is started: input/resize/kill travel over the remote
+    /// transport and the worker streams output/exit/replay into the emulator.
+    /// `pane_key` is the durable id the worker keeps across GUI reconnects.
+    pub(crate) fn spawn_remote(
+        backend: Arc<RemoteBackend>,
+        pane_key: &str,
+        cwd: &str,
+    ) -> Result<Self, String> {
+        let state = Arc::new(Mutex::new(Emulator::new(80, 24)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let screen = Arc::clone(&state);
+        let alive_flag = Arc::clone(&alive);
+        let sink: PtySink = Arc::new(move |event| {
+            match event {
+                PtyEvent::Opened => {
+                    if let Ok(mut screen) = screen.lock() {
+                        // A reattach replays the scrollback after Opened; clear
+                        // the old screen so the replay reconstructs it once.
+                        screen.feed(b"\x1b[2J\x1b[H");
+                    }
+                }
+                PtyEvent::Output(bytes) => {
+                    if let Ok(mut screen) = screen.lock() {
+                        screen.feed(&bytes);
+                    }
+                    alive_flag.store(true, Ordering::SeqCst);
+                }
+                PtyEvent::Exit(code) => {
+                    alive_flag.store(false, Ordering::SeqCst);
+                    if let Ok(mut screen) = screen.lock() {
+                        let line = match code {
+                            Some(code) => format!("\r\n[remote process exited with code {code}]\r\n"),
+                            None => "\r\n[remote process exited]\r\n".to_string(),
+                        };
+                        screen.feed(line.as_bytes());
+                    }
+                }
+                PtyEvent::Error(message) => {
+                    alive_flag.store(false, Ordering::SeqCst);
+                    if let Ok(mut screen) = screen.lock() {
+                        screen.feed(format!("\r\n(remote terminal error: {message})\r\n").as_bytes());
+                    }
+                }
+            }
+        });
+        backend.open_pty(pane_key, cwd, 80, 24, sink)?;
+        let writer = Box::new(RemoteWriter {
+            backend: Arc::clone(&backend),
+            pane_id: pane_key.to_string(),
+        }) as Box<dyn Write + Send>;
+        Ok(Self {
+            state,
+            writer: Some(writer),
+            #[cfg(unix)]
+            link: None,
+            #[cfg(not(unix))]
+            local: None,
+            remote: Some(RemoteLink {
+                backend,
+                pane_id: pane_key.to_string(),
+                alive,
+            }),
+            size: (24, 80),
+            cell: (0, 0),
+            palette: Palette::xterm(),
+            title: None,
+            bell: false,
+            hooks: VecDeque::new(),
+            osc: VecDeque::new(),
+            cwd: None,
+            cwd_handed: None,
+            spawned: true,
+            integration_dir: None,
+            pending_claim: None,
+            claim_outcomes: VecDeque::new(),
+            claim_timeout: CLAIM_TIMEOUT,
+            commands: Arc::new(Mutex::new(PaneCommands::default())),
+            awaiting: HashMap::new(),
+            tool_results: Vec::new(),
+            pending_writes: Vec::new(),
+            sections: RefCell::new(Default::default()),
+        })
+    }
+
     /// The daemon session this pane is attached to, for persisting and
     /// reattaching. `None` for a failed or test-only session.
     pub fn session_id(&self) -> Option<&str> {
+        if let Some(remote) = self.remote.as_ref() {
+            return Some(remote.pane_id.as_str());
+        }
         #[cfg(unix)]
         {
             self.link.as_ref().map(|link| link.session_id.as_str())
@@ -722,6 +845,11 @@ impl TerminalSession {
                 link.alive.store(false, Ordering::SeqCst);
             }
         }
+        if let Some(link) = self.remote.take() {
+            self.writer = None;
+            link.backend.close_pty(&link.pane_id);
+            link.alive.store(false, Ordering::SeqCst);
+        }
         self.writer = None;
     }
 
@@ -729,6 +857,10 @@ impl TerminalSession {
     /// program asking the terminal its text-area size in pixels sees.
     #[cfg(unix)]
     pub(super) fn resize_daemon(&self, rows: u16, cols: u16, cell_width: u16, cell_height: u16) {
+        if let Some(remote) = self.remote.as_ref() {
+            let _ = remote.backend.pty_resize(&remote.pane_id, cols, rows);
+            return;
+        }
         if let Some(link) = self.link.as_ref() {
             if let Ok(mut client) = link.control.lock() {
                 let id = client.next_id();
@@ -747,6 +879,10 @@ impl TerminalSession {
     /// Resize the in-process ConPTY on Windows.
     #[cfg(not(unix))]
     pub(super) fn resize_daemon(&self, rows: u16, cols: u16, cell_width: u16, cell_height: u16) {
+        if let Some(remote) = self.remote.as_ref() {
+            let _ = remote.backend.pty_resize(&remote.pane_id, cols, rows);
+            return;
+        }
         if let Some(link) = self.local.as_ref() {
             let _ = link.session.resize(
                 cols,
@@ -871,6 +1007,9 @@ impl Drop for TerminalSession {
         if let Some(link) = self.local.take() {
             link.stop.store(true, Ordering::SeqCst);
         }
+        // Remote: dropping the pane detaches only (the worker keeps the durable
+        // session); explicit `kill` sends ClosePty.
+        let _ = self.remote.take();
         remove_integration_dir(self.integration_dir.take());
     }
 }

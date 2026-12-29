@@ -43,5 +43,6 @@ mod side_chat;
 mod side_panel;
 mod sidebar;
 mod spotlight;
+mod ssh_remote_transport;
 mod ssh_window;
 mod topbar;

@@ -54,6 +54,19 @@ impl Store {
         Ok(())
     }
 
+    /// List every stored setting as `(key, value)`, oldest key first. Handler
+    /// code filters sensitive keys before sending a snapshot to a client.
+    pub fn list_settings(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
+        }
+        Ok(out)
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;

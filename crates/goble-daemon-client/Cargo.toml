@@ -7,6 +7,7 @@ publish.workspace = true
 description = "GUI-side daemon client facade: in-process and remote (WebSocket behind 'remote') DaemonClient."
 
 [dependencies]
+goble-core = { path = "../goble-core" }
 goble-daemon = { path = "../goble-daemon" }
 goble-daemon-protocol = { path = "../goble-daemon-protocol" }
 goble-harness-types = { path = "../goble-harness-types" }
@@ -14,10 +15,14 @@ goble-workflow = { path = "../goble-workflow" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
+futures = { workspace = true }
+tokio-tungstenite = { workspace = true }
+uuid = { workspace = true }
+urlencoding = "2"
 
 [dev-dependencies]
 goble-harness-runtime = { path = "../goble-harness-runtime" }
 
 [features]
-default = []
+default = ["remote"]
 remote = []

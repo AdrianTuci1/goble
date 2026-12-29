@@ -35,4 +35,7 @@ pub struct ThreadStore {
     profile: Mutex<Option<UserProfile>>,
     keys: Mutex<Vec<AuthorizedKey>>,
     base_path: PathBuf,
+    /// False for the in-memory mirror store (SSH/remote window): nothing is
+    /// read from or written to the local filesystem.
+    persistent: bool,
 }

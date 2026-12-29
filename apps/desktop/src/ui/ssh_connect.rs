@@ -29,6 +29,7 @@ pub fn build_ssh_connect_surface(
         SshConnectionState::Connecting
             | SshConnectionState::InstallingGoble
             | SshConnectionState::StartingServer
+            | SshConnectionState::Reconnecting(_)
             | SshConnectionState::Failed(_)
     );
     if !show {
@@ -41,12 +42,27 @@ pub fn build_ssh_connect_surface(
         SshConnectionState::Failed(message) => Some(message.trim().to_string()),
         _ => None,
     };
+    let reconnecting = match &ssh.state {
+        SshConnectionState::Reconnecting(message) => Some(message.trim().to_string()),
+        _ => None,
+    };
     let title = if error_message.is_some() {
         format!("Couldn't connect to {}", ssh.host)
+    } else if reconnecting.is_some() {
+        format!("Reconnecting to {}", ssh.host)
     } else {
         format!("Connecting to {}", ssh.host)
     };
-    let subtitle = if error_message.is_some() {
+    let subtitle = if let Some(message) = &reconnecting {
+        if message.is_empty() {
+            format!(
+                "The remote Goble server at {} is reconnecting; the terminal and files return when it does.",
+                ssh.address
+            )
+        } else {
+            format!("The remote Goble server at {} is reconnecting: {message}", ssh.address)
+        }
+    } else if error_message.is_some() {
         format!("The remote Goble server is not reachable at {}.", ssh.address)
     } else {
         // During connect/progress the remote window shows only this simple
@@ -64,12 +80,14 @@ pub fn build_ssh_connect_surface(
         Padding::new(
             Icon::new(if error_message.is_some() {
                 "circle-x"
+            } else if reconnecting.is_some() {
+                "status-running"
             } else {
                 "terminal-input"
             })
             .with_size(28.0)
             .with_theme_color(
-                if error_message.is_some() {
+                if error_message.is_some() || reconnecting.is_some() {
                     ColorToken::Error
                 } else {
                     ColorToken::Text

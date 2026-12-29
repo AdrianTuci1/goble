@@ -46,6 +46,27 @@ pub(crate) fn send_agent_prompt_with_attachments(
     pane_id: u64,
     attachments: &[String],
 ) -> bool {
+    // An SSH/remote window drives the worker's daemon over the remote
+    // transport: the prompt (with attachments uploaded to the worker's
+    // workspace) travels as RunAgentForThreadReply, never the local daemon.
+    if let Some(backend) = state.remote_backend() {
+        let sent = state.send_remote_prompt(
+            &backend,
+            desktop,
+            media,
+            text,
+            pane_id,
+            attachments,
+        );
+        if sent {
+            if pane_id == state.active_pane_id {
+                state.set_active_pane_draft(String::new());
+            }
+            state.pane_attachments.remove(&pane_id);
+            state.agent_busy = true;
+        }
+        return sent;
+    }
     // A viewer pane's turn runs on a worker, and this machine's file paths mean
     // nothing there: the worker upload protocol has no client wired yet. Refuse
     // the send with a notice in the conversation and keep the chips, instead of

@@ -74,6 +74,9 @@ pub enum SshConnectionState {
     StartingServer,
     /// The remote runtime is installed and its server is running.
     Connected,
+    /// The remote daemon transport dropped after connecting; it is retrying
+    /// with backoff. The message is the transport's last error.
+    Reconnecting(String),
     /// The user asked to stop the remote server.
     Stopping,
     /// The remote server was stopped (the window closes or switches local).
@@ -86,6 +89,11 @@ impl SshConnectionState {
     /// Whether the remote server is connected and usable.
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected)
+    }
+
+    /// Whether the remote transport dropped and is retrying.
+    pub fn is_reconnecting(&self) -> bool {
+        matches!(self, Self::Reconnecting(_))
     }
 
     /// Whether the connection has stopped.
@@ -102,7 +110,13 @@ impl SshConnectionState {
     /// Whether the connection is still moving toward connected and should show
     /// the connect surface instead of the workspace.
     pub fn is_in_progress(&self) -> bool {
-        matches!(self, Self::Connecting | Self::InstallingGoble | Self::StartingServer)
+        matches!(
+            self,
+            Self::Connecting
+                | Self::InstallingGoble
+                | Self::StartingServer
+                | Self::Reconnecting(_)
+        )
     }
 
     /// The one-line state a sidebar status row or popover title shows.
@@ -112,6 +126,10 @@ impl SshConnectionState {
             Self::InstallingGoble => "Installing Goble to remote host…".to_string(),
             Self::StartingServer => "Starting Goble server on remote…".to_string(),
             Self::Connected => "Connected".to_string(),
+            Self::Reconnecting(message) if message.trim().is_empty() => {
+                "Reconnecting…".to_string()
+            }
+            Self::Reconnecting(message) => format!("Reconnecting… ({})", message.trim()),
             Self::Stopping => "Stopping SSH server…".to_string(),
             Self::Stopped => "SSH server stopped".to_string(),
             Self::Failed(message) if message.trim().is_empty() => "Connection failed".to_string(),
@@ -127,6 +145,12 @@ pub fn ssh_connect_status_message(state: &SshConnectionState) -> String {
         SshConnectionState::InstallingGoble => "Installing Goble to remote host…".to_string(),
         SshConnectionState::StartingServer => "Starting Goble server on remote…".to_string(),
         SshConnectionState::Connected => "Connected".to_string(),
+        SshConnectionState::Reconnecting(message) if message.trim().is_empty() => {
+            "Reconnecting to remote worker…".to_string()
+        }
+        SshConnectionState::Reconnecting(message) => {
+            format!("Reconnecting to remote worker… ({})", message.trim())
+        }
         SshConnectionState::Stopping => "Stopping SSH server…".to_string(),
         SshConnectionState::Stopped => "SSH server stopped".to_string(),
         SshConnectionState::Failed(message) if message.trim().is_empty() => {
@@ -166,6 +190,9 @@ pub fn write_ssh_connection_status(path: &Path, state: &SshConnectionState) {
         SshConnectionState::InstallingGoble => "installing".to_string(),
         SshConnectionState::StartingServer => "starting".to_string(),
         SshConnectionState::Connected => "connected".to_string(),
+        SshConnectionState::Reconnecting(message) => {
+            format!("reconnecting\t{}", message.trim().replace(['\n', '\r'], " "))
+        }
         SshConnectionState::Stopping => "stopping".to_string(),
         SshConnectionState::Stopped => "stopped".to_string(),
         SshConnectionState::Failed(message) => {
@@ -181,6 +208,12 @@ pub fn read_ssh_connection_status(path: &Path) -> Option<SshConnectionState> {
     let text = text.trim();
     if let Some(message) = text.strip_prefix("failed\t") {
         return Some(SshConnectionState::Failed(message.to_string()));
+    }
+    if let Some(message) = text.strip_prefix("reconnecting\t") {
+        return Some(SshConnectionState::Reconnecting(message.to_string()));
+    }
+    if text == "reconnecting" {
+        return Some(SshConnectionState::Reconnecting(String::new()));
     }
     match text {
         "preparing" => Some(SshConnectionState::Connecting),
@@ -232,6 +265,50 @@ pub trait SshRemoteSession: Send + Sync {
     /// when an SSH window closes or retries so an in-progress connection cannot
     /// keep running after its window is gone.
     fn cancel(&self) {}
+}
+
+/// Builds the remote daemon transport for a prepared SSH session.
+///
+/// Production uses [`TunnelRemoteConnector`], which pairs and connects to the
+/// tunnel's local endpoint. Tests inject a connector (or leave it unset in the
+/// legacy SSH-window fixtures) to prove the window wiring without a real host.
+pub trait RemoteTransportConnector: Send + Sync {
+    fn connect(&self, ready: &SshRemoteReady) -> Result<Arc<crate::remote_backend::RemoteBackend>, String>;
+}
+
+/// Production connector: pair with the worker through the SSH tunnel's local
+/// endpoint and open the authenticated WebSocket transport there.
+#[derive(Clone, Debug)]
+pub struct TunnelRemoteConnector {
+    pub timeout: Duration,
+}
+
+impl Default for TunnelRemoteConnector {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+impl RemoteTransportConnector for TunnelRemoteConnector {
+    fn connect(
+        &self,
+        ready: &SshRemoteReady,
+    ) -> Result<Arc<crate::remote_backend::RemoteBackend>, String> {
+        let Some(addr) = ready.tunnel_local_addr.as_deref() else {
+            return Err(
+                "the SSH tunnel did not expose a local endpoint for the remote daemon".to_string(),
+            );
+        };
+        let addr = addr.trim();
+        if addr.is_empty() {
+            return Err("the SSH tunnel endpoint is empty".to_string());
+        }
+        let (backend, _pairing) =
+            crate::remote_backend::connect_over_tunnel(addr, self.timeout)?;
+        Ok(backend)
+    }
 }
 
 /// One remote shell command execution.
@@ -1361,6 +1438,7 @@ if [ ! -x "$bin" ]; then
     exit 1
   fi
 fi
+export GOBLIN_REQUIRE_AUTH=1
 nohup "$bin" --mode=local --bind=127.0.0.1:8787 \
   --workspace-root "$dir/workspaces" \
   --task-store "$dir/tasks.db" \
@@ -2620,6 +2698,10 @@ mod tests {
         assert!(START_SCRIPT.contains("--workspace-root \"$dir/workspaces\""));
         assert!(START_SCRIPT.contains("--task-store \"$dir/tasks.db\""));
         assert!(START_SCRIPT.contains("--vault-path \"$dir/vault.json\""));
+        assert!(
+            START_SCRIPT.contains("GOBLIN_REQUIRE_AUTH=1"),
+            "SSH-launched workers require the /pair token on /ws immediately"
+        );
         assert!(START_SCRIPT.contains("/health"));
         assert!(STOP_SCRIPT.contains("is_our_goblin"));
         assert!(!STOP_SCRIPT.contains("pkill -9 -f goblin"));

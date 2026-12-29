@@ -117,12 +117,7 @@ impl RootView {
         let mut view = Self::new(app, desktop, event_bus);
         {
             let mut state = view.state.borrow_mut();
-            state.enter_ssh_window_with_remote(
-                host,
-                label,
-                Arc::new(crate::ssh_remote::RealSshRemote::new()),
-                true,
-            );
+            state.enter_ssh_window(host, label);
             // The remote window's Projects are its own isolated list, never
             // the local window's `ui.workspaces` rows.
             state.refresh_workspaces(desktop);
@@ -140,12 +135,7 @@ impl RootView {
         let app = app.borrow().clone();
         {
             let mut state = self.state.borrow_mut();
-            state.enter_ssh_window_with_remote(
-                host,
-                label,
-                Arc::new(crate::ssh_remote::RealSshRemote::new()),
-                true,
-            );
+            state.enter_ssh_window(host, label);
             if let Some(desktop) = self.desktop.clone() {
                 state.refresh_workspaces(desktop.as_ref());
             }
@@ -167,6 +157,28 @@ impl RootView {
         {
             let mut state = self.state.borrow_mut();
             state.enter_ssh_window_with_remote(host, label, remote, spawn);
+            if let Some(desktop) = self.desktop.clone() {
+                state.refresh_workspaces(desktop.as_ref());
+            }
+        }
+        self.rebuild(app);
+    }
+
+    /// Enter the remote SSH window with an injected SSH session and remote
+    /// daemon transport (tests for the window wiring without a real ssh host).
+    #[doc(hidden)]
+    pub fn enter_ssh_window_with_transport_for_test(
+        &mut self,
+        app: &AppContext,
+        host: goble_core::hosts::HostEntry,
+        label: String,
+        remote: Arc<dyn crate::ssh_remote::SshRemoteSession>,
+        transport: Option<Arc<dyn crate::ssh_remote::RemoteTransportConnector>>,
+        spawn: bool,
+    ) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.enter_ssh_window_with_transport(host, label, remote, transport, spawn);
             if let Some(desktop) = self.desktop.clone() {
                 state.refresh_workspaces(desktop.as_ref());
             }

@@ -18,6 +18,15 @@ pub use sink::BroadcastSink;
 #[cfg(feature = "remote")]
 pub use client::WebSocketClient;
 
+#[cfg(feature = "remote")]
+pub mod remote;
+
+#[cfg(feature = "remote")]
+pub use remote::{
+    BackoffConfig, ConnectedInfo, ConnectionPhase, PairingConfig, PtyEvent, RemoteClient,
+    RemoteConfig, RemoteError, RemoteEvent,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

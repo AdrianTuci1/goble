@@ -31,6 +31,7 @@ pub mod llm_factory;
 pub mod mcp;
 pub mod pairing;
 pub mod pty;
+pub mod remote_ops;
 pub mod runner;
 pub mod scheduler;
 pub mod snapshot_runner;

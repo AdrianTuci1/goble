@@ -36,6 +36,7 @@ mod panes;
 mod preview;
 mod recent;
 mod refresh;
+mod remote;
 mod responsive;
 mod reviewer;
 mod session;
@@ -1110,6 +1111,12 @@ pub struct UiState {
     /// The remote SSH window's own session, when this window was opened for an
     /// SSH host. `None` in a local (This Computer) window.
     pub ssh_window: Option<SshWindowSession>,
+    /// Remote agent turns this window started, keyed by the worker trace id:
+    /// `(pane_id, conversation_id)`, so worker events route back to the pane.
+    pub remote_traces: HashMap<String, (u64, String)>,
+    /// Streaming assistant text accumulated from remote `AssistantDelta`
+    /// frames, keyed by trace id, flushed when the turn's final reply lands.
+    pub remote_streaming: HashMap<String, String>,
     /// The single interchangeable status line the main-window "Open SSH Host"
     /// overlay shows while a connection is being prepared (`Preparing SSH
     /// connection…` → `Installing Goble to remote host…` → `Starting Goble

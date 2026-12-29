@@ -784,6 +784,171 @@ fn decode_file(
     })
 }
 
+
+/// Decode image bytes fetched over the remote daemon transport (or any other
+/// non-path source) without touching the local filesystem. Supports the same
+/// PNG/JPEG/GIF/WebP/BMP/ICO/TIFF formats and SVG as the path decoder.
+pub fn decode_image_bytes_cancellable(
+    bytes: &[u8],
+    source: &str,
+    extension_hint: Option<&str>,
+    modified: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<DecodedImage, ImageDecodeError> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    if bytes.is_empty() {
+        return Err(ImageDecodeError::Missing);
+    }
+    let extension = extension_hint
+        .map(|ext| ext.to_ascii_lowercase())
+        .or_else(|| {
+            source
+                .rsplit('.')
+                .next()
+                .map(|ext| ext.to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    let is_svg = extension == "svg"
+        || bytes
+            .iter()
+            .skip_while(|byte| byte.is_ascii_whitespace())
+            .take(4)
+            .copied()
+            .collect::<Vec<u8>>()
+            .eq_ignore_ascii_case(b"<svg");
+    let decoded = if is_svg {
+        decode_svg_bytes(bytes, source, modified)?
+    } else {
+        if extension == "avif" {
+            return Err(ImageDecodeError::Unsupported(
+                "AVIF decoding needs the native avif-native codec, which is not available in this build."
+                    .to_string(),
+            ));
+        }
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| ImageDecodeError::DecodeFailed)?;
+        match reader.format() {
+            Some(
+                image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::Gif
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Bmp
+                | image::ImageFormat::Ico
+                | image::ImageFormat::Tiff,
+            ) => {}
+            Some(image::ImageFormat::Avif) => {
+                return Err(ImageDecodeError::Unsupported(
+                    "AVIF decoding needs the native avif-native codec, which is not available in this build."
+                        .to_string(),
+                ));
+            }
+            Some(other) => {
+                return Err(ImageDecodeError::Unsupported(format!(
+                    "The {} image format is not supported by the native preview.",
+                    other.extensions_str().first().copied().unwrap_or("image")
+                )));
+            }
+            None => {
+                return Err(ImageDecodeError::Unsupported(
+                    "The image format is not recognised.".to_string(),
+                ));
+            }
+        }
+        let decoded = reader.decode().map_err(|_| ImageDecodeError::DecodeFailed)?;
+        let (width, height) = (decoded.width(), decoded.height());
+        if width == 0 || height == 0 {
+            return Err(ImageDecodeError::DecodeFailed);
+        }
+        if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+            return Err(ImageDecodeError::TooLarge);
+        }
+        let rgba = decoded.to_rgba8();
+        let has_alpha = rgba.pixels().any(|pixel| pixel.0[3] != 255);
+        let frame_seq = modified
+            .wrapping_mul(31)
+            .wrapping_add((bytes.len() as u64).rotate_left(17))
+            .max(1);
+        DecodedImage {
+            width,
+            height,
+            data: Arc::from(rgba.into_raw()),
+            frame_seq,
+            source: source.to_string(),
+            has_alpha,
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    Ok(decoded)
+}
+
+fn decode_svg_bytes(
+    data: &[u8],
+    source: &str,
+    modified: u64,
+) -> Result<DecodedImage, ImageDecodeError> {
+    let options = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(data, &options)
+        .map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let authored = tree.size();
+    if authored.width() <= 0.0 || authored.height() <= 0.0 {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    let longest = authored.width().max(authored.height());
+    let scale = if longest > 4096.0 {
+        4096.0 / longest
+    } else {
+        1.0
+    };
+    let width = (authored.width() * scale).ceil().max(1.0) as u32;
+    let height = (authored.height() * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or(ImageDecodeError::TooLarge)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let mut raw = Vec::with_capacity(pixmap.data().len());
+    let mut has_alpha = false;
+    for pixel in pixmap.data().chunks_exact(4) {
+        let alpha = pixel[3];
+        has_alpha |= alpha != 255;
+        if alpha == 0 || alpha == 255 {
+            raw.extend_from_slice(pixel);
+        } else {
+            let unpremultiply = |channel: u8| {
+                ((u16::from(channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha)).min(255)
+                    as u8
+            };
+            raw.extend_from_slice(&[
+                unpremultiply(pixel[0]),
+                unpremultiply(pixel[1]),
+                unpremultiply(pixel[2]),
+                alpha,
+            ]);
+        }
+    }
+    let frame_seq = modified
+        .wrapping_mul(31)
+        .wrapping_add((data.len() as u64).rotate_left(17))
+        .max(1);
+    Ok(DecodedImage {
+        width,
+        height,
+        data: Arc::from(raw),
+        frame_seq,
+        source: source.to_string(),
+        has_alpha,
+    })
+}
+
 /// Rasterise an SVG with `resvg` at its authored size, capped so a document
 /// with a huge viewBox cannot allocate an unusable texture.
 fn decode_svg(

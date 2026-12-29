@@ -20,6 +20,7 @@ use goble_ui::vec2f;
 
 use super::file_menu;
 use super::{ExplorerRow, UiActions, UiSnapshot};
+use crate::remote_backend::{DirSlot, RemoteBackend};
 
 /// How far one level of the tree indents its rows, in pixels. The same 16pt per
 /// level warp-new indents by, and the width of each of the row's two leading
@@ -164,6 +165,18 @@ impl ExplorerCache {
     /// the next time it is opened. A directory closed and opened again is read
     /// again, which is how a file created in the meantime appears.
     pub fn rows(&mut self, root: &str, expanded: &HashSet<String>, open: bool) -> Vec<ExplorerRow> {
+        self.rows_with_remote(None, root, expanded, open)
+    }
+
+    /// As [`Self::rows`], listing directories through the remote daemon
+    /// transport when `remote` is set (never the local filesystem).
+    pub fn rows_with_remote(
+        &mut self,
+        remote: Option<&RemoteBackend>,
+        root: &str,
+        expanded: &HashSet<String>,
+        open: bool,
+    ) -> Vec<ExplorerRow> {
         use goble_ui::path_util;
         if !open {
             self.root.clear();
@@ -189,9 +202,11 @@ impl ExplorerCache {
             }
         }
         let mut rows = Vec::new();
-        self.flatten(&root, 0, &expanded, &mut rows);
-        self.listings
-            .retain(|path, _| path == &root || expanded.contains(path));
+        self.flatten_with_remote(remote, &root, 0, &expanded, &mut rows);
+        if remote.is_none() {
+            self.listings
+                .retain(|path, _| path == &root || expanded.contains(path));
+        }
         self.row_cache = Some(RowCache {
             root,
             expanded: expanded_key,
@@ -207,13 +222,47 @@ impl ExplorerCache {
         expanded: &HashSet<String>,
         rows: &mut Vec<ExplorerRow>,
     ) {
-        if !self.listings.contains_key(dir) {
-            self.directory_reads += 1;
-            self.listings.insert(dir.to_string(), children(dir));
-        }
-        let entries = match self.listings.get(dir) {
-            Some(entries) => entries.clone(),
-            None => Vec::new(),
+        self.flatten_with_remote(None, dir, depth, expanded, rows);
+    }
+
+    fn flatten_with_remote(
+        &mut self,
+        remote: Option<&RemoteBackend>,
+        dir: &str,
+        depth: usize,
+        expanded: &HashSet<String>,
+        rows: &mut Vec<ExplorerRow>,
+    ) {
+        let entries = if let Some(remote) = remote {
+            match remote.dir_state(dir) {
+                DirSlot::Ready(entries) => {
+                    let mut list: Vec<Entry> = entries
+                        .into_iter()
+                        .map(|entry| Entry {
+                            name: entry.name,
+                            path: goble_ui::path_util::normalize(&entry.path),
+                            is_dir: entry.is_dir,
+                        })
+                        .collect();
+                    list.sort_by(|a, b| {
+                        b.is_dir
+                            .cmp(&a.is_dir)
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                            .then_with(|| a.name.cmp(&b.name))
+                    });
+                    list
+                }
+                DirSlot::Loading | DirSlot::Error(_) => Vec::new(),
+            }
+        } else {
+            if !self.listings.contains_key(dir) {
+                self.directory_reads += 1;
+                self.listings.insert(dir.to_string(), children(dir));
+            }
+            match self.listings.get(dir) {
+                Some(entries) => entries.clone(),
+                None => Vec::new(),
+            }
         };
         for entry in entries {
             let is_open = entry.is_dir && expanded.contains(&entry.path);
@@ -225,7 +274,7 @@ impl ExplorerCache {
                 expanded: is_open,
             });
             if is_open {
-                self.flatten(&entry.path, depth + 1, expanded, rows);
+                self.flatten_with_remote(remote, &entry.path, depth + 1, expanded, rows);
             }
         }
     }

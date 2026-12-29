@@ -1249,7 +1249,9 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
             let pane_id = state.active_pane_id;
             // Cancellation is the pane's turn, not whatever the sidebar last
             // selected: the conversation is the pane's own binding.
-            if let (Some(desktop), Some(chat_id)) =
+            if state.remote_backend().is_some() {
+                state.send_remote_cancel(pane_id);
+            } else if let (Some(desktop), Some(chat_id)) =
                 (&desktop_stop, state.pane_conversation_id(pane_id))
             {
                 let _ = desktop.cancel_chat_turn(&chat_id);
@@ -1411,6 +1413,17 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 state.selected_model.clone()
             };
             let pane_id = state.active_pane_id;
+            if state.remote_backend().is_some() {
+                if state.send_remote_answer_user(pane_id, "(skipped)") {
+                    state.skip_pending_ask(pane_id);
+                    state.agent_busy = true;
+                    state.pending_ask = None;
+                }
+                if let Some(desktop) = &desktop_skip {
+                    state.refresh_messages(desktop);
+                }
+                return;
+            }
             if let (Some(desktop), Some(chat_id)) =
                 (&desktop_skip, state.pane_conversation_id(pane_id))
             {
@@ -1449,6 +1462,18 @@ pub(super) fn bindings(ctx: &MakeContext<'_>) -> ChatBindings {
                 let chat_id = state.pane_conversation_id(pane_id);
                 let proposal_id = outcome.request_id.clone();
                 let decision = command_decision_for(&state, pane_id, &outcome);
+                if state.remote_backend().is_some() {
+                    crate::telemetry::approval_decision(&decision);
+                    state.apply_decision_scope(pane_id, &outcome);
+                    if state.send_remote_command_decision(pane_id, decision) {
+                        state.resume_command_decision(pane_id, &proposal_id);
+                        state.agent_busy = true;
+                    }
+                    if let Some(desktop) = &desktop_command {
+                        state.refresh_messages(desktop);
+                    }
+                    return;
+                }
                 if let (Some(desktop), Some(chat_id)) = (&desktop_command, chat_id) {
                     crate::telemetry::approval_decision(&decision);
                     // The allow scopes are the decision's footprint: write the

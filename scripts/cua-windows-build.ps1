@@ -9,7 +9,9 @@
 # -OutputDirectory). Release packaging uses
 #   -TargetRelease -SkipRust -SkipFixture -OutputDirectory target/release/cua-windows
 # so the installer can copy the whole publish directory without mixing it with
-# the app binaries. Requires the .NET 10 SDK on PATH and Windows 10 build 19041+.
+# the app binaries. Requires the .NET 10 SDK (or a newer SDK able to target
+# net10.0, e.g. runners that also preinstall a newer preview) on PATH and
+# Windows 10 build 19041+.
 [CmdletBinding()]
 param(
     [switch]$TargetRelease,
@@ -42,8 +44,14 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     throw '.NET 10 SDK is required to build the Windows CUA helper (dotnet not on PATH)'
 }
 $sdkVersion = (& dotnet --version).Trim()
-if (-not $sdkVersion.StartsWith('10.')) {
-    throw "The Windows CUA helper requires the .NET 10 SDK; found $sdkVersion"
+# Accept .NET 10 and newer SDKs: newer runners install a preview/next major as
+# the default `dotnet --version` while still carrying the net10.0 targeting
+# packs, and CI has already proven those SDKs build and test the helper. Only
+# reject SDKs older than 10 (which cannot target net10.0).
+$sdkMajor = 0
+if ($sdkVersion -match '^(\d+)\.') { $sdkMajor = [int]$Matches[1] }
+if ($sdkMajor -lt 10) {
+    throw "The Windows CUA helper requires the .NET 10 (or newer) SDK; found $sdkVersion"
 }
 
 Write-Step 'Restoring locked Windows helper solution'

@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- **Linux/Windows custom title bar**: the app now owns the top edge with a real custom title bar — `Goble` + `File`/`Edit`/`View` menus on the left, minimize/maximize-restore/close on the right, on the secondary chrome grey; native OS decorations and the fake traffic-light dots are gone; drag, double-click maximize, borderless resize and the existing chrome row/side-panel separator alignment are preserved. macOS keeps its native traffic lights and menu bar.
+- **Native file and directory pickers on Linux and Windows**: Linux uses xdg-desktop-portal (`rfd`, with `zenity`/`kdialog` fallbacks, no GTK build dependency); Windows uses the native COM common item dialog (`rfd`). `Add image` filters images, files/images support multi-select, and workspace/project folder and browser download-dir flows now work on both platforms.
+- **Cross-platform path and directory listing fixes**: Windows drive paths (`C:\...`), UNC paths and mixed separators are handled by a shared separator-aware helper across sidebar/explorer trees, breadcrumbs, side tabs, file mentions, changed files, pickers and chat file targets.
+- **Windows terminal/PTY**: the side-panel Terminal, `!` agent shell commands and terminal command blocks now work on Windows through an in-process ConPTY backend (`portable-pty`) with PowerShell 7 / Windows PowerShell / `cmd.exe` selection, PATHEXT lookup, quoting, replay and clean kill. Unix keeps the attachable PTY daemon.
+- **Built-in Browser in release builds**: release builds enable the native `webview` feature — WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux — with URL bar/navigation, back/forward/reload, bounds syncing, downloads into the configured folder, guarded external links and an honest unavailable surface when the runtime is missing. Linux WebKitGTK runtime was verified under Xvfb.
+- **CUA helpers in releases**: the Linux Rust helper, the signed macOS Swift helper app and the Windows `.NET`/UIA helper plus wrapper are built and packaged into the AppImage, `.deb`, tarball, `.app`/`.dmg` and Inno installer.
+- **Platform-aware shortcuts and menus**: non-macOS shortcuts use Ctrl and platform labels (including split-down); the custom title-bar menus expose the same commands as the macOS native menu.
+- **Platform documentation and tests**: `docs/platform-support.md` records a per-feature macOS/Linux/Windows matrix with what is packaged, verified, compile-only or untested; notification/updater command tests and packaging contract checks added.
+
+### Changed
+
+- Release and CI workflows now build with `--features webview` (with Linux GTK 3 + WebKitGTK 4.1 build deps), build/package the CUA helpers and Swift/.NET native helpers, omit the Unix PTY daemon on Windows, and run Linux/Windows desktop platform unit jobs.
+- Packaging scripts (AppImage, `.deb`, tarball, macOS bundle, Windows installer, `scripts/release.sh`) carry the new helper set, webview runtime notes and Windows ConPTY packaging.
+- Windows/Linux no longer draw decorative traffic-light dots; the general chrome row keeps its section boundaries and separator alignment with the side panel.
+
+### Fixed
+
+- Agent-mentioned photo files open in the side-panel ImagePreview tab; only user-attached photo tiles use the full-window photo overlay (a lingering overlay is dismissed when a file/mention opens).
+- Photos and file mentions work through the real OS pickers on Linux/Windows; the composer and side-panel composer both attach picked images/files.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

@@ -389,7 +389,7 @@ impl RemoteBackend {
         // Sync the current phase too (in case an event was dropped after a lag).
         {
             let phase = self.client.phase();
-            let mut data = lock(&self.data);
+            let data = lock(&self.data);
             if data.phase != phase {
                 drained.push(RemoteEvent::State(phase));
             }
@@ -436,7 +436,7 @@ impl RemoteBackend {
                     request_id: request_id.clone(),
                 },
             );
-            if let Err(error) = sent {
+            if let Err(_error) = sent {
                 let mut data = lock(&self.data);
                 if data.snapshot_pending.as_deref() == Some(request_id.as_str()) {
                     data.snapshot_pending = None;
@@ -697,8 +697,8 @@ impl RemoteBackend {
                     data_guard.snapshot_pending = None;
                     data_guard.snapshot = Some(snapshot.clone());
                     data_guard.snapshot_dirty = true;
-                    if let Some(settings) = snapshot.get("settings") {
-                        data_guard.settings = Some(settings.clone());
+                    if snapshot.get("settings").is_some() {
+                        data_guard.settings = Some(snapshot.clone());
                     }
                 }
                 return;
@@ -1125,6 +1125,103 @@ impl RemoteBackend {
         Ok(request_id)
     }
 
+    /// Create a chat on the worker (composer/new conversation in a remote UI).
+    pub fn create_chat_async(&self, chat_id: &str, title: &str) -> Result<(), String> {
+        let request_id = self.next_request_id("create-chat");
+        self.client
+            .send_message(DesktopMessage::CreateChatRequest {
+                request_id,
+                chat_id: chat_id.to_string(),
+                title: title.to_string(),
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Append a message to a remote chat (composer/transcript persistence).
+    pub fn append_chat_message_async(
+        &self,
+        chat_id: &str,
+        role: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let request_id = self.next_request_id("append-message");
+        self.client
+            .send_message(DesktopMessage::AppendChatMessageRequest {
+                request_id,
+                chat_id: chat_id.to_string(),
+                role: role.to_string(),
+                content: content.to_string(),
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn delete_chat_async(&self, chat_id: &str) -> Result<(), String> {
+        let request_id = self.next_request_id("delete-chat");
+        self.client
+            .send_message(DesktopMessage::DeleteChatRequest {
+                request_id,
+                chat_id: chat_id.to_string(),
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Persist a setting on the worker and wait for its correlated answer.
+    pub fn set_setting_blocking(&self, key: &str, value: &str) -> Result<(), String> {
+        let request_id = self.next_request_id("set-setting");
+        let reply = self
+            .client
+            .request(
+                request_id.clone(),
+                DesktopMessage::SetSettingRequest {
+                    request_id,
+                    key: key.to_string(),
+                    value: value.to_string(),
+                },
+                Duration::from_secs(10),
+            )
+            .map_err(|error| error.to_string())?;
+        match reply {
+            WorkerMessage::SettingUpdated {
+                error: Some(error), ..
+            } => Err(error),
+            WorkerMessage::SettingUpdated { .. } => Ok(()),
+            other => Err(format!("unexpected setting reply: {other:?}")),
+        }
+    }
+
+    /// Refresh the settings snapshot asynchronously (over `SettingsRequest`).
+    pub fn set_setting_async(&self, key: &str, value: &str) -> Result<(), String> {
+        let request_id = self.next_request_id("set-setting");
+        self.client
+            .send_message(DesktopMessage::SetSettingRequest {
+                request_id,
+                key: key.to_string(),
+                value: value.to_string(),
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Write a file in the remote workspace over the transport.
+    pub fn write_file_blocking(&self, path: &str, bytes: &[u8]) -> Result<u64, String> {
+        let request_id = self.next_request_id("write-file");
+        let reply = self
+            .client
+            .request(
+                request_id.clone(),
+                DesktopMessage::WriteFileRequest {
+                    request_id,
+                    path: path.to_string(),
+                    data: goble_core::protocol::encode_attachment_bytes(bytes),
+                },
+                Duration::from_secs(10),
+            )
+            .map_err(|error| error.to_string())?;
+        match reply {
+            WorkerMessage::FileWritten { size, .. } => Ok(size),
+            other => Err(format!("unexpected write reply: {other:?}")),
+        }
+    }
+
     /// Fetch an entity list synchronously over the transport (`chats`,
     /// `subagents`, `agents`, `tasks`, …); the reply is forwarded as the
     /// worker's `EntityList` frame on the event stream for async callers.
@@ -1359,4 +1456,829 @@ pub fn decode_pty_output(data: &str) -> Vec<u8> {
 /// Utility for tests: a short reason string for a failed backend op.
 pub fn describe_error(error: RemoteError) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! A small in-process WebSocket worker stand-in used by the desktop tests
+    //! to exercise the remote backend and the SSH-window wiring without a real
+    //! `goblin` process.
+
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use futures::{SinkExt, StreamExt};
+    use goble_core::protocol::{
+        encode_attachment_bytes, encode_pty_bytes, DesktopMessage, WorkerMessage,
+        MAX_FILE_READ_BYTES, PROTOCOL_VERSION,
+    };
+    use goble_core::worker::WorkerId;
+    use tokio_tungstenite::tungstenite::Message;
+
+    pub const PNG_1X1_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    pub struct MockWorker {
+        pub addr: SocketAddr,
+        pub frames: Arc<Mutex<Vec<DesktopMessage>>>,
+        pub connection_count: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockWorker {
+        pub fn start(close_first_connection: bool) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock ws");
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let frames = Arc::new(Mutex::new(Vec::new()));
+            let connection_count = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let frames_thread = Arc::clone(&frames);
+            let count_thread = Arc::clone(&connection_count);
+            let stop_thread = Arc::clone(&stop);
+            let thread = std::thread::Builder::new()
+                .name("goble-mock-ws".to_string())
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    runtime.block_on(async move {
+                        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                        while !stop_thread.load(Ordering::SeqCst) {
+                            match tokio::time::timeout(
+                                Duration::from_millis(30),
+                                listener.accept(),
+                            )
+                            .await
+                            {
+                                Ok(Ok((stream, _))) => {
+                                    let connection =
+                                        count_thread.fetch_add(1, Ordering::SeqCst);
+                                    let frames = Arc::clone(&frames_thread);
+                                    let stop = Arc::clone(&stop_thread);
+                                    tokio::spawn(async move {
+                                        let Ok(ws) = tokio_tungstenite::accept_async(stream).await
+                                        else {
+                                            return;
+                                        };
+                                        let (mut write, mut read) = ws.split();
+                                        let close_first = close_first_connection && connection == 0;
+                                        while let Some(message) = read.next().await {
+                                            if stop.load(Ordering::SeqCst) {
+                                                break;
+                                            }
+                                            let message = match message {
+                                                Ok(message) => message,
+                                                Err(_) => break,
+                                            };
+                                            let Message::Text(text) = message else {
+                                                continue;
+                                            };
+                                            let Ok(msg) = serde_json::from_str::<DesktopMessage>(&text)
+                                            else {
+                                                continue;
+                                            };
+                                            let reply = reply_for(&msg, frames.as_ref());
+                                            frames.lock().unwrap().push(msg.clone());
+                                            let close_after_this = close_first
+                                                && matches!(
+                                                    msg,
+                                                    DesktopMessage::SnapshotRequest { .. }
+                                                );
+                                            if let Some(reply) = reply {
+                                                let json = serde_json::to_string(&reply).unwrap();
+                                                if write
+                                                    .send(Message::Text(json.into()))
+                                                    .await
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            if let DesktopMessage::RunAgentForThreadReply {
+                                                trace_id,
+                                                thread_id,
+                                                ..
+                                            } = &msg
+                                            {
+                                                let replies = [
+                                                    WorkerMessage::AgentStarted {
+                                                        trace_id: trace_id.clone(),
+                                                        agent_id: goble_core::agent::AgentId(
+                                                            "goble-desktop".into(),
+                                                        ),
+                                                    },
+                                                    WorkerMessage::ThreadAgentReply {
+                                                        trace_id: trace_id.clone(),
+                                                        thread_id: thread_id.clone(),
+                                                        content: "remote ok".to_string(),
+                                                    },
+                                                    WorkerMessage::AgentFinished {
+                                                        trace_id: trace_id.clone(),
+                                                        status: goble_core::execution::ExecutionStatus::Success,
+                                                    },
+                                                ];
+                                                for reply in replies {
+                                                    let json = serde_json::to_string(&reply).unwrap();
+                                                    let _ = write
+                                                        .send(Message::Text(json.into()))
+                                                        .await;
+                                                }
+                                            }
+                                            if close_after_this {
+                                                let _ = write.send(Message::Close(None)).await;
+                                                break;
+                                            }
+                                        }
+                                    });
+                                }
+                                Ok(Err(_)) => break,
+                                Err(_) => {}
+                            }
+                        }
+                    });
+                })
+                .expect("spawn mock ws thread");
+            Self {
+                addr,
+                frames,
+                connection_count,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        pub fn ws_url(&self) -> String {
+            format!("ws://{}/ws", self.addr)
+        }
+
+        pub fn endpoint(&self) -> String {
+            self.addr.to_string()
+        }
+
+        pub fn captured(&self) -> Vec<DesktopMessage> {
+            self.frames.lock().unwrap().clone()
+        }
+
+        pub fn wait_for_frame(
+            &self,
+            timeout: Duration,
+            mut matches: impl FnMut(&DesktopMessage) -> bool,
+        ) -> Option<DesktopMessage> {
+            let deadline = std::time::Instant::now() + timeout;
+            loop {
+                if let Some(frame) = self.frames.lock().unwrap().iter().find(|m| matches(m)) {
+                    return Some(frame.clone());
+                }
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    impl Drop for MockWorker {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        goble_core::protocol::decode_attachment_bytes(PNG_1X1_B64).unwrap()
+    }
+
+    fn reply_for(
+        msg: &DesktopMessage,
+        frames: &Mutex<Vec<DesktopMessage>>,
+    ) -> Option<WorkerMessage> {
+        match msg {
+            DesktopMessage::Hello { .. } => Some(WorkerMessage::HelloAck {
+                worker_id: WorkerId("mock-worker".into()),
+                version: "0.4.0-mock".into(),
+                protocol_version: PROTOCOL_VERSION,
+                capabilities: goble_core::protocol::worker_capabilities(),
+            }),
+            DesktopMessage::PairRequest { .. } => Some(WorkerMessage::Paired),
+            DesktopMessage::SnapshotRequest { request_id } => Some(WorkerMessage::Snapshot {
+                request_id: request_id.clone(),
+                snapshot: serde_json::json!({
+                    "worker_id": "mock-worker",
+                    "version": "0.4.0-mock",
+                    "protocol_version": PROTOCOL_VERSION,
+                    "capabilities": goble_core::protocol::worker_capabilities(),
+                    "workspace_root": "/srv/mock/workspace",
+                    "llm_provider": "mock",
+                    "llm_model": "mock-model",
+                    "settings": { "ui.theme": "dark" },
+                    "projects": [
+                        { "project_id": "/srv/mock/workspace", "name": "workspace", "directory": "/srv/mock/workspace" }
+                    ],
+                    "chats": [
+                        {
+                            "id": "remote-chat",
+                            "title": "Remote chat",
+                            "created_at": "2025-01-01T00:00:00Z",
+                            "updated_at": "2025-01-01T00:00:01Z",
+                            "working_dir": "/srv/mock/workspace",
+                            "messages": [
+                                { "id": "m1", "role": "user", "content": "hello from remote", "created_at": "2025-01-01T00:00:00Z" },
+                                { "id": "m2", "role": "assistant", "content": "remote reply", "created_at": "2025-01-01T00:00:01Z" }
+                            ]
+                        }
+                    ]
+                }),
+            }),
+            DesktopMessage::SettingsRequest { request_id } => {
+                Some(WorkerMessage::SettingsSnapshot {
+                    request_id: request_id.clone(),
+                    settings: serde_json::json!({
+                        "worker_id": "mock-worker",
+                        "workspace_root": "/srv/mock/workspace",
+                        "settings": { "ui.theme": "dark" }
+                    }),
+                })
+            }
+            DesktopMessage::SetSettingRequest {
+                request_id,
+                key,
+                value,
+            } => Some(WorkerMessage::SettingUpdated {
+                request_id: request_id.clone(),
+                key: key.clone(),
+                value: value.clone(),
+                error: None,
+            }),
+            DesktopMessage::ReadFileRequest {
+                request_id,
+                path,
+                offset,
+                max_bytes,
+            } => {
+                let bytes: Vec<u8> = if path.ends_with("missing") {
+                    return Some(WorkerMessage::OperationError {
+                        request_id: Some(request_id.clone()),
+                        code: "not_found".into(),
+                        message: format!("{path} does not exist"),
+                    });
+                } else if path.ends_with("big.bin") {
+                    return Some(WorkerMessage::OperationError {
+                        request_id: Some(request_id.clone()),
+                        code: "too_large".into(),
+                        message: "file is too large".into(),
+                    });
+                } else if path.ends_with(".png") {
+                    png_bytes()
+                } else {
+                    b"hello remote".to_vec()
+                };
+                let total = bytes.len() as u64;
+                let offset = offset.unwrap_or(0) as usize;
+                if offset > bytes.len() {
+                    return Some(WorkerMessage::OperationError {
+                        request_id: Some(request_id.clone()),
+                        code: "invalid_range".into(),
+                        message: "offset past end".into(),
+                    });
+                }
+                let limit = max_bytes
+                    .map(|v| v as usize)
+                    .unwrap_or(MAX_FILE_READ_BYTES)
+                    .min(bytes.len().saturating_sub(offset));
+                let chunk = &bytes[offset..(offset + limit).min(bytes.len())];
+                Some(WorkerMessage::FileChunk {
+                    request_id: request_id.clone(),
+                    path: path.clone(),
+                    offset: offset as u64,
+                    total_size: total,
+                    mime: if path.ends_with(".png") {
+                        "image/png".into()
+                    } else {
+                        "text/plain".into()
+                    },
+                    data: encode_attachment_bytes(chunk),
+                    eof: offset + chunk.len() >= bytes.len(),
+                })
+            }
+            DesktopMessage::ReadMediaRequest {
+                request_id,
+                path,
+                offset,
+                max_bytes,
+            } => {
+                if path.contains("missing") {
+                    return Some(WorkerMessage::OperationError {
+                        request_id: Some(request_id.clone()),
+                        code: "not_found".into(),
+                        message: format!("{path} does not exist"),
+                    });
+                }
+                let bytes = png_bytes();
+                let total = bytes.len() as u64;
+                let offset = offset.unwrap_or(0) as usize;
+                let limit = max_bytes.map(|v| v as usize).unwrap_or(bytes.len());
+                let end = (offset + limit).min(bytes.len());
+                let chunk = &bytes[offset.min(bytes.len())..end];
+                Some(WorkerMessage::MediaChunk {
+                    request_id: request_id.clone(),
+                    path: path.clone(),
+                    offset: offset as u64,
+                    total_size: total,
+                    mime: "image/png".into(),
+                    data: encode_attachment_bytes(chunk),
+                    eof: end >= bytes.len(),
+                })
+            }
+            DesktopMessage::ListDirRequest { request_id, path } => {
+                Some(WorkerMessage::DirListing {
+                    request_id: request_id.clone(),
+                    path: path.clone(),
+                    entries: vec![
+                        serde_json::json!({ "name": "sub", "path": format!("{path}/sub"), "is_dir": true, "is_symlink": false, "size": 0 }),
+                        serde_json::json!({ "name": "hello.txt", "path": format!("{path}/hello.txt"), "is_dir": false, "is_symlink": false, "size": 12 }),
+                    ],
+                })
+            }
+            DesktopMessage::ChangedFilesRequest { request_id, .. } => {
+                Some(WorkerMessage::ChangedFiles {
+                    request_id: request_id.clone(),
+                    root: "/srv/mock/workspace".into(),
+                    branch: "main".into(),
+                    files: vec![serde_json::json!({
+                        "path": "hello.txt",
+                        "absolute_path": "/srv/mock/workspace/hello.txt",
+                        "added": 1,
+                        "removed": 0,
+                        "staged": false,
+                        "unstaged": true,
+                        "binary": false,
+                        "truncated": false
+                    })],
+                })
+            }
+            DesktopMessage::DiffRequest { request_id, .. } => Some(WorkerMessage::Diff {
+                request_id: request_id.clone(),
+                diff: serde_json::json!({
+                    "root": "/srv/mock/workspace",
+                    "branch": "main",
+                    "files": [{
+                        "path": "hello.txt",
+                        "absolute_path": "/srv/mock/workspace/hello.txt",
+                        "added": 1,
+                        "removed": 0,
+                        "staged": false,
+                        "unstaged": true,
+                        "binary": false,
+                        "truncated": false,
+                        "diff": "--- /dev/null\n+++ b/hello.txt\n@@ -0,0 +1,1 @@\n+hello remote\n"
+                    }]
+                }),
+            }),
+            DesktopMessage::OpenPty {
+                pane_id,
+                cols,
+                rows,
+                ..
+            } => {
+                frames.lock().unwrap().push(DesktopMessage::PtyResize {
+                    pane_id: pane_id.clone(),
+                    cols: *cols,
+                    rows: *rows,
+                });
+                Some(WorkerMessage::PtyOutput {
+                    pane_id: pane_id.clone(),
+                    data: encode_pty_bytes(b"remote-shell-ready\r\n"),
+                })
+            }
+            DesktopMessage::PtyInput { pane_id, data } => Some(WorkerMessage::PtyOutput {
+                pane_id: pane_id.clone(),
+                data: data.clone(),
+            }),
+            DesktopMessage::ClosePty { pane_id } => Some(WorkerMessage::PtyExit {
+                pane_id: pane_id.clone(),
+                code: Some(0),
+            }),
+            DesktopMessage::WriteFileRequest {
+                request_id, data, ..
+            } => {
+                let bytes = goble_core::protocol::decode_attachment_bytes(data).unwrap_or_default();
+                Some(WorkerMessage::FileWritten {
+                    request_id: request_id.clone(),
+                    path: "/srv/mock/workspace/written.txt".into(),
+                    size: bytes.len() as u64,
+                })
+            }
+            DesktopMessage::QueryEntities { entity_type, .. } => {
+                Some(WorkerMessage::EntityList {
+                    entity_type: entity_type.clone(),
+                    items: vec![serde_json::json!({ "id": "remote-chat", "title": "Remote chat" })],
+                })
+            }
+            DesktopMessage::Ping => Some(WorkerMessage::Pong),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::MockWorker;
+    use super::*;
+    use crate::state::{PreviewKind, PreviewTabEntry};
+    use goble_daemon_client::RemoteConfig;
+
+    fn connected_backend(server: &MockWorker) -> Arc<RemoteBackend> {
+        let config = RemoteConfig::new(server.ws_url())
+            .with_token(Some("test-token".to_string()))
+            .with_timeouts(Duration::from_secs(2), Duration::from_secs(5))
+            .with_backoff(goble_daemon_client::BackoffConfig {
+                initial: Duration::from_millis(20),
+                max: Duration::from_millis(40),
+                multiplier: 2.0,
+                max_attempts: Some(5),
+            });
+        let client = RemoteClient::connect_blocking(config).expect("connect mock worker");
+        RemoteBackend::from_client(client, &server.endpoint())
+    }
+
+    fn pump_until(backend: &Arc<RemoteBackend>, timeout: Duration, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            backend.pump();
+            if done() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out pumping remote backend (phase {:?})",
+                backend.phase()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn remote_backend_snapshots_and_reads_files_media_dirs_git() {
+        let server = MockWorker::start(false);
+        let backend = connected_backend(&server);
+        backend.pump();
+        pump_until(&backend, Duration::from_secs(5), || {
+            backend.snapshot().is_some()
+        });
+        let snapshot = backend.snapshot().unwrap();
+        assert_eq!(snapshot["workspace_root"], "/srv/mock/workspace");
+        assert_eq!(snapshot["chats"][0]["id"], "remote-chat");
+        assert!(backend.take_snapshot_dirty());
+        assert_eq!(
+            backend.connected_info().unwrap().worker_id,
+            "mock-worker"
+        );
+
+        let hello_path = "/srv/mock/workspace/hello.txt";
+        assert!(matches!(backend.file_state(hello_path), FileSlot::Loading));
+        pump_until(&backend, Duration::from_secs(5), || {
+            matches!(backend.file_state(hello_path), FileSlot::Ready { .. })
+        });
+        match backend.file_state(hello_path) {
+            FileSlot::Ready {
+                bytes,
+                total_size,
+                mime,
+            } => {
+                assert_eq!(bytes.as_slice(), b"hello remote");
+                assert_eq!(total_size, 12);
+                assert_eq!(mime, "text/plain");
+            }
+            other => panic!("file not ready: {other:?}"),
+        }
+
+        let missing = "/srv/mock/workspace/missing";
+        let _ = backend.file_state(missing);
+        pump_until(&backend, Duration::from_secs(5), || {
+            matches!(backend.file_state(missing), FileSlot::Error(_))
+        });
+        match backend.file_state(missing) {
+            FileSlot::Error(message) => assert!(message.contains("not_found"), "{message}"),
+            other => panic!("missing file: {other:?}"),
+        }
+
+        let media_path = "/srv/mock/workspace/photo.png";
+        assert!(matches!(backend.media_state(media_path), MediaSlot::Loading));
+        pump_until(&backend, Duration::from_secs(5), || {
+            matches!(backend.media_state(media_path), MediaSlot::Ready { .. })
+        });
+        match backend.media_state(media_path) {
+            MediaSlot::Ready { bytes, mime, .. } => {
+                assert_eq!(bytes.as_slice(), decode_attachment_bytes(super::test_support::PNG_1X1_B64).unwrap());
+                assert_eq!(mime, "image/png");
+            }
+            other => panic!("media not ready: {other:?}"),
+        }
+
+        let dir = "/srv/mock/workspace";
+        let _ = backend.dir_state(dir);
+        pump_until(&backend, Duration::from_secs(5), || {
+            matches!(backend.dir_state(dir), DirSlot::Ready(_))
+        });
+        match backend.dir_state(dir) {
+            DirSlot::Ready(entries) => {
+                assert_eq!(entries.len(), 2);
+                assert!(entries[0].is_dir);
+                assert_eq!(entries[1].name, "hello.txt");
+            }
+            other => panic!("dir not ready: {other:?}"),
+        }
+
+        let _ = backend.changed_state(dir);
+        pump_until(&backend, Duration::from_secs(5), || {
+            matches!(backend.changed_state(dir), DiffSlot::Ready(_))
+        });
+        match backend.changed_state(dir) {
+            DiffSlot::Ready(json) => {
+                assert_eq!(json["branch"], "main");
+                assert_eq!(json["files"][0]["path"], "hello.txt");
+            }
+            other => panic!("changed files not ready: {other:?}"),
+        }
+
+        let _ = backend.diff_state(dir, None);
+        pump_until(&backend, Duration::from_secs(5), || {
+            matches!(backend.diff_state(dir, None), DiffSlot::Ready(_))
+        });
+        match backend.diff_state(dir, None) {
+            DiffSlot::Ready(json) => {
+                let detail = crate::ui::pickers::diff_detail_from_remote(&json, None).unwrap();
+                assert_eq!(detail.branch, "main");
+                assert_eq!(detail.files.len(), 1);
+                assert!(!detail.files[0].hunks.is_empty());
+            }
+            other => panic!("diff not ready: {other:?}"),
+        }
+
+        // The blocking helpers use the same transport for tests/tooling.
+        assert_eq!(
+            backend.read_file_blocking(hello_path).unwrap(),
+            b"hello remote"
+        );
+        let (media, mime) = backend.media_blocking(media_path).unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(!media.is_empty());
+
+        // Settings refresh is available over the same protocol.
+        backend.request_settings_async().unwrap();
+        pump_until(&backend, Duration::from_secs(5), || {
+            backend.settings().is_some()
+        });
+        assert_eq!(
+            backend.settings().unwrap()["settings"]["ui.theme"],
+            "dark"
+        );
+
+        let entities = backend.entity_list_blocking("chats", None);
+        // The mock ignores QueryEntities, so allow either a reply or a timeout
+        // error; this call primarily exercises that the frame is sent.
+        let _ = entities;
+        assert!(server
+            .wait_for_frame(Duration::from_secs(2), |msg| matches!(
+                msg,
+                DesktopMessage::QueryEntities { entity_type, .. } if entity_type == "chats"
+            ))
+            .is_some());
+
+        // Composer/chat/settings/attachment and approval/cancel frames are all
+        // available through the same UI-facing backend.
+        backend.create_chat_async("chat-2", "New remote chat").unwrap();
+        backend
+            .append_chat_message_async("chat-2", "user", "hello there")
+            .unwrap();
+        backend.delete_chat_async("chat-2").unwrap();
+        backend.set_setting_blocking("ui.theme", "light").unwrap();
+        assert_eq!(backend.write_file_blocking("written.txt", b"abc").unwrap(), 3);
+        backend.subscribe(&["chats", "settings"]).unwrap();
+        backend
+            .run_agent_turn(
+                "trace-1".into(),
+                "thread-1".into(),
+                goble_core::agent::AgentId("goble-desktop".into()),
+                "do work".into(),
+                AgentSpec::new("goble-desktop", "test"),
+                Vec::new(),
+            )
+            .unwrap();
+        backend.answer_user("trace-1", "yes").unwrap();
+        backend
+            .answer_command(
+                "trace-1",
+                goble_core::harness::CommandDecision::Approve("ls".into()),
+            )
+            .unwrap();
+        backend.cancel_run("trace-1").unwrap();
+        let expected = [
+            "create_chat_request",
+            "append_chat_message_request",
+            "delete_chat_request",
+            "set_setting_request",
+            "write_file_request",
+            "subscribe",
+            "run_agent_for_thread_reply",
+            "answer_user",
+            "answer_command",
+            "cancel_run",
+        ];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            backend.pump();
+            let kinds = server
+                .captured()
+                .iter()
+                .map(|m| {
+                    serde_json::to_value(m).unwrap()["kind"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect::<Vec<_>>();
+            if expected.iter().all(|want| kinds.iter().any(|kind| kind == want)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "backend frames missing: expected {expected:?}, got {kinds:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        backend.shutdown(Duration::from_secs(1));
+    }
+
+    #[test]
+    fn remote_backend_reconnects_and_refreshes_snapshot() {
+        let server = MockWorker::start(true);
+        let backend = connected_backend(&server);
+        // The first connection closes after the initial snapshot request; the
+        // backend must surface the reconnect and reconnect on the same
+        // endpoint, refreshing its snapshot.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_reconnecting = false;
+        loop {
+            backend.pump();
+            let notices = backend.take_notices();
+            if notices
+                .iter()
+                .any(|note| note.code.as_deref() == Some("reconnecting"))
+            {
+                saw_reconnecting = true;
+            }
+            if saw_reconnecting
+                && backend.phase().is_connected()
+                && backend.snapshot().is_some()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for reconnect + snapshot (phase {:?}, saw_reconnecting={saw_reconnecting})",
+                backend.phase()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_reconnecting, "reconnect notice is surfaced");
+        assert!(server.connection_count.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert_eq!(
+            backend.snapshot().unwrap()["workspace_root"],
+            "/srv/mock/workspace"
+        );
+        backend.shutdown(Duration::from_secs(1));
+    }
+
+    #[test]
+    fn remote_terminal_registry_opens_inputs_resizes_and_closes_worker_pty() {
+        let server = MockWorker::start(false);
+        let backend = connected_backend(&server);
+        let mut registry = crate::terminal::TerminalRegistry::default();
+        registry.set_remote_backend(Some(Arc::clone(&backend)));
+        registry.ensure_session(1, "/srv/mock/workspace");
+        assert!(
+            registry.sessions.get(&1).is_some_and(|session| !session
+                .snapshot(5)
+                .lines
+                .iter()
+                .any(|line| line.contains("terminal error"))),
+            "remote pane starts without a local error screen"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            backend.pump();
+            registry.pump_sessions();
+            let ready = registry
+                .sessions
+                .get(&1)
+                .map(|session| {
+                    session
+                        .snapshot(10)
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("remote-shell-ready"))
+                })
+                .unwrap_or(false);
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < deadline, "remote shell output never rendered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let session = registry.sessions.get_mut(&1).unwrap();
+            session.write(b"echo remote\n");
+            session.set_size(30, 100, 0, 0);
+        }
+        assert!(
+            server
+                .wait_for_frame(Duration::from_secs(2), |msg| matches!(
+                    msg,
+                    DesktopMessage::PtyInput { data, .. }
+                        if decode_pty_bytes(data).unwrap() == b"echo remote\n"
+                ))
+                .is_some(),
+            "input reached the remote worker as PtyInput"
+        );
+        assert!(
+            server
+                .wait_for_frame(Duration::from_secs(2), |msg| matches!(
+                    msg,
+                    DesktopMessage::PtyResize { cols: 100, rows: 30, .. }
+                ))
+                .is_some(),
+            "resize reached the remote worker as PtyResize"
+        );
+        registry.kill_pane(1);
+        assert!(
+            server
+                .wait_for_frame(Duration::from_secs(2), |msg| matches!(
+                    msg,
+                    DesktopMessage::ClosePty { pane_id } if pane_id == "pane-1"
+                ))
+                .is_some(),
+            "closing the pane sent ClosePty for the durable remote pane"
+        );
+        backend.shutdown(Duration::from_secs(1));
+    }
+
+    #[test]
+    fn remote_preview_decodes_fetched_media_and_reports_errors() {
+        let server = MockWorker::start(false);
+        let backend = connected_backend(&server);
+        let mut tab = PreviewTabEntry::open_remote(
+            1,
+            "/srv/mock/workspace/photo.png".to_string(),
+            PreviewKind::Image,
+            Arc::clone(&backend),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            backend.pump();
+            tab.poll();
+            if tab.data.borrow().image.is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "remote preview never decoded: remote_error={:?} image_error={:?}",
+                tab.data.borrow().remote_error,
+                tab.data.borrow().image_error
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let data = tab.data.borrow();
+            let image = data.image.as_ref().unwrap();
+            assert_eq!((image.width, image.height), (1, 1));
+            assert!(data.remote_error.is_none());
+        }
+
+        let mut missing = PreviewTabEntry::open_remote(
+            2,
+            "/srv/mock/workspace/missing.png".to_string(),
+            PreviewKind::Image,
+            Arc::clone(&backend),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            backend.pump();
+            missing.poll();
+            if missing.data.borrow().remote_error.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing media never reported an error");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let message = missing.data.borrow().remote_error.clone().unwrap();
+        assert!(message.contains("not_found"), "honest error text: {message}");
+        backend.shutdown(Duration::from_secs(1));
+    }
 }

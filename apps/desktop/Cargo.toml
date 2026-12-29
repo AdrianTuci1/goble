@@ -77,6 +77,9 @@ tempfile = "3"
 # The headless sidebar preview (examples/sidebar_preview.rs) rasterizes the real
 # element tree to a PNG through crates/goble-ui/examples/composer_preview/raster.rs.
 fontdue = "0.9"
+# Remote transport tests run a small in-process WebSocket stand-in server.
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
 resvg = "0.47"
 # The chat catalog PDF embeds the 2× page PNGs as deflated RGB images.
 flate2 = "1"

@@ -198,7 +198,7 @@ impl PtyManager {
         // what a terminal inside the sandbox should see.
         let mut command = CommandBuilder::new(&shell);
         command.cwd(&cwd);
-        let mut child = match pair.slave.spawn_command(command) {
+        let child = match pair.slave.spawn_command(command) {
             Ok(child) => child,
             Err(error) => {
                 return vec![pty_error(
@@ -1218,5 +1218,67 @@ mod tests {
         })
         .await
         .expect("failed-spawn cleanup timed out");
+    }
+
+    #[tokio::test]
+    async fn test_durable_pane_reattaches_with_replay_and_survives_detach() {
+        let (manager, mut events) = test_manager();
+        let _cleanup = Cleanup(Arc::clone(&manager));
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+
+        manager.spawn("conn-a", "durable", cwd, 80, 24);
+        manager.input("conn-a", "durable", &encode_pty_bytes(b"printf 'replay-%s\\n' marker\n"));
+        wait_for_output(&mut events, "replay-marker").await;
+
+        // A dropped connection only detaches; the shell keeps running.
+        assert_eq!(manager.detach_owned("conn-a"), 1);
+        assert_eq!(manager.pane_count(), 1, "detached pane survives");
+        assert!(!manager.is_open("conn-a", "durable"));
+
+        // The reconnected client reopens the same pane id: the worker attaches
+        // the existing shell (no fresh prompt-only shell) and replays output.
+        let reattached = manager.spawn("conn-b", "durable", cwd, 100, 30);
+        assert!(matches!(
+            reattached.first(),
+            Some(WorkerMessage::PtyOpened { pane_id }) if pane_id == "durable"
+        ));
+        let replay: String = reattached
+            .iter()
+            .filter_map(|message| match message {
+                WorkerMessage::PtyOutput { data, .. } => {
+                    Some(String::from_utf8_lossy(&decode_pty_bytes(data).unwrap()).to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            replay.contains("replay-marker"),
+            "the replay ring returns the scrollback: {replay:?}"
+        );
+        assert_eq!(manager.size("conn-b", "durable"), Some((100, 30)));
+        assert_eq!(manager.pane_count(), 1);
+
+        manager.input("conn-b", "durable", &encode_pty_bytes(b"printf 'after-%s\\n' reconnect\n"));
+        wait_for_output(&mut events, "after-reconnect").await;
+        manager.close("conn-b", "durable");
+        let exit = next_matching(
+            &mut events,
+            |m| matches!(m, WorkerMessage::PtyExit { pane_id, .. } if pane_id == "durable"),
+        )
+        .await;
+        assert!(matches!(exit, WorkerMessage::PtyExit { .. }));
+        assert_eq!(manager.pane_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_attach_rejects_a_missing_pane() {
+        let (manager, _events) = test_manager();
+        let attached = manager.attach("conn", "missing", 80, 24);
+        assert!(matches!(
+            &attached[..],
+            [WorkerMessage::PtyError { pane_id, message }]
+                if pane_id == "missing" && message.contains("no such pane")
+        ));
     }
 }

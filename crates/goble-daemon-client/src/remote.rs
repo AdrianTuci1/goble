@@ -434,6 +434,7 @@ struct Inner {
     done_tx: Mutex<Option<std_mpsc::Sender<()>>>,
     done_rx: Mutex<Option<std_mpsc::Receiver<()>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    thread_id: Mutex<Option<std::thread::ThreadId>>,
     worker_info: Mutex<Option<ConnectedInfo>>,
 }
 
@@ -492,6 +493,7 @@ impl RemoteClient {
             done_tx: Mutex::new(Some(done_tx)),
             done_rx: Mutex::new(Some(done_rx)),
             thread: Mutex::new(None),
+            thread_id: Mutex::new(None),
             worker_info: Mutex::new(None),
         });
         let thread_inner = Arc::clone(&inner);
@@ -517,6 +519,7 @@ impl RemoteClient {
             .map_err(|error| {
                 RemoteError::ConnectionFailed(format!("spawn remote transport thread: {error}"))
             })?;
+        *lock(&inner.thread_id) = Some(handle.thread().id());
         *lock(&inner.thread) = Some(handle);
         Ok(Self { inner })
     }
@@ -870,6 +873,12 @@ impl Drop for Inner {
         self.shutdown.store(true, Ordering::SeqCst);
         self.shutdown_notify.notify_waiters();
         self.queue.close();
+        // Never join the transport thread from inside itself (the last Arc may
+        // drop on the transport thread when its loop ends).
+        let current = std::thread::current().id();
+        if lock(&self.thread_id).as_ref() == Some(&current) {
+            return;
+        }
         if let Ok(mut slot) = self.thread.try_lock() {
             if let Some(handle) = slot.take() {
                 let _ = handle.join();
@@ -1086,10 +1095,11 @@ async fn connection_loop(inner: Arc<Inner>) {
             attempt += 1;
             if let Some(max) = inner.config.backoff.max_attempts {
                 if attempt > max {
+                    let retries = attempt.saturating_sub(1);
                     set_phase(
                         &inner,
                         ConnectionPhase::Failed(format!(
-                            "gave up after {attempt} reconnect attempt(s): {last_error}"
+                            "gave up after {retries} reconnect attempt(s): {last_error}"
                         )),
                     );
                     break;
@@ -1442,5 +1452,162 @@ mod tests {
             }
         });
         assert_eq!(taken_after, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconnects_with_backoff_after_the_server_drops() {
+        use tokio_tungstenite::accept_async;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for connection in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(stream).await.unwrap();
+                loop {
+                    let Some(Ok(Message::Text(text))) = ws.next().await else {
+                        break;
+                    };
+                    if let Ok(DesktopMessage::Hello { .. }) =
+                        serde_json::from_str::<DesktopMessage>(&text)
+                    {
+                        let ack = WorkerMessage::HelloAck {
+                            worker_id: WorkerId("worker-backoff".into()),
+                            version: "test".into(),
+                            protocol_version: PROTOCOL_VERSION,
+                            capabilities: goble_core::protocol::worker_capabilities(),
+                        };
+                        let _ = ws
+                            .send(Message::Text(serde_json::to_string(&ack).unwrap().into()))
+                            .await;
+                        break;
+                    }
+                }
+                if connection == 0 {
+                    let _ = ws.close(None).await;
+                    continue;
+                }
+                // Keep the second connection open until the client drops it.
+                while ws.next().await.is_some() {}
+            }
+        });
+        let config = RemoteConfig::new(format!("ws://127.0.0.1:{port}/ws"))
+            .with_backoff(BackoffConfig {
+                initial: Duration::from_millis(40),
+                max: Duration::from_millis(80),
+                multiplier: 2.0,
+                max_attempts: Some(3),
+            });
+        let client = RemoteClient::connect(config).unwrap();
+        let first = client.wait_connected(Duration::from_secs(3)).unwrap();
+        assert!(first.is_connected());
+        // The server closes the first socket; the client reports a reconnect
+        // phase with the first backoff delay (40ms), then reconnects.
+        let mut saw_reconnecting = false;
+        for _ in 0..100 {
+            match client.phase() {
+                ConnectionPhase::Reconnecting {
+                    attempt,
+                    delay_ms,
+                    last_error,
+                } => {
+                    assert_eq!(attempt, 1);
+                    assert_eq!(delay_ms, 40);
+                    assert!(!last_error.is_empty());
+                    saw_reconnecting = true;
+                    break;
+                }
+                ConnectionPhase::Connected { .. } => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(
+            saw_reconnecting || client.phase().is_connected(),
+            "client should either show reconnecting or already be back: {:?}",
+            client.phase()
+        );
+        let second = client.wait_connected(Duration::from_secs(3)).unwrap();
+        assert!(second.is_connected());
+        assert_eq!(
+            client.connected_info().unwrap().worker_id,
+            "worker-backoff"
+        );
+        client.shutdown_blocking(Duration::from_secs(2));
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gives_up_after_max_backoff_attempts_with_an_honest_error() {
+        // Reserve a port then drop the listener so connects are refused.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let config = RemoteConfig::new(format!("ws://127.0.0.1:{port}/ws"))
+            .with_timeouts(Duration::from_millis(200), Duration::from_millis(200))
+            .with_backoff(BackoffConfig {
+                initial: Duration::from_millis(10),
+                max: Duration::from_millis(20),
+                multiplier: 2.0,
+                max_attempts: Some(2),
+            });
+        let client = RemoteClient::connect(config).unwrap();
+        let error = client.wait_connected(Duration::from_secs(5)).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("gave up") && message.contains("reconnect"),
+            "honest failure after bounded retries: {message}"
+        );
+        client.shutdown_blocking(Duration::from_millis(500));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_timeout_cancels_the_waiter_and_notifies_the_worker() {
+        use tokio_tungstenite::accept_async;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::channel::<DesktopMessage>(8);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                if let Ok(msg) = serde_json::from_str::<DesktopMessage>(&text) {
+                    let _ = seen_tx.send(msg).await;
+                }
+            }
+        });
+        let config = RemoteConfig::new(format!("ws://127.0.0.1:{port}/ws"))
+            .with_handshake(false)
+            .with_timeouts(Duration::from_secs(2), Duration::from_millis(120));
+        let client = RemoteClient::connect_blocking(config).unwrap();
+        let error = client
+            .request(
+                "slow-1",
+                DesktopMessage::ReadFileRequest {
+                    request_id: "slow-1".into(),
+                    path: "missing".into(),
+                    offset: None,
+                    max_bytes: None,
+                },
+                Duration::from_millis(80),
+            )
+            .unwrap_err();
+        assert_eq!(error, RemoteError::Timeout);
+        // The cancellation frame reaches the worker after the timeout.
+        let mut saw_cancel = false;
+        for _ in 0..50 {
+            if let Ok(Some(msg)) =
+                tokio::time::timeout(Duration::from_millis(50), seen_rx.recv()).await
+            {
+                if matches!(msg, DesktopMessage::CancelRequest { request_id } if request_id == "slow-1")
+                {
+                    saw_cancel = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_cancel, "timeout sends CancelRequest for the request id");
+        client.shutdown_blocking(Duration::from_secs(1));
+        server.abort();
     }
 }

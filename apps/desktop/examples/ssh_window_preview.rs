@@ -118,6 +118,13 @@ fn build_view(
                         session.set_state(SshConnectionState::StartingServer);
                     }
                 }
+                "reconnecting" => {
+                    if let Some(session) = &s.ssh_window {
+                        session.set_state(SshConnectionState::Reconnecting(
+                            "connection reset by peer — retrying with backoff".to_string(),
+                        ));
+                    }
+                }
                 "error" => {
                     if let Some(session) = &s.ssh_window {
                         session.set_state(SshConnectionState::Failed(
@@ -155,6 +162,7 @@ fn main() -> anyhow::Result<()> {
             "preparing",
             "installing",
             "starting",
+            "reconnecting",
             "error",
         ] {
             let app = AppContext {
@@ -170,6 +178,9 @@ fn main() -> anyhow::Result<()> {
                 "preparing" => format!("ssh-window-remote-preparing-{theme_label}.png"),
                 "installing" => format!("ssh-window-remote-installing-{theme_label}.png"),
                 "starting" => format!("ssh-window-remote-starting-{theme_label}.png"),
+                "reconnecting" => {
+                    format!("ssh-window-remote-reconnecting-{theme_label}.png")
+                }
                 "error" => format!("ssh-window-remote-error-{theme_label}.png"),
                 other => format!("ssh-window-{other}-{theme_label}.png"),
             };

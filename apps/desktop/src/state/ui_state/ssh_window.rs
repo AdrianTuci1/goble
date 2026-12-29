@@ -223,26 +223,6 @@ impl Attempt {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
     }
 
-    fn shutdown_remote_transport(&self) {
-        self.monitor_stop.store(true, Ordering::SeqCst);
-        let handle = self
-            .monitor
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(handle) = handle {
-            let _ = handle.join();
-        }
-        let backend = self
-            .backend
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(backend) = backend {
-            backend.client().shutdown();
-        }
-    }
-
     fn run(&self) {
         let prepared = match self
             .remote
@@ -718,11 +698,11 @@ impl SshWindowSession {
         {
             self.server_may_be_running.store(false, Ordering::SeqCst);
         }
-        self.stop_remote_transport();
         if let Some(backend) = self.remote_backend() {
             backend.close_all_pty();
             backend.shutdown(std::time::Duration::from_millis(500));
         }
+        self.stop_remote_transport();
         if !self.state().is_stopped() {
             self.set_state(SshConnectionState::Stopped);
             self.publish_status(&SshConnectionState::Stopped);

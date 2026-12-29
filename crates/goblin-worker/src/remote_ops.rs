@@ -713,7 +713,7 @@ pub fn diff(
             }
         }
         let absolute = entry["absolute_path"].as_str().unwrap_or("").to_string();
-        let staged = entry["staged"].as_bool().unwrap_or(false);
+        let _staged = entry["staged"].as_bool().unwrap_or(false);
         let mut diff_text = String::new();
         for args in [
             vec!["diff", "--no-color", "HEAD", "--", rel.as_str()],
@@ -927,5 +927,310 @@ fn title_for_chat(content: &str) -> String {
         "Chat".to_string()
     } else {
         title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goble_core::protocol::decode_attachment_bytes;
+    use goble_core::worker::WorkerId;
+    use std::sync::Arc;
+
+    fn workspace_state() -> (tempfile::TempDir, Arc<AppState>) {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let state = AppState::new(WorkerId::generate());
+        state
+            .set_vault_path(dir.path().join("vault.json"));
+        state.set_store_path(dir.path().join("worker.db")).unwrap();
+        state.config.lock().workspace_root = workspace;
+        (dir, state)
+    }
+
+    #[test]
+    fn file_read_supports_ranges_mime_and_limits() {
+        let (_dir, state) = workspace_state();
+        let root = state.config.lock().workspace_root.clone();
+        let file = root.join("notes.txt");
+        std::fs::write(&file, b"hello remote world").unwrap();
+        let path = file.display().to_string();
+
+        // Whole read carries the bytes, MIME and total size.
+        let whole = file_chunk(&state, "r1".into(), &path, None, None).unwrap();
+        match whole {
+            WorkerMessage::FileChunk {
+                data,
+                mime,
+                total_size,
+                eof,
+                ..
+            } => {
+                assert_eq!(decode_attachment_bytes(&data).unwrap(), b"hello remote world");
+                assert_eq!(mime, "text/plain");
+                assert_eq!(total_size, 18);
+                assert!(eof);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+
+        // Range chunking marks eof only on the final chunk.
+        let first = file_chunk(&state, "r2".into(), &path, Some(0), Some(5)).unwrap();
+        match first {
+            WorkerMessage::FileChunk {
+                data, offset, eof, ..
+            } => {
+                assert_eq!(decode_attachment_bytes(&data).unwrap(), b"hello");
+                assert_eq!(offset, 0);
+                assert!(!eof);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+        let rest = file_chunk(&state, "r3".into(), &path, Some(5), Some(64)).unwrap();
+        match rest {
+            WorkerMessage::FileChunk {
+                data,
+                offset,
+                eof,
+                total_size,
+                ..
+            } => {
+                assert_eq!(decode_attachment_bytes(&data).unwrap(), b" remote world");
+                assert_eq!(offset, 5);
+                assert_eq!(total_size, 18);
+                assert!(eof);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+
+        // Past-the-end offset, missing file and path escape carry stable codes.
+        let (_, error) = file_chunk(&state, "r4".into(), &path, Some(100), None).unwrap_err();
+        assert_eq!(error.code, "invalid_range");
+        let (_, error) = file_chunk(&state, "r5".into(), "/etc/passwd", None, None).unwrap_err();
+        assert_eq!(error.code, "forbidden");
+        let (_, error) = file_chunk(&state, "r6".into(), "missing.txt", None, None).unwrap_err();
+        assert_eq!(error.code, "not_found");
+    }
+
+    #[test]
+    fn file_whole_read_rejects_oversized_files_with_too_large() {
+        let (_dir, state) = workspace_state();
+        let root = state.config.lock().workspace_root.clone();
+        let big = root.join("big.bin");
+        let bytes = vec![b'x'; MAX_FILE_READ_BYTES + 1];
+        std::fs::write(&big, &bytes).unwrap();
+        let (_, error) =
+            file_chunk(&state, "r1".into(), &big.display().to_string(), None, None).unwrap_err();
+        assert_eq!(error.code, "too_large");
+        // Range reads of the same file still succeed.
+        let chunk = file_chunk(
+            &state,
+            "r2".into(),
+            &big.display().to_string(),
+            Some(0),
+            Some(16),
+        )
+        .unwrap();
+        assert!(matches!(chunk, WorkerMessage::FileChunk { .. }));
+    }
+
+    #[test]
+    fn media_chunks_loop_with_mime_and_eof() {
+        let (_dir, state) = workspace_state();
+        let root = state.config.lock().workspace_root.clone();
+        let image = root.join("photo.png");
+        let bytes = b"\x89PNG\r\n\x1a\nfake-image-bytes-for-transport";
+        std::fs::write(&image, bytes).unwrap();
+        let mut offset = 0u64;
+        let mut assembled = Vec::new();
+        let mut mime;
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 20);
+            let reply = media_chunk(
+                &state,
+                format!("m{guard}"),
+                &image.display().to_string(),
+                Some(offset),
+                Some(4),
+            )
+            .unwrap();
+            match reply {
+                WorkerMessage::MediaChunk {
+                    data,
+                    offset: at,
+                    mime: m,
+                    eof,
+                    ..
+                } => {
+                    assert_eq!(at, offset);
+                    let chunk = decode_attachment_bytes(&data).unwrap();
+                    assert!(chunk.len() <= 4, "chunk honours the requested max: {chunk:?}");
+                    assembled.extend_from_slice(&chunk);
+                    mime = m;
+                    offset += chunk.len() as u64;
+                    if eof {
+                        break;
+                    }
+                }
+                other => panic!("unexpected reply {other:?}"),
+            }
+        }
+        assert_eq!(assembled, bytes);
+        assert_eq!(mime, "image/png");
+    }
+
+    #[test]
+    fn list_dir_write_and_snapshot_chat_settings_roundtrip() {
+        let (_dir, state) = workspace_state();
+        let root = state.config.lock().workspace_root.clone();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+
+        let listing = list_dir(&state, "d1".into(), root.to_str().unwrap()).unwrap();
+        match listing {
+            WorkerMessage::DirListing { entries, .. } => {
+                let names: Vec<&str> =
+                    entries.iter().filter_map(|e| e["name"].as_str()).collect();
+                assert_eq!(names, vec!["sub", "a.txt"], "dirs first then files");
+                assert_eq!(entries[0]["is_dir"], true);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+
+        let written = write_file(
+            &state,
+            "w1".into(),
+            root.join("out.txt").to_str().unwrap(),
+            &encode_attachment_bytes(b"saved"),
+        )
+        .unwrap();
+        assert!(matches!(written, WorkerMessage::FileWritten { size: 5, .. }));
+        assert_eq!(std::fs::read(root.join("out.txt")).unwrap(), b"saved");
+
+        // Chat create/append/read and settings update are request-correlated.
+        let created = handle_rpc(
+            &state,
+            &DesktopMessage::CreateChatRequest {
+                request_id: "c1".into(),
+                chat_id: "chat-1".into(),
+                title: "Remote chat".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(created, WorkerMessage::Chat { chat: Some(_), .. }));
+        let stored = handle_rpc(
+            &state,
+            &DesktopMessage::AppendChatMessageRequest {
+                request_id: "c2".into(),
+                chat_id: "chat-1".into(),
+                role: "user".into(),
+                content: "hello worker".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(stored, WorkerMessage::MessageStored { .. }));
+        let fetched = handle_rpc(
+            &state,
+            &DesktopMessage::ChatRequest {
+                request_id: "c3".into(),
+                chat_id: "chat-1".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        match fetched {
+            WorkerMessage::Chat { chat: Some(chat), .. } => {
+                assert_eq!(chat["title"], "Remote chat");
+                assert_eq!(chat["messages"][0]["content"], "hello worker");
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+        let snapshot = handle_rpc(
+            &state,
+            &DesktopMessage::SnapshotRequest {
+                request_id: "s1".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        match snapshot {
+            WorkerMessage::Snapshot { snapshot, .. } => {
+                assert_eq!(
+                    snapshot["workspace_root"],
+                    root.to_str().unwrap()
+                );
+                assert!(snapshot["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|cap| cap == "pty"));
+                assert_eq!(snapshot["chats"][0]["id"], "chat-1");
+                assert!(snapshot["projects"].as_array().unwrap().len() >= 1);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+        let set = handle_rpc(
+            &state,
+            &DesktopMessage::SetSettingRequest {
+                request_id: "set1".into(),
+                key: "ui.theme".into(),
+                value: "dark".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(set, WorkerMessage::SettingUpdated { .. }));
+        let settings = handle_rpc(
+            &state,
+            &DesktopMessage::SettingsRequest {
+                request_id: "set2".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        match settings {
+            WorkerMessage::SettingsSnapshot { settings, .. } => {
+                assert_eq!(settings["settings"]["ui.theme"], "dark");
+                assert_eq!(settings["worker_id"], state.worker_id.0);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+
+    #[test]
+    fn changed_files_and_diff_report_git_workspace() {
+        let (_dir, state) = workspace_state();
+        let root = state.config.lock().workspace_root.clone();
+        let git_ok = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["init", "-q"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if !git_ok {
+            return;
+        }
+        std::fs::write(root.join("new.txt"), b"line one\nline two\n").unwrap();
+        let changed = changed_files(&state, "g1".into(), root.to_str().unwrap()).unwrap();
+        match &changed {
+            WorkerMessage::ChangedFiles { files, .. } => {
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0]["path"], "new.txt");
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+        let diff = diff(&state, "g2".into(), root.to_str().unwrap(), None).unwrap();
+        match diff {
+            WorkerMessage::Diff { diff, .. } => {
+                let text = diff["files"][0]["diff"].as_str().unwrap();
+                assert!(text.contains("+line one"), "diff body: {text}");
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
     }
 }

@@ -134,19 +134,33 @@ impl UiState {
                 thread_id,
                 content,
             } => {
+                let streamed = self.remote_streaming.remove(&trace_id).unwrap_or_default();
+                let content = if content.trim().is_empty() {
+                    streamed
+                } else {
+                    content
+                };
                 if let Some(desktop) = desktop {
                     desktop.apply_remote_agent_reply(&thread_id, &content);
                     self.refresh_conversations(desktop);
                     self.refresh_messages(desktop);
                 }
-                let _ = trace_id;
             }
             WorkerMessage::AgentFinished { trace_id, status } => {
                 let outcome = match &status {
                     goble_core::execution::ExecutionStatus::Success => TurnOutcome::Success,
                     other => TurnOutcome::Failed(Some(format!("{other:?}"))),
                 };
-                if let Some((pane_id, _chat_id)) = self.remote_traces.remove(&trace_id) {
+                self.remote_streaming.remove(&trace_id);
+                if let Some((pane_id, chat_id)) = self.remote_traces.remove(&trace_id) {
+                    if let (TurnOutcome::Failed(_), Some(desktop)) = (&outcome, desktop) {
+                        let _ = desktop.add_chat_message(
+                            &chat_id,
+                            "assistant",
+                            "The remote turn failed before it produced a reply.",
+                        );
+                        self.refresh_messages(desktop);
+                    }
                     self.finish_turn(pane_id, outcome);
                     self.agent_busy = self.pane_runtime.values().any(|rt| rt.busy);
                 } else if let Some(desktop) = desktop {
@@ -170,6 +184,21 @@ impl UiState {
                 cwd,
             } => {
                 let chat_id = self.remote_chat_for_trace(&trace_id).unwrap_or_default();
+                // An allowlisted program from a prior decision is approved
+                // without raising the card again; the decision still resumes
+                // the remote turn over the transport.
+                let allowed = candidates.first().and_then(|command| {
+                    self.allowlisted_command(&chat_id, command)
+                });
+                if let Some(command) = allowed {
+                    if let Some(backend) = self.remote_backend() {
+                        let _ = backend.answer_command(
+                            &trace_id,
+                            goble_core::harness::CommandDecision::Approve(command),
+                        );
+                        return;
+                    }
+                }
                 self.apply_command_proposed(&goble_desktop_service::CommandProposedEvent {
                     chat_id,
                     id,
@@ -201,14 +230,13 @@ impl UiState {
                 }
             }
             WorkerMessage::AssistantDelta { trace_id, delta } => {
-                // Keep a live streaming text mirror so the next frame shows
-                // progress before the final ThreadAgentReply lands.
-                if let Some((_, chat_id)) = self.remote_traces.get(&trace_id).cloned() {
-                    if let Some(desktop) = desktop {
-                        let _ = desktop.add_chat_message(&chat_id, "assistant", &delta);
-                        self.refresh_messages(desktop);
-                    }
-                }
+                // Accumulate streaming text without writing a row per delta;
+                // the completed reply (or the accumulated text) is persisted
+                // once when ThreadAgentReply/AgentFinished lands.
+                self.remote_streaming
+                    .entry(trace_id)
+                    .or_default()
+                    .push_str(&delta);
             }
             _ => {}
         }

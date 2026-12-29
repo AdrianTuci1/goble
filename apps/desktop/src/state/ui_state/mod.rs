@@ -1114,6 +1114,9 @@ pub struct UiState {
     /// Remote agent turns this window started, keyed by the worker trace id:
     /// `(pane_id, conversation_id)`, so worker events route back to the pane.
     pub remote_traces: HashMap<String, (u64, String)>,
+    /// Streaming assistant text accumulated from remote `AssistantDelta`
+    /// frames, keyed by trace id, flushed when the turn's final reply lands.
+    pub remote_streaming: HashMap<String, String>,
     /// The single interchangeable status line the main-window "Open SSH Host"
     /// overlay shows while a connection is being prepared (`Preparing SSH
     /// connection…` → `Installing Goble to remote host…` → `Starting Goble

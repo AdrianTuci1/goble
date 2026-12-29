@@ -441,7 +441,8 @@ async fn handle_desktop_message(
                 let topic = match &reply {
                     WorkerMessage::SettingUpdated { .. } => Some("settings"),
                     WorkerMessage::MessageStored { .. }
-                    | WorkerMessage::ChatDeleted { .. } => Some("chats"),
+                    | WorkerMessage::ChatDeleted { .. }
+                    | WorkerMessage::Chat { .. } => Some("chats"),
                     WorkerMessage::FileWritten { .. } => Some("files"),
                     _ => None,
                 };

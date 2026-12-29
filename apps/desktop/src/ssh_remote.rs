@@ -1438,6 +1438,7 @@ if [ ! -x "$bin" ]; then
     exit 1
   fi
 fi
+export GOBLIN_REQUIRE_AUTH=1
 nohup "$bin" --mode=local --bind=127.0.0.1:8787 \
   --workspace-root "$dir/workspaces" \
   --task-store "$dir/tasks.db" \
@@ -2697,6 +2698,10 @@ mod tests {
         assert!(START_SCRIPT.contains("--workspace-root \"$dir/workspaces\""));
         assert!(START_SCRIPT.contains("--task-store \"$dir/tasks.db\""));
         assert!(START_SCRIPT.contains("--vault-path \"$dir/vault.json\""));
+        assert!(
+            START_SCRIPT.contains("GOBLIN_REQUIRE_AUTH=1"),
+            "SSH-launched workers require the /pair token on /ws immediately"
+        );
         assert!(START_SCRIPT.contains("/health"));
         assert!(STOP_SCRIPT.contains("is_our_goblin"));
         assert!(!STOP_SCRIPT.contains("pkill -9 -f goblin"));

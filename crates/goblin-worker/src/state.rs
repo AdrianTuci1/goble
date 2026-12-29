@@ -35,10 +35,15 @@ pub struct AppState {
     pub pairing_hash: Mutex<Option<String>>,
     /// Session token issued by `/pair` and required on `/ws` once issued. A
     /// freshly started worker that has never been paired through `/pair` still
-    /// accepts the legacy WebSocket `PairRequest` flow (tests and gateway
-    /// workers connect that way), so the token is an additive hardening of the
+    /// accepts the legacy WebSocket `PairRequest` flow unless
+    /// `GOBLIN_REQUIRE_AUTH=1` is set (the SSH start script sets it, so a
+    /// server launched for a remote window rejects unauthenticated `/ws` from
+    /// the moment it starts), so the token is an additive hardening of the
     /// tunnel trust boundary, not a replacement for pairing.
     auth_token: Mutex<Option<String>>,
+    /// When true, `/ws` requires the `/pair` token even before a token has been
+    /// issued (production SSH-launched servers never expose unauthenticated WS).
+    require_auth: bool,
     /// The pseudonymous link id the pairing desktop shared. Persisted in the
     /// worker's store, so a restart keeps it. This is the adoption seam for a
     /// worker that runs telemetry: it starts `goble_telemetry` with
@@ -115,6 +120,14 @@ impl AppState {
             worker_id,
             pairing_hash: Mutex::new(None),
             auth_token: Mutex::new(None),
+            require_auth: std::env::var("GOBLIN_REQUIRE_AUTH")
+                .map(|value| {
+                    matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                })
+                .unwrap_or(false),
             link_id: Mutex::new(None),
             worker_bundle: Mutex::new(None),
             desktop_identity: Mutex::new(None),
@@ -339,7 +352,7 @@ impl AppState {
     /// once `/pair` has issued one, a matching token is required.
     pub fn accepts_auth_token(&self, candidate: Option<&str>) -> bool {
         match self.auth_token.lock().as_deref() {
-            None => true,
+            None => !self.require_auth,
             Some(expected) => candidate.is_some_and(|value| value == expected),
         }
     }
